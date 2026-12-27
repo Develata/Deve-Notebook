@@ -1,283 +1,418 @@
-# What a load pays for undo, even with a single distinct cover
+# The work of a load in forked histories (D114, part 3)
 
-Partial research record at `1852f6e3d`. Status **plausible_but_unaccepted**.
-The proofs below are candidates pending independent review. The finite
-checks do not establish the asymptotics. No acceptance or policy change.
-The randomized multi-order run, growth fits and product assessment were
-interrupted. The [earlier study](../2026-12-26-d114-load-work.md) already
-establishes the main counting argument for a family of distinct covers.
-Here even identical covers of fixed length suffice.
+Baseline `1852f6e3d`. Status **plausible_but_unaccepted**: every proof here is a candidate until another model
+family has checked it. This record replaces the partial one of the same name. It changes no decision.
 
-## 1. Scope and units
+Each claim carries one mark. **[P]** proved here (candidate). **[C]** checked on finite cases. **[M]**
+measured on the real kernels. **[H]** holds only under a named hardness hypothesis. **[J]** conjectured.
+**[R]** refuted.
 
-Consider one successful load from empty, in any parent-first delivery
-order, of one tree or one document. Fix a sound admitted rules-v1 DAG,
-exact replies, distinct IDs and enough capacity. Use mathematical counters
-before saturation. Let n be the number of events, E the number of parent
-edges, G the number of explicit Revert targets, U the number of Undos,
-M the number of primaries and c the number of covered (undo, primary)
-pairs, including ineffective undos. Input also pays for payload bytes.
-An authorized author can reuse an intent, use old bases, branch and list
-controls within its authority. ID order and the receiver's delivery order
-are separate parameters. No assumed control over other authors, the
-index or its errors.
+## 0. Answers
 
-[Undo §§1–2](../../work/1b-undo.md) give the definition. Follow parents
-only, excluding auth dependencies. For every undo u let C(u) be all
-strictly ancestral moves (in text, inserts and deletes) with the target
-(author, intent) key. There is no horizon in v1. Evaluate controls in
-reverse topological order. A control is effective iff no effective Revert
-names it. A primary is undone iff an effective undo covers it. This
-recursion is unique since targets strictly precede their listers.
-Equal covers do not merge identities. A later revert may name just one.
+1. **The earlier counts are right** [C, M]. A second model that shares no code with the first, and the Rust
+   kernels themselves, give the same counters on all 918 loads: 5,427 covers, 17,532 pairs.
+2. **Today's worst case** [P]. A text load follows up to order `n⁴E` stored parent links, and a family reaches
+   that order with covers of 65 ops, for every `E` from `n` to `n²`. Measured by the size of the signed input
+   this is degree 5. A tree load is at most quadratic in the input.
+3. **Undo is not the only cause** [M]. A text without any undo already costs order `n³` walker moves, and `m`
+   concurrent deletes of `m` separate characters can hold about `12.8 m²` bytes. A limit on undo misses both.
+4. **No load can be near linear in general** [H]. The final text alone needs `(n+E)^(2−o(1))` steps under the
+   orthogonal vectors conjecture, without any undo. So the aim is a load near quadratic at worst, not a linear
+   one.
+5. **That is reachable** [P]. One backward pass over the graph per 64 undone intents tells which moves are
+   undone, without covers, counts or index questions. The tree then loads in `O((n+E)·⌈s/64⌉ + g)`, sorting
+   and placement apart. With one kept walker the text needs order `n·((n+E)·⌈s/64⌉ + g)`.
+6. **No admission limit can bound a load** [P], if it must give the same answer in every arrival order and
+   never retract one.
+7. **Recommended:** no limit, a cheaper load, and a load that can pause (§5, policy A). Both owner questions
+   are answered there.
 
-Count calls Q to ReplayPast, pops V for stored-cover recovery, shifts
-(retreat or advance of one event), and propagation list entries L.
-[IndexedReplayPast](../../../crates/deve-ledger/src/store/replay.rs)
-has one frontier context per event. A question needs a candidate row,
-possibly many parent and trie probes and a budgeted map build. Q is
-neither physical I/O nor a time bound. A failed read takes precedence over
-a kernel error. A3 separates materialization from historical judgments.
-D114 exempts the local recovery of a **stored** undo from re-validation,
-counting each followed edge separately. A new judgment cannot walk.
+## 1. Definitions, cost model, hypotheses
 
-Storage of the cover payload on the pinned 64-bit build, excluding enum
-and container overhead, is 32 bytes per listed tree ID up to eight,
-otherwise a 96-byte counted record. Text uses four bytes per index up to
-64, otherwise two indices and a length already in the record. G costs
-two sets of 32-byte ID slots in the tree and four bytes per target in
-text before slack. These figures exclude transient lists, queues, graph
-storage, characters, spans, delete ranges and the index. They do not
-bound peak memory.
+**History.** Events `e_0, …, e_(n−1)` in order of arrival, each after its parents. A parent link goes from an
+event to an earlier one. `past(v)` is everything reached from `v` over one or more links. Kinds: primary ops
+(inserts, deletes, moves), `Undo(K)` of an intent key `K = (author, intent)`, and `Revert(T)` of a set `T` of
+earlier controls, all in its past.
 
-## 2. Cost bounds and witnesses
+By [Undo §§1–2](../../work/1b-undo.md), rules v1:
 
-**Candidate proof, selection.** At registration of u let a(u) be the
-number of earlier primaries of its key. Let h(u) count those inherited
-from the newest undo of the key if ancestral and readable without a
-walk. Let b(u) indicate that this undo exists and is not a parent.
-Newest means maximum (Lamport, ID) in the tree and last delivered in
-text. In the [tree](../../../crates/deve-crdt/src/tree/moveop/cover.rs)
+- `C(u)` is the set of primaries of key `K` in `past(u)`, for `u = Undo(K)`. It is not empty.
+- A control is *effective* iff no effective `Revert` lists it. Listers are later than what they list, so this
+  has one solution.
+- A primary is *undone* iff an effective undo covers it.
 
-    Q = G + sum_u (a(u) - h(u) + b(u)) <= G + sum_K M_K U_K + U.
+**Sizes.** `E` parent links, `g` listed targets, `U` undos, `s` distinct keys they name, `M_K` and `U_K`
+primaries and undos of `K`, `c = Σ|C(u)|` covered pairs, `σ = n + E + g`. Each parent and target is a 32-byte
+ID in a signed body, so `σ` is at most the signed bytes. A body is at most 1 MiB, so at most 32,768 parents or
+targets each. `E` may grow like `n²` within that cap: every exponent below says what is held fixed.
 
-Each other primary gets one question, even a parent. Text subtracts
-each would-be call below its usable critical prefix, including those
-for Revert targets. It still traverses the intent chain. A long cover
-is an initial segment through its last member exactly when that
-segment has the stored length, by inclusion. A late tree move can
-break the equality. Later text events never enter that segment.
-For k same-key independent primaries and k undos of the first alone,
-c=k yet Q=k²+k−1 in both kernels with a separate unrelated root
-delivered first. Thus c alone misses negative answers.
+**Units.** `Q` index questions (`ReplayPast::contains`). `V` links followed to recover a stored cover. `L`
+entries of covers and target lists read by `propagate`. *Shifts*, events retreated or advanced by the walker.
+They are not seconds. They leave out sequence lookups, sorting and disk reads.
 
-**Candidate proof, tree.** TreeLoad finishes once. Reverse settlement
-examines at most G lister entries. Complete counted covers use endpoint
-increments and a suffix sweep per affected key. Every effective long
-incomplete cover costs one walk of at most E pops plus a filter through
-its newest move. It pushes all parents of each reached vertex strictly
-above its Lamport floor once, including links below that floor. Thus
-V ≤ U E. For the nested family below exactly floor(k/2) undos survive
-and each makes b+k+d pops. Tree placement and sorted-vector costs are
-separate. A depth-n creation chain takes quadratic parent lookups.
-Inserting moves by timestamp can shift O(n²) slots. Inserting reverse
-listers by ID can shift O(nG) slots. For k undos followed by k reverts
-each listing all k, descending lister IDs give k²(k−1)/2 such shifts.
-This is an order witness, without assuming chosen signed IDs.
+**Stored** per undo ([D114](../2026-12-26-d114-load-work.md)): the tree keeps the list up to 8 ops, then
+newest, length and lowest Lamport number. The text keeps up to 64, then both ends and the length. A long cover
+that is not a prefix of its key's ops must be walked again each time it is read.
 
-**Measured elsewhere.** The [P6 study](../../work/2-p6-9-results.md#a-full-run-of-the-d114-study)
-at `6fb684615` reports 15,854.314 ms for the text fork and 61,309.908 ms
-for the tree fork at m=12,000 primaries followed by u=12,000 siblings.
-There is no time breakdown. The following is a source-derived accounting.
+**An author may choose** its parents (any antichain it knows), intents, targets and content. It does not
+choose others' ops, nor the order in which a receiver gets concurrent ops. Index answers are exact unless said
+otherwise.
 
-**Candidate proof, siblings.** Tree Q=mu+u−1, versus m for a line
-with m>8. Text Q=u−1 versus zero. In text the first control rebuilds
-the primary sequence. A following sibling retreats the last undo and
-applies its own against the original base. The effect version adds
-another undo but only the first changes visibility. So for m>64,
+## 2. What a load costs today
 
-    text fork L = (3u−1)m = 431,988,000
-    preparation primary flips = (2u−1)m = 287,988,000
-    effect primary flips = m,  V = 0.
+### 2.1 Tree, upper bounds
 
-There are u fresh chain scans and u−1 complete reconstructions.
-For the one-scalar inserts each preparation flip updates a walker record
-through lookup and sequence maintenance. The growing frontier is also
-filtered and copied each time. In a line L=2mu, with only m preparation
-flips and m effect flips. The extra record changes and frontier work
-explain why the question count alone is uninformative. No attribution
-of a fraction of elapsed time to a specific loop was measured.
+**Theorem 1 [P, C].** For `TreeLoad`, in every order of arrival,
 
-**Candidate proof, general text bound.** In one [cascade](../../../crates/deve-crdt/src/text/egwalker/control.rs)
-each control contributes at most once. The max heap processes every
-lister before its targets and groups duplicate indices. A move shifts
-each event of the symmetric difference once by the two-sided merged
-flags in [diff](../../../crates/deve-crdt/src/text/egwalker/walker.rs).
-At i prior events there is at most one rebuild of i events, each with
-a move and at most one direct propagation, plus one incoming move and
-two direct propagations. Hence at most i²+2i+2 propagations. Thus
+    Q ≤ g + Σ_K M_K·U_K + U − s,    V ≤ U·E,
+    moves filtered ≤ Σ_K M_K·U_K,   listers read in settle ≤ g.
 
-    L <= (c+G) sum_{i<n} (i²+2i+2)
-    V <= E sum_{i<n} i(i²+2i+2).
+`V` is a function of the graph alone.
 
-A read expands a reached vertex once, filtering links below the oldest
-covered delivery index before pushing. Each other link costs one pop.
-There are O(n²) moves, O(n³) shifts and O(n⁴) stored undo reads.
-Ordering, set operations, scans of the intent between ends, character
-and delete-range processing cost extra. These are bounds on the
-specified work units, not on every instruction of opening a store.
+*Proof.* A `Revert` asks once per target. An undo asks at most once about the newest earlier undo of its key,
+and the first undo of a key has none. It asks at most once about each earlier move of its key. `settle` runs
+after all events are recorded, visits each control once, and reads each lister entry at most once. It recovers
+each effective undo at most once. The walk expands an event once, so each pop is a distinct parent link. The
+stored form, the test "is a prefix" and the walk depend on the final sorted lists only. ∎
 
-### A single group of identical covers
+In `σ` both are at most quadratic. Siblings reach it for `Q` (`m` moves, `u` sibling undos: `mu + u − 1`, that
+is 144,011,999 for the study's 12,000 by 12,000). The family of §2.3 reaches it for `V`: `(b+k+d)·⌊k/2⌋`. With
+`E` of order `n²` that is degree 3 in `n`.
 
-**Candidate proof.** Take integers k≥2, b≥65. Deliver an isolated
-same-key insert z, then an independent chain of b inserts of that key
-starting at a. Extend the latter with k unrelated inserts. Optionally
-replace the first extension edge by two width-w layers, every vertex
-naming the preceding layer, the first extension naming all of the
-second. Set d=0 for w=0 and d=w²+2w−1 otherwise. Append k sibling
-undos of the key with the extension tip as sole parent. They all miss
-z, have the same incomplete cover and have no nonempty usable critical
-prefix. Every read costs b+k+d pops.
+Work outside these units: a creation chain of depth `n` makes placement quadratic without any undo
+(`is_ancestor` climbs), and inserting listers by ID shifts up to `g` times the number of `Revert`s,
+`k²(k−1)/2` in a family of `k` undos and `k` full `Revert`s [C]. A start loads the tree twice (the judging
+tree in `open`, the view on first need), and a refused trial once more.
 
-Revert i names undo i and, for i>1, revert i−1, using exactly those
-parents. Extend the two tips z and revert k alternately by k inserts,
-starting on z. Repeat k rounds of a primary joining both heads followed
-by a primary fork from a. All inserts are one scalar at zero. For the
-tree take new nodes under ROOT. All named controls are in the past.
-Give otherwise identical operations distinct non-target intents.
+### 2.2 Text, upper bounds
 
-    n = b+6k+1+2w, E = b+8k−2+d, G = 2k−1, c = bk
-    Q = k(b+4)−2, S = k+k(k+1)/2, δ = k mod 2
-    B = k(2k+1+δ), R = (k+2+B)S + 2k²
-    V = (b+k+d)R, L = b(R+2k) + k²(k+2+B).
+**Lemma 2 [P, C].** In one `propagate` each control contributes at most once. So it reads at most `c + g`
+entries and at most `U` stored covers.
 
-Indeed each shift of revert i with later listers absent switches all
-first i undos by induction down the chain of single listers.
-Crossing between no controls and all controls thus reads S stored
-covers and visits sum(2i−1)=k² revert targets. Initially the siblings
-retreat k−1 times, the first revert retreats one and advances one,
-and each following revert advances one. The two live propagations
-per revert give 2S reads including those shifts. The k alternations
-each add S. Each join takes the fast path and clears. Each fork
-excludes z and forces replay from zero. Rebuild j repeats the 2k
-initial shifts and S direct reads, then k alternating crossings,
-δ for the first join, two per older fork and one for the final move
-to a. It adds 2k+(k+δ+2j)S reads. Summing gives R, with B complete
-crossings overall. The 2k fresh contributions are not stored reads.
+*Proof.* The heap gives indices in descending order. Handling `t` pushes only targets of `t`, which are
+smaller. So all listers of `t` are handled before `t`, `t` is handled once, and it contributes only if its bit
+changed. ∎
 
-Therefore even **c=65k** permits order n⁴E visits. In k this is
-degree five with w=0 and six with w=k in the graph model. Without
-join/fork rounds the read count is (k+2)S, one power lower. Taking
-b proportional to k also attains fifth degree in L. The tree does
-not repeat those cascades. These families apply within capacity.
-The 1 MiB v1 body cap bounds fan-in and the text store has strict
-u32 limits on events, characters and parent links. The dense scaling
-is not an unbounded wire-format claim.
+**Theorem 3 [P, C].** Let `P_i = i(i+1)/2 + i + 2`. A text load makes at most `Σ P_i ≈ n³/6` propagations,
+about `n³/6` shifts, and
 
-## 3. Alternatives considered
+    L ≤ (c+g)·Σ P_i,     V ≤ E·Σ i·P_i ≈ n⁴E/8.
 
-**Candidate proofs, exact answers on sound input.** Fix one DAG.
+*Proof.* Event `i` causes at most one rebuild. It replays events `j < i`. The move before `j` shifts each
+earlier event at most once, since `diff` takes the symmetric difference, and `j` itself propagates once. That
+is at most `Σ_{j<i}(j+1) = i(i+1)/2`. The move to the parents of `e_i` adds at most `i`, and `e_i` at most
+two, for the effect and the prepare version. By Lemma 2 each propagation reads at most `i` covers, each at
+most `E` links. ∎
 
-* Share by (key, exact parent set). Equal parents give equal closures
-  in every order. Charge only the first representative's selection
-  questions, plus all Revert questions. A map to representatives can
-  use O(n+E) space, full cached lists up to c entries. All-distinct
-  groups defeat sharing. It does not eliminate text shifts or list
-  propagation. No new judgment walk, but omitting a probe changes P2c.
-  A wrong representative can affect every sibling.
-* For each targeted key K propagate the union of parent masks plus
-  the vertex's own bit if a matching primary. Induction gives inclusive
-  ancestry, hence the strict cover at every undo. With word size W
-  and a_K=ceil(M_K/W), charge (n+E) sum a_K word units and n max a_K
-  words of scratch processing one key at a time. One primary and one
-  undo per key on a line already cost quadratic units. An overlap at
-  a join rules out adding parent cardinalities.
-* Store each mask as the largest single parent's mask plus individual
-  additions. The same sweep constructs it. Add the number of recorded
-  differences to work and space, and charge the chain of patches on
-  each reconstruction. Even choosing other bases need not help.
-* A positive special case uses h disjoint same-key chains covering
-  targeted primaries. Propagate one maximum reachable rank per chain
-  by taking maxima over parents and the vertex itself. A reachable
-  rank includes every smaller rank. A suffix sweep of effective cuts
-  counts undos per primary. This takes O(h(n+E)) rank operations and
-  O(n) scratch streaming columns, plus chain construction and any
-  expanded output. Greedy direct-edge chains suffice for correctness,
-  not minimum width. A wide antichain or many keys defeat the bound.
+With `n + E ≤ σ`, `n⁴E ≤ (256/3125)·σ⁵`. The three orders of delivery used in the suite change `L` in 97 of
+102 histories and `Q` in 93 [C]: today's work is a function of the graph **and** the order.
 
-The three offline graph variants replace cover probes and would require
-a P2c/A3 decision for initial cover construction. The stored-cover
-exception alone does not authorize that. They avoid erroneous index
-answers for those probes but also miss their failures. If the same
-error is required for **every** independently fallible membership
-source, suppressing a question on the sibling trace cannot work.
-Make the omitted pair alone return an error. All remaining observations
-are identical but the old entry stops. This argument is conditional,
-not a lower bound for every sound-graph algorithm. D121 accepts a
-different limitation for silently incorrect answers.
+### 2.3 The family that reaches it
 
-**Candidate lower bound for explicit single-base patches.** Let m≥4
-be a power of two. Make two blocks, each m columns of m same-key
-primaries in chains. For every nonzero binary vector y of log₂ m bits
-join the columns x whose dot product with y is odd, using a binary
-tree of unrelated primaries. Each block costs O(m²) vertices and edges.
-Each pair of rows, one per block, gives one undo of their two tips.
-A nonzero mask selects half the columns by pairing vectors differing
-at a set bit. Two distinct masks differ on half by applying this
-argument to their XOR. Thus (m−1)² distinct covers of size m² have
-pairwise distance at least m²/2, with n and E of order m². Even
-auxiliary bases cannot make a connected representation by single-ID
-edits subquadratic. Traverse a spanning tree twice. Between first
-visits to different terminal covers pay at least their Hamming distance.
-This proves a quadratic lower bound for that class. Sharing unions
-of several sets is outside the proof.
+Take `k ≥ 2`, `b ≥ 65`, `w ≥ 0`. Deliver, in this order: an isolated insert `z` of key 0; a chain of `b`
+inserts of key 0 starting at `a`; two complete layers of width `w` (if `w > 0`); a chain of `k` other inserts
+with tip `p`; undos `u_1 … u_k` of key 0, each with parent `p`; reverts `r_1, …, r_k`, where `r_i` lists `u_i`
+and `r_(i−1)` and has them as parents; `k` inserts in turn on the tips of `z` and `r_k`; `k` rounds of an
+insert joining both tips and an insert with parent `a`, which are the next two tips. Put `d = w² + 2w − 1`, or
+0 for `w = 0`. Then `n = b + 6k + 1 + 2w`, `E = b + 8k − 2 + d`, `c = bk`.
 
-**Prior work checked.** [Kritikakis and Tollis §4.1](https://arxiv.org/pdf/2404.17954#page=20)
-use a chain endpoint for DAG queries. Our rank order is reversed and
-the column argument above needs only chains of the selected primaries.
-[Italiano](https://doi.org/10.1016/0304-3975(86)90098-8) treats a fixed
-vertex set with arc insertions and path searches in quadratic space.
-One can preallocate the vertices of a finite cut. That guarantee does
-not bound version crossings. [Gentle and Kleppmann §3.7](https://arxiv.org/pdf/2409.14252#page=9)
-count a single replay with logarithmic moves, hypotheses violated by
-repeated rebuilds and cascades. [Move-op Fig. 4](https://martin.kleppmann.com/papers/move-op.pdf#page=5)
-reorders moves by timestamp. Its rollback and [Xi's group undo](https://xi-editor.io/docs/rope_science_09.html)
-supply no complexity theorem for these explicit Revert lists.
+**Theorem 4 [P].** `V ≥ (b+k+d)·k⁴/2`. For `b = 65` and `w` from 0 to `k` this is of order `n⁴E` for every `E`
+from `n` to `n²`: degree 5 in `n` for `E = Θ(n)`, degree 6 for `E = Θ(n²)`. In `σ` the case `w = 0` has degree
+5 and `w = k` only 3.
 
-## 4–5. Decision boundary, still open
+*Proof.* (i) *Each read costs `b+k+d` links.* Every cover is the `b` inserts of the chain. The key's first op
+is `z`, so no cover is a prefix and each read walks. From `p` down to `a` it pops one link per chain event, so
+`b + k`. The layers add `w + w² + w − 1`.
 
-The same-parent example rules out c alone as a load bound. Limiting
-a running total at admission can pick different winners by delivery
-order. If every sibling is individually admissible from its past, a
-past-only predicate must admit their union, however wide. B5 §A.7
-already limits order agreement to within existing capacities. Its
-stage 12 is text-only. A held dependency can hold descendants even
-across targets. A recorded rejection instead rejects dependents.
-Freezing the one tree would impede repository-wide namespace changes,
-even if independent documents could still be served at admitted cuts.
+(ii) *A crossing reads `S = k + k(k+1)/2` covers.* A crossing moves the prepare version from one without
+controls to one with all of them. It advances in arrival order. Each `u_i` contributes its cover: `k` reads.
+Before `r_i` is advanced, `u_i` and `r_(i−1)` are effective, `u_(i−1)` and `r_(i−2)` are not, and so on in
+turn, by induction. Advancing `r_i` turns `u_i` and `r_(i−1)` off. That frees `u_(i−1)` and `r_(i−2)`, which
+turn on, and so on down. So all of `u_1 … u_i` change: `i` reads. The way back undoes the same steps.
 
-My provisional preference is interruptible, resumable materialization
-without changing admission. It needs progress within a single cascade,
-a pinned cut, no partial publication, explicit retry and resource
-accounting. An actual quantum, durable progress policy, comparisons
-with graph-wide limits and owner decisions remain open. No signed
-change or server readiness is implied.
+(iii) *Each round makes at least `k` crossings.* The join is the only tip, so the walker is dropped. The next
+insert has parent `a`, whose past lacks `z`. `z` came first, so no non-empty prefix of the arrivals lies in
+that past, and the walker is rebuilt from the empty version. The replay meets the `k` inserts that alternate
+between the branch of `z`, without controls, and that of `r_k`, with all. Each is a crossing.
 
-## Finite evidence
+Together `k` rounds, `k` crossings, `S ≥ k²/2` reads, `b+k+d` links. ∎
 
-[histories.py](histories.py) and [model.py](model.py) count control
-work. They use closure masks, an independent per-undo DFS, reverse
-effectiveness, a critical stack, a two-sided diff and cached transition
-costs charged with multiplicity. For small examples a literal heap
-checks the changes. They do not implement rendering or the disk index.
-One smoke run gave the following selected outputs.
+The exact counts [P, C]: with `δ = k mod 2` and `B = k(2k+1+δ)`,
 
-| Family | n | E | c | Tree Q | Tree V | Text Q | Text V | Text L |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Line 70,40 | 110 | 109 | 2800 | 70 | 0 | 0 | 0 | 5600 |
-| Fork 70,40 | 110 | 109 | 2800 | 2839 | 0 | 39 | 0 | 8330 |
-| Three chains k=9 extended | 155 | 190 | 648 | 997 | 288 | 997 | 754272 | 771039 |
-| One group k=9 | 120 | 135 | 585 | 619 | 296 | 619 | 775224 | 697581 |
-| One group k=w=9 | 138 | 233 | 585 | 619 | 688 | 619 | 1801872 | 697581 |
+    reads R = (k+2+B)·S + 2k²,  V = (b+k+d)·R,  L = b(R+2k) + k²(k+2+B).
 
-The full suite, fitted exponents and negative controls are outstanding.
+Without the rounds, `B = 0` and one power is lost. With `b` of order `k`, `L` has degree 5 as well. The Rust
+kernels give these numbers [M].
+
+**The 15.9 s of the study** [P, C for the counts]. The text fork of 12,000 inserts and 12,000 sibling undos
+has `V = 0` and `Q = 11,999`. Its cost is `L = (3u−1)m = 431,988,000` and `(2u−1)m = 287,988,000` flips in the
+prepare version. No time was attributed to a loop.
+
+### 2.4 Text without undo
+
+**Theorem 5 [P, M].** Drop all controls from the family. The rebuilds alone shift at least `k³` events, so the
+bound of order `n³` on shifts is reached.
+
+*Proof.* As (iii), with a chain of `k` inserts on one side. Each alternation retreats or advances that chain.
+∎ Measured on the kernel: 18,281, 141,265, 1,110,945 and 8,812,353 shifts at 66, 130, 258 and 514 events.
+
+[Eg-walker §3.7](https://arxiv.org/html/2409.14252v1#S3.SS7) states `O(n² log n)` for one replay of the graph.
+It does not apply here: this kernel follows the arrival order and starts a new replay after each clear.
+
+**Memory [M].** `m` one-character inserts at the front of a line and then `m` sibling deletes of the whole
+text, after one unrelated root: 877,220, 3,322,924, 12,932,372 and 51,025,208 bytes at `m` = 250, 500, 1000,
+2000. The walker keeps the exact ranges of each delete (`pool`), `m` ranges for each. Without the unrelated
+root the walker holds none of them and the last value is 473,132. At this rate about 6,300 deletes fill 512
+MB, from a few megabytes of signed input. The [review of D70](../2026-12-20-d70-codex-review.md) already
+derives order `m²` ranges for a rebuilt walker. New here are the bytes, and that one unrelated root keeps them
+resident.
+
+### 2.5 Why small sizes mislead
+
+| Work | Proved degree in `k` | Fitted at small sizes |
+|---|---:|---:|
+| Text `V`, `w = 0`, `b = 65`, `k` = 12…48 | 5 | 4.11 |
+| Text `V`, `w = 0`, `b = 4`, `k` = 8…32 | 5 | 4.54 |
+| Text `V`, `w = k`, `b = 65`, `k` = 12…48 | 6 | 5.51 |
+| Text `V`, `w = k`, `b = 4`, `k` = 8…32 | 6 | 5.56 |
+| Text `V` without rounds, `b = 65` | 4 | 3.08 |
+| `L` with `b = 8k` | 5 | 4.82 |
+| Tree `V`, `w = 0`, `b = 65` / `b = 4` | 2 | 1.28 / 1.79 |
+| Tree `V`, `w = k`, `b = 65` / `b = 4` | 3 | 2.68 / 2.81 |
+| Shifts without undo, `k` = 8…32 | 3 | 2.92 |
+| `Q`: siblings' misses; `L`: line, siblings | 2 | 1.96; 2.00, 2.02 |
+| Lister shifts | 3 | 3.05 |
+
+The factor `b + k + d` hides behind the constant `b`. The slope of the exact `V` from `k` to `2k` is 3.48 at
+4, 4.45 at 48, 4.95 at 1000 and 5.00 at 10,000 for `w = 0`, and 4.13, 5.87, 5.99, 6.00 for `w = k`. The proof
+carries the exponent. A fit at these sizes alone would give one power too few.
+
+## 3. Lower bounds
+
+### 3.1 For a named class only
+
+- **Writing out every cover** costs `c` steps, up to `n²/4` on a line [P]. This says nothing about algorithms
+  that do not write them out.
+- **Covers stored as edits of single IDs**, each cover from any one other set, auxiliary sets allowed, cost
+  order `n²` [P, C]. *Proof.* Let `m ≥ 4` be a power of two. Take `m` chains of `m` ops of one key. For each
+  non-zero bit vector `y` join the chains `x` with `x·y` odd, by a binary tree of unrelated ops. Do this
+  twice. An undo on each pair of joins gives `(m−1)²` covers with `n` and `E` of order `m²`. Two different
+  masks differ on half the chains, so two covers differ in at least `m²/2` ops. A connected set of edits,
+  walked twice, passes all `(m−1)²` covers, so it has order `m⁴` edits. ∎ A shared *union* is outside the
+  class: it is linear on this family.
+- **Asking only the index:** no superlinear bound is claimed. Repeating every old question is needed only if
+  each one's failure must reach the caller. D119 asks for a right answer or an error, not for that.
+
+### 3.2 For every algorithm, under a hypothesis
+
+**(OV)** For every `ε > 0` there is a `C` such that no algorithm finds, in time `O(N^(2−ε))`, whether two sets
+of `N` vectors in `{0,1}^(C log N)` hold an orthogonal pair. The strong exponential time hypothesis implies it
+(R. Williams, Theor. Comput. Sci. 348, 2005).
+
+**Theorem 6 [H, C].** Under (OV) no algorithm computes the sizes of all covers, or how many undos cover each
+op, in `O((n+E)^(2−ε))`.
+
+*Proof.* Let `A, B` be the sets, each coordinate being 1 in some `b`, and no `a` zero (else the answer is
+plain). One op of key 0 per `b`. One other op per coordinate `i`, whose parents are the `b` with `b_i = 1`.
+One `Undo(0)` per `a`, whose parents are the coordinates with `a_i = 1`. Then `|C(u_a)|` is the number of `b`
+not orthogonal to `a`. An orthogonal pair exists iff some size is below `N`, iff some count is below the size
+of `A`. Here `n + E` is of order `N log N`. ∎
+
+Fan-in above 32,768 is replaced by binary trees of ops, at constant cost. Borassi ([arXiv
+1602.02129](https://arxiv.org/abs/1602.02129)) proves the same for reachability counts in acyclic graphs.
+Consequence: **no** representation of covers, shared, persistent or compressed, can give today's tree state
+(`Counted.len`, `undone_by`) in near-linear time. The load has to stop computing those numbers.
+
+**Theorem 7 [H, C, M].** Under (OV) no algorithm computes the final text of a history without any undo in
+`O((n+E)^(2−ε))`. This holds for any rule that leaves each character between the two its author saw.
+
+*Proof.* A root inserts `N+1` padding characters. Each `b` inserts one character before them. Each coordinate
+has the `b` with `b_i = 1` as parents, or the root, and inserts one after the padding. Each `a` has its
+coordinates as parents and inserts one character at position `N`. It sees `t` characters of `B`, where `t`
+counts the `b` it meets, then the padding. So its character lands between padding characters `N−t−1` and `N−t`
+(counted from 0) if `t < N`, and before the padding if `t = N`. Only characters of `A` go into those gaps. One
+pass over the final text, of order `N` characters, reads off all `t`. ∎
+
+**Theorem 8 [H, C].** With many keys, no algorithm tells which ops are undone in `O((n+E)^(4/3−ε))`, if the
+3SUM or the APSP hypothesis holds.
+
+*Proof.* Take three copies `A, B, C` of a graph's vertices and join copies of neighbours, so that an edge lies
+in a triangle iff its copy `(a, c)` does. Make two ops per edge `(a, c)`, of a key of its own. The first is a
+parent of the op of `c`. The op of `b` has its neighbours in `C` as parents, that of `a` its neighbours in
+`B`. An undo of the key has as parents the op of `a` and the second op, so that it covers something. The first
+op is undone iff `(a, c)` lies in a triangle. That is All-Edges Sparse Triangle, which needs `m^(4/3−o(1))`
+(Pătraşcu 2010 from 3SUM, [Vassilevska Williams and Xu 2020](https://arxiv.org/abs/2007.09318) from APSP).
+Events and links are of order `m`. ∎
+
+Between `4/3` and the bound of Theorem 9 for many keys there is a gap.
+
+## 4. What does better
+
+### 4.1 One pass backwards
+
+For 64 keys at a time keep one word per event. Go through the events backwards. At `v`: if `v` is a primary of
+a key in the batch and its word has that key's bit, `v` is undone. If `v` is an effective undo, set the bit of
+its key. Then OR the word into each parent's. Before this, find the effective controls by one pass backwards
+over the target lists.
+
+**Theorem 9 [P, C].** This finds the undone ops in `(n+E)·⌈s/64⌉ + g` units and `8n` bytes beside one bit per
+event, with no index question and no cover.
+
+*Proof.* When `v` is read all its children are done. By induction its word has bit `K` iff some effective undo
+of `K` has `v` in its past: such an undo is a child of `v` or lies above one. For a primary of `K` this is the
+definition of undone. Each batch reads each event and each link once. ∎
+
+An OR may count a path twice without harm. A sum may not, which is where Theorem 6 bites.
+
+### 4.2 The text
+
+Three changes, each proved apart.
+
+1. **Keep the walker.** Once more events have been replayed than have arrived, rebuild once more from the
+   empty version and do not drop the walker until the load ends. Replay was at most `2n` by then and grows by
+   `n` at most, so shifts are of order `n²` [P, C]. An ordinary load never gets there.
+2. **Sweep in place of the cascade.** When a move shifts a control, or a control arrives, find the undone ops
+   of the wanted version by §4.1 and flip the difference.
+3. **Only when it pays.** Run today's cascade with a meter and change to the sweep when it has cost as much as
+   one. That at most doubles the bound, and an ordinary load runs as now. Once changed, the walker has bits
+   and no counts, and keeps to the sweep.
+
+**Theorem 10 [P, C].** With one walker from the empty version and change 2, a text load takes at most
+`2n·((n+E)·⌈s/64⌉ + g)` units, `2n²` flips and `n²/2` shifts. With change 1 in its place all keep their order.
+
+*Proof.* Each event wants at most two versions, the prepare and the effect one, at Theorem 9's price and at
+most `n` flips each. Before event `i` the walker shifts at most `i` events. Change 1 adds at most `3n`
+replayed events, each with one version and at most `n` shifts. ∎
+
+For few keys and `E = O(n)` this is quadratic, which Theorem 7 says is right up to `n^(o(1))`. On the family
+of §2.3 the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. At `k = 32`, `b = 4`:
+42,691,968 links today against 34,635 units, and 1,331,752,224 against 234,909 [C].
+
+The delete ranges of §2.4 are a separate matter. They stay at `m²` until sibling deletes share them.
+
+### 4.3 The others
+
+| Candidate | Bound | Broken by | Memory | A3, and an index that errs |
+|---|---|---|---|---|
+| One pass backwards | Theorem 9 | many keys: `s/64` factors | `8n` bytes | needs Q1; the index is not read, so it can neither mislead nor stop a load |
+| Share by (key, same parents) | one selection per group | distinct parents: three chains, all groups single | one map | skipped questions; a wrong representative spreads to its siblings |
+| Persistent union, disjoint parts, else fall back | `O(n+E)` nodes per key | a diamond: two paths to one op | nodes | needs Q1 |
+| Bit set per event | `(n+E)·⌈M_K/64⌉` per key | one key of `n` ops: quadratic | `n·M_K/8` bytes | needs Q1 |
+| Rank on `h` chains | `O(h(n+E))` | an antichain, many keys | `O(n)` per chain | needs Q1 |
+
+Union, bit sets and ranks still pay Theorem 6 if they must give counts.
+
+**What the pass gives up.** Counts and stored forms are not built. The first live undo or revert after such a
+load needs them for its key: one search per undo of that key, or one more pass. And a load no longer notices
+that the index is damaged. It is never wrong because of it: today a wrong answer can widen a stored undo
+(D121, 3), and here no answer is used.
+
+## 5. Policies
+
+### 5.1 Limits
+
+**Theorem 11 [P, C].** Let a rule accept or refuse each op when it arrives, never change a verdict, and leave
+the same accepted set in every order that delivers parents first. Then the verdict on `x` depends only on `x`
+and `past(x)`. If it also ignores IDs, it takes all of `k` sibling ops that agree but for their ID and their
+own intent, or none.
+
+*Proof.* One order delivers `past(x)`, then `x`, then the rest. The verdict on `x` is given when only those
+are known, it stays, and it is the verdict in every other order. Siblings have the same past. ∎
+
+So any such limit either refuses a single plain undo of `m` ops or admits any number of them, with `m` pairs
+each. It bounds one op and never a load. A budget on the running total does bound it, and picks the winners by
+arrival [C]. The way out is a limit on the **stored set** that may retract: "a target whose graph is over `f`
+is not loaded". That is a function of the graph alone. Exact `c` is a poor `f`, by Theorem 6. `n`, `E`, `g`
+and `Σ M_K U_K` are cheap.
+
+### 5.2 Three policies
+
+**A. No limit, a cheaper load that can pause.** §4, first the tree. The load runs in steps of one event and
+its links, holds one cut, and publishes nothing until done. Pausing without §4 does not work: in §2.3 the last
+single `apply_admitted` call alone follows order `k⁴` links at `w = 0`.
+
+**B. A limit on the stored graph.** Everything is admitted and synced. A target over `f(n, E, g, Σ M_K U_K)`
+is not materialized.
+
+**C. Refusal at the door.** Before a server takes a delivery it asks the engine whether the target would still
+load within its budget. This is the *Load interface* of the signed [`5-sync.md`](../../work/5-sync.md). It is
+local, comes before anything is stored, and is no verdict on the op.
+
+| | A | B | C |
+|---|---|---|---|
+| **A start** | open returns, the tree loads in steps, twice as today or once if shared | fast, or the target is closed | as today for what was taken before |
+| **512 MB server, others' ops** | bounded steps; time up to quadratic; memory `O(n)`, except the delete ranges | bounded, and any member can close a document, or the one tree, for all and for good, since a graph only grows | bounded; which siblings get in depends on order; the sender keeps the rest |
+| **A user whose tree is over** | no such state: it loads, slowly | no paths, no moves, no writes; no op can shrink the graph; only raw export | own store loads; the server lags behind |
+| **Interrupted load** | pause keeps the words, the position and the walker in memory; a crash keeps the stored log and starts again | as today | as today |
+| **Meanwhile: read, write, export** | see Q2 | other targets as usual | reads as usual |
+| **Changes** | A3 and P2c wording | an owner decision on a new, permanent state | nothing signed |
+
+**Recommendation: A**, and C as `5-sync.md` already asks for it. The engine can answer C from Theorems 9 and
+10: `n`, `E`, `g` and `s` give an upper bound at once. If the bound is over the budget, a trial load with a
+meter decides before anything irreversible. If that is over too, the answer is Limit. I advise against B. It
+turns a slow target into a closed one, by the act of one member.
+
+### 5.3 The owner's questions
+
+**Q1. May a load over a sound store stop asking old, fallible index questions?** *Recommended: yes.* D119
+wants a right answer or an error. The pass reads the stored events and no index answer, so it cannot be wrong
+through the index. What goes is an accidental check of the index during loads. A new op's judgment still asks,
+and still never walks. It needs one sentence in A3 and P2c item 1: *a pass over the stored graph during a load
+is materialization, not re-validation*, counted on its own. Until then the pass must not be built.
+
+**Q2. Which least service must survive a load under way?** *Recommended:* what needs no replica, namely raw
+export and sending admitted frames to peers, plus reading documents by ID once their own text is loaded,
+marked "place not known yet". All that needs paths or a judgment waits, with progress shown: listing, moving,
+creating, every edit, and taking frames from others, which gets Limit and a retry as `5-sync.md` says. Today
+`open` loads the judging tree before it returns, so nothing is served.
+
+## 6. The two code ideas
+
+Neither touches `Q`, `V` or `L`. Neither lowers an exponent of §2.3.
+
+| Clause | (a) order a tree's listers once, in `settle` | (b) queue each text target once |
+|---|---|---|
+| Op v1, stored rows | untouched | untouched |
+| Results | same lists: IDs are unique, and nothing reads them before `settle` | same visits in the same order: a repeat was skipped when popped |
+| Errors | targets are looked up in `check_revert` first; same reasons and events | the counts change in the same order |
+| Public surface, A3 | none; `settle` counters unchanged | none; `control_edges` unchanged |
+| Memory | same lists, no new field | a shorter heap |
+| Gain | no shifts in place of up to `k²(k−1)/2` | `2k` pushes in place of `k² + k` |
+
+**Every clause holds for both** [P, by reading the code]. They follow in two commits after this record, each
+with its own tests.
+
+## 7. Evidence
+
+From this folder, each within a minute:
+
+    gtimeout 55s python3 -B check.py     # first model, 1.5 s
+    gtimeout 55s python3 -B verify.py    # second model, bounds, reductions, controls, 2.5 s
+    gtimeout 100s python3 -B kernel.py   # the Rust kernels, 14 s, see its header
+
+- [`model.py`](model.py) and [`check.py`](check.py) are the earlier run's. It counts by bit masks and cached
+  costs. [`literal.py`](literal.py) follows the Rust functions event by event and tests its state against the
+  definition.
+- [`verify.py`](verify.py) compares both on 918 loads (102 histories, 3 orders, 3 list limits), and tests the
+  bounds of Theorems 1 and 3, Theorems 9 and 10, 300 random instances of each reduction, and the numbers that
+  `crates/deve-crdt/tests` asserts: 997 questions, 754,272 and 1,780,920 links, 771,039 entries.
+- [`kernel.py`](kernel.py) runs 1,908 loads through [`probe/`](probe): 12,402 counters equal those of
+  `literal.py`. It also reads 1,620 reachability counts off 400 final texts.
+- Eleven negative controls, each caught by the check it names and passing again when restored: a cover with a
+  hole taken for a prefix; a stack in place of the heap; only positive answers counted; a pass along one
+  parent; a pass that counts reverted undos; the effect version in place of the prepare version; cover sizes
+  added over parents; the closed form without rebuilds; an OV instance without one coordinate; padding one
+  short; a running total called a function of the graph.
+
+**Refuted on the way [R].** Padding of `N` characters in Theorem 7 fails for a vector that meets nothing.
+Sizes added over parents fail on a diamond. A stack is wrong in the cascade even though every control ends
+with the right bit.
+
+**Debt.** Serious: no other model family has read the proofs. Minor: Theorems 9 and 10 are not run in the
+kernel, and the bits that replace counts need a new precondition in `Walker::shift`; the constant between
+`n⁴E/8` and the family is not settled; placement and sequence costs are read from the code, not counted. Not
+measured: any time. [J]: many keys cost more than `4/3` in fact.
+
+**Prior work.** Move-op trees ([Kleppmann et al.](https://martin.kleppmann.com/papers/move-op.pdf)) and Xi's
+group undo state no bound for lists of `Revert`s. Chain ranks are those of [Kritikakis and
+Tollis](https://arxiv.org/abs/2404.17954).
