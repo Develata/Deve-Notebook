@@ -24,7 +24,7 @@ use deve_ledger::{
     },
 };
 use deve_model::{
-    ActorId, BranchId, Frontier, OpId, RepoId, SignerKey,
+    ActorId, ActorKind, BranchId, Frontier, OpId, RepoId, SignerKey,
     code::Code,
     request::RequestV1,
     wire::{self, At, Bytes, Call, Empty, ErrorCode, Reply, Signature},
@@ -409,8 +409,8 @@ async fn missing(
 struct Listed {
     /// The governance heads at the version read.
     governance: Frontier,
-    /// Each grant's actors.
-    grants: BTreeMap<OpId, Vec<ActorId>>,
+    /// Each grant's author entries: the actor and its kind.
+    grants: BTreeMap<OpId, Vec<(ActorId, ActorKind)>>,
     /// Each revocation and the grant it revokes. A row that is cut repeats it.
     revocations: BTreeMap<OpId, OpId>,
 }
@@ -487,7 +487,7 @@ async fn pass(
                             .grants
                             .entry(row.op_id)
                             .or_default()
-                            .extend(grant.authors.iter().map(|author| author.actor)),
+                            .extend(grant.authors.iter().map(|a| (a.actor, a.kind))),
                         wire::GrantPayload::Revocation(revocation) => {
                             listed.revocations.insert(row.op_id, revocation.grant);
                         }
@@ -592,8 +592,8 @@ async fn author(client: &mut Peer, key: SignerKey) -> Result<AuthorRead, SeamErr
         }
     };
     let mut rows = AuthorRows::default();
-    for (id, actors) in listed.grants {
-        rows.push(AuthorRow::Grant { id, actors });
+    for (id, authors) in listed.grants {
+        rows.push(AuthorRow::Grant { id, authors });
     }
     for grant in listed.revocations.into_values() {
         rows.push(AuthorRow::Revocation { grant });

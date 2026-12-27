@@ -20,12 +20,13 @@
 
 ## The stores
 
-Each command vector names the store it is judged in. Every store's admitted ops are closed under their dependencies, which the script checks. The bound author is S2 §1.2's: the authors of the host key's admitted, unrevoked grants, when there is exactly one.
+Each command vector names the store it is judged in. Every store's admitted ops are closed under their dependencies, which the script checks. The bound author is S2 §1.2's with D121 (4): of the authors of the host key's admitted, unrevoked grants, the only one that a grant names as anything but an external editor.
 
 | Store | Admitted ops | Host key | Its grants | Bound author |
 |---|---|---|---|---|
 | `store_S` | `g1`, `gH`, `c0`, `t0`, `m1` | `K` | `gH` | `P` |
-| `store_S0` | `g1`, `g4`, `c0`, `t0`, `m1` (the earlier `store_S`) | `D1` | `g1` (authors `E`, `P`) | none: `AuthorNotBound` |
+| `store_S0` | `g1`, `gU`, `g4`, `c0`, `t0`, `m1` | `D1` | `g1` (authors `E`, an external editor, and `P`), `gU` (author `U1`) | none: `AuthorNotBound` |
+| `store_S1` | `g1`, `g4`, `c0`, `t0`, `m1` (the earliest `store_S`) | `D1` | `g1` | `P` |
 | `store_C6` | `g1`, `c0`, `t0`, `tX`, `g7` | `D4` | `g7` | `U1` |
 | `store_C7` | `g1`, `g4`, `c0`, `t0` | `D2` | `g4` | `P` |
 
@@ -36,7 +37,9 @@ Each command vector names the store it is judged in. Every store's admitted ops 
 
 Its body is encoded with B5 §B.4's grant payload. The same encoder re-encodes B5's `g1`, `g2`, `g4` and `g7` byte for byte from their §F fields. The JSON publishes the body (268 bytes) and the `OpId` (`176cb959…`).
 
-**Signing `gH` is left to the tests.** It needs the root key and an Ed25519 signer, and this script uses the standard library only.
+**`gU`, the other P5 fixture** (2026-12-26, D121): a second person for `D1`. It has `gH`'s fields but for the grantee `D1` (seed `0x02`), the author `U1 (person, "U1")`, the label `"second"` and the intent 3002. Its body has 271 bytes, and its `OpId` is `13b954bd…`.
+
+**Signing both is left to the tests.** It needs the root key and an Ed25519 signer, and this script uses the standard library only.
 
 `K` is used elsewhere in B5 §F by `g2` and `gB` (as grantee) and by `k1`, `k2`, `k3`, `k4` and `uA` (as signer), none of which is in a `store_*` here. The script checks this over L0's encoded ops only (`g2`, `k1`, `uA`). The other four are read from §F.
 
@@ -70,11 +73,13 @@ Each command vector carries:
 | AL1 | `branch.alias.put`, no `expected` | `store_S` | committed, with no ops (`gH` covers `B`) |
 | AL2 | `branch.alias.put` with `expected` | `store_S` | `AliasChanged`, recorded |
 | AL3 | `branch.alias.remove` | `store_S` | `AliasChanged`, recorded |
-| NB1 | `doc.create` by `D1`'s session | `store_S0` | `AuthorNotBound`, unrecorded (row 5) |
+| NB1 | `doc.create` by `D1`'s session, whose grants name two persons | `store_S0` | `AuthorNotBound`, unrecorded (row 5) |
+| DA1 | `doc.create` by `D1`'s session, whose grant names a person and an external editor | `store_S1` | committed: a `Move New Doc` by `P`, signed by `D1` under `g1` |
 
 - **Each vector is judged alone,** from its store's state: the alias table holds no `draft`, and every request ID is fresh.
 - **The tree commands (T1–T7) carry no built op.** Their expected outcomes come from S2 §2.5 alone.
 - **Changed since the reviewed version.** Every `store_S` vector now runs under `K`/`P`/`gH`. On the earlier setup each one got `AuthorNotBound`, which NB1 now records. The outcomes above were re-derived against S2 §2 and held, except AC1's op, which is no longer `AN3`. T2's intent is now T1's 2001, so T2's digest changed. Every other request is byte-identical to the reviewed version.
+- **Changed by D121 (4), 2026-12-26.** An external editor is not a default author, so `g1` alone binds `P`. NB1 keeps its request, its digest and its answer, and `store_S0` gets `gU`. `store_S1` is `store_S0` as it was, and DA1 commits there. No other vector changed.
 
 **Construction checks**, apart from the session vectors. Each builds an op from a typed input, a signer, an author and a grant, with no session binding:
 

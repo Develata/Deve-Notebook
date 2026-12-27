@@ -22,9 +22,9 @@ use crate::{
     heights::{Heights, Stretch},
     math::Definitions,
     numbers::{List, Numbers, Table},
-    pages::{Cuts, Flow, Sheets},
+    pages::{Cuts, Flow, Jump, Sheets},
     preview::Picture,
-    query::{Layout, Need, Spot},
+    query::{Found, Layout, Miss, Need, Spot},
     resources::Resources,
     reveal::Reveal,
     settings::{Mode, Settings, TableSource},
@@ -47,7 +47,11 @@ pub(crate) struct Slot {
 /// A line that keeps its place on the screen.
 #[derive(Clone, Copy, Debug)]
 struct Stay {
+    /// A place for a caret in it, or the first one below it if it has none: a row of
+    /// a replacement that begins above and ends below.
     at: Pos,
+    /// How many rows it is above the one with that place.
+    above: usize,
     hold: Hold,
     /// Where its text area stood. None when no line of a page was on screen.
     left: Option<f32>,
@@ -104,6 +108,17 @@ struct Aside {
     doubts: BTreeSet<usize>,
 }
 
+/// What an update takes that is new.
+struct News {
+    /// The blocks, or what follows.
+    blocks: bool,
+    /// The settings or the width.
+    setting: bool,
+    /// The numbers that were shown are not those of these formulas: there are other
+    /// macros, or none was shown.
+    numbers: bool,
+}
+
 /// How one pane shows one document.
 ///
 /// It belongs to one document for life. It keeps the layout of what is on screen
@@ -130,6 +145,11 @@ pub struct View {
     listed: Option<TextRevision>,
     heights: Heights,
     pub(crate) sheets: Option<Sheets>,
+    /// The last page that was asked for, until the next movement. It is kept while
+    /// there are no pages.
+    ///
+    /// **Invariant:** after an update with the pointer down it is not pending.
+    jump: Option<Jump>,
     /// What the height of a block was found with. If that is an estimate, no
     /// numbers and no images.
     bases: Vec<Basis>,
@@ -181,6 +201,7 @@ const START: Stay = Stay {
         offset: 0,
         affinity: Affinity::After,
     },
+    above: 0,
     hold: Hold::Top(0),
     left: None,
 };
@@ -197,6 +218,7 @@ impl View {
             revision: doc.revision(),
             settings: None,
             sheets: None,
+            jump: None,
             book: None,
             viewport: Size::default(),
             area: (0.0, 0.0),
@@ -278,7 +300,13 @@ impl View {
         let (mut stay, anchor) = self.stay(doc, input);
         let without_anchor = self.listed.is_none() || self.sheets.is_some() && stay.left.is_none();
         self.is_news = self.stamp.is_none() || self.revision != have;
-        if input.pointer_down {
+        let jump = self.jump;
+        if input.scroll != Scroll::Keep {
+            self.jump = None;
+        }
+        self.end_jump(input.pointer_down);
+        // A text that cannot be followed has nothing of what was held.
+        if input.pointer_down && anchor == Anchor::Kept {
             self.begin();
         } else {
             self.press = None;
@@ -294,34 +322,39 @@ impl View {
                 all: selected.chain(input.reveal.iter().cloned()).collect(),
             }
         });
-        if self.press.is_none()
-            && let Some(sheets) = &mut self.sheets
-        {
-            sheets.breaks.release();
+        if self.press.is_none() || self.listed != Some(have) {
+            self.release();
         }
         self.take_aside(&res.externals);
         res.fonts.trim();
-        let (is_other, is_anew) = self.settle(doc, res, input);
-        if is_other || touches.all != self.touches.all {
+        let news = self.settle(doc, res, input);
+        if news.blocks || touches.all != self.touches.all {
             self.reveal(doc, &touches.all);
         }
         self.touches = touches;
         self.look_again(&res.externals);
-        self.count(doc, res);
-        self.previews(doc, res, input.now, is_anew);
+        self.count(doc, res, news.numbers);
+        self.previews(doc, res, input.now, news.setting);
+        let scroll = match input.scroll {
+            Scroll::To { at, align } => {
+                let at = self.caret_at(doc, res, at);
+                Scroll::To { at, align }
+            }
+            scroll => scroll,
+        };
         if self.sheets.is_some() {
-            self.place_pages(doc, res, input.scroll, stay, without_anchor);
+            self.place_pages(doc, res, scroll, stay, without_anchor);
         } else {
-            if let Scroll::By(delta) = input.scroll
+            if let Scroll::By(delta) = scroll
                 && let Hold::Top(top) = &mut stay.hold
             {
                 *top -= units(delta.y());
             }
             let old = self.top;
-            if let Scroll::To { at, align } = input.scroll {
+            if let Scroll::To { at, align } = scroll {
                 let mut hold = Hold::Align(align);
                 if align == Align::Nearest {
-                    let (block, top, height) = self.line_of(doc, res, at);
+                    let (block, top, height) = self.line_of(doc, res, at, 0);
                     self.place(doc, res, stay);
                     let top = self.heights.before(block).height + top - self.top;
                     let below = top + height - self.screen();
@@ -333,6 +366,7 @@ impl View {
                 }
                 stay = Stay {
                     at,
+                    above: 0,
                     hold,
                     left: None,
                 };
@@ -340,8 +374,13 @@ impl View {
             self.place(doc, res, stay);
             self.is_news |= self.top != old;
         }
+        self.end_jump(input.pointer_down);
+        self.is_news |= self.sheets.is_some() && self.jump != jump;
         self.choose_side();
         self.drop_far();
+        if let Some(press) = &mut self.press {
+            press.trim(&res.externals);
+        }
 
         self.revision = have;
         self.head = input.selections.first().map(|s| s.head);
@@ -606,6 +645,13 @@ impl View {
             }
         }
         assert_eq!((known, &doubts), (self.aside.known, &self.aside.doubts));
+        let is_pending = |jump: Jump| jump.state == crate::JumpState::Pending;
+        assert!(self.press.is_none() || !self.jump.is_some_and(is_pending));
+        if self.press.is_none()
+            && let Some(sheets) = &self.sheets
+        {
+            assert_eq!(sheets.numbers(), sheets.near());
+        }
     }
 
     /// Whether a preview shows something from before.
@@ -624,6 +670,12 @@ impl View {
     #[cfg(test)]
     pub(crate) fn held(&self) -> usize {
         self.laid.len()
+    }
+
+    /// A place in the line that the next update keeps.
+    #[cfg(test)]
+    pub(crate) fn stays(&self) -> Pos {
+        self.standing(self.head).at
     }
 
     /// A new view of the same place.
@@ -692,7 +744,7 @@ impl View {
     /// for the release. A block that comes into view is measured anyway.
     fn take_aside(&mut self, externals: &Externals) {
         let mut aside = std::mem::take(&mut self.aside);
-        if self.press.is_some() && self.sheets.is_some() {
+        if self.is_held() {
             let laid = std::mem::take(&mut aside.laid);
             self.aside = aside;
             aside = Aside {
@@ -707,7 +759,7 @@ impl View {
             }
             self.is_news |= self.heights.set(block, height, basis.is_waiting());
             if let Some(sheets) = &mut self.sheets {
-                sheets.breaks.change(block, aside.cuts.remove(&block));
+                sheets.change(block, aside.cuts.remove(&block));
             }
             self.bases[block] = basis;
         }
@@ -729,9 +781,9 @@ impl View {
         fits
     }
 
-    /// Takes the settings, the width and the blocks. Whether one of them is new, and
-    /// whether that is not the blocks alone.
-    fn settle(&mut self, doc: &Document, res: &mut Resources, input: &Input<'_>) -> (bool, bool) {
+    /// Takes the settings, the width and the blocks.
+    fn settle(&mut self, doc: &Document, res: &mut Resources, input: &Input<'_>) -> News {
+        let was_source = self.is_source();
         let metrics = &input.settings.metrics;
         let wide = input.viewport.width();
         let room = (wide - 2.0 * metrics.margin.get()).max(0.0);
@@ -748,8 +800,7 @@ impl View {
                             && s.paper.height() == paper.height() =>
                     {
                         self.is_news |= s.paper != paper;
-                        s.paper = paper;
-                        s.viewport = input.viewport;
+                        s.arrange(paper, input.viewport);
                         if let Some((settings, _)) = &mut self.settings {
                             settings.flow = input.settings.flow;
                         }
@@ -789,7 +840,11 @@ impl View {
         if is_other {
             self.list(doc, anew, says_other);
         }
-        (is_other, anew)
+        News {
+            blocks: is_other,
+            setting: anew,
+            numbers: says_other || was_source,
+        }
     }
 
     /// Takes the blocks of `doc`. Those that were there before keep their
@@ -851,14 +906,13 @@ impl View {
                 .iter()
                 .enumerate()
                 .map(|pair| before(pair).filter(|_| !anew));
-            sheets.breaks.reorder(from, &own);
+            sheets.reorder(from, &own);
         }
         let before = |i| before((i, &new[i])).filter(|_| !says_other);
         let blocks = new.iter().enumerate();
         let blocks = blocks.map(|(i, block)| (before(i), &*block.body));
         let list = List::new(&self.list, area.definitions, blocks);
-        if let Some(press) = &mut self.press {
-            press.numbers &= !says_other;
+        if self.press.is_some() {
             let table = std::mem::take(&mut self.table);
             self.table = table.carried(&self.list, &list, (0..new.len()).map(before));
         }
@@ -913,7 +967,7 @@ impl View {
         });
         for (block, guess) in changed.collect::<Vec<_>>() {
             if let Some(sheets) = &mut self.sheets {
-                sheets.breaks.change(block, None);
+                sheets.change(block, None);
             }
             match self.guess(guess) {
                 // What it was is nearer than a guess.
@@ -995,14 +1049,15 @@ impl View {
 
     /// Reads some of the formulas that are not read yet, and makes the table if it
     /// can be another one. A block that reads otherwise then loses its layout, and
-    /// its height becomes an estimate. O(blocks + entries), if there is news.
-    fn count(&mut self, doc: &Document, res: &mut Resources) {
+    /// its height becomes an estimate. O(blocks + entries), if there is news. While
+    /// the pointer is down the table stays, if it `is_new` that is not one of before.
+    fn count(&mut self, doc: &Document, res: &mut Resources, is_new: bool) {
         for _ in 0..self.ahead {
             if !self.read(doc, res) {
                 break;
             }
         }
-        if !self.has_other_numbers() || self.holds_numbers() {
+        if !self.has_other_numbers() || self.press.is_some() && !is_new {
             return;
         }
         self.table = self.list.table();
@@ -1025,7 +1080,7 @@ impl View {
     /// Makes the height of a block an estimate.
     fn doubt(&mut self, block: usize) {
         if let Some(sheets) = &mut self.sheets {
-            sheets.breaks.change(block, None);
+            sheets.change(block, None);
         }
         self.heights.doubt(block);
         self.bases[block] = Basis {
@@ -1069,7 +1124,12 @@ impl View {
         let blocks = blocks
             .take(if self.sheets.is_some() { 0 } else { usize::MAX })
             .chain(paged);
-        let seen = blocks.flat_map(|block| self.bases[block].externals.iter());
+        // What came into view while the pointer is down has only a layout.
+        let basis = |block| {
+            self.laid(block)
+                .map_or(&self.bases[block], |laid| &laid.basis)
+        };
+        let seen = blocks.flat_map(|block| basis(block).externals.iter());
         let own = self.companion().into_iter();
         let own = own.flat_map(|(one, _)| one.last().basis.externals.iter());
         let first = seen.chain(own).map(|seen| seen.id).collect();
@@ -1100,7 +1160,7 @@ impl View {
     /// the heights that are wrong then.
     fn look_ahead(&mut self) {
         let is_done = !self.has_other_numbers() || self.aside.table.is_some();
-        if is_done || self.holds_numbers() {
+        if is_done || self.press.is_some() {
             return;
         }
         let table = self.list.table();
@@ -1183,12 +1243,16 @@ impl View {
                 laid
             }
         };
-        // One that was prepared can be here without its height.
-        if self.heights.get(block).guesses > 0 {
+        if self.heights.get(block).guesses == 0 {
+            return laid;
+        }
+        // One that was prepared can be here without its height, and the height of one
+        // that comes to held sheets waits.
+        if !self.is_held() {
             let is_waiting = laid.basis.is_waiting();
             self.is_news |= self.heights.set(block, laid.height, is_waiting);
             if let Some(sheets) = &mut self.sheets {
-                sheets.breaks.change(block, Some(Cuts::of(&laid)));
+                sheets.change(block, Some(Cuts::of(&laid)));
             }
             self.bases[block] = laid.basis.clone();
             // It can have been found ahead, and wait for the release. Then it
@@ -1200,14 +1264,38 @@ impl View {
             if !self.agrees(self.newest(), block, &laid.basis) {
                 self.aside.doubts.insert(block);
             }
+        } else if !self.aside.heights.contains_key(&block) {
+            self.set_aside(block, &laid);
         }
         laid
     }
 
+    /// Where the caret of `at` stands, which can be in another block: a movement goes to
+    /// the caret. Lays out what lies between.
+    fn caret_at(&mut self, doc: &Document, res: &mut Resources, at: Pos) -> Pos {
+        loop {
+            match self.spot(at) {
+                Ok(spot) => return self.name(spot),
+                // It is laid out then, so this ends.
+                Err(Miss::Block(block)) => {
+                    self.lay(doc, res, block);
+                }
+                Err(Miss::Nowhere) => return at,
+            }
+        }
+    }
+
     /// The block of a place, and in it the upper edge and the height of the line
-    /// there. A block without lines counts as one. One without height shows
-    /// nothing, and is not laid out.
-    fn line_of(&mut self, doc: &Document, res: &mut Resources, at: Pos) -> (usize, Units, Units) {
+    /// there, or of the one so many rows above it in the same replacement. A block
+    /// without lines counts as one. One without height shows nothing, and is not laid
+    /// out.
+    fn line_of(
+        &mut self,
+        doc: &Document,
+        res: &mut Resources,
+        at: Pos,
+        above: usize,
+    ) -> (usize, Units, Units) {
         let block = self.block_at(at.offset);
         if self.heights.get(block).height == 0 {
             return (block, 0, 0);
@@ -1217,14 +1305,14 @@ impl View {
             return (block, 0, laid.height);
         }
         let offset = at.offset - self.slots[block].at as usize;
-        let line = laid.lines[laid.row_of(laid.stop(Pos { offset, ..at }))];
+        let line = laid.lines[laid.row_above(laid.stop(Pos { offset, ..at }), above)];
         (block, line.top, line.height)
     }
 
     /// Lays out the screen so that `stay` holds, or as nearly as the ends of the
     /// text allow.
     fn place(&mut self, doc: &Document, res: &mut Resources, stay: Stay) {
-        let (mut block, top, height) = self.line_of(doc, res, stay.at);
+        let (mut block, top, height) = self.line_of(doc, res, stay.at, stay.above);
         let screen = self.screen();
         let mut y = stay.hold.top(height, screen) - top;
         let beyond = self.beyond();
@@ -1370,12 +1458,14 @@ impl View {
             && map.left(self.area.1) >= 0.0;
         is_on.then(|| Stay {
             at: self.name(spot),
+            above: 0,
             hold: Hold::Top(top),
             left: Some(map.x),
         })
     }
 
-    /// The first line that is on screen, or the block at the upper edge.
+    /// The first line that is on screen, or else the nearest one on a sheet or the
+    /// block at the upper edge.
     fn first_line(&self) -> Stay {
         if let Some(sheets) = &self.sheets {
             for part in sheets.visible().flat_map(|n| sheets.parts(n, false)) {
@@ -1386,7 +1476,10 @@ impl View {
                     return stay;
                 }
             }
-            return START;
+            // Between two sheets, or on one where all lines are off the screen.
+            let near = self.hit(Point::default());
+            let near = near.and_then(|found| self.line(found.spot.block, found.row));
+            return near.unwrap_or(START);
         }
         let mut next = self.heights.at(self.top);
         while let Some(block) = next {
@@ -1413,6 +1506,7 @@ impl View {
                 offset: self.slots[block].at as usize,
                 affinity: Affinity::After,
             },
+            above: 0,
             hold: Hold::Top(self.heights.before(block).height - self.top),
             left: None,
         })
@@ -1422,11 +1516,12 @@ impl View {
     fn line(&self, block: usize, row: usize) -> Option<Stay> {
         let laid = self.laid(block)?;
         let [stop, _] = laid.row_ends(row);
-        let y = laid.lines[laid.row_of(stop)].top;
+        let y = laid.lines[row].top;
         let map = self.row_map(block, y);
         let top = units(map.at(y));
         Some(Stay {
             at: self.name(Spot { block, stop }),
+            above: laid.row_of(stop).saturating_sub(row),
             hold: Hold::Top(top),
             left: Some(map.x),
         })
@@ -1437,15 +1532,25 @@ impl View {
         let Some(found) = self.hit(point) else {
             return self.first_line();
         };
-        let laid = self.laid(found.spot.block);
-        let Some(line) = laid.map(|laid| laid.lines[laid.row_of(found.spot.stop)]) else {
+        let Found { spot, row, .. } = found;
+        let Some(laid) = self.laid(spot.block) else {
             return self.first_line();
         };
-        let map = self.row_map(found.spot.block, line.top);
+        // The nearest place for a caret can be in another row.
+        let (stop, above) = match laid.row_of(spot.stop) == row {
+            true => (spot.stop, 0),
+            false => {
+                let [stop, _] = laid.row_ends(row);
+                (stop, laid.row_of(stop).saturating_sub(row))
+            }
+        };
+        let line = laid.lines[row];
+        let map = self.row_map(spot.block, line.top);
         let top = units(map.at(line.top));
         let y = units(point.y()).clamp(0, self.screen());
         Stay {
-            at: self.name(found.spot),
+            at: self.name(Spot { stop, ..spot }),
+            above,
             left: Some(map.x),
             hold: Hold::Part {
                 x: map.local(point).0,

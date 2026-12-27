@@ -1,9 +1,11 @@
 //! One outstanding call, and the streams' staging. Invalid input is terminal.
 mod check;
 mod driver;
+mod heads;
 mod stage;
 pub use check::fingerprint;
-pub use driver::Client;
+pub use driver::{CallClock, Client};
+pub use heads::Heads;
 pub use stage::{Content, Event, Installable};
 
 use crate::limits::HostLimits;
@@ -23,6 +25,10 @@ pub enum Failure {
     /// Unexpected, malformed or inconsistent answer.
     #[error("invalid server answer")]
     Protocol,
+    /// A decoded edit result contradicted the outstanding call. Only
+    /// returned in isolation mode. The shared connection remains usable.
+    #[error("inconsistent edit evidence")]
+    Contradiction,
     /// The endpoint answered for a different store.
     #[error("unexpected repository or instance")]
     Identity,
@@ -32,9 +38,54 @@ pub enum Failure {
     /// The injected signer declined.
     #[error("session signing failed")]
     Signing,
+    /// The host stopped during an internal acknowledgement.
+    #[error("stream acknowledgement interrupted by {0:?}")]
+    Acknowledgement(ErrorCode),
     /// Socket, upgrade or timeout.
     #[error(transparent)]
     Transport(#[from] crate::transport::Error),
+}
+
+/// Did the host stop, and if so was it over damage? A closed connection
+/// without an answer is also a loss. A refusal that closes only this
+/// caller's connection (for instance a failed proof) stays a refusal.
+/// Supply the cause with `StoreStopped`.
+pub fn ends(said: Result<(ErrorCode, Option<ErrorCode>), &Failure>) -> Option<bool> {
+    use crate::transport::Error::PeerClosed;
+    use ErrorCode::StoreCorrupt;
+    match said {
+        Err(Failure::Transport(PeerClosed { reason, .. })) => Some(reason == StoreCorrupt.name()),
+        Err(Failure::Acknowledgement(code)) => Some(*code == StoreCorrupt),
+        Err(Failure::Contradiction) => None,
+        Err(_) => Some(false),
+        Ok((code, cause)) => {
+            let why = cause.unwrap_or(code);
+            (code.disposition().connection == Connection::Closed
+                && why.disposition().close == Some(1011))
+            .then_some(why == StoreCorrupt)
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stop_reports_its_cause_on_every_carrier() {
+    use ErrorCode::*;
+    for code in [StoreCorrupt, StoreIo, CounterOverflow] {
+        let damaged = Some(code == StoreCorrupt);
+        assert_eq!(ends(Ok((code, None))), damaged);
+        assert_eq!(ends(Ok((StoreStopped, Some(code)))), damaged);
+        let closed = crate::transport::Error::PeerClosed {
+            code: 1011,
+            reason: code.name().into(),
+        };
+        assert_eq!(ends(Err(&Failure::Transport(closed))), damaged);
+        assert_eq!(ends(Err(&Failure::Acknowledgement(code))), damaged);
+    }
+    assert_eq!(ends(Err(&Failure::Protocol)), Some(false));
+    for code in [ClockUnavailable, BadSessionProof, MessageTooLarge] {
+        assert_eq!(ends(Ok((code, None))), None);
+    }
 }
 
 /// A checked response borrowing the received JSON.
@@ -84,6 +135,7 @@ pub struct Session {
     next: u64,
     pending: Option<Pending>,
     closed: bool,
+    isolate_edits: bool,
     bind_allowed: bool,
     streams: stage::Streams,
 }
@@ -100,6 +152,7 @@ impl Session {
             next: 1,
             pending: None,
             closed: false,
+            isolate_edits: false,
             bind_allowed: true,
             streams: stage::Streams::default(),
         }
@@ -245,7 +298,7 @@ impl Session {
     /// A message that `staged` found to be no push.
     fn reply<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
         let result = self.accept(text);
-        if result.is_err() {
+        if !matches!(result, Ok(_) | Err(Failure::Contradiction)) {
             self.close();
         }
         result
@@ -340,6 +393,21 @@ impl Session {
                     self.repo,
                     self.peer.as_ref().ok_or(Failure::Protocol)?,
                 ) {
+                    // Only a correlated and decoded result, with no
+                    // change to binding, stream state or upload credit.
+                    if self.isolate_edits
+                        && matches!(
+                            reply,
+                            Reply::Command(_)
+                                | Reply::WriteFinish(_)
+                                | Reply::RequestStatus(_)
+                                | Reply::RequestDetail(_)
+                                | Reply::ViewInclusion(_)
+                                | Reply::HistoryList(_)
+                        )
+                    {
+                        return Err(Failure::Contradiction);
+                    }
                     return Err(Failure::Protocol);
                 }
                 Ok(Response::Result(reply))

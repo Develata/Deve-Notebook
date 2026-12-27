@@ -151,18 +151,22 @@ impl Entry {
 /// The entries of all documents.
 ///
 /// **Invariants:** `names` has every entry under its text, and nothing else.
-/// `wanted` are the ones in the state `Wanted`.
+/// `wanted` are the ones in the state `Wanted`, under their document, and no document
+/// without one.
 #[derive(Default)]
 pub(crate) struct Externals {
     entries: BTreeMap<ExternalId, Entry>,
     names: HashMap<Arc<str>, Vec<ExternalId>>,
-    wanted: BTreeSet<ExternalId>,
+    wanted: HashMap<DocumentId, BTreeSet<ExternalId>>,
     next: u64,
     asked: u64,
     /// How often a look has changed or an entry has gone that a view may show.
     version: u64,
     /// With more entries than this, those that nobody holds are counted.
     most: usize,
+    /// How many entries were looked at for [`Self::wanted`].
+    #[cfg(test)]
+    reads: std::cell::Cell<usize>,
 }
 
 impl Externals {
@@ -208,10 +212,22 @@ impl Externals {
             asked: self.asked,
         };
         self.entries.insert(id, entry);
-        if state == ExternalState::Wanted {
-            self.wanted.insert(id);
-        }
+        self.want(id, state == ExternalState::Wanted);
         id
+    }
+
+    /// Notes whether an entry is in the state `Wanted`.
+    fn want(&mut self, id: ExternalId, is_wanted: bool) {
+        let document = &self.entries[&id].document;
+        if is_wanted {
+            let own = self.wanted.entry(document.clone()).or_default();
+            own.insert(id);
+        } else if let Some(own) = self.wanted.get_mut(document) {
+            own.remove(&id);
+            if own.is_empty() {
+                self.wanted.remove(document);
+            }
+        }
     }
 
     /// Drops the entries that nobody holds, but for the [`KEPT`] that were asked
@@ -231,16 +247,22 @@ impl Externals {
     }
 
     fn remove(&mut self, id: ExternalId) {
-        let Some(entry) = self.entries.remove(&id) else {
+        if !self.entries.contains_key(&id) {
             return;
-        };
-        self.wanted.remove(&id);
+        }
+        self.want(id, false);
+        let entry = self.entries.remove(&id).expect("it is there");
         if let Some(ids) = self.names.get_mut(&entry.text) {
             ids.retain(|other| *other != id);
             if ids.is_empty() {
                 self.names.remove(&entry.text);
             }
         }
+    }
+
+    /// How many entries there are, of all documents.
+    pub fn len(&self) -> usize {
+        self.entries.len()
     }
 
     pub fn get(&self, id: ExternalId) -> Option<External<'_>> {
@@ -273,10 +295,7 @@ impl Externals {
             self.version += 1;
         }
         entry.state = state;
-        match state {
-            ExternalState::Wanted => self.wanted.insert(id),
-            _ => self.wanted.remove(&id),
-        };
+        self.want(id, state == ExternalState::Wanted);
         Ok(())
     }
 
@@ -309,13 +328,16 @@ impl Externals {
     }
 
     /// Those that a view of `document` shows and that nobody has begun to load,
-    /// the ones in `first` before the others. O(n log n) for all n that are wanted.
+    /// the ones in `first` before the others. O(n log n) for the n of this document
+    /// that are wanted.
     pub fn wanted(&self, document: &DocumentId, first: &BTreeSet<ExternalId>) -> Vec<ExternalId> {
-        let is_own = |id: &&ExternalId| {
-            let entry = &self.entries[*id];
-            entry.document == *document && entry.is_held()
+        let is_held = |id: &&ExternalId| {
+            #[cfg(test)]
+            self.reads.set(self.reads.get() + 1);
+            self.entries[*id].is_held()
         };
-        let mut wanted: Vec<_> = self.wanted.iter().filter(is_own).copied().collect();
+        let own = self.wanted.get(document).into_iter().flatten();
+        let mut wanted: Vec<_> = own.filter(is_held).copied().collect();
         wanted.sort_by_key(|id| !first.contains(id));
         wanted
     }
@@ -470,6 +492,27 @@ mod tests {
         assert!(last.into_iter().all(is_there));
         assert!(all.entries.len() <= held.len() + 3 * KEPT);
         assert_eq!(all.names.len(), all.entries.len());
-        assert_eq!(all.wanted.len(), all.entries.len());
+        assert_eq!(all.wanted[&document].len(), all.entries.len());
+        all.forget(&document);
+        assert!(all.wanted.is_empty() && all.names.is_empty());
+    }
+
+    /// The panes of one text do not look at the pictures of the others.
+    #[test]
+    fn a_text_reads_only_its_own_pictures() {
+        let (large, small) = (document(), document());
+        let mut all = Externals::default();
+        let name = |i: usize| format!("{i}.png");
+        let _held: Vec<_> = (0..300)
+            .map(|i| all.find(&large, Of::Image(&name(i))))
+            .collect();
+        let none = BTreeSet::new();
+        all.reads.set(0);
+        assert_eq!(all.wanted(&small, &none), []);
+        assert_eq!(all.reads.get(), 0);
+        let own = all.find(&small, Of::Image("a.png"));
+        assert_eq!(all.wanted(&small, &none), [own.id]);
+        assert_eq!(all.reads.get(), 1);
+        assert_eq!(all.wanted(&large, &none).len(), 300);
     }
 }

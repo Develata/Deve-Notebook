@@ -39,16 +39,10 @@ impl Prepared {
     /// `--from` the store an earlier run left in its own work directory.
     pub fn new(args: &Args, corpus: &Path, work: &Path) -> Result<Self> {
         let binary: PathBuf = args.get("host").context("missing --host")?.into();
-        process::prepare(corpus, work)?;
         let setup = process::setup(corpus)?;
         let layout = Layout::at(work);
-        let mut store_db = setup.audit_db_sha256()?;
-        if let Some(from) = args.get("from") {
-            let db = Layout::at(Path::new(from)).store.join("ledger.redb");
-            let copy = layout.store.join("ledger.redb");
-            std::fs::copy(&db, &copy).with_context(|| format!("copying {}", db.display()))?;
-            store_db = sha256_file(&copy)?;
-        }
+        let store_db =
+            process::prepare_input(&setup, corpus, work, args.get("from").map(Path::new))?;
         let seed = setup.meta.params.seed;
         Ok(Self {
             author: process::host_writer(&setup.meta)?.author,

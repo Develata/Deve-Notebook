@@ -56,6 +56,16 @@ pub struct UploadPlan {
     pub(crate) method: Method,
 }
 impl UploadPlan {
+    /// The identity checked on every turn, including a resumed upload.
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    /// The exact bytes to retain through settlement and record on refusal.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
     /// Prepare a multipart command or signed entry with its S2 digest.
     pub fn write(
         creating_key: SignerKey,

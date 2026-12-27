@@ -19,9 +19,8 @@ use deve_model::{
     wire::{self, Call, ErrorCode, Signature},
 };
 use deve_protocol::{
-    client::{Failure, Response},
+    client::{Failure, Response, ends},
     parts::UploadPlan,
-    transport::Error as Transport,
 };
 use std::{io, path::Path, time::Duration};
 use tokio::time::{Instant, timeout_at};
@@ -37,6 +36,10 @@ pub enum Heard {
     /// The same, and it takes it from no session: a command that was made under a key which
     /// is not the host's now.
     Stranded,
+    /// The same, for a command under the host's key whose author is not the author of this
+    /// session. No session that is opened now can send it. One from before may have sent it,
+    /// and the host judges it with the author of that one.
+    Unbound,
     /// It waits for a dependency. Only the answer to a send says more.
     Waiting(Option<wire::Waiting>),
     /// The result. Only the answer to a send has the next base (S2 §2.7).
@@ -256,7 +259,7 @@ impl Link {
     ) -> Result<Result<T, Refusal>, Missed> {
         let ends = match &answer {
             Err(failure) => ends(Err(failure)),
-            Ok(Err(refusal)) => ends(Ok(refusal)),
+            Ok(Err(refusal)) => ends(Ok((refusal.code, refusal.cause))),
             Ok(Ok(_)) => None,
         };
         let (why, damaged) = match (answer, ends) {
@@ -278,7 +281,7 @@ impl Link {
     pub fn reason(&mut self, stopped: Stopped) -> Stopped {
         let ends = match &stopped {
             Stopped::Call(CallError::Connection(failure)) => ends(Err(failure)),
-            Stopped::Call(CallError::Refused(refusal)) => ends(Ok(refusal)),
+            Stopped::Call(CallError::Refused(refusal)) => ends(Ok((refusal.code, refusal.cause))),
             _ => None,
         };
         match (ends, self.damaged.take()) {
@@ -440,13 +443,17 @@ impl Link {
         let until = self.until;
         let client = self.session(key.creating_key).await?;
         let foreign = client.host_key() != Some(key.creating_key);
+        let author = client.author();
         let answer = within(until, client.call(&call)).await?.map(heard);
         Ok(
             match self.answered(answer)?.unwrap_or_else(Heard::Refused) {
-                // A signed entry any session may bring, and a command only the host's own.
-                Heard::Unknown if foreign && matches!(entry.form(), Form::Command(_)) => {
-                    Heard::Stranded
-                }
+                // A signed entry any session may bring, and a command only the host's own, for
+                // its own author.
+                Heard::Unknown => match entry.form() {
+                    Form::Command(_) if foreign => Heard::Stranded,
+                    Form::Command(command) if Some(command.author()) != author => Heard::Unbound,
+                    _ => Heard::Unknown,
+                },
                 heard => heard,
             },
         )
@@ -550,23 +557,6 @@ enum Answered {
     Given(bool),
 }
 
-/// Whether the host ends with what it said here, and then whether over damage. There is no
-/// other place that decides it.
-fn ends(said: Result<&Refusal, &Failure>) -> Option<bool> {
-    use ErrorCode::{CounterOverflow, StoreCorrupt, StoreIo, StoreStopped};
-    match said {
-        Err(Failure::Transport(Transport::PeerClosed { reason, .. })) => {
-            Some(reason == StoreCorrupt.name())
-        }
-        Err(_) => Some(false),
-        Ok(refusal) => matches!(
-            refusal.code,
-            StoreCorrupt | StoreIo | CounterOverflow | StoreStopped
-        )
-        .then(|| [Some(refusal.code), refusal.cause].contains(&Some(StoreCorrupt))),
-    }
-}
-
 fn store_corrupt() -> Refusal {
     wire::Error::StoreCorrupt(wire::FatalDetail { outcome: None }).into()
 }
@@ -576,6 +566,7 @@ fn status(heard: &Heard) -> Status {
     match heard {
         Heard::Unknown => Status::Unknown,
         Heard::Stranded => Status::Stranded,
+        Heard::Unbound => Status::Unbound,
         Heard::Waiting(_) => Status::Waiting,
         Heard::Conflict => Status::Conflict,
         Heard::Refused(_) => Status::Refused,

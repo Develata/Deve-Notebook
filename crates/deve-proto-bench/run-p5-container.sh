@@ -290,8 +290,10 @@ run() {
     commit=$(jq -er .commit "$dir/run.json")
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
-    evidence=$repo/target/acceptance/$commit/p5
-    [[ $mode != full ]] || refuse_published "$evidence" "$scenario"
+    if [[ $mode = full ]]; then
+        evidence=$(evidence_dir "$repo" "$commit" p5)
+        refuse_published "$evidence" "$scenario"
+    fi
     # Two loads would share the two CPUs.
     if [[ -n $("${docker_cmd[@]}" ps -q --filter "name=^(p5|wire)-") ]]; then
         echo "Another run's container is running" >&2

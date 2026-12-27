@@ -1,6 +1,7 @@
 //! The choice of paper, and the map from a part of a block to the screen.
 
 mod breaks;
+mod run;
 mod sheets;
 
 use crate::{
@@ -9,7 +10,10 @@ use crate::{
 };
 use std::ops::Range;
 
-pub(crate) use breaks::{Breaks, Cuts};
+pub(crate) use breaks::Cuts;
+#[cfg(test)]
+pub(crate) use run::Extent;
+pub(crate) use run::{Climb, Fill, Sheet, Start};
 pub(crate) use sheets::Sheets;
 
 /// How to arrange a document, in any of the three modes.
@@ -158,6 +162,8 @@ pub(crate) struct Map {
     pub x: f32,
     pub y: f32,
     pub scale: f32,
+    /// The sheet that it is on, where all that it shows ends.
+    pub sheet: Option<Rect>,
 }
 
 impl Map {
@@ -168,6 +174,7 @@ impl Map {
             x: left,
             y: 0.0,
             scale: 1.0,
+            sheet: None,
         }
     }
 
@@ -184,12 +191,16 @@ impl Map {
         )
     }
     pub fn rect(self, x: f32, y: Units, width: f32, height: Units) -> Rect {
-        Rect {
+        self.cut(Rect {
             x: self.left(x),
             y: self.at(y),
             width: width * self.scale,
             height: length(height) * self.scale,
-        }
+        })
+    }
+    /// What the sheet has of a rectangle. A letter can be wider than the paper.
+    pub fn cut(self, rect: Rect) -> Rect {
+        self.sheet.map_or(rect, |sheet| rect.within(sheet))
     }
     pub fn in_view(self, height: Units) -> Range<Units> {
         let a = self.start + units(-self.y / self.scale);

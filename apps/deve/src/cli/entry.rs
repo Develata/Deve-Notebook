@@ -3,6 +3,7 @@
 
 use super::{
     detail,
+    error::Failure,
     output::{Json, Object, line},
     path,
     read::{utc, version},
@@ -371,6 +372,9 @@ impl Settled<'_> {
             format!("request {}", EntryId(head.key)),
         ];
         lines.extend(intent_of(self.entry).map(|intent| format!("intent {}", spelled(&intent))));
+        if let wire::ReceiptState::Rejected(rejection) = &self.receipt.state {
+            lines.extend(Failure::advice(rejection.code).map(str::to_owned));
+        }
         match self.detail() {
             Some(detail) => lines.extend(detail::lines(&detail)),
             None if self.record.is_some() => {

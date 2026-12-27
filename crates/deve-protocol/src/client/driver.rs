@@ -5,13 +5,40 @@ use crate::{
     parts::UploadPlan,
     transport::{self, Socket},
 };
-use std::pin::pin;
+use std::{
+    pin::pin,
+    sync::{Arc, Mutex},
+};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time::Instant;
+
+/// A read-only clock for the single outstanding call, including each
+/// acknowledgement inside [Client::event_or] and each part of an upload.
+#[derive(Clone, Default)]
+pub struct CallClock(Arc<Mutex<Option<Instant>>>);
+
+impl CallClock {
+    /// When the current call started. Poll the call before reading this.
+    /// A wait for a push by itself has no start.
+    pub fn since(&self) -> Option<Instant> {
+        *self.0.lock().unwrap()
+    }
+}
+
+struct Timed<'a>(&'a Mutex<Option<Instant>>);
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        *self.0.lock().unwrap() = None;
+    }
+}
 
 /// Client over an already connected byte stream. Cancelling a call
 /// abandons the socket, since the request may already be on the wire.
 pub struct Client<S> {
     socket: Option<Socket<S>>,
+    clock: Option<CallClock>,
+    uploading: Option<(crate::parts::Identity, Upload)>,
     session: Session,
     text: Option<transport::Text>,
 }
@@ -29,6 +56,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         let socket = Socket::upgrade(io, limits, false).await?;
         Ok(Self {
             socket: Some(socket),
+            clock: None,
+            uploading: None,
             session: Session {
                 local_max: limits.wire.message_bytes as usize,
                 subscriptions: limits.subscriptions as usize,
@@ -37,6 +66,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             text: None,
         })
     }
+    /// Isolate an inconsistent receipt, detail or inclusion/history
+    /// proof as [Failure::Contradiction]. The default is to disconnect.
+    /// Decoding and correlation failures always close the connection.
+    pub fn isolate_edit_errors(&mut self) {
+        self.session.isolate_edits = true;
+    }
+
+    /// Observe round trips even while the driver is mutably borrowed.
+    pub fn call_clock(&mut self) -> CallClock {
+        self.clock.get_or_insert_default().clone()
+    }
+
+    /// Check a connector's handoff before sharing document IDs or making
+    /// recovery queries. Only a completed hello in host-signed mode fits.
+    pub fn connected_to(&self, repo: RepoId, instance: &Bytes) -> bool {
+        self.socket.is_some()
+            && self.session.repo == repo
+            && self.session.instance == *instance
+            && self.session.peer.as_ref().is_some_and(|p| p.host == p.key)
+    }
+
     /// The host's own key, known since hello.
     pub fn host_key(&self) -> Option<SignerKey> {
         self.session.host_key()
@@ -69,16 +119,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     }
     async fn round(&mut self, payload: String) -> Result<Response<'_>, Failure> {
         let mut socket = self.socket.take().ok_or(Failure::State)?;
+        let _timed = self.clock.as_ref().map(|clock| {
+            *clock.0.lock().unwrap() = Some(Instant::now());
+            Timed(&clock.0)
+        });
         self.text = None;
         let mut text = socket.exchange(payload).await?;
         while self.session.staged(&text)? {
             text = socket.message().await?;
         }
-        let response = self.session.reply(self.text.insert(text))?;
+        let response = self.session.reply(self.text.insert(text));
         if !self.session.closed() {
             self.socket = Some(socket);
         }
-        Ok(response)
+        response
     }
 
     /// The next snapshot, commit or reset. Credit for staged parts is returned
@@ -132,9 +186,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
                     consumed_message,
                     applied_cursor: None,
                 });
-                if let Response::Error(_) = self.call(&ack).await? {
+                if let Response::Error(error) = self.call(&ack).await? {
+                    // An internal acknowledgement must not hide a fatal
+                    // answer from the caller's recovery policy.
+                    let code = match error {
+                        Error::StoreStopped(stop) => stop.cause,
+                        other => other.code(),
+                    };
                     self.socket = None;
                     self.session.close();
+                    if ends(Ok((code, None))).is_some() {
+                        return Err(Failure::Acknowledgement(code));
+                    }
                     return Err(Failure::Protocol);
                 }
                 continue;
@@ -175,49 +238,82 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
     /// Send begin, every missing part, and finish. Return the first
     /// refusal or the final response. Repeating begin resumes a held prefix.
     pub async fn upload(&mut self, plan: &UploadPlan) -> Result<Response<'_>, Failure> {
+        self.transfer(plan, false).await?.ok_or(Failure::State)
+    }
+
+    /// Advance the connection's one upload by one round trip. After None,
+    /// other ordinary calls can take their turns before the next step of
+    /// this same plan. A new connection starts with begin again.
+    pub async fn upload_step(
+        &mut self,
+        plan: &UploadPlan,
+    ) -> Result<Option<Response<'_>>, Failure> {
+        self.transfer(plan, true).await
+    }
+
+    async fn transfer(
+        &mut self,
+        plan: &UploadPlan,
+        one: bool,
+    ) -> Result<Option<Response<'_>>, Failure> {
         let limits = self.session.limits().ok_or(Failure::State)?;
         let width = limits.part_bytes as usize;
         if plan.bytes.len() > limits.request_bytes as usize {
             return Err(Failure::Size);
         }
+        if self
+            .uploading
+            .as_ref()
+            .is_some_and(|(identity, _)| *identity != plan.identity)
+        {
+            return Err(Failure::State);
+        }
         let count = plan.bytes.len().div_ceil(width) as u32;
-        let mut payload = self.session.start(&plan.begin(count))?;
-        let mut sent = None;
+        let mut sent = self.uploading.take().map(|(_, u)| u);
         loop {
-            let (upload, index) = match self.round(payload).await? {
-                Response::Result(Reply::WriteBegin(u) | Reply::FrontierBegin(u)) => {
-                    (u.upload_id, u.received)
+            let payload = match &sent {
+                None => self.session.start(&plan.begin(count))?,
+                Some(u) if u.received == count => {
+                    let finish = self.session.begin(&plan.finish(u.upload_id), plan.method)?;
+                    return self.round(finish).await.map(Some);
                 }
+                Some(u) => {
+                    let start = u.received as usize * width;
+                    let end = (start + width).min(plan.bytes.len());
+                    // Base64 contains no JSON escapes. Reuse the model's encoder.
+                    let encoded = Bytes(plan.bytes[start..end].to_vec()).to_json();
+                    let data = PartData::new(&encoded[1..encoded.len() - 1]);
+                    self.session
+                        .start(&plan.part(u.upload_id, u.received, data))?
+                }
+            };
+            let next = match self.round(payload).await? {
+                Response::Result(Reply::WriteBegin(u) | Reply::FrontierBegin(u)) => u,
                 Response::Result(Reply::WritePart(p) | Reply::FrontierPart(p)) => {
-                    let (id, index) = sent.expect("part follows begin");
-                    if p.received != index + 1 {
+                    let mut u = sent.expect("part follows begin");
+                    if p.received != u.received + 1 {
                         self.socket = None;
                         return Err(Failure::Protocol);
                     }
-                    (id, p.received)
+                    u.received = p.received;
+                    u
                 }
                 Response::Error(_) => break,
                 _ => unreachable!("method selected by outstanding id"),
             };
-            if index > count {
+            if next.received > count {
                 self.socket = None;
                 return Err(Failure::Protocol);
             }
-            if index == count {
-                let finish = self.session.begin(&plan.finish(upload), plan.method)?;
-                return self.round(finish).await;
+            if one {
+                self.uploading = Some((plan.identity, next));
+                return Ok(None);
             }
-            sent = Some((upload, index));
-            let start = index as usize * width;
-            let end = (start + width).min(plan.bytes.len());
-            // Base64 contains no JSON escapes. Reuse the model's encoder.
-            let encoded = Bytes(plan.bytes[start..end].to_vec()).to_json();
-            let data = PartData::new(&encoded[1..encoded.len() - 1]);
-            payload = self.session.start(&plan.part(upload, index, data))?;
+            sent = Some(next);
         }
         // Borrow the already checked refusal outside the loop.
         match json::incoming(self.text.as_ref().unwrap()) {
-            Ok(Incoming::Error(_, e)) => Ok(Response::Error(e)),
+            Ok(Incoming::Error(_, e)) => Ok(Some(Response::Error(e))),
             _ => unreachable!("checked refusal"),
         }
     }

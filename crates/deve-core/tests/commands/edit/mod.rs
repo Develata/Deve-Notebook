@@ -4,6 +4,7 @@ use deve_model::request::{EditInput, Splice};
 
 mod detail;
 mod kept;
+mod limit;
 mod observation;
 mod state;
 mod text;
@@ -192,10 +193,13 @@ fn c6_c7_c8_bytes_and_e1_witness() {
 
 #[test]
 fn cx2_witness_covered_only_by_create() {
-    let (_db, mut e, session, bound) = device();
+    let (_db, mut e, _, bound) = device();
     admit(&mut e, &fixture("c0"));
     admit(&mut e, &signed(&revoke(bound), "R"));
-    assert_eq!(e.open_session(key("D1")).unwrap().author(), None);
+    // D121: g1 alone binds P. This session must construct precisely t0, down
+    // to the signed body checked below.
+    let session = e.open_session(key("D1")).unwrap();
+    assert_eq!(session.author(), Some(actor("P")));
     let r = request(Command::DocEdit {
         doc: doc(),
         base: at(world().id("c0"), 7),

@@ -1,0 +1,390 @@
+//! The private directory is shared by the application's windows. Its
+//! advisory lock is held through the last write, even during shutdown.
+mod rejected;
+mod replace;
+pub use rejected::Record;
+pub(crate) use rejected::Writing;
+
+use crate::{
+    Address,
+    backup::{Backup, FileId},
+    identity::random,
+};
+use deve_editor::Kept;
+use deve_model::RepoId;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+/// The client could not keep its private files safely.
+#[derive(Debug, thiserror::Error)]
+pub enum FileError {
+    /// Another process owns this directory.
+    #[error("ClientLocked")]
+    Locked,
+    /// A damaged or unrecognised backup. The file is left in place.
+    #[error("BackupUnreadable: {0}")]
+    Unreadable(PathBuf),
+    /// The disk did not take the operation.
+    #[error("ClientIo: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// A read without a host. No statement about inclusion can be made here.
+#[derive(Debug)]
+pub struct Saved {
+    /// Intact, unclaimed or live texts, all marked.
+    pub texts: Vec<Kept>,
+    /// Unreadable files kept for inspection or a newer client.
+    pub unreadable: Vec<PathBuf>,
+}
+
+/// Open once for a private application directory outside system backups.
+/// Share this handle with the client and any offline readers.
+#[derive(Clone)]
+pub struct Files(Arc<Directory>);
+
+struct Directory {
+    home: PathBuf,
+    _lock: File,
+    active: Mutex<BTreeSet<FileId>>,
+}
+
+fn sync(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path; // Directory flush is still open on Windows.
+    Ok(())
+}
+
+fn options() -> OpenOptions {
+    let mut opts = File::options();
+    opts.read(true).write(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts
+}
+
+fn directory(home: &Path, flush: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(home) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            if !home.symlink_metadata()?.is_dir() {
+                return Err(io::ErrorKind::NotADirectory.into());
+            }
+        }
+        result => result?,
+    }
+    // Also on a reopen. The process which made it might have died here.
+    if let Some(parent) = home.parent() {
+        flush(parent)?;
+    }
+    Ok(())
+}
+
+pub(super) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        write!(out, "{b:02x}").unwrap();
+    }
+    out
+}
+
+fn id(hex: &str) -> Option<FileId> {
+    if hex.len() != 32
+        || !hex
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let mut out = [0; 16];
+    for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+        *byte = u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(out)
+}
+
+pub(crate) fn prefix(repo: RepoId, at: Address) -> String {
+    format!("{}-{}-{}-", hex(&repo.0), hex(&at.branch.0), hex(&at.doc.0))
+}
+
+pub(super) struct Temp {
+    pub file: File,
+    path: Option<PathBuf>,
+}
+
+impl Temp {
+    pub fn new(home: &Path) -> io::Result<Self> {
+        let path = home.join(format!(
+            ".client-{}.tmp",
+            hex(&random().map_err(io::Error::other)?)
+        ));
+        let file = options().create_new(true).open(&path)?;
+        Ok(Self {
+            file,
+            path: Some(path),
+        })
+    }
+
+    pub fn publish(mut self, path: PathBuf) -> io::Result<()> {
+        fs::rename(self.path.as_ref().unwrap(), path)?;
+        self.path = None;
+        Ok(())
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+impl Files {
+    /// Create the directory if absent. Its parent must exist. Use only
+    /// one instance on Android, where std has no file lock.
+    pub fn open(home: impl AsRef<Path>) -> Result<Self, FileError> {
+        let home = std::path::absolute(home)?;
+        directory(&home, sync)?;
+        let lock = options()
+            .create(true)
+            .truncate(false)
+            .open(home.join("client.lock"))?;
+        #[cfg(not(target_os = "android"))]
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(FileError::Locked),
+            Err(fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        // A temporary file was never published. Only this process can
+        // publish now, and none of its workers has yet started.
+        for entry in fs::read_dir(&home)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name
+                .to_str()
+                .and_then(|s| s.strip_prefix(".client-")?.strip_suffix(".tmp"))
+                .and_then(id)
+                .is_some()
+                && entry.file_type()?.is_file()
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        sync(&home)?;
+        Ok(Self(Arc::new(Directory {
+            home,
+            _lock: lock,
+            active: Mutex::default(),
+        })))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0.home
+    }
+
+    /// Disk I/O for the shell's recovery screen. Text from another store
+    /// at this address is included, with the same warning as all the rest.
+    pub fn saved(&self, repo: RepoId, at: Address) -> Result<Saved, FileError> {
+        let files = self.read(repo, at, &BTreeSet::new())?;
+        Ok(Saved {
+            texts: files.roots.into_iter().flat_map(Backup::offline).collect(),
+            unreadable: files.unreadable,
+        })
+    }
+
+    fn read(&self, repo: RepoId, at: Address, active: &BTreeSet<FileId>) -> io::Result<Inventory> {
+        self.read_with(repo, at, active, |path| fs::read(path))
+    }
+
+    fn read_with(
+        &self,
+        repo: RepoId,
+        at: Address,
+        active: &BTreeSet<FileId>,
+        mut load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Inventory> {
+        // A writer may have replaced an entire generation between
+        // listing and reading. Never mix that partial list into a retry.
+        for _ in 0..4 {
+            match self.scan(repo, at, active, &mut load) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound && self.path().is_dir() => continue,
+                result => return result,
+            }
+        }
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    fn scan(
+        &self,
+        repo: RepoId,
+        at: Address,
+        active: &BTreeSet<FileId>,
+        load: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Inventory> {
+        let prefix = prefix(repo, at);
+        let mut valid = BTreeMap::new();
+        let mut unreadable = Vec::new();
+        for entry in fs::read_dir(self.path())? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(suffix) = name
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix)?.strip_suffix(".bak"))
+            else {
+                continue;
+            };
+            let Some(file) = id(suffix) else {
+                unreadable.push(entry.path());
+                continue;
+            };
+            if active.contains(&file) {
+                continue;
+            }
+            let path = entry.path();
+            if !entry.file_type()?.is_file() {
+                unreadable.push(path);
+                continue;
+            }
+            match load(&path).and_then(|bytes| Backup::decode(&bytes)) {
+                Ok(b) if b.repo == repo && b.address == at && !b.takes.contains(&file) => {
+                    valid.insert(file, b);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
+                _ => unreadable.push(path),
+            }
+        }
+        Ok(inventory(valid, unreadable, |id| {
+            self.path().join(format!("{prefix}{}.bak", hex(&id)))
+        }))
+    }
+
+    /// The registry serializes openings, never the ordinary writes of
+    /// existing windows. A claim includes all its unfinished predecessors.
+    pub(crate) fn claim(
+        &self,
+        repo: RepoId,
+        at: Address,
+    ) -> Result<(Window, Vec<Backup>), FileError> {
+        let mut active = self.0.active.lock().unwrap();
+        let mut files = self.read(repo, at, &active)?;
+        if !files.unreadable.is_empty() {
+            // An unreadable successor may have submitted even a draft
+            // which had no request ID in an older generation.
+            for root in &mut files.roots {
+                for entry in &mut root.entries {
+                    entry.text.perhaps = true;
+                }
+            }
+        }
+        let id = random().map_err(io::Error::other)?;
+        if files.takes.contains(&id) || !active.insert(id) {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        active.extend(&files.found);
+        Ok((
+            Window {
+                files: self.clone(),
+                id,
+                prefix: prefix(repo, at),
+                unreadable: files.unreadable,
+                found: files.found,
+                takes: files.takes,
+            },
+            files.roots,
+        ))
+    }
+}
+
+struct Inventory {
+    roots: Vec<Backup>,
+    found: Vec<FileId>,
+    takes: BTreeSet<FileId>,
+    unreadable: Vec<PathBuf>,
+}
+
+fn inventory(
+    valid: BTreeMap<FileId, Backup>,
+    mut unreadable: Vec<PathBuf>,
+    path: impl Fn(FileId) -> PathBuf,
+) -> Inventory {
+    let mut found: Vec<_> = valid.keys().copied().collect();
+    let takes: BTreeSet<_> = valid
+        .values()
+        .flat_map(|b| b.takes.iter().copied())
+        .collect();
+    let roots: Vec<_> = valid
+        .into_iter()
+        .filter_map(|(id, b)| (!takes.contains(&id)).then_some(b))
+        .collect();
+    // A cycle could otherwise suppress every copy of a text. Each
+    // ignored file must have a live successor naming it directly, since
+    // a takeover always keeps the entire ancestry.
+    let covered: BTreeSet<_> = roots.iter().flat_map(|b| b.takes.iter().copied()).collect();
+    found.retain(|&id| {
+        if takes.contains(&id) && !covered.contains(&id) {
+            unreadable.push(path(id));
+            return false;
+        }
+        true
+    });
+    // A crash can leave this list as the next opening's proof of
+    // ownership. Never promote names from a rejected cycle into it.
+    let mut takes = covered;
+    takes.extend(&found);
+    Inventory {
+        roots,
+        found,
+        takes,
+        unreadable,
+    }
+}
+
+pub(crate) struct Window {
+    pub unreadable: Vec<PathBuf>,
+    files: Files,
+    prefix: String,
+    id: FileId,
+    found: Vec<FileId>,
+    takes: BTreeSet<FileId>,
+}
+
+impl Window {
+    fn path(&self, id: FileId) -> PathBuf {
+        self.files
+            .path()
+            .join(format!("{}{}.bak", self.prefix, hex(&id)))
+    }
+
+    fn retire(&mut self) {
+        if !self.found.is_empty() {
+            let mut active = self.files.0.active.lock().unwrap();
+            for old in self.found.drain(..) {
+                active.remove(&old);
+            }
+            self.takes.clear();
+        }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        self.retire();
+        self.files.0.active.lock().unwrap().remove(&self.id);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

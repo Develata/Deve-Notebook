@@ -8,10 +8,10 @@ use sha2::{Digest as _, Sha256};
 /// Maximum number of IDs in one frontier.heads result.
 pub const HEADS_PER_PAGE: usize = 1024;
 
-/// Provisional until part 9. The 64 slots bound linear searches. The ID
+/// D137 (4). The 178 slots bound linear searches. The ID
 /// budget is 32 MiB, enough for 524,287 and 524,288 heads together
 /// (16,777,184 + 16,777,216 = 33,554,400 bytes, with 32 bytes left).
-/// The default adds the full cost of all 64 slots to that budget.
+/// The default adds the full cost of the slots to that budget.
 #[derive(Clone, Copy, Debug)]
 pub struct VersionLimits {
     /// Fixed number of slots.
@@ -22,7 +22,7 @@ pub struct VersionLimits {
 
 impl Default for VersionLimits {
     fn default() -> Self {
-        const ENTRIES: usize = 64;
+        const ENTRIES: usize = 178;
         Self {
             entries: ENTRIES,
             bytes: (32 << 20) + ENTRIES * size_of::<Slot>(),
@@ -368,6 +368,9 @@ mod tests {
         let page = 1 + crate::host::PageUnits::default().anchors;
         let demand = 2 * page + 12 * streams;
         assert_eq!(demand, 178);
+        let defaults = VersionLimits::default();
+        assert_eq!(defaults.entries, demand);
+        assert_eq!(defaults.bytes - demand * size_of::<Slot>(), 32 << 20);
         #[cfg(target_pointer_width = "64")]
         assert_eq!(size_of::<Slot>(), 104);
 

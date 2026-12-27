@@ -531,26 +531,56 @@ pub(super) fn workspace() -> &'static Path {
         .expect("workspace/crates/deve-proto-bench")
 }
 
+fn evidence_root(repo: &Path) -> Result<PathBuf> {
+    let git_dir = git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = Path::new(&git_dir);
+    ensure!(common.is_absolute(), "missing Git common directory");
+    Ok(common.canonicalize()?.join("deve/evidence"))
+}
+
 /// Default evidence location for a validated build SHA and scenario.
-pub fn artifact_path(sha: &str, scenario: &str) -> PathBuf {
-    workspace()
-        .join("target/acceptance")
+pub fn artifact_path(sha: &str, scenario: &str) -> Result<PathBuf> {
+    artifact_in(workspace(), sha, scenario)
+}
+
+fn artifact_in(repo: &Path, sha: &str, scenario: &str) -> Result<PathBuf> {
+    let path = evidence_root(repo)?
         .join(sha)
         .join("p5")
-        .join(format!("{scenario}.json"))
+        .join(format!("{scenario}.json"));
+    ensure!(
+        !path.ancestors().any(Path::is_symlink),
+        "redirected evidence path"
+    );
+    Ok(path)
 }
 
 /// `trial`: a smoke or a rehearsal, no evidence.
-fn default_path(sha: &str, scenario: &str, trial: bool, grid: bool) -> PathBuf {
+fn default_path(sha: &str, scenario: &str, trial: bool, grid: bool) -> Result<PathBuf> {
     let stem = if grid { "diff-grid" } else { scenario };
     if trial {
-        workspace()
+        Ok(workspace()
             .join("target/p5-smoke")
             .join(sha)
-            .join(format!("{stem}.json"))
+            .join(format!("{stem}.json")))
     } else {
         artifact_path(sha, stem)
     }
+}
+
+fn reject_legacy(path: &Path, repo: &Path) -> Result<()> {
+    let legacy = repo.join("target/acceptance");
+    if legacy.try_exists()? {
+        let parent = path.parent().context("missing output directory")?;
+        ensure!(
+            !parent.canonicalize()?.starts_with(legacy.canonicalize()?),
+            "cannot publish in the legacy acceptance directory"
+        );
+    }
+    Ok(())
 }
 
 // Check explicit destinations too, including ../ and symlinked parents.
@@ -739,15 +769,16 @@ pub fn run() -> Result<()> {
             PathBuf::from(path)
         }
         None => {
-            let path = default_path(sha, &scenario, smoke || rehearse, grid);
+            let path = default_path(sha, &scenario, smoke || rehearse, grid)?;
             std::fs::create_dir_all(path.parent().unwrap())?;
             path
         }
     };
     // The rerun's steps run elsewhere.
     let path = std::path::absolute(path)?;
+    reject_legacy(&path, workspace())?;
     let previous = if smoke || rehearse {
-        check_smoke_path(&path, &workspace().join("target/acceptance"))?
+        check_smoke_path(&path, &evidence_root(workspace())?)?
     } else {
         // One measurement for a commit. A second would hide the first, and a
         // failed one would leave the first in place.
@@ -953,21 +984,63 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn linked_smokes_protect_both_locations() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        let scratch = crate::test_dir::TestDir::create("evidence")?;
+        let primary = scratch.path().canonicalize()?;
+        git(&primary, &["init", "--quiet", "--template="])?;
+        git(
+            &primary,
+            &[
+                "worktree", "add", "--quiet", "--orphan", "-b", "test", "linked",
+            ],
+        )?;
+        let repo = primary.join("linked");
+        let shared = evidence_root(&repo)?;
+        assert_eq!(shared, primary.join(".git/deve/evidence"));
+        let old = repo.join("target/acceptance");
+        for (root, name) in [(&shared, "new"), (&old, "old")] {
+            fs::create_dir_all(root)?;
+            symlink(root, repo.join(name))?;
+        }
+        let output = |name: &str| repo.join(name).join("case.json");
+        assert!(check_smoke_path(&output("new"), &shared).is_err());
+        assert!(reject_legacy(&output("old"), &repo).is_err());
+        assert!(check_smoke_path(&output("."), &shared)?.is_none());
+        reject_legacy(&output("."), &repo)?;
+        assert!(evidence_root(&repo.join("missing")).is_err());
+        symlink(&old, shared.join("sha"))?;
+        assert!(artifact_in(&repo, "sha", "case").is_err());
+        assert!(!old.join("p5").exists());
+        Ok(())
+    }
+
     #[test]
     fn distinct_default_paths() {
+        let common = git(
+            workspace(),
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .unwrap();
         for (smoke, grid, relative) in [
-            (false, false, "target/acceptance/sha/p5/diff.json"),
-            (false, true, "target/acceptance/sha/p5/diff-grid.json"),
+            (false, false, "deve/evidence/sha/p5/diff.json"),
+            (false, true, "deve/evidence/sha/p5/diff-grid.json"),
             (true, false, "target/p5-smoke/sha/diff.json"),
             (true, true, "target/p5-smoke/sha/diff-grid.json"),
         ] {
             assert_eq!(
-                default_path("sha", "diff", smoke, grid),
-                workspace().join(relative)
+                default_path("sha", "diff", smoke, grid).unwrap(),
+                if smoke {
+                    workspace().join(relative)
+                } else {
+                    Path::new(&common).join(relative)
+                }
             );
         }
         assert_eq!(
-            default_path("sha", "a3", true, false),
+            default_path("sha", "a3", true, false).unwrap(),
             workspace().join("target/p5-smoke/sha/a3.json")
         );
     }

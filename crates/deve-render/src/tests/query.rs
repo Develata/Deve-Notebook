@@ -4,7 +4,10 @@ use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc};
 
 use proptest::prelude::*;
 
-use super::pane::{Pane, after, any_page, any_state, any_touches, before, point, resources};
+use super::{
+    pane::{Pane, after, any_page, any_state, any_touches, before, point, resources},
+    shown::is_text,
+};
 use crate::{
     changes::Affinity,
     changes::Pos,
@@ -13,6 +16,7 @@ use crate::{
     geometry::{Rect, Size},
     query::{Layout, ObjectKind, Passage, QueryError, Step},
     settings::Mode::{self, Live, Preview, Source},
+    shown::Thing,
     source::tests::runner,
     target::TargetClass,
     view::View,
@@ -175,7 +179,7 @@ fn a_part_of_a_passage_has_two_places_around_it() {
 
 #[test]
 fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
-    let text = "- [ ] a ![alt *b*](a.png) c\n\n```\nx\n\ny\n```\n\n$$z$$";
+    let text = "- [ ] a ![alt *b*](a.png)\u{2069} c\n\n```\nx\n\ny\n```\n\n$$z$$";
     let mut pane = pane(text, Preview, 300.0);
     let mut answer = |state| {
         pane.answer(&[state]);
@@ -186,20 +190,51 @@ fn a_passage_has_objects_the_text_in_their_place_or_nothing() {
     };
     let size = Size::new(10.0, 10.0).unwrap();
     let ready = answer(ExternalState::Ready { size });
-    assert_eq!(ready, "\u{fffc}a \u{fffc} c");
+    assert_eq!(ready, "\u{fffc}a \u{fffc}\u{2069} c");
     let blocked = answer(ExternalState::Blocked);
-    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069} c");
+    assert_eq!(blocked, "\u{fffc}a \u{2068}alt b a.png\u{2069}\u{2069} c");
     let all = passages(&pane);
     let part = blocked.find("lt").unwrap();
     let image = [
         after(text.find('!').unwrap()),
-        before(text.find(" c").unwrap()),
+        before(text.find("\u{2069}").unwrap()),
     ];
     assert_eq!(all[0].places(part..part + 2), image);
+    // The image ends with the sign that closes its text. The other one is of the source.
+    let signs = blocked.match_indices('\u{2069}');
+    let found = signs.map(|(i, sign)| {
+        let [_, end] = all[0].places(i..i + sign.len());
+        let object = pane.show().beside(end, Affinity::Before).unwrap();
+        object.map(|object| &text[object.range])
+    });
+    let found: Vec<_> = found.collect();
+    assert_eq!(found, [Some("![alt *b*](a.png)"), None]);
     // An empty line is its only place.
     let home = after(text.find("\n\ny").unwrap() + 1);
     assert_eq!((all[2].text, all[2].at), ("", 0));
     assert_eq!(all[2].places(0..0), [home; 2]);
+}
+
+/// What a step by words asks for.
+#[test]
+fn a_passage_leads_to_words_and_objects() {
+    let word = pane("&eacute;t&eacute; x", Preview, 300.0);
+    let passage = word.show().passage(after(0)).unwrap();
+    assert_eq!(passage.text, "\u{e9}t\u{e9} x");
+    assert_eq!(passage.places(0..5), [after(0), before(17)]);
+
+    let text = "- [ ] \u{fffc} $x$\u{fffc}![i](i.png) $y$\u{301}";
+    let pane = pane(text, Preview, 300.0);
+    let layout = pane.show();
+    let passage = layout.passage(after(0)).unwrap();
+    let signs = passage.text.match_indices('\u{fffc}');
+    let found = signs.map(|(i, sign)| {
+        let [_, end] = passage.places(i..i + sign.len());
+        let object = layout.beside(end, Affinity::Before).unwrap();
+        object.map(|object| &text[object.range])
+    });
+    let [task, x, image, y] = ["[ ]", "$x$", "![i](i.png)", "$y$"].map(Some);
+    assert_eq!(found.collect::<Vec<_>>(), [task, None, x, None, image, y]);
 }
 
 #[test]
@@ -653,8 +688,45 @@ fn check(pane: &Pane, is_exact: bool) {
                 assert_eq!(name.affinity == Affinity::After, is_after);
             }
         }
+        // From either end one step leads to another passage, and further on in the
+        // source, but at the ends of the document.
+        for (end, by) in [(0, Step::Previous), (to, Step::Next)] {
+            let [edge, _] = passage.places(end..end);
+            let next = layout.step(edge, by).unwrap();
+            let (last, on) = match by {
+                Step::Previous => (stops.first(), next.offset < edge.offset),
+                _ => (stops.last(), next.offset > edge.offset),
+            };
+            if last == Some(&stop(edge)) {
+                assert_eq!(next.offset, edge.offset, "{by:?} in {text:?}");
+            } else {
+                assert!(on, "{by:?} from {edge:?} in {text:?}");
+                let there = view.spot(next).unwrap();
+                let is_other = there.block != spot.block
+                    || laid.unit_of(there.stop) != laid.unit_of(spot.stop);
+                assert!(is_other, "{by:?} from {edge:?} in {text:?}");
+            }
+        }
+        // The sign for an object leads to it, and so does one in the text in place of
+        // an image. The text can have that sign itself, and so can the source of a
+        // diagram that cannot be drawn.
+        for (i, sign) in passage.text.match_indices('\u{fffc}') {
+            let [_, end] = passage.places(i..i + sign.len());
+            let found = layout.beside(end, Affinity::Before).unwrap();
+            let shown = (from + i) as u32..(from + i + sign.len()) as u32;
+            let own = laid.shown.objects.iter().find(|o| {
+                let is_source = matches!(o.thing, Thing::Diagram(_)) && is_text(&o.thing);
+                let is_in = o.shown.start <= shown.start && shown.end <= o.shown.end;
+                is_in && !is_source
+            });
+            let start = view.slots()[spot.block].at as usize;
+            let own = own.map(|o| start + o.source.start as usize);
+            assert_eq!(found.map(|o| o.range.start), own, "{i} in {text:?}");
+        }
     }
 
+    // The places in a row are sums of widths, which are rounded.
+    let is_near = |a: f32, b: f32| (a - b).abs() < 0.01;
     // A row in the middle of a long replacement has no stop, and is passed over.
     let rows: BTreeSet<usize> = names.iter().map(|at| row_of(*at)).collect();
     for at in names {
@@ -670,6 +742,11 @@ fn check(pane: &Pane, is_exact: bool) {
         let hit = layout.hit(point(caret.rect.x, middle)).at;
         assert_eq!(layout.snap(hit), Ok(hit));
         let same = layout.caret(hit).unwrap().rect;
+        let is_same = is_near(same.x, caret.rect.x)
+            && Rect {
+                x: same.x,
+                ..caret.rect
+            } == same;
         // The half of a replacement at the end of a row has a stop on one side only.
         // Between signs of the other direction, that is not the side it looks like.
         let spot = view.spot(at).unwrap();
@@ -680,7 +757,7 @@ fn check(pane: &Pane, is_exact: bool) {
         // What is wider than its column stands in the next one too.
         let is_narrow = shelves[shelf].is_narrow;
         let is_cut = !is_ltr && (cut_start || cut_end) || is_narrow;
-        assert!(is_cut || same == caret.rect, "{at:?}, {hit:?}, {text:?}");
+        assert!(is_cut || is_same, "{at:?}, {hit:?}, {text:?}");
 
         // Movements within a row and to the next one.
         let go = |step| layout.step(at, step).unwrap();
@@ -712,10 +789,10 @@ fn check(pane: &Pane, is_exact: bool) {
             let to = rect(next);
             if row_of(next) == row && stop(next) != stop(at) {
                 let is_right = by == Step::Right;
-                assert!(to.x == caret.rect.x || (to.x > caret.rect.x) == is_right);
+                assert!(is_near(to.x, caret.rect.x) || (to.x > caret.rect.x) == is_right);
                 let back = rect(layout.step(next, back).unwrap());
                 assert!(
-                    is_cut || back.x == caret.rect.x,
+                    is_cut || is_near(back.x, caret.rect.x),
                     "{at:?} {by:?} in {text:?}"
                 );
             }
@@ -777,6 +854,65 @@ fn visual_step_returns_past_a_zero_width_cell_at_a_bidi_boundary() {
     assert!(rect(left).x < rect(at).x);
     assert_eq!(rect(back), rect(at));
     check(&pane, false);
+}
+
+/// A diagram that cannot be drawn is the text of its source, so a sign for an object
+/// in it is a character.
+#[test]
+fn the_source_of_a_diagram_has_no_object_beside_it() {
+    for (sign, state) in [
+        ("\u{fffc}", ExternalState::Failed),
+        ("\u{fffc}", ExternalState::Blocked),
+        ("\u{2069}", ExternalState::Failed),
+    ] {
+        for text in [
+            format!("\n~~~ mermaid\na{sign}"),
+            format!("~~~ mermaid\n{sign}\n~~~"),
+            format!("> ~~~ mermaid\n> {sign}a\n> {sign}\n> ~~~\n\nb"),
+        ] {
+            let mut pane = pane(&text, Preview, 300.0);
+            assert_eq!(pane.answer(&[state]), 1);
+            pane.update(Scroll::Keep);
+            let layout = pane.show();
+            for (at, _) in text.match_indices(sign) {
+                let passage = layout.passage(after(at)).unwrap();
+                let part = passage.at..passage.at + sign.len();
+                assert_eq!(&passage.text[part.clone()], sign);
+                let [start, end] = passage.places(part);
+                assert_eq!([start.offset, end.offset], [at, at + sign.len()]);
+                let beside = |at, side| layout.beside(at, side).unwrap();
+                assert_eq!(beside(end, Affinity::Before), None, "{text:?}");
+                assert_eq!(beside(start, Affinity::After), None, "{text:?}");
+            }
+        }
+    }
+}
+
+/// The first text is from `heavy_answers`, 2026-12-27.
+#[test]
+fn answers_agree_on_a_sign_in_what_cannot_be_drawn() {
+    for text in [
+        "\n~~~ mermaid\na\u{fffc}",
+        "~~~ mermaid\n\u{fffc}\n~~~",
+        "a ![\u{fffc} b\u{fffc}](a.png)\u{fffc}",
+        "אבג![a\u{fffc} \u{2069}](a.png)12 ",
+    ] {
+        for state in [ExternalState::Failed, ExternalState::Blocked] {
+            for (mode, width) in [(Live, 0.0), (Live, 300.0), (Preview, 0.0), (Preview, 300.0)] {
+                let mut pane = pane(text, mode, width);
+                assert_eq!(pane.answer(&[state]), 1);
+                pane.update(Scroll::Keep);
+                check(&pane, true);
+            }
+        }
+    }
+}
+
+/// The blank that hangs over the edge is as wide as the rounding of a sum. From
+/// `heavy_answers` with another seed, 2026-12-27.
+#[test]
+fn answers_agree_on_a_blank_without_a_width() {
+    check(&pane("אבגe\u{301}\u{3000}$\n---\n", Live, 0.0), true);
 }
 
 #[test]

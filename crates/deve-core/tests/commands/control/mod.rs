@@ -200,7 +200,7 @@ fn cx4_and_cx5() {
             12,
         ),
     ] {
-        // g1 names two authors. Bind P before delivering it (D69).
+        // The first session is P's before the fixtures come (D69).
         let mut bootstrap = grant(980, 0, Frontier::root());
         let Payload::Grant(g) = &mut bootstrap.payload else {
             panic!()

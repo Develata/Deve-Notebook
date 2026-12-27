@@ -1,14 +1,27 @@
 //! Breaking in the text areas of sheets placed end to end, without margins.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-};
+use std::{collections::BTreeSet, ops::Range};
 
+use super::run::{Sheet, Start};
 use crate::{
-    block::{Laid, Units},
+    block::{Laid, Units, length, units},
     heights::{Heights, Stretch},
 };
+
+/// Whether a line of this height goes on a sheet with so much on it. One that is
+/// higher than a sheet has it for itself.
+pub(super) fn fits(used: Units, line: Units, room: Units) -> bool {
+    used == 0 || used + line <= room
+}
+
+/// What a space between two blocks takes of a sheet with so much on it. It begins
+/// none, and ends with it.
+pub(super) fn gap(used: Units, height: Units, room: Units) -> Units {
+    match used {
+        0 => 0,
+        _ => height.min(room - used),
+    }
+}
 
 /// The edges that a break can use, from a block laid out at the paper width.
 /// Keeping these does not retain glyphs, images or formulas off screen.
@@ -46,6 +59,27 @@ impl Cuts {
         }
         Self { edges }
     }
+
+    /// Whether the block has no line, so that it is a space.
+    pub(super) fn is_gap(&self) -> bool {
+        self.edges.is_empty()
+    }
+
+    /// What no break divides, in a block of this height: where each one that begins
+    /// `within` is, and its place in the source.
+    pub(super) fn lines(
+        &self,
+        within: Range<Units>,
+        height: Units,
+    ) -> impl DoubleEndedIterator<Item = (Range<Units>, u32)> + use<'_> {
+        let at = |y| self.edges.partition_point(|edge| edge.0 < y);
+        let lines = (at(within.start)..at(within.end)).map(move |i| {
+            let (start, source) = self.edges[i];
+            let end = self.edges.get(i + 1).map_or(height, |edge| edge.0);
+            (start..end, source)
+        });
+        lines.filter(|(line, _)| line.end > line.start)
+    }
 }
 
 /// A part that fits on one sheet. `at` is relative to the start of the
@@ -59,14 +93,22 @@ pub(super) struct Piece {
     pub scale: f32,
 }
 
-/// Where the first line of a block stays while the pointer is down.
-#[derive(Clone, Copy, Debug)]
-struct Pin {
-    /// In the text area of its sheet.
-    at: Units,
-    /// Its sheet is this one of a row of `columns`.
-    column: u32,
-    columns: u32,
+impl Piece {
+    /// A block without a line.
+    pub fn none(at: Units) -> Self {
+        Self {
+            start: 0,
+            end: Units::MAX,
+            at,
+            source: 0,
+            scale: 1.0,
+        }
+    }
+
+    /// How far down a place in the block is.
+    pub fn place(&self, y: Units) -> Units {
+        self.at + units(length(y - self.start) * self.scale)
+    }
 }
 
 #[derive(Default)]
@@ -77,45 +119,25 @@ struct Block {
     input: Units,
     /// The advance in the index, including space left at page breaks.
     advance: Units,
-    /// How many sheets before it are blank, so that it keeps its column.
-    blank: u32,
 }
 
 impl Block {
-    /// `pin` is where the first line stays. What is missing before it is left
-    /// free, so the sheet before can be too short, and none is too full.
-    fn place(&mut self, used: Units, height: Units, room: Units, pin: Option<Units>) {
+    fn place(&mut self, used: Units, height: Units, room: Units) {
         self.input = used;
-        self.blank = 0;
         self.pieces.clear();
         let Some(cuts) = &self.cuts else {
             self.advance = height;
             return;
         };
-        if cuts.edges.is_empty() {
-            // A paragraph gap has no ink and cannot force a blank sheet.
-            self.advance = if used == 0 {
-                0
-            } else {
-                height.min(room - used)
-            };
+        if cuts.is_gap() {
+            self.advance = gap(used, height, room);
             return;
         }
         let mut cursor = used;
-        for (i, &(start, source)) in cuts.edges.iter().enumerate() {
-            let end = cuts.edges.get(i + 1).map_or(height, |pair| pair.0);
+        for (Range { start, end }, source) in cuts.lines(0..Units::MAX, height) {
             let h = end - start;
-            if h <= 0 {
-                continue;
-            }
-            let available = room - cursor % room;
-            if available < h && available < room {
-                cursor += available;
-            }
-            if self.pieces.is_empty()
-                && let Some(pin) = pin
-            {
-                cursor += (pin - cursor).rem_euclid(room);
+            if !fits(cursor % room, h, room) {
+                cursor += room - cursor % room;
             }
             let size = h.min(room);
             if cursor % room != 0
@@ -145,8 +167,6 @@ pub(crate) struct Breaks {
     blocks: Vec<Block>,
     index: Heights,
     dirty: BTreeSet<usize>,
-    /// While the pointer is down, the blocks that were laid out since then.
-    pins: BTreeMap<usize, Pin>,
     #[cfg(test)]
     pub(crate) work: usize,
 }
@@ -158,44 +178,16 @@ impl Breaks {
             blocks: Vec::new(),
             index: Heights::new(Vec::new()),
             dirty: BTreeSet::new(),
-            pins: BTreeMap::new(),
             #[cfg(test)]
             work: 0,
         }
-    }
-
-    /// Keep the first line of a block where it is, on its sheet and in its
-    /// column of `columns`, whatever is found out about the blocks before it.
-    /// The other lines follow from it, as long as the block is the same.
-    ///
-    /// **Pre:** nothing changed since the last [`Self::refresh`].
-    pub fn pin(&mut self, block: usize, columns: u32) {
-        let Some(first) = self.blocks[block].pieces.first() else {
-            return;
-        };
-        let at = self.index.before(block).height + first.at;
-        // A single row can grow, and the viewport follows it sideways.
-        let columns = if self.count() > columns { columns } else { 1 };
-        let pin = Pin {
-            at: at % self.room,
-            column: (at / self.room % Units::from(columns)) as u32,
-            columns,
-        };
-        self.pins.insert(block, pin);
-    }
-
-    /// Let everything flow again.
-    pub fn release(&mut self) {
-        self.dirty.extend(std::mem::take(&mut self.pins).keys());
     }
 
     /// Carry measurements with their unchanged blocks. Rebuilding the
     /// order takes one pass over the slots even in a scrolling view. Use
     /// that pass to compare the incoming space, without one tree update
     /// per slot. An edit can insert or remove whole pages unchanged below.
-    /// Another text cannot wait, so nothing stays pinned.
     pub fn reorder(&mut self, from: impl Iterator<Item = Option<usize>>, heights: &[Stretch]) {
-        self.release();
         let mut old = std::mem::take(&mut self.blocks);
         let dirty = std::mem::take(&mut self.dirty);
         let mut used = 0;
@@ -229,8 +221,7 @@ impl Breaks {
         if block.cuts.is_none() && h.guesses == 0 && h.height > 0 {
             block.cuts = Some(Cuts::default());
         }
-        let pin = self.pins.get(&i).map(|pin| pin.at);
-        block.place(used, h.height, self.room, pin);
+        block.place(used, h.height, self.room);
         #[cfg(test)]
         {
             self.work += 1;
@@ -280,30 +271,20 @@ impl Breaks {
                 }
             }
         }
-        // Whole sheets change nothing of the flow behind them.
-        for (&i, pin) in &self.pins {
-            let block = &mut self.blocks[i];
-            let Some(first) = block.pieces.first() else {
-                continue;
-            };
-            let sheet = (self.index.before(i).height + first.at) / self.room;
-            let sheet = sheet - Units::from(block.blank);
-            let blank = (Units::from(pin.column) - sheet).rem_euclid(Units::from(pin.columns));
-            let more = (blank - Units::from(block.blank)) * self.room;
-            if more != 0 {
-                block.blank = blank as u32;
-                block.pieces.iter_mut().for_each(|piece| piece.at += more);
-                block.advance += more;
-                self.index.set(i, block.advance, false);
-            }
-        }
+    }
+
+    /// Whether every block on a sheet is measured.
+    pub fn is_measured(&self, page: u32, heights: &Heights) -> bool {
+        self.blocks(page).all(|i| heights.get(i).guesses == 0)
     }
 
     pub fn is_gap(&self, block: usize) -> bool {
-        self.blocks[block]
-            .cuts
-            .as_ref()
-            .is_some_and(|cuts| cuts.edges.is_empty())
+        self.cuts(block).is_some_and(Cuts::is_gap)
+    }
+
+    /// `None` as long as the block is an estimate, or if it has no height.
+    pub fn cuts(&self, block: usize) -> Option<&Cuts> {
+        self.blocks[block].cuts.as_ref()
     }
 
     pub fn count(&self) -> u32 {
@@ -318,20 +299,6 @@ impl Breaks {
         let first = self.index.at(from);
         std::iter::successors(first, |i| self.index.below(*i))
             .take_while(move |i| self.index.before(*i).height < end)
-    }
-
-    /// To lay out a window, a measured block that starts after the
-    /// bottom edge matters only for its break. Its glyphs may stay out.
-    pub fn needed(&self, page: u32) -> impl Iterator<Item = usize> + use<'_> {
-        let end = (Units::from(page) + 1) * self.room;
-        self.blocks(page).filter(move |&i| {
-            let block = &self.blocks[i];
-            block.cuts.is_none()
-                || block
-                    .pieces
-                    .first()
-                    .is_some_and(|p| self.index.before(i).height + p.at < end)
-        })
     }
 
     /// Measured pieces on a page. The position of each is relative to
@@ -358,42 +325,70 @@ impl Breaks {
             .get(i)
             .or(own.pieces.last())
             .copied()
-            .unwrap_or(Piece {
-                start: 0,
-                end: Units::MAX,
-                source: 0,
-                scale: 1.0,
-                at: 0,
-            });
+            .unwrap_or(Piece::none(0));
         let at = self.index.before(block).height + piece.at;
         piece.at = at % self.room;
         ((at / self.room).min(Units::from(u32::MAX)) as u32, piece)
     }
 
-    /// The source from the start of this sheet to the start of the next.
-    pub fn source(&self, page: u32, offset: impl Fn(usize) -> usize, len: usize) -> Range<usize> {
-        let at = |number| {
-            let Some(i) = self.index.at(Units::from(number) * self.room) else {
-                return len;
-            };
-            // A later page may already have a layout while the intervening
-            // page does not. Never skip the first estimated block on it.
-            let within = if self.blocks[i].cuts.is_some() {
-                self.parts(number)
-                    .next()
-                    .map_or(0, |(_, p)| p.source as usize)
-            } else {
-                0
-            };
-            offset(i) + within
-        };
-        let start = if page == 0 { 0 } else { at(page) };
-        let end = if page + 1 == self.count() {
-            len
-        } else {
-            at(page + 1)
-        };
-        start..end.max(start)
+    /// Where a block without a line is, if `last` is the line before it on a sheet:
+    /// behind that and the spaces between, or on the next sheet if this one is full.
+    pub(super) fn behind(&self, page: u32, last: (usize, Piece), block: usize) -> (u32, Piece) {
+        let (own, piece) = last;
+        let end = self.index.before(own).height + self.blocks[own].advance;
+        let space = self.index.before(block).height - end;
+        let at = piece.place(piece.end) + space;
+        // What is made smaller takes a whole sheet.
+        match piece.scale < 1.0 || at >= self.room {
+            true => (page.saturating_add(1), Piece::none(0)),
+            false => (page, Piece::none(at)),
+        }
+    }
+
+    /// Where a sheet begins. `None` behind the last one, and if there is no text.
+    pub fn start(&self, page: u32) -> Option<Start> {
+        let block = self.index.at(Units::from(page) * self.room)?;
+        // A later page may already have a layout while the intervening
+        // page does not. Never skip the first estimated block on it.
+        let is_measured = self.blocks[block].cuts.is_some();
+        let first = self.parts(page).next().filter(|_| is_measured);
+        let (y, source) = first.map_or((0, 0), |(_, piece)| (piece.start, piece.source));
+        Some(Start { block, y, source })
+    }
+
+    /// What is on a sheet, as far as it is measured.
+    pub fn sheet(&self, page: u32) -> Sheet {
+        Sheet {
+            start: self.start(page).unwrap_or_default(),
+            parts: self.parts(page).collect(),
+        }
+    }
+
+    /// How many sheets the text before a line takes, by what is known, and how many
+    /// the rest. At least one, since there is some.
+    pub fn around(&self, start: Start) -> [u32; 2] {
+        let top = self.index.before(start.block).height;
+        let own = &self.blocks[start.block];
+        let i = own.pieces.partition_point(|piece| piece.end <= start.y);
+        let y = own
+            .pieces
+            .get(i)
+            .map_or(start.y, |piece| piece.place(start.y));
+        let at = top + y.min(own.advance);
+        let rest = self.index.total().height - at;
+        [at, rest].map(|height| {
+            let sheets = (height + self.room - 1) / self.room;
+            sheets.clamp(1, Units::from(u32::MAX)) as u32
+        })
+    }
+
+    /// What no break divides, of a block of this height.
+    #[cfg(test)]
+    pub fn rows(&self, block: usize, height: Units) -> Vec<Range<Units>> {
+        let cuts = self.cuts(block).into_iter();
+        cuts.flat_map(|cuts| cuts.lines(0..Units::MAX, height))
+            .map(|line| line.0)
+            .collect()
     }
 
     /// End of the prefix a page depends on. A gap just before the next
@@ -405,11 +400,11 @@ impl Breaks {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use proptest::{prelude::*, test_runner::RngSeed};
 
-    fn config() -> ProptestConfig {
+    pub fn config() -> ProptestConfig {
         ProptestConfig {
             cases: 500,
             rng_seed: RngSeed::Fixed(0x6a_0070),
@@ -418,7 +413,7 @@ mod tests {
         }
     }
 
-    fn measure(lines: &[Units]) -> (Cuts, Units) {
+    pub fn measure(lines: &[Units]) -> (Cuts, Units) {
         let mut height = 0;
         let mut cuts = Cuts::default();
         for (i, h) in lines.iter().enumerate() {
@@ -501,6 +496,15 @@ mod tests {
 
     // Each synthetic block owns 32 bytes. Each non-empty line starts
     // one byte later than its predecessor. Blanks have height but no ink.
+    fn source(breaks: &Breaks, page: u32, len: usize) -> Range<usize> {
+        let at = |page| {
+            let start = breaks.start(page);
+            start.map_or(len, |start| start.block * 32 + start.source as usize)
+        };
+        // Spaces before the first line are on the first sheet.
+        (if page == 0 { 0 } else { at(page) })..at(page + 1)
+    }
+
     fn ownership(samples: &[(Vec<Units>, Units)], room: Units, breaks: &Breaks) {
         let mut pages = vec![Vec::new()];
         let mut starts = vec![0];
@@ -529,7 +533,7 @@ mod tests {
         starts.push(len);
         assert_eq!(breaks.count() as usize, pages.len());
         for (n, expect) in pages.into_iter().enumerate() {
-            let range = breaks.source(n as u32, |i| i * 32, len);
+            let range = source(breaks, n as u32, len);
             assert_eq!(range, starts[n]..starts[n + 1]);
             let actual = breaks
                 .parts(n as u32)
@@ -574,70 +578,6 @@ mod tests {
             entries.reverse();
             breaks.reorder((0..entries.len()).rev().map(Some), &entries);
             ownership(&samples, room, &breaks);
-        }
-    }
-
-    /// Every piece of these blocks: its sheet, and what is on it.
-    fn places(breaks: &Breaks, blocks: &Range<usize>) -> Vec<(Units, Piece)> {
-        let mut all = Vec::new();
-        for i in blocks.clone() {
-            let top = breaks.index.before(i).height;
-            for piece in &breaks.blocks[i].pieces {
-                let at = top + piece.at;
-                let on = Piece {
-                    at: at % breaks.room,
-                    ..*piece
-                };
-                all.push((at / breaks.room, on));
-            }
-        }
-        all
-    }
-
-    proptest! {
-        #![proptest_config(config())]
-
-        #[test]
-        fn pinned_blocks_stay_while_the_ones_before_change(
-            room in 1..120_i64, columns in 1..4_u32,
-            mut lines in prop::collection::vec(prop::collection::vec(1..155_i64, 0..9), 2..25),
-            (from, long) in (1..24usize, 1..6usize),
-            changes in prop::collection::vec(
-                (0..24usize, prop::collection::vec(1..155_i64, 0..15)), 1..6),
-        ) {
-            let (mut breaks, mut heights) = split(&lines, room);
-            let from = 1 + from % (lines.len() - 1);
-            let held = from..lines.len().min(from + long);
-            let before = places(&breaks, &held);
-            let has_rows = breaks.count() > columns;
-            for i in held.clone() {
-                breaks.pin(i, columns);
-            }
-            for (at, new) in changes {
-                let i = at % from;
-                let (cuts, height) = measure(&new);
-                lines[i] = new;
-                breaks.change(i, Some(cuts));
-                heights.set(i, height, false);
-                breaks.refresh(&heights);
-                let after = places(&breaks, &held);
-                let by = after.first().map_or(0, |new| new.0 - before[0].0);
-                let moved: Vec<_> = before.iter().map(|(n, piece)| (n + by, *piece)).collect();
-                prop_assert_eq!(&after, &moved);
-                if has_rows {
-                    prop_assert_eq!(by % Units::from(columns), 0);
-                }
-                // What stands before them is all there, and never on them.
-                let all = places(&breaks, &(0..held.end));
-                let at = |(n, piece): &(Units, Piece)| (*n, piece.at);
-                prop_assert!(all.windows(2).all(|two| at(&two[0]) < at(&two[1])));
-                let end = breaks.index.before(from).height;
-                let blank = after.first().map_or(0, |new| new.0 - end / room);
-                prop_assert!((0..=Units::from(columns)).contains(&blank));
-            }
-            breaks.release();
-            breaks.refresh(&heights);
-            compare(&lines, room, &breaks);
         }
     }
 

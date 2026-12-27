@@ -19,9 +19,6 @@ use crate::{
 pub(super) struct Press {
     /// The looks that were shown since the press, which go before those of now.
     looks: HashMap<ExternalId, Look>,
-    /// Whether the numbers stay. They do not if there were none, and after new
-    /// macros every formula is another one.
-    pub numbers: bool,
 }
 
 impl Press {
@@ -29,6 +26,15 @@ impl Press {
     pub fn note(&mut self, basis: &Basis) {
         for seen in basis.externals.iter() {
             self.looks.entry(seen.id).or_insert(seen.look);
+        }
+    }
+
+    /// Forgets the looks of entries that are gone, since no block gets their IDs
+    /// again. After it there are at most as many looks as entries. O(1) if that
+    /// was so before, else O(looks · log entries).
+    pub fn trim(&mut self, externals: &Externals) {
+        if self.looks.len() > externals.len() {
+            self.looks.retain(|id, _| externals.get(*id).is_some());
         }
     }
 }
@@ -50,7 +56,6 @@ impl View {
         }
         let mut press = Press {
             looks: HashMap::new(),
-            numbers: !self.is_source(),
         };
         let laid = self.laid.values().map(|laid| &laid.basis);
         let own = self.both().map(|one| &one.last().basis);
@@ -58,9 +63,6 @@ impl View {
             press.note(basis);
         }
         self.press = Some(press);
-        if let Some(sheets) = &mut self.sheets {
-            sheets.pin();
-        }
     }
 
     /// The touches of the last update in the text of `doc`, if something is held.
@@ -122,11 +124,13 @@ impl View {
 
     /// Whether the look of this one is held.
     #[cfg(test)]
-    pub(crate) fn is_held(&self, id: ExternalId) -> bool {
+    pub(crate) fn has_look(&self, id: ExternalId) -> bool {
         self.looks().is_some_and(|looks| looks.contains_key(&id))
     }
 
-    pub(super) fn holds_numbers(&self) -> bool {
-        self.press.as_ref().is_some_and(|press| press.numbers)
+    /// How many looks are held.
+    #[cfg(test)]
+    pub(crate) fn held_looks(&self) -> usize {
+        self.looks().map_or(0, HashMap::len)
     }
 }

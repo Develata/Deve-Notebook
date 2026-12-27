@@ -177,6 +177,53 @@ fn a_full_disk_during_initialization_retains_the_cause() {
     }
 }
 
+/// D138. `deve check` locks the ledger for reading, and may do so after an
+/// opener has tried the lock and before redb takes it. The opener has then
+/// consumed the table. It fails, and the table comes back.
+#[test]
+fn a_reader_that_takes_the_lock_during_an_open_costs_no_table() {
+    use deve_ledger::store::{Point, with_point_observer};
+    use redb::{StorageBackend, backends::FileBackend};
+    use std::{cell::Cell, ops::Bound::Unbounded, rc::Rc};
+    for recover in [false, true] {
+        let dir = Directory::new();
+        let path = dir.0.join("ledger.redb");
+        initialized(&dir.0, Options::default()).close().unwrap();
+        // All checksums but the last. That one says that the next open is to
+        // compare the file.
+        let sums = || {
+            let mut table = fs::read(dir.0.join("ledger.sums")).unwrap();
+            let seal = table.split_off(table.len() - 16);
+            (table, seal)
+        };
+        let before = sums();
+        let ledger = fs::read(&path).unwrap();
+        let reader = Rc::new(FileBackend::new(fs::File::open(&path).unwrap()));
+        let consumed = Rc::new(Cell::new(false));
+        let (lock, seen) = (reader.clone(), consumed.clone());
+        let result = with_point_observer(
+            move |point, _| match point {
+                Point::LockProbeAfter => {
+                    assert!(lock.try_lock_shared_range(Unbounded, Unbounded).unwrap());
+                }
+                Point::SumsRemovalSyncAfter => seen.set(true),
+                _ => {}
+            },
+            || match recover {
+                false => Store::open(&dir.0, repo("R1"), Options::default(), NO_TIME).map(drop),
+                true => Store::recover_derived(&dir.0, repo("R1"), Options::default()),
+            },
+        );
+        assert!(matches!(result, Err(StoreError::StoreLocked)), "{result:?}");
+        assert!(consumed.get());
+        let after = sums();
+        assert!(after.0 == before.0 && after.1 != before.1);
+        assert_eq!(fs::read(&path).unwrap(), ledger);
+        reader.unlock_range(Unbounded, Unbounded).unwrap();
+        initialized(&dir.0, Options::default()).close().unwrap();
+    }
+}
+
 /// Every table definition is fixed, so a stored table of other types or of
 /// another kind is damage, at an open and at a recovery.
 #[test]

@@ -59,6 +59,9 @@ pub enum Answer {
     /// It has no record of it either, and takes it from no session: a command that was
     /// made under a key which is not the host's now.
     Stranded,
+    /// The same, for a command under the host's key whose author is not the author of the
+    /// host's session now (D128). What was sent before can still take effect.
+    Unbound,
     /// It holds a claim, and the request waits for a dependency.
     Waiting,
     /// A terminal receipt: committed.
@@ -221,12 +224,13 @@ impl State {
                 }
             }
 
-            (Step::Ask, Host(Answer::Unknown | Answer::Stranded | Answer::Waiting))
-                if role.sends() =>
+            (
+                Step::Ask,
+                Host(Answer::Unknown | Answer::Stranded | Answer::Unbound | Answer::Waiting),
+            ) if role.sends() => Step::Send,
+            (Step::Ask, Host(Answer::Stranded | Answer::Unbound | Answer::Waiting))
+                if role == Role::Abandon =>
             {
-                Step::Send
-            }
-            (Step::Ask, Host(Answer::Stranded | Answer::Waiting)) if role == Role::Abandon => {
                 Step::Unlink(None)
             }
             (Step::Ask, Host(Answer::Conflict)) if role == Role::Abandon => {
@@ -352,6 +356,7 @@ mod tests {
         let stays = [
             Open::Host(Unknown),
             Open::Host(Stranded),
+            Open::Host(Unbound),
             Open::Host(Waiting),
             Open::Host(Conflict),
             Open::Host(Refused),

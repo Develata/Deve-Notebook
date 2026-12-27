@@ -197,7 +197,11 @@ fn what_cannot_be_drawn_is_text() {
         assert_eq!(texts(&pane), ["x"]);
         assert_eq!(styles(&pane, 0)[0].1, style);
         assert_eq!(pane.view.laid(0).unwrap().frames.len(), 1);
-        let object = pane.show().beside(after(11), Affinity::After).unwrap();
+        // It has places in it, so it is no object beside one. A click finds it.
+        let layout = pane.show();
+        assert_eq!(layout.beside(after(11), Affinity::After), Ok(None));
+        let caret = layout.caret(after(11)).unwrap().rect;
+        let object = layout.hit(point(caret.x + 1.0, caret.y + 1.0)).object;
         assert_eq!(object.unwrap().kind, ObjectKind::Diagram(id));
     }
 }
@@ -209,6 +213,8 @@ fn the_text_of_an_image_is_one_piece_on_screen() {
     for (text, is_rtl) in [
         ("אב![גד](https://a) ה", true),
         ("a ![גד](https://a)ב", false),
+        // Without the sign in it: the 12 would stand between its words.
+        ("אב![a\u{2069}](https://a)12", true),
     ] {
         let pane = pane(text, Live, 400.0);
         let start = text.find('!').unwrap();
@@ -222,6 +228,22 @@ fn the_text_of_an_image_is_one_piece_on_screen() {
         }
         assert_eq!(ends, want, "{text}");
     }
+}
+
+/// One that ends or begins an isolation would let the text around it in.
+#[test]
+fn the_text_of_an_image_has_no_signs_for_the_direction() {
+    let text = "אב![a\u{2069} b\u{2066}&#x202e;](https://a\u{2068}) 12 ג";
+    let mut pane = pane(text, Live, 400.0);
+    let want = "אב\u{2068}a b https://a\u{2069} 12 ג";
+    assert_eq!(texts(&pane), [want]);
+    pane.answer(&[State::Failed]);
+    pane.update(Scroll::Keep);
+    let want = "אב\u{2068}![a b&#x202e;](https://a)\u{2069} 12 ג";
+    assert_eq!(texts(&pane), [want]);
+    // One with nothing else shows as little as one without a text.
+    let pane = self::pane("a![\u{2069}]()b", Live, 400.0);
+    assert_eq!(texts(&pane), ["ab"]);
 }
 
 /// Of the alternative text only the letters count.

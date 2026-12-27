@@ -8,10 +8,10 @@ use super::{
     beside::committed,
     client::{self, Connected, Target},
     load::bounded,
-    process::Host,
+    process::{Host, Memory},
 };
 use crate::spike2::production::plan::request_id;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use deve_model::{
     BranchId, DocId, IntentId, OpId,
     request::{Command, CommandBase, EditInput, RequestForm, RequestV1, Splice},
@@ -42,8 +42,8 @@ pub(super) fn run(
     host: &mut Host,
     docs: &[DocId],
     seed: u64,
+    before: Memory,
 ) -> Result<(Value, bool)> {
-    let before = host.memory().context("the host's memory is not readable")?;
     let mut peak = before;
     let mut readings = 0u64;
     let barriers = (Barrier::new(docs.len()), Barrier::new(docs.len()));

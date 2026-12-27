@@ -1,0 +1,173 @@
+# Checking the two-peer exchange
+
+This experiment exercises the [unsigned Phase 5 draft](../../docs/work/5-sync.md).
+Run from this directory with the Python standard library. The recorded
+run used Python 3.13. No workspace crate, service or trace is needed.
+
+~~~sh
+python3 -B -m unittest -q
+python3 -I -B probe.py
+~~~
+
+## Model boundary
+
+- [replica.py](replica.py) models a fixed repository, durable arrivals
+  and the B5 fixpoint for missing dependencies, recorded rejections
+  and version regression. The tests name bodies with distinct symbols
+  for distinct content, including any payload not represented here.
+  A v1 per-DAG `seq` records a local admission position. The model
+  omits it and does not infer order between replicas from it. It also
+  maintains target covers separately from exact global L maxima. For
+  documents and tree remove own-branch parents. For the repository
+  remove direct same-target dependencies of either kind. The model
+  maintains this cover incrementally. S1 needs a repository scan.
+  Siblings can share an author and dependencies. Positive signature
+  labels mean verified copies of one body. Zero denotes an invalid copy.
+- [exchange.py](exchange.py) retains the baseline sweep. Only
+  advertisement, gap answers, page offers, requests and replies pass
+  between the sides. They are Python values. An attempt is identified
+  by object identity. This assumes authenticated binding and detects
+  stale replies in the model only. Memory holds the whole cut for
+  enumeration. A request for a direct page stands for the sender's own
+  choice to put IDs and bodies in one message.
+- [discovery.py](discovery.py) compares admitted covers. Above 256
+  source heads, only differing groups send ID lists. The model uses
+  SHA-256 of a document's symbolic name as its DocId and assumes
+  distinct inputs give distinct digests on these cuts. One FIFO
+  shares expansion and probe limits across targets. A lazy walk of
+  K's past gives local differences. The receiver summarizes records
+  outside that past with a fresh salt, including pending records.
+- [delta.py](delta.py) merges per-DAG sorted runs. It chooses direct
+  or exact delivery per op before grouping consecutive equal choices.
+  A negative propagates even through omitted rules and parked copies
+  when the complete exception list fits. Listed positives remain exact.
+  Both exchanges share page bounds, request validation, delivery and retry.
+- [live.py](live.py) follows a single writer. Drive all source writes
+  through `Delivery.commit` while following. Insertion order in the
+  heights map gives first admissions, including wake-ups. A generation
+  can start with existing history. Eviction and abbreviation are
+  injected. A `Reset` requires discarding the link and opening a fresh
+  one. The page driver serializes replies. `Window` checks cumulative
+  credit for supplied bytes independently of `Follow.finish`. There
+  is no transport scheduler in the model.
+- Each new original at the receiver commits separately in this model.
+  A simulated reopen replays the retained originals, possibly from an
+  earlier prefix, replacing the local epoch. This checks cursor loss
+  only. The product must restore the recorded state, including holds,
+  without recomputing it. Numeric rules 2 and 3
+  stand for hypothetical decoders. These examples assume all other
+  static and contextual checks pass and there is room for every op.
+  Abstract edge patterns include graphs with no corresponding v1
+  payload. No claim about a wire encoding, signatures, disk, real
+  limits, hold policy, or elapsed time follows.
+
+## Count the difference
+
+[probe.py](probe.py) gives both exchanges a one-branch chain and a
+receiver short by the last original, with 200 bytes per frame, 173
+items and 127 KiB per page. The baseline hint has seeded 1% extra
+positives. The new filter is empty because the entire receiver history
+is in the common past.
+
+| N | Old pages / explicit IDs | New pages / explicit IDs | New slots | Head / probe IDs | Probe rounds | Bitmap bytes | Bodies each |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1,000 | 6 / 1,000 | 1 / 0 | 1 | 1 / 1 | 1 | 0 | 1 |
+| 4,000 | 24 / 4,000 | 1 / 0 | 1 | 1 / 1 | 1 | 0 | 1 |
+| 16,000 | 93 / 16,000 | 1 / 0 | 1 | 1 / 1 | 1 | 0 | 1 |
+
+A **slot** counts an eligible occurrence on a data page, even if sent
+directly. **Explicit IDs** count every ID on exact offer pages, including
+ones already recorded. Neither includes discovery, body fields or retries.
+
+For the same cut each new slot is an old slot. An old global skip
+implies every per-target cover is admitted. With **identical per-ID
+answers** and no bitmap overflow, each new explicit ID was positive and
+hence on an old exact page. Compare bitmap overflow in exact mode on both sides.
+Different salts or fallback versus lucky negatives need not preserve
+the explicit-ID inequality. Neither bound limits all metadata or pages.
+
+## New checks
+
+[Differential checks](test_comparison.py) repeat all three baseline
+enumerations below, including upgrades, from separate copies of each
+initial state. Compare actual offers, admissions, recorded states,
+L heads and retained copies. Check the residual against an independent
+walk, the bound `2d − 1` for d > 0, probe uniqueness and bounds. When hits
+include every record, require exactly the missing bodies. Also run
+300 seeded histories with overlapping paths and four targets.
+
+[Search cases](test_search.py) check 13 suffixes of 20,000 edits. Writers
+name all local heads. Counts below exclude heads, with 10,000 missing.
+
+| Writers / delay | Forks missing | Probe rounds | Probe IDs | Candidates |
+|---|---:|---:|---:|---:|
+| 1 / 1 | 0 | 14 | 14 | 16,383 |
+| 2 / 2 | 5,020 | 13 | 28 | 16,131 |
+| 2 / 10 | 6,634 | 11 | 84 | 10,734 |
+| 5 / 5 | 9,533 | 10 | 86 | 13,091 |
+
+Chains and layers attain `2d − 1`. A spine takes d rounds. A merge can
+probe all nonheads. Refilling the allowance instead would leave 72
+candidates for d = 16. Equal covers of 10,000 documents send no head IDs.
+
+[Reconnect traces](test_delta.py) cover opaque and parked heads,
+cross-document order, incomplete pages, the two deployment topologies,
+rollback and repeated one-body connections. The empty-first-page
+trace stays stuck. In the A5 control, salt zero and receiver-only
+ID 1 give an actual false positive for 27503. Its child is negative.
+Check the exact request and both bodies in causal order. Other tests
+check fresh salts, bitmap fallback, an unrelated rejection, parked
+intermediates and exception overflow.
+
+[Live traces](test_live.py) include append during the cut, filtered-empty
+commits, wake-ups, echoes, retention boundaries, generation changes,
+ahead and reused numbers, missing rows, repeated and invalid credit acks
+and a commit larger than its credit window.
+
+## Original 29 checks on 2026-12-26
+
+[Traces](test_traces.py) and [enumerations](test_finite.py) ran 29
+tests. The small graph checks compute the expected sets directly
+from the topologically ordered input edge matrix.
+
+- With four operations in a chosen topological order, each of six
+  possible edges is absent, a parent or an auth dependency. Cross
+  all 729 graphs with 16 initial record sets, including parked
+  records, and 16 Bloom answer vectors, using rules 1 and page
+  limits of two items and four weight units. For these 186,624 cases
+  compare the final admitted set and exact L heads. When the hints
+  cover all known records, also require exactly the missing bodies.
+- With three operations and rules 1, 2 and 3, assign labels monotone
+  along dependencies. Grouped by edge count, the numbers of labelled
+  graphs are 27, 108, 152 and 80. Cross with all eight version
+  subsets for 2,936 cases. Check the offered subset, order, fixpoint
+  and heads. Upgrade on the same receiver, then check full admission.
+- For all 362 other labelled three-vertex graphs, cross every subset
+  of records with all its arrival orders (1 + 3 + 6 + 6). In 5,792
+  cases compare each state with a transitive-closure oracle. A
+  regression in a complete past rejects its recorded descendants
+  along recorded edges. Check that the exchange offers just admitted
+  originals to a fresh peer supporting all three rules.
+- Check every cut in one three-original response. Simulate a longer
+  chain of 16,385 frames, charging each 1,024 bytes. With 173 items
+  and 127 KiB per page, disconnect after 90 pages and 11 more
+  records. The remaining transfer contains exactly the suffix. With
+  101 items and the same byte limit, expect 162 full pages and a
+  final 23 frames. These numbers are fixture parameters. No payload
+  bytes cross a network.
+- Check direct links and a relay, in-flight appends, stale replies,
+  two senders, sender and receiver recovery, incompatible versions
+  and a relay that cannot admit a dependency.
+- In isolated copies, 20 intentional changes each turned the relevant
+  test red. They suppressed closure under a newer head, confused
+  parked with admitted, dropped repository heads or auth edges,
+  accepted a short head stream, trusted Bloom positives, ignored
+  promised gaps, resumed across receiver recovery, accepted an old
+  attempt, advanced on a lost final reply, broke the page or single
+  item bound, replaced the first signature, stored an unsupported
+  version, skipped parked wake-up, accepted reordered requests, kept
+  an invalid attempt live, dropped the item cap, allowed a version
+  regression or ignored a rejected dependency. The original files
+  passed before and after.
+
+The actual host, network, fault and adoption tests remain due in Phase 5.

@@ -68,7 +68,7 @@ enum State {
 /// The name of a host's answer, if it is one about the request.
 fn status(heard: &Heard) -> Option<&'static str> {
     Some(match heard {
-        Heard::Unknown | Heard::Stranded => "unknown",
+        Heard::Unknown | Heard::Stranded | Heard::Unbound => "unknown",
         Heard::Waiting(_) => "waiting",
         Heard::Conflict => "conflict",
         Heard::Receipt(receipt, _) => match receipt.state {
@@ -77,6 +77,17 @@ fn status(heard: &Heard) -> Option<&'static str> {
         },
         Heard::Refused(_) => return None,
     })
+}
+
+/// What the reader of a rejected receipt can do about it.
+fn advised(heard: &Heard) -> Option<&'static str> {
+    match heard {
+        Heard::Receipt(receipt, _) => match &receipt.state {
+            ReceiptState::Rejected(rejection) => Failure::advice(rejection.code),
+            ReceiptState::Committed => None,
+        },
+        _ => None,
+    }
 }
 
 /// What became of one entry, for the programs that asked for it.
@@ -139,7 +150,7 @@ impl Work<'_, '_> {
                     continue;
                 };
                 let here = self.found.has(head.as_ref());
-                let (mut said, mut why) = (None, None);
+                let (mut said, mut why, mut advice) = (None, None, None);
                 if ask && here && failed.is_none() && matches!(state, State::Orphaned) {
                     match self.work(&mut work).await {
                         Ok(Worked {
@@ -149,6 +160,7 @@ impl Work<'_, '_> {
                         Ok(worked) => {
                             said = worked.heard.as_ref().and_then(status);
                             why = worked.heard.as_ref().and_then(rejected);
+                            advice = worked.heard.as_ref().and_then(advised);
                             if let (None, step::End::Open(open)) = (said, worked.end) {
                                 let open_for = Failure::open(open, &worked);
                                 match open {
@@ -162,7 +174,7 @@ impl Work<'_, '_> {
                     }
                 }
                 let code = why.map(|why| why.code);
-                self.listed(id, head.as_ref(), &state, said, code.as_deref())?;
+                self.listed(id, head.as_ref(), &state, said, code.as_deref(), advice)?;
                 rows.push(entry_row(id, head.as_ref(), &state, said, code.as_deref()));
             }
         }
@@ -197,6 +209,7 @@ impl Work<'_, '_> {
         state: &State,
         said: Option<&str>,
         code: Option<&str>,
+        advice: Option<&str>,
     ) -> Result<(), End> {
         let mut words = vec![name(state).to_owned(), id.to_string()];
         words.extend([said, code].into_iter().flatten().map(str::to_owned));
@@ -204,8 +217,10 @@ impl Work<'_, '_> {
         if let Some(head) = head.filter(|head| !self.found.has(Some(head))) {
             words.push(format!("at {}", line(&of_file(&head.instance))));
         }
-        self.output
-            .people(|out| writeln!(out, "{}", words.join(" ")))
+        self.output.people(|out| {
+            writeln!(out, "{}", words.join(" "))?;
+            advice.iter().try_for_each(|text| writeln!(out, "  {text}"))
+        })
     }
 
     async fn resend(mut self, journal: Option<Journal<'_>>, id: Option<EntryId>) -> Answer {
@@ -329,7 +344,7 @@ impl Work<'_, '_> {
                 step::End::Gone => return Err(Failure::no_entry(id).into()),
                 step::End::Dequeued(_) | step::End::Removed => {
                     self.output.concluded(Outcome::Done);
-                    return self.removed(id, &work, worked.end);
+                    return self.removed(id, &work, &worked);
                 }
                 step::End::InFlight => Failure::in_flight(&id.to_string()).into(),
                 step::End::Open(Open::NotGiven) => self.output.not_given(),
@@ -346,15 +361,23 @@ impl Work<'_, '_> {
     }
 
     /// The entry is gone. A conflict is no receipt, so nothing said yet where it is kept.
-    fn removed(&mut self, id: EntryId, work: &journal::Work<'_>, end: step::End) -> Answer {
-        let conflict = end == step::End::Dequeued(Judged::Conflict);
+    fn removed(&mut self, id: EntryId, work: &journal::Work<'_>, worked: &Worked) -> Answer {
+        let conflict = worked.end == step::End::Dequeued(Judged::Conflict);
         let record = work.record().filter(|_| conflict);
+        // Every other command that is given up unknown goes nowhere any more (S2 §1.8).
+        let late = matches!(worked.heard, Some(Heard::Unbound));
         self.output.people(|out| {
             writeln!(out, "removed {id}")?;
-            match record {
-                Some(record) => writeln!(out, "  RequestConflict, record {}", line(&file(record))),
-                None => Ok(()),
+            if let Some(record) = record {
+                writeln!(out, "  RequestConflict, record {}", line(&file(record)))?;
             }
+            if late {
+                writeln!(
+                    out,
+                    "  if it was sent before, the host may still carry it out"
+                )?;
+            }
+            Ok(())
         })?;
         Ok(Some(Box::new(row(id, "removed").value())))
     }

@@ -100,7 +100,7 @@ fn the_visible_part_of_a_fraction_survives_scrolling_its_row_out_of_view() {
     assert!(mismatch.is_empty(), "wrong viewport crops: {mismatch:?}");
 }
 
-const TALL: &str = r"$$\def\tall{\smash{\rule[-3em]{0.5em}{7em}}}x\tall$$";
+pub(super) const TALL: &str = r"$$\def\tall{\smash{\rule[-3em]{0.5em}{7em}}}x\tall$$";
 
 /// The limit of the rule. The formula is laid out up to one screen from the
 /// window, and its ink is painted as long as it is.
@@ -352,8 +352,8 @@ fn check_order_of_rules(text: &str, height: usize, top: usize) {
 }
 
 /// The host can switch modes while the button stays down. A press begun
-/// in Source holds no equation numbers. Let normal read-ahead resolve a
-/// forward reference on a later frame without edits, resize or scrolling.
+/// in Source has no equation numbers, so the first update of Preview makes
+/// them. A forward reference that is read later waits for the release.
 fn press_from_source(text: &str, height: f32) -> Pane {
     let mut pane = Pane::new(text, Mode::Source, WIDTH as f32, height);
     pane.settings.metrics.text = Type::new("Text", 40.0, ROW as f32, 400).unwrap();
@@ -387,16 +387,19 @@ fn a_newly_visible_owner_is_painted_once_after_a_delayed_reference() {
     assert!(top(&pane) >= 224.0);
     assert_eq!(tall_rules(&pane).len(), 1);
 
-    // Fitting the wide reference shrinks the measured display before
-    // the owner. Its old extra and current visible row must be disjoint.
+    // The number is found, but it waits for the release.
     let next = pane.update(Scroll::Keep);
     assert_eq!(next.unread, 0);
+    assert_eq!((next.scroll, &next.stamp), (first.scroll, &first.stamp));
+
+    // Fitting the wide reference shrinks the measured display before
+    // the owner. Its old extra and current visible row must be disjoint.
+    pane.is_down = false;
+    let next = pane.update(Scroll::Keep);
     assert_eq!(next.scroll.offset.y(), 0.0);
     assert!(top(&pane) < 224.0);
-    let held = tall_rules(&pane);
-    pane.is_down = false;
-    pane.update(Scroll::Keep);
     let ordinary = tall_rules(&pane);
     assert_eq!(ordinary.len(), 1);
-    assert_eq!(held, ordinary);
+    pane.update(Scroll::Keep);
+    assert_eq!(tall_rules(&pane), ordinary);
 }
