@@ -3,6 +3,7 @@
 #[cfg(feature = "testkit")]
 use super::Point;
 use super::disk::{ReadRows, Tab};
+mod sync;
 use super::lifecycle::Versions;
 use super::reach::{FrontierQuery, Index, Query};
 use super::stop::Stop;

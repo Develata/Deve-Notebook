@@ -176,8 +176,15 @@ pub(super) fn check_frame_count<T: ReadableTable<Key, Value>>(rows: &Rows<T>) ->
     Ok(())
 }
 
+#[cfg(feature = "testkit")]
+thread_local! {
+    pub(super) static REQUIRED_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl<T: ReadableTable<Key, Value>> Rows<T> {
     pub(super) fn required(&self, tab: Tab, key: &[u8]) -> Result<AccessGuard<'_, Value>> {
+        #[cfg(feature = "testkit")]
+        REQUIRED_READS.set(REQUIRED_READS.get().wrapping_add(1));
         self[tab]
             .get(key)?
             .ok_or(StoreError::StoreCorrupt(tab.name()))
