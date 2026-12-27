@@ -34,3 +34,21 @@ pub struct Context {
     /// Wording of platform-specific actions.
     pub platform: Platform,
 }
+
+impl Context {
+    /// Group a nonnegative count in threes in both supported locales.
+    pub fn number(self, count: u64) -> String {
+        let mut text = count.to_string();
+        let mut at = text.len();
+        while at > 3 {
+            at -= 3;
+            text.insert(at, ',');
+        }
+        text
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/messages.rs"));
+
+#[cfg(test)]
+mod tests;
