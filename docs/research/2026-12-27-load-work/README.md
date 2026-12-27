@@ -453,14 +453,24 @@ is in [signed-text.md](signed-text.md). The kernel has two ways to find a cover,
 equal. A load that changes over needs 8 bytes for each event, and 4 for each event, link and target. No result, stored
 row or op format changes. Until the owner has decided, nothing of §4 is built.
 
-**Q2. Which least service must survive a load under way?** Today none: `open` loads the judging tree before it
-returns. *Options:* (a) none, with progress shown. (b) What needs no replica: raw export and sending admitted frames
-to peers. (c) Also reading a document by ID once its own text is loaded, marked "place not known yet". *Recommended:*
-(c). All that needs paths or a judgment waits: listing, moving, creating, every edit, and taking frames from others. A
-peer that sends gets Limit. As `5-sync.md` says, nothing is then acknowledged that is not recorded, and the peer asks
-again later, so a Limit is a "not now" and never a receipt. A damaged store still stops everything as it does today: a
-load that waits must not look like one that failed. *Cost of (c):* a second state of the engine in every caller, and a
-reader who sees a text without its place.
+**Q2. What should a device still do while its tree loads, or when the memory stop has struck its tree?**
+
+*Now.* Nothing: `open` loads the judging tree before it returns.
+
+*What is possible without a tree.* Raw export of the stored log. Sending admitted frames to a peer, but only until a
+Limit ends the session: when the peer offers ops that need a judgment, this device answers Limit, and by `5-sync.md`
+that ends both directions and drops what was still on its way out. Nothing unrecorded is acknowledged. A later
+comparison starts anew, when the two meet again. It is no retry that anyone guarantees. Everything that needs a path
+or a judgment of the tree waits: listing, moving, creating.
+
+*Options.* (a) Nothing, with progress shown. (b) Raw export, and sending until a Limit ends the session. (c) Also
+reading a document by its ID once its own text is loaded, marked "place not known yet".
+
+*Recommended:* (c), read-only: no edit until the tree is there. A damaged store still stops everything as it does
+today, and a load that waits must not look like one that failed.
+
+*Cost of (c).* The engine has one more state, which every caller must handle, and a reader may see a text without its
+place. For (b) and (c) sync gives no promise that a peer has all it was sent.
 
 **No third question.** An earlier version asked whether sibling deletes may share their ranges in the walker. That
 concerns memory alone (§7), changes no result and no signed text, and can wait for a work item on texts. Until then
