@@ -492,6 +492,11 @@ proptest! {
             for (a, b) in kept.iter().zip(&whole.glyphs) {
                 prop_assert_eq!((a.face, a.id), (b.face, b.id));
             }
+            // Nothing begins outside of it, but for the box of a mark that its font
+            // lacks: that can stand out to the left of the blank before it.
+            for glyph in one.glyphs.iter().filter(|g| g.id != 0) {
+                prop_assert!((-0.01..=one.width() + 0.01).contains(&glyph.x), "{:?}", glyph);
+            }
         } else {
             prop_assert_eq!(one.width(), 0.0);
         }
