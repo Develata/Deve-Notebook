@@ -166,6 +166,34 @@ impl Engine {
         })
     }
 
+    /// Register the writer's single nonblocking rights-change signal.
+    /// It also fires on commits without admissions, before stream publication.
+    pub fn watch_rights(&mut self, notify: impl Fn() + Send + Sync + 'static) {
+        self.store.watch_rights(notify);
+    }
+
+    /// Unknown means sync cannot proceed. Local signing still uses admitted rights.
+    pub fn waiting_revocations(
+        &self,
+        grant: deve_model::OpId,
+    ) -> Result<Option<Vec<deve_model::OpId>>> {
+        self.store.waiting_revocations(grant)
+    }
+
+    /// Consume one prefix. Publish views only for actual admissions.
+    pub fn deliver_peer_slice(
+        &mut self,
+        frames: &[deve_ledger::store::PeerFrame<'_>],
+        caps: deve_ledger::store::Pending,
+        limits: DeliverySliceLimits,
+    ) -> Result<deve_ledger::store::PeerSlice> {
+        let slice = self
+            .store
+            .deliver_peer_slice(frames, caps, limits, &*self.clock)?;
+        self.after_commit(slice.commit.as_ref())?;
+        Ok(slice)
+    }
+
     /// Delivers one product slice on the writer.
     pub fn deliver_product_slice(
         &mut self,
