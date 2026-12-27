@@ -67,7 +67,7 @@ impl Sidebar {
             visits: Default::default(),
         }
     }
-    fn insert(&mut self, n: &Node<'_>) {
+    pub(super) fn insert(&mut self, n: &Node<'_>) {
         let key = Key {
             id: n.id,
             parent: n.parent,
@@ -78,23 +78,26 @@ impl Sidebar {
         self.links.entry(n.parent).or_default().insert(key.clone());
         self.rows.insert(n.id, key);
     }
+    fn replace(&mut self, id: Id, node: Option<&Node<'_>>) {
+        if let Some(old) = self.rows.remove(&id) {
+            let set = self.links.get_mut(&old.parent).unwrap();
+            set.remove(&old);
+            if set.is_empty() {
+                self.links.remove(&old.parent);
+            }
+        }
+        if let Some(n) = node {
+            self.insert(n)
+        } else {
+            self.expanded.remove(&id);
+        }
+    }
     pub fn update(&mut self, t: &deve_client::Tree, delta: Option<&[Id]>) {
         let next = self.chosen.and_then(|id| self.after_branch(id));
         let prev = self.chosen.and_then(|id| self.step(id, false));
         if let Some(ids) = delta {
             for &id in ids {
-                if let Some(old) = self.rows.remove(&id) {
-                    let set = self.links.get_mut(&old.parent).unwrap();
-                    set.remove(&old);
-                    if set.is_empty() {
-                        self.links.remove(&old.parent);
-                    }
-                }
-                if let Some(n) = t.node(id) {
-                    self.insert(n)
-                } else {
-                    self.expanded.remove(&id);
-                }
+                self.replace(id, t.node(id));
             }
         } else {
             self.rows.clear();
@@ -104,7 +107,7 @@ impl Sidebar {
             }
             self.expanded.retain(|id| self.rows.contains_key(id));
         }
-        if self.chosen.is_some() {
+        if self.chosen.is_some_and(|id| !self.live(id)) {
             self.chosen = [self.chosen, next, prev, self.root()]
                 .into_iter()
                 .flatten()
@@ -129,6 +132,11 @@ impl Sidebar {
             dst = k.parent
         }
         false
+    }
+    pub fn title(&self, id: Id) -> String {
+        self.rows
+            .get(&id)
+            .map_or_else(|| short(id), |k| printable(&k.name))
     }
     pub fn folder(&self, id: Id) -> bool {
         self.rows.get(&id).is_some_and(|k| k.folder)
@@ -283,7 +291,20 @@ impl Sidebar {
             w.indent = 8. + depth as f32 * 14.;
             w.selected = self.chosen == Some(id);
             w.expanded = k.folder.then(|| self.expanded.contains(&id));
-            if self.before(k).is_some_and(|p| p.name == k.name) {
+            // A directory of the same name precedes even non-adjacent files.
+            if self.before(k).is_some_and(|p| p.name == k.name)
+                || (!k.folder
+                    && self.links[&k.parent]
+                        .range(
+                            Key {
+                                folder: true,
+                                id: Id::ROOT,
+                                ..k.clone()
+                            }..,
+                        )
+                        .next()
+                        .is_some_and(|p| p.folder && p.name == k.name))
+            {
                 w.hint = short(id);
             }
             w
@@ -327,5 +348,17 @@ mod tests {
         assert_eq!(side.chosen, Some(node(1, dir.id, NodeKind::Doc, "same").id));
         side.navigate(KeyPress::Left, 20);
         assert_eq!(side.chosen, Some(dir.id));
+        for i in 1..=1000 {
+            let moved = node(i, Id::ROOT, NodeKind::Doc, "same");
+            side.replace(moved.id, Some(&moved));
+        }
+        assert_eq!(side.links[&dir.id].len(), 4000);
+        side.visits.set(0);
+        let rows = side.widgets(20).collect::<Vec<_>>();
+        assert_eq!(side.visits.get(), 20);
+        assert_eq!(
+            rows[1].action,
+            Action::Row(node(1001, dir.id, NodeKind::Doc, "same").id)
+        );
     }
 }

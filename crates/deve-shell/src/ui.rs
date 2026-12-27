@@ -35,7 +35,7 @@ pub(super) enum Action {
     Sidebar,
     Row(Id),
     Tab(Id),
-    Close,
+    Close(Id),
     Cancel,
     New(NodeKind),
     Dismiss,
@@ -101,6 +101,18 @@ impl Shell {
     pub(super) fn rows(&self) -> usize {
         ((self.active.panel.height() - 82.) / 26.) as usize
     }
+    pub(super) fn check_trash(&mut self) {
+        let trashed = self
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.node(self.doc))
+            .is_some()
+            && !self.side.live(self.doc);
+        if self.active.trashed != trashed {
+            self.active.trashed = trashed;
+            self.active.say();
+        }
+    }
     pub(super) fn sync_ui(&mut self) {
         let lang = self.language();
         let mut list = vec![Widget::new(
@@ -109,7 +121,8 @@ impl Shell {
             msg::tree::sidebar(lang),
             [78., 4., 32., 30.],
         )];
-        self.tab_widgets(&mut list);
+        self.tabs
+            .widgets(&mut list, &self.side, &self.active.panel, self.doc);
         if self.side.visible {
             list.push(Widget::new(
                 Action::Label,
@@ -120,6 +133,13 @@ impl Shell {
             list.extend(self.side.widgets(self.rows()));
         }
         self.tree_widgets(&mut list);
+        // A transient button (e.g. Dismiss) can disappear while focused.
+        // Keep keyboard navigation on a visible control in that case.
+        if let Some(action) = self.focus
+            && !list.iter().any(|w| w.action == action)
+        {
+            self.focus = Some(Action::Sidebar);
+        }
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
         }
@@ -141,6 +161,7 @@ impl Shell {
             Changed(ids) => self.side.update(self.tree.as_ref().unwrap(), Some(&ids)),
             other => return self.command_news(other),
         }
+        self.check_trash();
         self.reconcile(snapshot);
         if matches!(self.focus, Some(Action::Row(_))) {
             self.focus = self.side.chosen.map(Action::Row).or(Some(Action::Sidebar));
@@ -158,7 +179,7 @@ impl Shell {
     fn activate(&mut self, a: Action) {
         match a {
             Action::Tab(id) => self.open_tab(id, true),
-            Action::Close => self.close_tab(self.doc),
+            Action::Close(id) => self.close_tab(id),
             Action::Cancel => self.cancel(),
             Action::Sidebar => {
                 self.side.visible = !self.side.visible;
@@ -186,7 +207,7 @@ impl Shell {
             KeyPress::Cycle(back) => self.cycle(back),
             KeyPress::Close => self.close_tab(self.doc),
             KeyPress::Open(new) => {
-                if let Some(id) = self.side.chosen {
+                if let Some(Action::Row(id)) = self.focus {
                     self.tabs.command_click = new;
                     self.activate(Action::Row(id));
                     self.tabs.command_click = false;
@@ -240,7 +261,7 @@ impl Shell {
                 if let Some(w) = self.active.panel.widgets.iter().find(|w| w.hit(x, y)) {
                     match w.action {
                         Action::Tab(id) => self.close_tab(id),
-                        Action::Close => self.close_tab(self.doc),
+                        Action::Close(id) => self.close_tab(id),
                         _ => {}
                     }
                 }
@@ -266,7 +287,9 @@ impl Shell {
             }
             Event::Release if self.held.is_some() => {
                 let a = self.held.take().unwrap();
-                self.activate(a);
+                if !matches!(a,Action::Row(id) if !self.side.live(id)) {
+                    self.activate(a);
+                }
                 self.tabs.command_click = false;
             }
             Event::Insert(_) | Event::Command(_) if self.focus.is_some() => {}

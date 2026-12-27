@@ -11,6 +11,7 @@ struct Pending {
     durable: bool,
     parent: Option<Id>,
     abandoning: bool,
+    delay: Option<String>,
 }
 struct Notice {
     id: Option<RequestId>,
@@ -22,6 +23,71 @@ pub(super) struct Edit {
     node: Id,
     create: Option<NodeKind>,
     original: String,
+    clipboard: Option<FieldRequest>,
+}
+
+struct FieldRequest {
+    ticket: Ticket,
+    effect: Option<Effect>,
+    source: String,
+    selection: std::ops::Range<usize>,
+    command: Command,
+}
+impl Edit {
+    pub fn enabled(&self, c: Command) -> bool {
+        use Command::*;
+        self.field.field.marked().is_none()
+            && match c {
+                Cut | Copy => !self.field.field.selection().is_empty(),
+                Paste | SelectAll | Move(..) | Edge(..) | Delete(..) | Enter => true,
+                _ => false,
+            }
+    }
+    fn command(&mut self, c: Command) {
+        if !self.enabled(c) {
+            return;
+        }
+        let field = &mut self.field.field;
+        if matches!(c, Command::Cut | Command::Copy | Command::Paste) {
+            let ticket = Ticket(Default::default());
+            let selection = field.selection();
+            let effect = if c == Command::Paste {
+                Effect::Read(ticket.clone())
+            } else {
+                Effect::Write(ticket.clone(), field.text[selection.clone()].to_owned())
+            };
+            self.clipboard = Some(FieldRequest {
+                ticket,
+                effect: Some(effect),
+                source: field.text.clone(),
+                selection,
+                command: c,
+            });
+        } else {
+            field.command(c)
+        }
+    }
+    pub fn effect(&mut self) -> Option<Effect> {
+        self.clipboard.as_mut()?.effect.take()
+    }
+    pub fn answer(&mut self, ticket: &Ticket, event: &Event) -> bool {
+        let Some(request) = self.clipboard.take_if(|r| r.ticket == *ticket) else {
+            return false;
+        };
+        let f = &mut self.field.field;
+        if f.text == request.source && f.selection() == request.selection && f.marked().is_none() {
+            match event {
+                Event::Taken(_, true) if request.command == Command::Cut => {
+                    f.replace(request.selection, "")
+                }
+                Event::Pasted(_, Some(text)) if request.command == Command::Paste => {
+                    self.field.input(Call::Insert(text.clone(), None), 65536);
+                }
+                _ => {}
+            }
+        }
+        true
+    }
 }
 struct Drag {
     node: Id,
@@ -106,7 +172,9 @@ impl Actions {
             }
         }
         if let Some((_, p)) = self.pending.front() {
-            let state = if !p.durable {
+            let state = if let Some(why) = &p.delay {
+                why.as_str()
+            } else if !p.durable {
                 m::saving(l)
             } else if self.offline {
                 m::waiting(l)
@@ -135,7 +203,13 @@ impl Shell {
                 a.offline = matches!(access, deve_editor::Access::Paused(_))
             }
             TreeEvent::Given(row) => {
+                let delay = if let TreeState::Held(code) = &row.state {
+                    Some(m::issue(l, code.as_str()))
+                } else {
+                    None
+                };
                 if let Some((_, p)) = a.pending.iter_mut().find(|(id, _)| *id == row.id) {
+                    p.delay = delay;
                     p.durable = true
                 } else {
                     a.pending.push_back((
@@ -146,6 +220,7 @@ impl Shell {
                             durable: true,
                             parent: None,
                             abandoning: false,
+                            delay,
                         },
                     ))
                 }
@@ -195,7 +270,11 @@ impl Shell {
                 a.notice(None, refusal(l, c.as_str()))
             }
             TreeEvent::Unreadable(_) => a.notice(None, msg::problem::local_io(l).into()),
-            TreeEvent::Waiting { code, .. } => a.local = Some(refusal(l, code.as_str())),
+            TreeEvent::Waiting { id, code } => {
+                if let Some((_, p)) = a.pending.iter_mut().find(|(key, _)| *key == id) {
+                    p.delay = Some(refusal(l, code.as_str()));
+                }
+            }
             _ => {}
         }
     }
@@ -272,7 +351,7 @@ impl Shell {
             return false;
         };
         if let Cmd::Move { node, dst } = cmd
-            && !self.side.allows(node, dst)
+            && (!self.side.allows(node, dst) || !self.side.live(dst))
         {
             self.actions.local = Some(msg::problem::cycle(l).into());
             return false;
@@ -305,6 +384,7 @@ impl Shell {
                         parent,
                         durable: false,
                         abandoning: false,
+                        delay: None,
                     },
                 ));
                 true
@@ -353,6 +433,7 @@ impl Shell {
             node,
             create: kind,
             original,
+            clipboard: None,
         });
     }
     fn finish_name(&mut self, cancel: bool) -> bool {
@@ -448,6 +529,11 @@ impl Shell {
     }
     pub(super) fn tree_input(&mut self, event: &Event) -> bool {
         match event {
+            Event::Front(false) => {
+                self.held = None;
+                self.actions.drag = None;
+                return false;
+            }
             Event::Key(KeyPress::Escape) => {
                 self.held = None;
                 self.actions.drag = None;
@@ -470,7 +556,7 @@ impl Shell {
                 return true;
             }
             Event::Key(KeyPress::Delete) if self.actions.edit.is_none() => {
-                if let Some(node) = self.side.chosen {
+                if let Some(Action::Row(node)) = self.focus {
                     self.send_tree(Cmd::Delete { node });
                 }
                 return true;
@@ -499,7 +585,7 @@ impl Shell {
             Event::Insert(s) => {
                 self.name_input(Call::Insert(s.clone(), None));
             }
-            Event::Command(c) => edit.field.field.command(*c),
+            Event::Command(c) => edit.command(*c),
             Event::Resize(..) | Event::Wake | Event::Front(_) => return false,
             _ => {}
         }
@@ -526,13 +612,49 @@ impl Shell {
             }
             for w in list.iter_mut() {
                 if let Action::Row(id) = w.action {
-                    if a.busy(id) {
+                    if a.busy(id)
+                        || a.pending
+                            .iter()
+                            .any(|(_, p)| matches!(p.cmd,Cmd::Create{parent,..} if parent==id))
+                    {
                         w.name = format!("… {}", w.name)
                     }
                     if let Some(d) = &a.drag {
                         w.selected = d.over == Some(id)
                     }
                 }
+            }
+            // An unconfirmed create has no node ID. Give it a label in
+            // the tree, never a hit target or a guessed document.
+            for (_, p) in &a.pending {
+                let Cmd::Create { parent, name, .. } = &p.cmd else {
+                    continue;
+                };
+                let (y, indent) = if *parent == Id::ROOT {
+                    (82., 24.)
+                } else if let Some(w) = list
+                    .iter()
+                    .find(|w| w.action == Action::Row(*parent) && w.expanded == Some(true))
+                {
+                    (w.rect.y + 26., (w.indent + 30.).min(150.))
+                } else {
+                    continue;
+                };
+                if y + 26. > panel.height() {
+                    continue;
+                }
+                for w in list.iter_mut().filter(|w| w.rect.y >= y) {
+                    w.rect.y += 26.;
+                }
+                list.retain(|w| w.rect.y + w.rect.height <= panel.height());
+                let mut w = Widget::new(
+                    Action::Label,
+                    Role::Label,
+                    format!("… {}", printable(name)),
+                    [8., y, 248., 26.],
+                );
+                w.indent = indent;
+                list.push(w);
             }
             if let Some(edit) = &a.edit {
                 let mut y = 82.;
@@ -557,6 +679,13 @@ impl Shell {
             }
         }
         let message = a.message(l, self.active.now).or_else(|| {
+            if self.active.retry
+                || self.active.lost_on_close
+                || self.active.warned.is_some()
+                || !self.active.input.refused.is_empty()
+            {
+                return None;
+            }
             let (node, _) = a.trash?;
             let name = self
                 .tree
@@ -566,29 +695,7 @@ impl Shell {
                 .unwrap_or_else(|| sidebar::short(node));
             Some((m::trashed(l, &name), Action::Restore, m::menu::put_back(l)))
         });
-        if let Some((text, action, title)) = message {
-            let x = if self.side.visible { 264. } else { 0. };
-            let y = panel.height() - 30.;
-            let button = if title.is_empty() { 0. } else { 132. };
-            let mut label = Widget::new(
-                Action::Label,
-                Role::Label,
-                text,
-                [x, y, panel.width() - x - button, 30.],
-            );
-            label.status = true;
-            list.push(label);
-            if button > 0. {
-                let mut w = Widget::new(
-                    action,
-                    Role::Button,
-                    title,
-                    [panel.width() - button, y, button, 30.],
-                );
-                w.status = true;
-                list.push(w)
-            }
-        }
+        status_widgets(list, panel, self.side.visible, message);
     }
     fn drag_tree(&mut self, node: Id, x: f32, y: f32) {
         if self.actions.busy(node) {
@@ -665,3 +772,37 @@ fn invalid_names() {
         assert!(valid(name))
     }
 }
+
+fn status_widgets(
+    list: &mut Vec<Widget>,
+    panel: &Panel,
+    visible: bool,
+    message: Option<(String, Action, &str)>,
+) {
+    if let Some((text, action, title)) = message {
+        let x = if visible { 264. } else { 0. };
+        let y = panel.height() - 30.;
+        let button = if title.is_empty() { 0. } else { 132. };
+        let mut label = Widget::new(
+            Action::Label,
+            Role::Label,
+            text,
+            [x, y, panel.width() - x - button, 30.],
+        );
+        label.status = true;
+        list.push(label);
+        if button > 0. {
+            let mut w = Widget::new(
+                action,
+                Role::Button,
+                title,
+                [panel.width() - button, y, button, 30.],
+            );
+            w.status = true;
+            list.push(w)
+        }
+    }
+}
+
+#[cfg(test)]
+mod pictures;

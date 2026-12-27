@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 const LIVE: usize = 3;
 #[derive(Default)]
 pub(super) struct Tabs {
-    order: Vec<Id>,
+    pub(super) order: Vec<Id>,
     // Least recently used first. Never more than two inactive openings.
     pub background: Vec<(Id, Opening)>,
     asleep: BTreeMap<Id, Place>,
@@ -67,23 +67,27 @@ impl Shell {
             + self.tabs.background.len()
             + usize::from(self.doc != Id::ROOT)
     }
-    pub(super) fn tab_widgets(&mut self, list: &mut Vec<Widget>) {
-        let l = self.language();
-        let t = &mut self.tabs;
-        let start = if self.side.visible { 264. } else { 116. };
-        let available = self.active.panel.width() - start;
+}
+impl Tabs {
+    pub fn widgets(
+        &mut self,
+        list: &mut Vec<Widget>,
+        side: &sidebar::Sidebar,
+        panel: &Panel,
+        doc: Id,
+    ) {
+        let l = panel.lang;
+        let t = self;
+        let start = if side.visible { 264. } else { 116. };
+        let available = panel.width() - start;
         let width = (available / t.order.len().max(1) as f32).clamp(80., 188.);
         let count = ((available + 0.001) / width) as usize;
         t.first = t.first.min(t.order.len().saturating_sub(count));
         if t.pending.is_none() || t.replacing {
             for (i, &id) in t.order.iter().skip(t.first).take(count).enumerate() {
                 let x = start + i as f32 * width;
-                let active = id == self.doc;
-                let title = self
-                    .tree
-                    .as_ref()
-                    .and_then(|tree| tree.node(id))
-                    .map_or_else(|| sidebar::short(id), |n| printable(&n.name));
+                let active = id == doc;
+                let title = side.title(id);
                 let mut w = Widget::new(
                     Action::Tab(id),
                     Role::Tab,
@@ -94,7 +98,7 @@ impl Shell {
                 list.push(w);
                 if active {
                     list.push(Widget::new(
-                        Action::Close,
+                        Action::Close(id),
                         Role::Button,
                         msg::tab::close(l),
                         [x + width - 26., 4., 24., 30.],
@@ -117,6 +121,8 @@ impl Shell {
             ));
         }
     }
+}
+impl Shell {
     pub(super) fn scroll_tabs(&mut self, back: bool) {
         self.tabs.first = if back {
             self.tabs.first.saturating_sub(1)
@@ -140,6 +146,14 @@ impl Shell {
     }
     pub(super) fn close_tab(&mut self, id: Id) {
         if self.tabs.quitting {
+            return;
+        }
+        if self
+            .tabs
+            .background
+            .iter()
+            .any(|(x, o)| *x == id && o.leaving())
+        {
             return;
         }
         if self.tabs.asleep.remove(&id).is_some() {
@@ -211,6 +225,9 @@ impl Shell {
                 Ok(d) => d,
                 Err(err) => {
                     self.tabs.pending = None;
+                    if !self.tabs.asleep.contains_key(&id) {
+                        self.tabs.order.retain(|&x| x != id);
+                    }
                     self.active
                         .panel
                         .say(status::failed(self.active.lang, &err));
@@ -253,6 +270,7 @@ impl Shell {
             self.tabs.background.push((self.doc, old))
         }
         self.doc = id;
+        self.check_trash();
         self.focus = None;
         if let Some(i) = self.tabs.order.iter().position(|&x| x == id) {
             let count = ((w - if self.side.visible { 264. } else { 116. }) / 80.) as usize;
@@ -322,6 +340,7 @@ impl Shell {
                 let (_, o) = self.tabs.background.remove(i);
                 self.switch(id, o)
             }
+            self.focus_control(None);
             effect = Some(Effect::Stay);
         }
         if self.tabs.quitting {

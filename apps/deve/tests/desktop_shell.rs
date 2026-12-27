@@ -1941,17 +1941,19 @@ fn every_scalar_agrees_with_terminal_except_line_and_tab() {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    writeln!(
-        compiler.stdin.take().unwrap(),
-        "{functions}\n{}",
-        r#"
+    let mut input = compiler.stdin.take().unwrap();
+    input.write_all(functions.as_bytes()).unwrap();
+    input
+        .write_all(
+            br#"
         fn main(){
             let all:String=(char::MIN..=char::MAX).collect();
             print!("{}",printable(&all));
         }
-    "#
-    )
-    .unwrap();
+    "#,
+        )
+        .unwrap();
+    drop(input);
     assert!(compiler.wait().unwrap().success());
     let result = Command::new(exe).output().unwrap();
     assert!(result.status.success());
@@ -2150,9 +2152,9 @@ fn refused_text_pins_a_place_and_wait_can_be_cancelled() {
                 .any(|(_, n)| n.label() == Some("Cancel Opening"))
         );
         s.handle(0, Event::Key(deve_shell::KeyPress::Escape));
-        for i in 0..3 {
+        for (i, title) in TITLES[..3].iter().enumerate() {
             open_row(&mut s, i);
-            assert_eq!(s.refused().next(), Some(TITLES[i]));
+            assert_eq!(s.refused().next(), Some(*title));
         }
         close(&mut s, task).await;
     })

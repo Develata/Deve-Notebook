@@ -1,4 +1,4 @@
-//! One editable document. The application owns time and presentation.
+//! One window, a tree and document tabs. The application owns time and presentation.
 #![forbid(unsafe_code)]
 mod commands;
 use commands::send;
@@ -131,6 +131,7 @@ pub struct Shell {
 
 struct Opening {
     restore: Option<place::Place>,
+    trashed: bool,
     lang: Lang,
     input: ime::Input,
     document: Option<Document>,
@@ -194,21 +195,42 @@ impl Shell {
         lang: Lang,
         compare: fn(&str, &str) -> std::cmp::Ordering,
     ) -> Result<Self, Error> {
-        let tree = client.tree(address.branch)?;
+        Self::repository(
+            client,
+            address.branch,
+            Some(address.doc),
+            fonts,
+            lang,
+            compare,
+        )
+    }
+    /// Open the tree and optionally one document.
+    pub fn repository(
+        client: Client,
+        branch: deve_model::BranchId,
+        doc: Option<Id>,
+        fonts: Vec<Font>,
+        lang: Lang,
+        compare: fn(&str, &str) -> std::cmp::Ordering,
+    ) -> Result<Self, Error> {
+        let tree = client.tree(branch)?;
         let resources = Resources::new(fonts, Limits::default())?;
-        let document = client.open(address, true)?;
+        let document = doc
+            .map(|doc| client.open(Address { branch, doc }, true))
+            .transpose()?;
+        let doc = doc.unwrap_or(Id::ROOT);
         let mut shell = Self {
             client,
             tree: Some(tree),
-            doc: address.doc,
-            branch: address.branch,
+            doc,
+            branch,
             actions: Default::default(),
-            tabs: tabs::Tabs::new(address.doc),
+            tabs: tabs::Tabs::new(doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
             held: None,
             active: Opening::new(
-                Some(document),
+                document,
                 std::rc::Rc::new(std::cell::RefCell::new(resources)),
                 lang,
             ),
@@ -224,6 +246,15 @@ impl Shell {
             return;
         }
         if let Event::Taken(ticket, _) | Event::Pasted(ticket, _) = &event {
+            if self
+                .actions
+                .edit
+                .as_mut()
+                .is_some_and(|e| e.answer(ticket, &event))
+            {
+                self.sync_ui();
+                return;
+            }
             if let Some((_, o)) = self
                 .tabs
                 .background
@@ -241,6 +272,9 @@ impl Shell {
             {
                 return;
             }
+            self.active.handle(now, event);
+            self.sync_ui();
+            return;
         }
         if !self.tree_input(&event) && !self.route(&event) {
             self.active.handle(now, event)
@@ -263,7 +297,9 @@ impl Shell {
         }
         self.drag_tick(now);
         self.open_created();
-        let effect = self.poll_tabs(now, cx);
+        let effect = self
+            .poll_tabs(now, cx)
+            .or_else(|| self.actions.edit.as_mut()?.effect());
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
@@ -276,16 +312,63 @@ impl Shell {
     pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {
         self.active.observe_handoff(f)
     }
+    /// Whether the system should keep an existing input client.
+    pub fn live_target(&self, id: TargetId) -> bool {
+        self.target() == id
+            || self.active.input.id == id
+            || self.tabs.background.iter().any(|(_, o)| o.input.id == id)
+    }
+    /// Reserve title bar controls before the platform moves the window.
+    pub fn control_at(&self, x: f32, y: f32) -> bool {
+        self.active
+            .panel
+            .widgets
+            .iter()
+            .any(|w| w.hit(x, y) && w.action != Action::Label)
+    }
+    /// An IME owns keys during marked text.
+    pub fn marked_text(&self) -> bool {
+        self.active.composing()
+            || self
+                .actions
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.field.field.marked().is_some())
+    }
+    /// Whether navigation keys belong to a control.
+    pub fn navigating(&self) -> bool {
+        (self.focus.is_some() || self.doc == Id::ROOT) && self.actions.edit.is_none()
+    }
+    /// A name field receives Return, Escape and ordinary text.
+    pub fn naming(&self) -> bool {
+        self.actions.edit.is_some()
+    }
     /// Menu locale.
     pub fn language(&self) -> Lang {
         self.active.lang
     }
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
-        self.active.enabled(c)
+        if let Some(e) = &self.actions.edit {
+            return e.enabled(c);
+        }
+        self.focus.is_none() && self.active.enabled(c)
     }
     /// Validation and action dispatch use the same availability.
     pub fn menu(&self, index: usize) -> Option<Event> {
+        if matches!(MENU.get(index)?.3, MenuAction::Close) {
+            return Some(if self.doc == Id::ROOT {
+                Event::Close
+            } else {
+                Event::Key(KeyPress::Close)
+            });
+        }
+        if let MenuAction::Edit(c) = MENU.get(index)?.3 {
+            return self.enabled(c).then_some(Event::Command(c));
+        }
+        if self.naming() && !matches!(MENU.get(index)?.3, MenuAction::Quit) {
+            return None;
+        }
         self.active.menu(index)
     }
     /// Identity for this document opening.
@@ -377,7 +460,9 @@ impl Shell {
     }
     /// Rebuild with additional font faces while holding the current line.
     pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
-        self.active.set_fonts(fonts)
+        self.active.set_fonts(fonts)?;
+        self.sync_ui();
+        Ok(())
     }
     /// Number of displayed body glyphs.
     #[cfg(feature = "testkit")]
@@ -426,6 +511,7 @@ impl Opening {
             lang,
             input: ime::Input::default(),
             restore: None,
+            trashed: false,
             document,
             panel,
             editor: None,

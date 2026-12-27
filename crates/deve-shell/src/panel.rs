@@ -8,6 +8,7 @@ use deve_render::{
 
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
+const BAR_PAPER: Color = [244, 241, 235, 255];
 const PAPER: Color = [252, 250, 246, 255];
 const SECONDARY: Color = [104, 99, 90, 255];
 
@@ -21,7 +22,7 @@ fn style(mode: Mode, bar: bool) -> Settings {
         mode,
         table: TableSource::Cell,
         palette: Palette {
-            paper: if bar { [244, 241, 235, 255] } else { PAPER },
+            paper: if bar { BAR_PAPER } else { PAPER },
             text: ink,
             faint: SECONDARY,
             link,
@@ -642,6 +643,7 @@ impl Panel {
         }
         let mut status = Node::new(Role::Status);
         status.set_label(self.status.as_str());
+        status.set_description(self.path.as_str());
         let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
         if let (Some(doc), Some(page)) = (doc, &self.body) {
             let layout = page.layout(doc);
@@ -761,6 +763,8 @@ impl Panel {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(if id == PanelId::Caret {
                 &[45, 91, 122, 255]
+            } else if id == PanelId::Status {
+                &BAR_PAPER
             } else {
                 &PAPER
             });

@@ -1,12 +1,12 @@
 //! One current-thread runtime, shared launch policy and no engine.
 use crate::Options;
-use deve_client::{Address, Attempt, Client, ConnectError, Driver, FileError, Files, client};
+use deve_client::{Attempt, Client, ConnectError, Driver, FileError, Files, client};
 use deve_local::{
     key_file::uid,
     launch::{self, FinalError, StartError, TimeoutReason},
     state,
 };
-use deve_model::{BranchId, RepoId, wire::Bytes};
+use deve_model::{NodeId, RepoId, wire::Bytes};
 use std::{os::unix::ffi::OsStrExt, path::PathBuf, sync::Arc, thread, time::Duration};
 use tokio::net::UnixStream;
 
@@ -103,7 +103,7 @@ impl Local {
 
 pub(super) struct Connection {
     pub client: Client,
-    pub address: Address,
+    pub doc: Option<NodeId>,
     driver: Driver,
     local: Arc<Local>,
 }
@@ -133,10 +133,7 @@ impl Connection {
         })?;
         let bytes = Bytes(instance.as_os_str().as_bytes().to_vec());
         let (client, driver) = client(repo, bytes, files).map_err(|_| STATE)?;
-        let address = Address {
-            branch: BranchId::MAIN,
-            doc: options.doc,
-        };
+        let doc = options.doc;
         let local = Arc::new(Local {
             options,
             instance,
@@ -144,7 +141,7 @@ impl Connection {
         });
         Ok(Self {
             client,
-            address,
+            doc,
             driver,
             local,
         })

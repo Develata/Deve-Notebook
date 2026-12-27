@@ -8660,9 +8660,9 @@ due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
 covers = ["desktop_tree"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_tree" }]
 
 [[flows]]
 id = "desktop_tree_resend"
@@ -8672,9 +8672,9 @@ due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end."
 covers = ["desktop_tree_resend"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_tree_resend" }]
 
 [[flows]]
 id = "desktop_tabs"
@@ -8684,9 +8684,9 @@ due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others."
 covers = ["desktop_tabs"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_tabs" }]
 
 [[flows]]
 id = "desktop_outline"

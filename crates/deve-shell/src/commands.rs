@@ -137,6 +137,13 @@ impl Opening {
             Err(status::lost(self.lang, why))
         } else if e.drafts().iter().any(|d| status::trashed(d.reason())) {
             Err(status::reading(self.lang, e, false))
+        } else if self.trashed {
+            Err(if e.pending().next().is_some() {
+                msg::status::saving(self.lang)
+            } else {
+                msg::problem::trashed(self.lang)
+            }
+            .into())
         } else {
             editing(
                 self.lang,

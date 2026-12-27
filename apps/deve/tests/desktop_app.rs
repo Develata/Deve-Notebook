@@ -50,6 +50,18 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("desktop_tree", || {
+                desktop_tree();
+                Ok(())
+            }),
+            Trial::test("desktop_tree_resend", || {
+                desktop_tree_resend();
+                Ok(())
+            }),
+            Trial::test("desktop_tabs", || {
+                desktop_tabs();
+                Ok(())
+            }),
             Trial::test("desktop_last_frame", || {
                 desktop_last_frame();
                 Ok(())
@@ -125,7 +137,7 @@ mod cases {
             program: spawner.exe.clone(),
             runtime: Some(f.run.clone()),
             store: f.store.clone(),
-            doc,
+            doc: Some(doc),
         }
     }
 
@@ -209,6 +221,165 @@ mod cases {
         assert!(app.perform(action), "{action:?}");
     }
 
+    fn settled(app: &Application, name: &str) {
+        wait(app, Role::TreeItem, name);
+        until(app, || {
+            !app.tree().nodes.iter().any(|(_, n)| {
+                n.role() == Role::Label && n.label().is_some_and(|s| s.contains(" · "))
+            })
+        });
+        app.display();
+    }
+    fn create(app: &Application, doc: bool, name: &str) {
+        app.click(if doc { 192. } else { 228. }, 55., 1);
+        app.insert(name, None);
+        app.binding(36, false, false);
+    }
+    fn desktop_tree() {
+        let (f, p, doc, last) = page();
+        let mut opts = options(&f, &p, doc);
+        opts.doc = None;
+        let app = Application::new(opts, false, || 0).unwrap();
+        app.visibility(true, true, 1.);
+        settled(&app, "page.md");
+        assert_eq!(app.subscriptions(), 1);
+        create(&app, false, "folder");
+        settled(&app, "folder");
+        create(&app, true, "second");
+        settled(&app, "second");
+        wait(&app, Role::Tab, "second");
+        app.binding(48, false, false);
+        for _ in 0..3 {
+            app.binding(125, false, false)
+        }
+        app.binding(36, false, false);
+        app.mark("字");
+        app.insert("字", None);
+        app.binding(36, false, false);
+        settled(&app, "字");
+        wait(&app, Role::Tab, "字");
+        app.drag_row(145., 92.);
+        until(&app, || {
+            app.tree()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::TreeItem)
+                .count()
+                == 2
+        });
+        app.click(40., 92., 1);
+        settled(&app, "字");
+        app.binding(125, false, false);
+        app.binding(51, true, false);
+        wait(&app, Role::Button, "Put Back");
+        app.display();
+        app.click(896., 625., 1);
+        settled(&app, "字");
+        common::async_test(async {
+            make(
+                &f,
+                &mut peer(&f).await,
+                90,
+                NodeKind::Dir,
+                NodeId::ROOT,
+                "another",
+                &[last],
+            )
+            .await;
+        });
+        settled(&app, "another");
+        close(app)
+    }
+    fn desktop_tree_resend() {
+        use common::relay::{Fate, behind, method};
+        let (mut f, p, doc, last) = page();
+        let (front, seen) = behind(&mut f, |s| match method(s).as_str() {
+            "doc.create" => Fate::Lose,
+            "request.status" => Fate::Hold,
+            _ => Fate::Pass,
+        });
+        cli(&f, &p);
+        let mut opts = options(&f, &p, doc);
+        opts.runtime = Some(front.run.clone());
+        let app = start(opts, &Rc::default());
+        settled(&app, "page.md");
+        create(&app, true, "once");
+        until(&app, || {
+            seen.methods().iter().any(|m| m == "request.status")
+        });
+        drop(app);
+        common::async_test(async {
+            make(
+                &f,
+                &mut peer(&f).await,
+                90,
+                NodeKind::Dir,
+                NodeId::ROOT,
+                "another",
+                &[last],
+            )
+            .await;
+        });
+        let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+        app.visibility(true, true, 1.);
+        wait(&app, Role::Tab, "once");
+        settled(&app, "another");
+        assert_eq!(
+            app.tree()
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::TreeItem && n.label() == Some("once"))
+                .count(),
+            1
+        );
+        create(&app, true, "once");
+        wait(&app, Role::Button, "Dismiss");
+        app.display();
+        drop(app);
+        let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+        app.visibility(true, true, 1.);
+        wait(&app, Role::Button, "Dismiss");
+        app.display();
+        app.click(900., 625., 1);
+        until(&app, || {
+            !app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Dismiss"))
+        });
+        close(app)
+    }
+    fn desktop_tabs() {
+        let (f, p, doc, last) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        settled(&app, "page.md");
+        menu(&app, View(Mode::Source));
+        menu(&app, Edit(SelectAll));
+        for title in ["a", "b", "c", "d", "e", "f", "g"] {
+            create(&app, true, title);
+            wait(&app, Role::Tab, title);
+            wait(&app, Role::Status, "Saved");
+            settled(&app, title);
+            assert!(app.subscriptions() <= 4);
+            app.insert(title, None);
+            app.front(false);
+            wait(&app, Role::Status, "Saved");
+        }
+        assert_eq!(app.subscriptions(), 4);
+        common::async_test(async {
+            let mut peer = peer(&f).await;
+            let last = splice(&f, &mut peer, 90, doc, last, (0, 0), "!").await;
+            splice(&f, &mut peer, 91, doc, last, (2, 0), "~").await;
+        });
+        app.binding(48, false, true);
+        wait(&app, Role::TextRun, "!中~文");
+        menu(&app, Edit(Copy));
+        assert_eq!(app.clipboard().as_deref(), Some("中~文"));
+        assert!(app.shortcut("w", 13));
+        wait(&app, Role::TextRun, "g");
+        assert!(!app.done());
+        close(app)
+    }
     fn desktop_last_frame() {
         let (f, p, doc, _) = page();
         let now = Rc::new(Cell::new(0));
@@ -347,7 +518,7 @@ mod cases {
         app.insert("c", None);
         app.display();
         assert!(app.preview_pixels().is_some());
-        app.click(540., 52., 1);
+        app.click(740., 52., 1);
         assert!(status(&app).contains("Preview"));
         app.insert("wrong", None);
         menu(&app, View(Mode::Preview));
@@ -484,7 +655,7 @@ mod cases {
             app.tick();
             assert!(status(&app).contains("Close again"));
             assert!(!app.done());
-            menu(&app, Close);
+            app.close();
             now.set(2000);
             app.tick();
             until(&app, || app.done());
@@ -493,7 +664,11 @@ mod cases {
             let (f, p, doc, _) = page();
             let app = start(options(&f, &p, doc), &Rc::default());
             app.insert("z", None);
-            menu(&app, if quit { Quit } else { Close });
+            if quit {
+                menu(&app, Quit)
+            } else {
+                app.close()
+            }
             until(&app, || app.done());
             drop(app);
             let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
@@ -698,6 +873,8 @@ mod cases {
         let clock = now.clone();
         let app = Application::new(options(&f, &spawner, doc), false, move || clock.get()).unwrap();
         wait(&app, Role::TextRun, "中文");
+        // The two subscriptions can deliver their snapshots in either order.
+        wait(&app, Role::TreeItem, "page.md");
         for _ in 0..2 {
             app.visibility(true, true, 1.);
             app.display();

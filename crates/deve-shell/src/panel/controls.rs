@@ -157,7 +157,7 @@ pub(super) fn paint(
             Action::New(crate::NodeKind::Doc) => "+",
             Action::New(crate::NodeKind::Dir) => "⊞",
             Action::Field => "",
-            Action::Close => "×",
+            Action::Close(_) => "×",
             Action::Sidebar => "◫",
             _ => &w.name,
         };

@@ -240,3 +240,358 @@ fn command_crash_boundaries() {
         }
     })
 }
+
+fn focus_row(s: &mut Shell, title: &str) {
+    for _ in 0..40 {
+        let a = s.accessibility();
+        if a.nodes
+            .iter()
+            .any(|(id, n)| *id == a.focus && n.role() == Role::TreeItem && n.label() == Some(title))
+        {
+            return;
+        }
+        key(s, K::Tab(false));
+    }
+    panic!("missing control {title}");
+}
+fn invariant(s: &mut Shell) {
+    let a = s.accessibility();
+    assert_eq!(a.nodes.iter().filter(|(id, _)| *id == a.focus).count(), 1);
+    assert!(s.subscriptions() <= 4)
+}
+#[test]
+fn mixed_window_model() {
+    run(async {
+        for seed in [8347u32, 63351] {
+            eprintln!("window seed {seed}");
+            let f = Fixture::initialized();
+            let mut host = f.start();
+            let (mut p, _) = host.client().await;
+            let mut base = vec![];
+            let mut docs = vec![];
+            for (i, title) in TITLES[..5].iter().chain(["Z", "folder"].iter()).enumerate() {
+                let kind = if i == 6 { NodeKind::Dir } else { NodeKind::Doc };
+                let id = make(&f, &mut p, 1 + i as u16, kind, NodeId::ROOT, title, &base).await;
+                docs.push(id);
+                base = vec![id];
+            }
+            drop(p);
+            let (app, task) = connected(&f);
+            let mut s = Shell::new(app, at(docs[0]), vec![]).unwrap();
+            settled(&mut s, "Z").await;
+            let mut expected = std::array::from_fn::<_, 5, _>(|_| String::new());
+            let mut state = seed;
+            let mut order = vec![0];
+            let mut extra = "Z";
+            // Shuffle a bag so even short histories cover all operations.
+            let mut actions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+            let mut pick = |n: usize| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 12) as usize % n
+            };
+            for i in 1..actions.len() {
+                actions.swap(i, pick(i + 1));
+            }
+            for a in actions {
+                let mut i = pick(5);
+                eprintln!("seed {seed} action {a} row {i}");
+                open_row(&mut s, i + 1);
+                active_tab(&mut s, TITLES[i]).await;
+                if !order.contains(&i) {
+                    order.push(i)
+                }
+                if a % 3 == 0 {
+                    let back = pick(2) == 0;
+                    let n = order.len();
+                    let at = order.iter().position(|x| *x == i).unwrap();
+                    i = order[(at + if back { n - 1 } else { 1 }) % n];
+                    key(&mut s, K::Cycle(back));
+                    active_tab(&mut s, TITLES[i]).await;
+                }
+                assert_eq!(read(&mut s).0, expected[i]);
+                invariant(&mut s);
+                let word = format!("字{a}");
+                s.handle(0, Event::Command(Edge(Forward, false)));
+                s.handle(0, Event::Insert(word.clone()));
+                expected[i].push_str(&word);
+                s.handle(0, Event::Front(false));
+                active_tab(&mut s, TITLES[i]).await;
+                assert_eq!(read(&mut s).0, expected[i]);
+                match a {
+                    0 | 1 => {
+                        focus_row(&mut s, extra);
+                        key(&mut s, K::Enter);
+                        extra = if extra == "Z" { "ZZ" } else { "Z" };
+                        name(&mut s, extra);
+                        settled(&mut s, extra).await;
+                    }
+                    2 => {
+                        s.handle(0, Event::Press(40., 248., 1, false));
+                        s.handle(0, Event::Drag(40., 92.));
+                        s.handle(0, Event::Release);
+                        until(&mut s, |_, m| m == "Saved").await;
+                        poll_fn(|cx| {
+                            s.poll(0, cx);
+                            if !has(&mut s, Role::TreeItem, extra)
+                                && !has(&mut s, Role::TreeItem, &format!("… {extra}"))
+                            {
+                                Poll::Ready(())
+                            } else {
+                                Poll::Pending
+                            }
+                        })
+                        .await;
+                        click(&mut s, 40., 92.);
+                        settled(&mut s, extra).await;
+                        s.handle(0, Event::Press(40., 119., 1, false));
+                        s.handle(0, Event::Drag(40., 410.));
+                        s.handle(0, Event::Release);
+                        settled(&mut s, extra).await;
+                        click(&mut s, 40., 92.);
+                        assert!(has(&mut s, Role::TreeItem, extra));
+                    }
+                    3 => {
+                        focus_row(&mut s, extra);
+                        key(&mut s, K::Delete);
+                        widget(&mut s, Role::Button, "Put Back").await;
+                        display(&mut s);
+                        click(&mut s, 892., 625.);
+                        settled(&mut s, extra).await;
+                    }
+                    4 => {
+                        drop(host);
+                        until(&mut s, |_, m| m.contains("paused")).await;
+                        host = f.start();
+                        active_tab(&mut s, TITLES[i]).await;
+                    }
+                    5..=9 if order.len() > 1 => {
+                        key(&mut s, K::Close);
+                        order.retain(|&x| x != i);
+                        poll_fn(|cx| {
+                            s.poll(0, cx);
+                            if has(&mut s, Role::Tab, TITLES[i]) {
+                                Poll::Pending
+                            } else {
+                                Poll::Ready(())
+                            }
+                        })
+                        .await;
+                    }
+                    _ => {}
+                }
+                invariant(&mut s);
+            }
+            // A single window deadline covers all three edited openings.
+            for i in 0..3 {
+                open_row(&mut s, i + 1);
+                active_tab(&mut s, TITLES[i]).await;
+                s.handle(0, Event::Command(Edge(Forward, false)));
+                s.handle(0, Event::Insert("!".into()));
+                expected[i].push('!');
+            }
+            let home = f.base.path().join("client");
+            common::mode(&home, 0o500);
+            s.handle(0, Event::Close);
+            assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
+            common::mode(&home, 0o700);
+            s.handle(1001, Event::Close);
+            assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+            task.await.unwrap();
+            drop(s);
+            let (app, task) = connected(&f);
+            let mut s = Shell::new(app, at(docs[0]), vec![]).unwrap();
+            settled(&mut s, extra).await;
+            for (i, title) in TITLES[..5].iter().enumerate() {
+                open_row(&mut s, i + 1);
+                active_tab(&mut s, title).await;
+                invariant(&mut s);
+                assert_eq!(read(&mut s).0, expected[i], "seed {seed} {title}");
+            }
+            close(&mut s, task).await;
+        }
+    })
+}
+
+#[test]
+fn field_clipboard_is_bound_to_one_edit() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        active_tab(&mut s, "page.md").await;
+        focus_row(&mut s, "page.md");
+        key(&mut s, K::Enter);
+        assert!(s.enabled(Cut));
+        let Some(Effect::Write(ticket, word)) = clipboard(&mut s, Cut) else {
+            panic!("field cut")
+        };
+        assert_eq!(word, "page.md");
+        s.handle(0, Event::Taken(ticket, true));
+        assert_eq!(ime(&mut s, Call::Selected), Answer::Range(0..0));
+        let Some(Effect::Read(ticket)) = clipboard(&mut s, Paste) else {
+            panic!("field paste")
+        };
+        key(&mut s, K::Escape);
+        click(&mut s, 190., 56.);
+        s.handle(0, Event::Pasted(ticket, Some("late".into())));
+        assert_eq!(ime(&mut s, Call::Selected), Answer::Range(0..0));
+        key(&mut s, K::Escape);
+        assert_eq!(read(&mut s).0, "body");
+        close(&mut s, task).await;
+    })
+}
+
+#[test]
+fn one_deadline_for_three_dirty_documents_and_tree() {
+    use common::relay::{Fate, behind, method};
+    run(async {
+        let mut f = Fixture::initialized();
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let notify = arrived.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            if method(text) == "doc.edit" {
+                notify.notify_one();
+                Fate::Hold
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start();
+        let (mut peer, _) = host.client().await;
+        let mut docs = vec![];
+        for (i, title) in TITLES[..3].iter().enumerate() {
+            let base = docs.last().copied().into_iter().collect::<Vec<_>>();
+            docs.push(
+                make(
+                    &f,
+                    &mut peer,
+                    1 + i as u16,
+                    NodeKind::Doc,
+                    NodeId::ROOT,
+                    title,
+                    &base,
+                )
+                .await,
+            );
+        }
+        let (app, task) = connected(&front);
+        let mut s = Shell::new(app, at(docs[0]), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "C").await;
+        for (i, title) in TITLES[..3].iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+        }
+        // Once an edit is in flight the connection need not answer any
+        // more opens. All three openings are resident before typing.
+        for (i, title) in TITLES[..3].iter().enumerate() {
+            open_row(&mut s, i);
+            s.handle(0, Event::Insert((*title).into()));
+        }
+        assert_eq!(s.subscriptions(), 4);
+        s.handle(100, Event::Close);
+        arrived.notified().await;
+        assert_eq!(s.poll(1099, &mut Context::from_waker(Waker::noop())), None);
+        assert_eq!(s.subscriptions(), 4);
+        assert_eq!(decision(&mut s, 1100).await, Effect::Quit);
+        task.await.unwrap();
+        drop(s);
+        let disk = Files::open(front.base.path().join("client")).unwrap();
+        for (i, doc) in docs.into_iter().enumerate() {
+            let backup = disk.saved(f.repo, at(doc)).unwrap();
+            assert_eq!(backup.texts[0].words[0].come, TITLES[i]);
+        }
+    })
+}
+#[test]
+fn rename_survives_remote_delete_without_following_its_neighbour() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, base) = make_doc(&f, &mut p, "body").await;
+        make(&f, &mut p, 3, NodeKind::Doc, NodeId::ROOT, "z", &[base]).await;
+        let (app, t) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        let (other, t2) = connect_at(&f, f.base.path().join("observer"));
+        let mut o = Shell::new(other, at(doc), vec![]).unwrap();
+        for w in [&mut s, &mut o] {
+            active_tab(w, "page.md").await;
+            focus_row(w, "page.md");
+        }
+        key(&mut s, K::Enter);
+        s.handle(0, Event::Insert("保留".into()));
+        let target = s.target();
+        key(&mut o, K::Delete);
+        widget(&mut o, Role::Button, "Put Back").await;
+        until(&mut s, |_, m| m.contains("trash")).await;
+        key(&mut s, K::Enter);
+        assert_eq!(s.target(), target);
+        assert_eq!(
+            ime(&mut s, Call::Text(0..2)),
+            Answer::Text("保留".into(), 0..2)
+        );
+        assert!(has(&mut s, Role::Tab, "page.md"));
+        key(&mut s, K::Escape);
+        assert!(has(&mut s, Role::TreeItem, "z"));
+        assert!(!has(&mut s, Role::TreeItem, "保留"));
+        close(&mut s, t).await;
+        close(&mut o, t2).await;
+    })
+}
+
+#[test]
+fn only_a_durable_command_can_be_abandoned() {
+    use common::relay::{Fate, behind, method};
+    run(async {
+        let mut f = Fixture::initialized();
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let note = arrived.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            if method(text) == "doc.create" {
+                note.notify_one();
+                Fate::Hold
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start();
+        let (mut peer, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut peer, "body").await;
+        let (app, task) = connected(&front);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        active_tab(&mut s, "page.md").await;
+        new(&mut s, true, "held");
+        assert!(!has(&mut s, Role::Button, "Do Not Wait"));
+        assert!(has(&mut s, Role::Label, "… held"));
+        arrived.notified().await;
+        s.poll(0, &mut Context::from_waker(Waker::noop()));
+        s.poll(9999, &mut Context::from_waker(Waker::noop()));
+        assert!(!has(&mut s, Role::Button, "Do Not Wait"));
+        s.poll(10000, &mut Context::from_waker(Waker::noop()));
+        assert!(has(&mut s, Role::Button, "Do Not Wait"));
+        assert!(has(
+            &mut s,
+            Role::Label,
+            "Deve will stop sending this command. It may still take effect."
+        ));
+        s.handle(10000, Event::Press(900., 625., 1, false));
+        s.handle(10000, Event::Release);
+        poll_fn(|cx| {
+            s.poll(10000, cx);
+            if has(
+                &mut s,
+                Role::Label,
+                "No longer waiting. Deve will check the result when it reconnects.",
+            ) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        close(&mut s, task).await;
+    })
+}
