@@ -139,8 +139,10 @@ impl Submission {
             ticket: self.ticket,
             edit: self.edit,
             step: self.step,
-            plan: Arc::new(plan),
-            wide: self.point.heads.len() > 64,
+            frozen: Frozen {
+                plan: Arc::new(plan),
+                wide: self.point.heads.len() > 64,
+            },
         }
     }
 }
@@ -149,11 +151,23 @@ pub(crate) struct Material {
     pub ticket: Arc<Ticket>,
     pub edit: EditId,
     pub step: StepId,
+    pub frozen: Frozen,
+}
+
+/// A command's canonical bytes and wire identity, independent of
+/// whichever handle submitted it.
+pub(crate) struct Frozen {
     pub plan: Arc<UploadPlan>,
     pub wide: bool,
 }
 
-impl Material {
+impl Frozen {
+    pub fn id(&self) -> deve_model::wire::RequestId {
+        let Identity::Write { request_id, .. } = self.plan.identity() else {
+            unreachable!()
+        };
+        request_id
+    }
     pub fn identity(&self) -> (SignerKey, Digest) {
         let Identity::Write {
             creating_key,
@@ -168,7 +182,7 @@ impl Material {
 
     pub fn status(&self) -> RequestStatus {
         RequestStatus {
-            request_id: self.ticket.id,
+            request_id: self.id(),
             digest: self.identity().1,
         }
     }
@@ -181,7 +195,7 @@ impl Material {
         let (creating_key, digest) = self.identity();
         Call::Command(CommandCall {
             creating_key,
-            request_id: self.ticket.id,
+            request_id: self.id(),
             digest,
             repo: request.repo,
             method_version: 1,
@@ -224,8 +238,7 @@ impl Orders {
         if item.work.size > limit() {
             return Err(deve_model::wire::ErrorCode::RequestTooLarge);
         }
-        if self.waiting.is_empty() && item.work.size <= limit() - self.used {
-            self.used += item.work.size;
+        if self.waiting.is_empty() && self.reserve(item.work.size) {
             self.ready.push_back(item);
             Ok(true)
         } else {
@@ -235,11 +248,11 @@ impl Orders {
     }
 
     pub fn next(&mut self) -> Option<Item<Submission>> {
-        let item = self
-            .waiting
-            .pop_front_if(|s| s.work.size <= limit() - self.used)?;
-        self.used += item.work.size;
-        Some(item)
+        let size = self.waiting.front()?.work.size;
+        if !self.reserve(size) {
+            return None;
+        }
+        self.waiting.pop_front()
     }
 
     #[cfg(test)]
@@ -248,7 +261,19 @@ impl Orders {
     }
 
     pub fn settle(&mut self, work: Material) {
-        self.used -= work.plan.bytes().len();
+        self.release(work.frozen.plan.bytes().len());
+    }
+
+    fn reserve(&mut self, size: usize) -> bool {
+        if size > limit() - self.used {
+            return false;
+        }
+        self.used += size;
+        true
+    }
+
+    pub fn release(&mut self, size: usize) {
+        self.used -= size;
     }
 
     /// An edit still waiting for its first byte of allowance has never

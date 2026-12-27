@@ -1,6 +1,9 @@
 //! A request can outlive both its editor's interest and the window.
 //! Its bytes are charged until the terminal evidence is complete.
-use super::socket::{Lost, Round, Socket, observe};
+use super::{
+    exchange,
+    socket::{Lost, Round, Socket},
+};
 use crate::{
     Driver,
     files::Writing,
@@ -57,7 +60,7 @@ impl Open {
 
     pub fn hello(&mut self, key: SignerKey) {
         if matches!(self.phase, Phase::Conflict | Phase::Unknown)
-            || matches!(self.phase, Phase::Invalid) && self.item.work.identity().0 == key
+            || matches!(self.phase, Phase::Invalid) && self.item.work.frozen.identity().0 == key
         {
             return;
         }
@@ -69,7 +72,7 @@ impl Open {
         self.retry = None;
         self.paused = None;
         self.phase = match decide(Evidence::Hello {
-            same_key: work.identity().0 == key,
+            same_key: work.frozen.identity().0 == key,
             sent: work.ticket.sent.get().is_some(),
             blocked,
         }) {
@@ -115,7 +118,8 @@ impl Open {
             return true;
         }
         let work = &self.item.work;
-        if (matches!(self.phase, Phase::Parts) || matches!(self.phase, Phase::Send) && work.wide)
+        if (matches!(self.phase, Phase::Parts)
+            || matches!(self.phase, Phase::Send) && work.frozen.wide)
             && upload.is_some_and(|id| id != work.ticket.id)
         {
             return false;
@@ -131,51 +135,29 @@ impl Open {
     ) -> Round<Option<Settled>> {
         let work = &self.item.work;
         let next = match std::mem::replace(&mut self.phase, Phase::Status) {
-            Phase::Status => match socket.call(&Call::RequestStatus(work.status())).await? {
-                Ok(Reply::RequestStatus(status)) => decide(Evidence::Status(status.outcome)),
+            Phase::Status => match exchange::status(socket, work.frozen.status()).await? {
+                Ok(next) => next,
                 Err(code) => return Ok(self.later(code.name(), Phase::Status)),
-                _ => return Err(Failure::Protocol.into()),
             },
             phase @ (Phase::Send | Phase::Parts) => {
-                if work.plan.bytes().len() > socket.limits.request_bytes as usize {
-                    Next::Hold(ErrorCode::RequestTooLarge)
-                } else {
-                    if work.ticket.sent.set(work.identity()).is_ok() {
+                let sent = || {
+                    if work.ticket.sent.set(work.frozen.identity()).is_ok() {
                         self.item.disk.sent();
                     }
-                    let r = if work.wide || matches!(phase, Phase::Parts) {
-                        match socket.step(&work.plan).await? {
-                            Ok(None) => {
-                                *upload = Some(work.ticket.id);
-                                self.phase = Phase::Parts;
-                                return Ok(None);
-                            }
-                            result => {
-                                *upload = None;
-                                result.map(Option::unwrap)
-                            }
-                        }
-                    } else {
-                        match socket.call(&work.direct()).await? {
-                            Err(ErrorCode::RequestTooLarge) => {
-                                // Only the JSON envelope did not fit.
-                                self.phase = Phase::Parts;
-                                return Ok(None);
-                            }
-                            result => result,
-                        }
-                    };
-                    match r {
-                        Ok(Reply::Command(w) | Reply::WriteFinish(w)) => {
-                            let WriteOutcome::Receipt(r) = w.outcome else {
-                                return Err(Failure::Protocol.into());
-                            };
-                            decide(Evidence::Answer(r))
-                        }
-                        Err(code) => decide(Evidence::Error(code)),
-                        _ => return Err(Failure::Protocol.into()),
-                    }
-                }
+                };
+                let Some(next) = exchange::send(
+                    socket,
+                    &work.frozen,
+                    upload,
+                    matches!(phase, Phase::Parts),
+                    sent,
+                )
+                .await?
+                else {
+                    self.phase = Phase::Parts;
+                    return Ok(None);
+                };
+                next
             }
             Phase::Ops(mut pages) => {
                 let call = pages.call().expect("more ops");
@@ -191,24 +173,9 @@ impl Open {
                 }
             }
             Phase::Detail(writing, reason) => {
-                let call = Call::RequestDetail(writing.next.clone());
-                match socket.call(&call).await? {
-                    Ok(Reply::RequestDetail(RequestDetailResult {
-                        content: DetailPage::Detail(b),
-                    })) => {
-                        if !writing.expects(&b.0) {
-                            return Err(Lost::Contradiction);
-                        }
-                        let io = record(
-                            driver,
-                            tokio::time::sleep(crate::policy::SLOW),
-                            move |files| writing.append(files, &b.0),
-                        )
-                        .await?;
-                        return Ok(self.written(io, Some(reason)));
-                    }
+                match exchange::page(socket, driver, writing).await? {
+                    Ok(io) => return Ok(self.written(io, Some(reason))),
                     Err(code) => return Ok(self.page_error(code)),
-                    _ => return Err(Failure::Protocol.into()),
                 }
             }
             Phase::Held(_) | Phase::Invalid => unreachable!("not runnable"),
@@ -224,24 +191,7 @@ impl Open {
                 return self.committed(Pages::new(*r).map_err(|_| Lost::Contradiction)?);
             }
             Next::Record(_) | Next::RecordConflict => {
-                let (key, digest) = work.identity();
-                let id = work.ticket.id;
-                let plan = work.plan.clone();
-                let receipt = if let Next::Record(r) = next {
-                    Some(r)
-                } else {
-                    None
-                };
-                let reason = receipt.as_ref().map(|r| match &r.state {
-                    ReceiptState::Rejected(rejection) => Code::from(rejection.code.name()),
-                    _ => unreachable!("already classified"),
-                });
-                let io = record(
-                    driver,
-                    tokio::time::sleep(crate::policy::SLOW),
-                    move |files| files.record(key, id, digest, plan.bytes(), receipt.as_deref()),
-                )
-                .await?;
+                let (io, reason) = exchange::reject(driver, &work.frozen, next).await?;
                 return Ok(self.written(io, reason));
             }
             Next::Unknown => return Ok(Some(self.unknown("HostKeyChanged"))),
@@ -327,28 +277,9 @@ impl Open {
     }
 }
 
-async fn record(
-    driver: &Driver,
-    alarm: impl Future,
-    write: impl FnOnce(&crate::Files) -> io::Result<Option<Box<Writing>>> + Send + 'static,
-) -> Round<io::Result<Option<Box<Writing>>>> {
-    let mut alarm = std::pin::pin!(alarm);
-    let operation = async {
-        driver
-            .records
-            .write(write)?
-            .await
-            .map_err(io::Error::other)?
-    };
-    // Only shutdown can detach an overdue local write.
-    observe(&driver.hub, operation, false, |cx, slow| {
-        slow || alarm.as_mut().poll(cx).is_ready()
-    })
-    .await
-}
-
 #[cfg(test)]
 mod tests {
+    use super::exchange::record;
     use super::*;
     use crate::{
         Files,

@@ -1,5 +1,6 @@
 //! The connector owns reaching and authenticating a host. The client
 //! owns recovery across those connections, including any report of damage.
+mod exchange;
 pub(crate) mod opening;
 mod schedule;
 mod socket;

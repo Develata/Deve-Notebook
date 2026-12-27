@@ -57,7 +57,7 @@ impl Pages {
         if self.ids.len() != self.count {
             return Err(Failure::Protocol);
         }
-        let Call::Command(call) = work.direct() else {
+        let Call::Command(call) = work.frozen.direct() else {
             unreachable!()
         };
         let author = call.command.author();

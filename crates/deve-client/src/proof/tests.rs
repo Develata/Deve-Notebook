@@ -26,8 +26,10 @@ fn material(cmd: Command<'_>) -> Material {
         }),
         edit: EditId(4),
         step: StepId(5),
-        plan: Arc::new(UploadPlan::write(b.key, [3; 16], &r).unwrap()),
-        wide: false,
+        frozen: crate::submission::Frozen {
+            plan: Arc::new(UploadPlan::write(b.key, [3; 16], &r).unwrap()),
+            wide: false,
+        },
     }
 }
 
