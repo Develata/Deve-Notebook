@@ -1,8 +1,10 @@
 //! AppKit owns the event loop. No callbacks reach the connection thread.
+mod client;
 mod fonts;
 mod input;
+use deve_shell::Call;
 use deve_shell::{MENU, MenuAction};
-use input::{missing, plain, selector};
+use input::{missing, plain};
 mod surface;
 mod wake;
 use crate::{Options, connector::Connection};
@@ -57,6 +59,9 @@ pub(super) fn exclude(path: &Path) -> Result<(), ()> {
 
 struct State {
     shell: Shell,
+    bindings: Vec<client::Binding>,
+    #[cfg(feature = "testkit")]
+    notifications: (usize, usize),
     board: Retained<NSPasteboard>,
     #[cfg(feature = "testkit")]
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
@@ -105,10 +110,14 @@ define_class!(
         fn accepts(&self)->bool{true}
         #[unsafe(method(keyDown:))]
         fn key(&self,event:&NSEvent){
-            if let Some(context)=self.inputContext(){context.handleEvent(event);}
+            if let Some(client)=self.client() && let Some(context)=self.inputContext(){client.call(Call::Key);context.handleEvent(event);}
+        }
+        #[unsafe(method_id(inputContext))]
+        fn input_context(&self)->Option<Retained<NSTextInputContext>>{
+            self.ivars().try_borrow().ok().and_then(|s|s.as_ref().and_then(|s|self.context(s.shell.target())))
         }
         #[unsafe(method(insertText:))]
-        fn insert_plain(&self,string:&AnyObject){if let Some(text)=plain(string){self.drive(Some(Event::Insert(text)));}}
+        fn insert_plain(&self,string:&AnyObject){if let Some(text)=plain(string) && let Some(c)=self.client(){c.call(Call::Insert(text,None));}}
         #[unsafe(method(deveAction:))]
         fn action(&self,item:&NSMenuItem){
             let id=item.tag() as usize;
@@ -161,48 +170,6 @@ define_class!(
         fn validate(&self,item:&NSMenuItem)->bool{
             self.ivars().borrow().as_ref().is_some_and(|s|s.shell.menu(item.tag() as usize).is_some())
         }
-    }
-
-    // SAFETY: all methods use the protocol ABI and run on the main thread.
-    // There is no marked range until the composition work item.
-    unsafe impl NSTextInputClient for View {
-        #[unsafe(method(insertText:replacementRange:))]
-        fn insert(&self,string:&AnyObject,range:NSRange){
-            if range.location==NSNotFound as usize && let Some(text)=plain(string){
-                self.drive(Some(Event::Insert(text)));
-            }
-        }
-        #[unsafe(method(doCommandBySelector:))]
-        fn command(&self,sel:Sel){
-            if let Ok(name)=sel.name().to_str() && let Some(c)=selector(name){
-                self.drive(Some(Event::Command(c)));
-            }
-        }
-        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
-        fn mark(&self,_:&AnyObject,_:NSRange,_:NSRange){}
-        #[unsafe(method(unmarkText))]
-        fn unmark(&self){}
-        #[unsafe(method(selectedRange))]
-        fn selected(&self)->NSRange{missing()}
-        #[unsafe(method(markedRange))]
-        fn marked(&self)->NSRange{missing()}
-        #[unsafe(method(hasMarkedText))]
-        fn has_marked(&self)->bool{false}
-        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
-        fn substring(&self,_:NSRange,_:*mut NSRange)->Option<Retained<NSAttributedString>>{None}
-        #[unsafe(method_id(validAttributesForMarkedText))]
-        fn attributes(&self)->Retained<NSArray<NSAttributedStringKey>>{NSArray::new()}
-        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
-        fn rect(&self,_:NSRange,_:*mut NSRange)->NSRect{
-            let caret=self.ivars().borrow().as_ref().and_then(|s|s.shell.caret());
-            if let (Some(r),Some(w))=(caret,self.window()){
-                let rect=NSRect::new(NSPoint::new(r.x.into(),r.y.into()),NSSize::new(r.width.into(),r.height.into()));
-                return w.convertRectToScreen(self.convertRect_toView(rect,None));
-            }
-            NSRect::default()
-        }
-        #[unsafe(method(characterIndexForPoint:))]
-        fn index(&self,_:NSPoint)->usize{NSNotFound as usize}
     }
 
     // SAFETY: AppKit invokes these delegate selectors on the main thread.
@@ -280,7 +247,13 @@ impl View {
         )));
     }
     fn drive(&self, event: Option<Event>) {
-        let (redraw, quit, decision, shown) = {
+        self.dispatch(event, false);
+    }
+    fn drive_input(&self) {
+        self.dispatch(None, true);
+    }
+    fn dispatch(&self, event: Option<Event>, from_input: bool) {
+        let (redraw, quit, decision, shown, discard, invalidate) = {
             let mut state = self.ivars().borrow_mut();
             let Some(s) = state.as_mut() else { return };
             if s.done {
@@ -312,6 +285,13 @@ impl View {
             if matches!(result, Some(Effect::Stay | Effect::Quit)) {
                 s.quitting = false;
             }
+            let discard = s.shell.take_discard();
+            let invalidate = !from_input && s.shell.marked();
+            #[cfg(feature = "testkit")]
+            {
+                s.notifications.0 += usize::from(discard.is_some());
+                s.notifications.1 += usize::from(invalidate);
+            }
             (
                 s.visible
                     && s.shell
@@ -322,13 +302,20 @@ impl View {
                 quit,
                 result,
                 s.shown,
+                discard,
+                invalidate,
             )
         };
         if redraw {
             self.setNeedsDisplay(true);
         }
+        if let Some(id) = discard
+            && let Some(context) = self.context(id)
+        {
+            context.discardMarkedText();
+        }
         if shown
-            && redraw
+            && invalidate
             && let Some(input) = self.inputContext()
         {
             input.invalidateCharacterCoordinates();
@@ -461,6 +448,9 @@ impl Application {
         let worker = connection.start()?;
         view.ivars().replace(Some(State {
             shell,
+            bindings: vec![],
+            #[cfg(feature = "testkit")]
+            notifications: (0, 0),
             #[cfg(feature = "testkit")]
             before_write: None,
             board: if shown {
@@ -481,6 +471,8 @@ impl Application {
             calls: 0,
             worker: Some(worker),
         }));
+        let id = view.ivars().borrow().as_ref().unwrap().shell.target();
+        view.install(id, shown);
         window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         app.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         let bar = input::menu(&view);
@@ -561,7 +553,7 @@ impl Application {
     pub fn insert(&self, text: &str, replace: Option<(usize, usize)>) {
         // SAFETY: the client accepts an NSString and checks the range.
         unsafe {
-            self.view.insertText_replacementRange(
+            self.view.client().unwrap().insertText_replacementRange(
                 &NSString::from_str(text),
                 replace.map_or_else(missing, |(a, b)| NSRange::new(a, b)),
             );
@@ -572,7 +564,10 @@ impl Application {
         if let Ok(c) = CString::new(name) {
             // SAFETY: our client only looks up the name, never invokes it.
             unsafe {
-                NSTextInputClient::doCommandBySelector(&*self.view, Sel::register(&c));
+                NSTextInputClient::doCommandBySelector(
+                    &*self.view.client().unwrap(),
+                    Sel::register(&c),
+                );
             }
         }
     }
@@ -622,6 +617,8 @@ impl Application {
         // SAFETY: no output range requested.
         let rect = unsafe {
             self.view
+                .client()
+                .unwrap()
                 .firstRectForCharacterRange_actualRange(missing(), std::ptr::null_mut())
         };
         (rect.origin.x, rect.origin.y)
@@ -655,19 +652,52 @@ impl Application {
             }
         }
     }
-    /// Probe the plain-input contract without a system input context.
-    pub fn marked_probe(&self) -> bool {
-        // SAFETY: valid NSString with an empty selection, no replacement.
+    /// A physical key boundary without an event or input context.
+    pub fn key(&self) {
+        self.view.client().unwrap().call(Call::Key);
+    }
+    /// Exercise the client directly, including the empty-mark cancellation.
+    pub fn mark(&self, text: &str) {
+        // SAFETY: valid NSString, caret after the preedit, no replacement.
         unsafe {
-            self.view.setMarkedText_selectedRange_replacementRange(
-                &NSString::from_str("test"),
-                NSRange::new(0, 0),
-                missing(),
-            );
+            self.view
+                .client()
+                .unwrap()
+                .setMarkedText_selectedRange_replacementRange(
+                    &NSString::from_str(text),
+                    NSRange::new(text.encode_utf16().count(), 0),
+                    missing(),
+                );
         }
-        !self.view.hasMarkedText()
-            && self.view.markedRange() == missing()
-            && self.view.selectedRange() == missing()
+    }
+    /// Counts of discard and invalidation instructions without messaging AppKit.
+    pub fn notifications(&self) -> (usize, usize) {
+        self.view.ivars().borrow().as_ref().unwrap().notifications
+    }
+    /// Query the marked text through the platform client.
+    pub fn marked_probe(&self) -> bool {
+        let c = self.view.client().unwrap();
+        assert!(self.view.inputContext().is_none());
+        self.key();
+        self.mark("中a😀be\u{301}文");
+        let mut actual = missing();
+        // SAFETY: the stack output slot is live throughout each call.
+        let (word, rect) = unsafe {
+            let word =
+                c.attributedSubstringForProposedRange_actualRange(NSRange::new(3, 0), &mut actual);
+            assert_eq!(actual, NSRange::new(2, 2));
+            let rect = c.firstRectForCharacterRange_actualRange(NSRange::new(3, 0), &mut actual);
+            (word, rect)
+        };
+        let ok = c.hasMarkedText()
+            && c.markedRange() == NSRange::new(0, 8)
+            && c.selectedRange() == NSRange::new(8, 0)
+            && actual == NSRange::new(2, 2)
+            && rect.size.height > 0.
+            && word.unwrap().string().to_string() == "😀";
+        self.mark("");
+        self.key();
+        ok && !c.hasMarkedText() && c.markedRange() == missing() && c.selectedRange() == missing()
     }
     /// Snapshot of the preview half.
     pub fn preview_pixels(&self) -> Option<Vec<u8>> {
