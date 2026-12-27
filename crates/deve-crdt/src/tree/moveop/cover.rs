@@ -274,7 +274,7 @@ impl MoveTree {
 
     /// Sets `effective` of every control op and `undone_by` of every move
     /// (invariants 2 and 3), when all events are recorded and neither has
-    /// been set.
+    /// been set. Orders each `listed_by`, which a load fills as it comes.
     ///
     /// The control ops go backwards, so each comes after its listers. The
     /// complete covers of one intent are prefixes of its moves, so they are
@@ -306,6 +306,7 @@ impl MoveTree {
             }
             if let Some(control) = self.controls.get_mut(&id) {
                 control.effective = effective;
+                control.listed_by.sort_unstable();
             }
         }
         for (target, ends) in ends {

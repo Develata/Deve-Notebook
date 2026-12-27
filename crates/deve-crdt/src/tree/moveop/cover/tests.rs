@@ -2,7 +2,7 @@
 //! wrong answer of `past` does. The results against the definitional oracle
 //! are in `tests/tree_moveop.rs`.
 
-use super::super::TIMESTAMPS_READ;
+use super::super::{LISTERS_SHIFTED, TIMESTAMPS_READ};
 use super::*;
 use crate::testkit::{
     Rng, TreeHistoryConfig, TreeUndoConfig, UNDO_KEYS, random_delivery_order, tree_undo_history,
@@ -504,6 +504,74 @@ fn checked_tree_count_overflow_stops_before_placement() {
     // Inspect only. The caller must discard the failed replica.
     assert_eq!(tree.events[&h.id(0)].undone_by, 1);
     assert_eq!(tree.nodes(), placed);
+}
+
+/// `k` reverts of the same `k` undos arrive from the greatest ID down. A live
+/// tree puts each before all earlier ones, `k` times `k(k - 1)/2` moves in all.
+/// A load moves none, keeps the order of arrival until `finish`, so it has not
+/// sorted before, and ends with the same lists.
+#[test]
+fn a_load_orders_listers_once() {
+    for k in [6, 12, 24] {
+        let mut h = History::line(1, 1);
+        let undos: Vec<usize> = (0..k).map(|_| h.undo(&[0], 0)).collect();
+        let targets: Vec<OpId> = undos.iter().map(|&u| h.id(u)).collect();
+        for _ in 0..k {
+            let targets = targets.clone();
+            h.push(&undos, u64::MAX, TreeOp::Revert { targets });
+        }
+        for (down, moved) in [(true, (k * k * (k - 1) / 2) as u64), (false, 0)] {
+            let mut events = h.0.clone();
+            if down {
+                events[k + 1..].reverse();
+            }
+            let mut past = Past::of(&events);
+            let (mut live, mut load) = (MoveTree::default(), TreeLoad::default());
+            let before = LISTERS_SHIFTED.get();
+            for e in &events {
+                live.apply_admitted(e, &mut past).unwrap();
+            }
+            let between = LISTERS_SHIFTED.get();
+            assert_eq!(between - before, moved, "live, {k}, {down}");
+            for e in &events {
+                load.apply_admitted(e, &mut past).unwrap();
+            }
+            let arrived: Vec<OpId> = events[k + 1..].iter().map(|e| e.id).collect();
+            for target in &targets {
+                let listed_by = &load.loading.controls[target].listed_by;
+                assert_eq!(*listed_by, arrived, "before finish, {k}, {down}");
+            }
+            let loaded = load.finish().unwrap();
+            assert_eq!(LISTERS_SHIFTED.get(), between, "load, {k}, {down}");
+            assert!(loaded == live, "{k}, {down}");
+        }
+    }
+}
+
+/// A full count stays full, for a lister that moves another one and for one
+/// that is appended, and fails no event.
+#[test]
+fn the_count_of_shifted_listers_saturates() {
+    let mut h = History::line(1, 1);
+    let undo = h.undo(&[0], 0);
+    let targets = vec![h.id(undo)];
+    for _ in 0..2 {
+        let targets = targets.clone();
+        h.push(&[undo], u64::MAX, TreeOp::Revert { targets });
+    }
+    let mut events = h.0.clone();
+    events[undo + 1..].reverse();
+    let mut past = Past::of(&events);
+    let (mut live, mut load) = (MoveTree::default(), TreeLoad::default());
+    let before = LISTERS_SHIFTED.replace(u64::MAX);
+    for e in &events {
+        live.apply_admitted(e, &mut past).unwrap();
+        assert_eq!(LISTERS_SHIFTED.get(), u64::MAX, "live, {:?}", e.id);
+        load.apply_admitted(e, &mut past).unwrap();
+        assert_eq!(LISTERS_SHIFTED.get(), u64::MAX, "load, {:?}", e.id);
+    }
+    LISTERS_SHIFTED.set(before);
+    assert!(load.finish().unwrap() == live);
 }
 
 /// A load that fails at its end still reports what its passes visited.

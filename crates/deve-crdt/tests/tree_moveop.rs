@@ -1571,6 +1571,60 @@ fn a_late_move_then_cancelled_and_in_force_again() {
     }
 }
 
+/// A load of any part of a history is the live tree and the oracle's, and so
+/// it stays when the rest arrives late: branches, reverts of reverts, and
+/// several reverts of one target, whose order by ID is not that of arrival.
+#[test]
+fn a_load_of_nested_reverts_equals_definitional_replay() {
+    let cfg = TreeUndoConfig {
+        control_percent: 65,
+        revert_percent: 70,
+        max_revert_targets: 5,
+        ..TreeUndoConfig::default()
+    };
+    let (mut nested, mut shared, mut out_of_order) = (0, 0, 0);
+    for seed in 0..80 {
+        let events = tree_undo_history(&mut Rng::new(0x0d11_4000 + seed), &cfg);
+        for order_seed in 0..2 {
+            let order = sample_order(&events, seed * 2 + order_seed);
+            let arrived: Vec<TreeEvent> = order.iter().map(|&i| events[i].clone()).collect();
+            let mut past = RefPast::of_tree(&events);
+            let mut listers: BTreeMap<OpId, Vec<OpId>> = BTreeMap::new();
+            let mut reverts = BTreeSet::new();
+            for e in &arrived {
+                if let TreeOp::Revert { targets } = &e.op {
+                    reverts.insert(e.id);
+                    nested += targets.iter().filter(|t| reverts.contains(t)).count();
+                    for t in targets {
+                        listers.entry(*t).or_default().push(e.id);
+                    }
+                }
+            }
+            shared += listers.values().filter(|l| l.len() > 1).count();
+            out_of_order += listers.values().filter(|l| !l.is_sorted()).count();
+            for cut in [arrived.len() / 3, arrived.len() * 2 / 3, arrived.len()] {
+                let ctx = format!("seed {seed}, order {order_seed}, cut {cut}");
+                let (mut live, mut load) = (MoveTree::default(), TreeLoad::default());
+                for e in &arrived[..cut] {
+                    live.apply(e).unwrap();
+                    load.apply_admitted(e, &mut past).unwrap();
+                }
+                let mut loaded = load.finish().unwrap();
+                assert!(loaded == live, "{ctx}");
+                assert_eq!(output(&loaded), definitional(&arrived[..cut]), "{ctx}");
+                for e in &arrived[cut..] {
+                    live.apply(e).unwrap();
+                    loaded.apply_admitted(e, &mut past).unwrap();
+                    assert!(loaded == live, "{ctx}, late {:?}", e.id);
+                }
+                assert_eq!(output(&loaded), definitional(&arrived), "{ctx}");
+            }
+        }
+    }
+    let seen = [nested, shared, out_of_order];
+    assert!(seen.iter().all(|&n| n > 100), "{seen:?}");
+}
+
 /// One order of [`long_covers_equal_definitional_replay`]: the events visited
 /// by the passes of a live replica, and by those of its loads.
 fn long_cover_run(events: &[TreeEvent], order: &[usize]) -> (u64, u64) {

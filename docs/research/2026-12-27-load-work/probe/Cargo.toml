@@ -1,0 +1,12 @@
+# Runs the histories of ../kernel.py through the real kernels. Not part of the workspace.
+[package]
+name = "probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+deve-crdt = { path = "../../../../crates/deve-crdt", features = ["testkit"] }
+deve-model = { path = "../../../../crates/deve-model" }
+
+[workspace]

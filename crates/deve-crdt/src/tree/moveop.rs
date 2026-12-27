@@ -150,6 +150,15 @@ struct Control {
     effective: bool,
 }
 
+/// Where a new `Revert` goes in the `listed_by` of its targets.
+#[derive(Clone, Copy)]
+enum Listing {
+    /// To its place, for a replica that anyone may read.
+    InPlace,
+    /// To the end. A load orders each list once, in `settle`.
+    Last,
+}
+
 /// What a recorded event leaves to do.
 enum Pending {
     /// Place this move. Its record says `Filtered` until then.
@@ -194,7 +203,8 @@ impl Eq for ReplayCount {}
 /// applied events. After an `Err` from [`MoveTree::apply_admitted`], or
 /// an outer `Err` from [`MoveTree::apply_checked`], they need not hold,
 /// and the caller discards the replica. Inside a [`TreeLoad`] only 1, 6 and
-/// `listed_by` hold until it finishes; nothing outside it sees that tree.
+/// the members of `listed_by`, not yet their order, hold until it finishes;
+/// nothing outside it sees that tree.
 ///
 /// 1. **Events.** `events` has exactly the IDs of `A`, each with its
 ///    Lamport number on the full tree DAG of `A`, its parents and its
@@ -320,6 +330,9 @@ impl<'a> TreeUpdate<'a> {
 thread_local! {
     /// How often a timestamp was looked up, for the bound of a search.
     static TIMESTAMPS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many listers made room for a new one in a `listed_by`. Saturates,
+    /// so that the count cannot fail an event, on a 32-bit target either.
+    static LISTERS_SHIFTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl MoveTree {
@@ -402,7 +415,7 @@ impl MoveTree {
         before: Option<&mut Before>,
     ) -> Result<(), ApplyError> {
         self.counting(|tree, metrics| {
-            let pending = tree.record(event, entry, metrics)?;
+            let pending = tree.record(event, entry, Listing::InPlace, metrics)?;
             Ok(tree.place(pending, metrics, before)?)
         })
     }
@@ -431,6 +444,7 @@ impl MoveTree {
         &mut self,
         event: &TreeEvent,
         entry: Entry<'_>,
+        listing: Listing,
         metrics: &mut ReplayMetrics,
     ) -> Result<Pending, ApplyError> {
         let admission = entry.judges();
@@ -460,7 +474,7 @@ impl MoveTree {
             TreeOp::Revert { targets } => {
                 self.check_revert(event, targets, lamport, entry, metrics)?;
                 self.register(event, lamport, Kind::Control)?;
-                self.record_revert(event, targets)?;
+                self.record_revert(event, targets, listing)?;
                 Pending::Revert(event.id)
             }
         })
@@ -830,13 +844,22 @@ impl MoveTree {
     }
 
     /// Records a validated `Revert`, and lists it with its targets.
-    fn record_revert(&mut self, event: &TreeEvent, targets: &[OpId]) -> Step<()> {
+    fn record_revert(&mut self, event: &TreeEvent, targets: &[OpId], listing: Listing) -> Step<()> {
         for t in targets {
             let target = self.controls.get_mut(t);
             let listed_by = &mut target.ok_or("tree list: target control lookup")?.listed_by;
             // Listers arrive in any order; keep them ascending, so that the
             // state does not depend on the delivery order.
-            let at = listed_by.partition_point(|&r| r < event.id);
+            let at = match listing {
+                Listing::InPlace => listed_by.partition_point(|&r| r < event.id),
+                Listing::Last => listed_by.len(),
+            };
+            #[cfg(test)]
+            LISTERS_SHIFTED.set(
+                LISTERS_SHIFTED
+                    .get()
+                    .saturating_add((listed_by.len() - at) as u64),
+            );
             listed_by.insert(at, event.id);
         }
         let targets = targets.to_vec();
@@ -1031,9 +1054,9 @@ impl MoveTree {
 /// The type exists so that nobody can read a tree that is not placed yet.
 #[derive(Default)]
 pub struct TreeLoad {
-    /// Invariant 1 holds, and `listed_by` is complete. Nothing else is
-    /// worked out: `tree` is empty, `log` has one `Filtered` entry per move,
-    /// in arrival order.
+    /// Invariant 1 holds, and `listed_by` is complete, in arrival order.
+    /// Nothing else is worked out: `tree` is empty, `log` has one `Filtered`
+    /// entry per move, in arrival order.
     loading: MoveTree,
 }
 
@@ -1048,7 +1071,9 @@ impl TreeLoad {
     ) -> Result<(), LogCorrupt> {
         let pending = self
             .loading
-            .counting(|tree, metrics| tree.record(event, Entry::Admitted(past), metrics))
+            .counting(|tree, metrics| {
+                tree.record(event, Entry::Admitted(past), Listing::Last, metrics)
+            })
             .map_err(|error| error.corrupt(event.id))?;
         match pending {
             Pending::Move(entry) => self.loading.log.push_back(entry),
@@ -1058,7 +1083,8 @@ impl TreeLoad {
         Ok(())
     }
 
-    /// Counts the undos once, sorts the moves and places each of them once.
+    /// Orders the listers and counts the undos once, sorts the moves and
+    /// places each of them once.
     ///
     /// With `n` moves, `N` placed nodes and depth `d`: O(n log n) to sort in
     /// place and O(n · (d + 1) · log N) to place. An error names the move
