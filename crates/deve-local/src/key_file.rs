@@ -65,10 +65,7 @@ pub(crate) fn placed(path: &Path) -> io::Result<PathBuf> {
 
 /// Make a directory's own name durable.
 pub fn sync_parent(path: &Path) -> io::Result<()> {
-    let parent = File::open(parent_directory(path))?;
-    parent.sync_all()?;
-    #[cfg(any(test, feature = "testkit"))]
-    crate::test_support::synced(&parent, Some(Directory(parent.try_clone()?).names()?));
+    Directory(File::open(parent_directory(path))?).flush()?;
     #[cfg(any(test, feature = "testkit"))]
     crate::test_support::checkpoint("parent-synced");
     Ok(())
@@ -274,12 +271,17 @@ impl Directory {
     /// `File::sync_all`: `fcntl(F_FULLFSYNC)` on macOS, which also empties the drive's own
     /// cache, and `fsync` on Linux (Rust 1.97, `std/src/sys/fs/unix.rs`).
     pub fn sync(&self) -> io::Result<()> {
-        self.0.sync_all()?;
-        #[cfg(any(test, feature = "testkit"))]
-        crate::test_support::synced(&self.0, Some(self.names()?));
+        self.flush()?;
         #[cfg(any(test, feature = "testkit"))]
         crate::test_support::checkpoint("directory-synced");
         Ok(())
+    }
+
+    fn flush(&self) -> io::Result<()> {
+        let result = self.0.sync_all();
+        #[cfg(any(test, feature = "testkit"))]
+        let result = crate::test_support::synced(self.file(), result, Some(self));
+        result
     }
 
     /// Open a file with a publication basename.
@@ -397,6 +399,30 @@ impl Drop for DirStream {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn recording_is_opt_in_and_a_failed_sync_is_never_recorded() {
+        use crate::test_support::{forget_synced, is_durable};
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("child");
+        fs::create_dir(&path).unwrap();
+        let directory = Directory::open(scratch.path()).unwrap();
+        directory.sync().unwrap();
+        assert!(!is_durable(scratch.path(), &path, false));
+        // A socket rejects fsync. Even with recording disabled the real
+        // error must reach the caller.
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let invalid = Directory(File::from(OwnedFd::from(socket)));
+        let error = invalid.0.sync_all().unwrap_err().raw_os_error();
+        assert_eq!(invalid.sync().unwrap_err().raw_os_error(), error);
+        forget_synced();
+        assert_eq!(invalid.sync().unwrap_err().raw_os_error(), error);
+        assert!(!is_durable(scratch.path(), &path, false));
+        directory.sync().unwrap();
+        assert!(is_durable(scratch.path(), &path, false));
+    }
+
     #[test]
     fn each_scan_of_a_directory_sees_its_entries() {
         let scratch = tempfile::tempdir().unwrap();

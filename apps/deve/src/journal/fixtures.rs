@@ -307,7 +307,6 @@ pub(super) struct Setup {
 impl Setup {
     pub(super) fn new() -> Self {
         let scratch = tempfile::tempdir().unwrap();
-        forget_synced();
         let path = scratch.path().to_owned();
         Self {
             _scratch: Some(scratch),
@@ -317,6 +316,7 @@ impl Setup {
 
     /// The setup of another process.
     pub(super) fn at(path: &Path) -> Self {
+        forget_synced();
         Self {
             path: path.to_owned(),
             root: StateRoot::open(&path.join("root")).unwrap(),

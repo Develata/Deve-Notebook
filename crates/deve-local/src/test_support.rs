@@ -70,17 +70,26 @@ thread_local! {
     /// a removed file to a new one, so no record may outlive its scratch directory, or its
     /// process ([`forget_synced`]).
     static DURABLE: RefCell<HashMap<(u64, u64), Durable>> = RefCell::default();
+    static RECORDING: Cell<bool> = const { Cell::new(false) };
 }
 
 fn inode(metadata: &fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-/// `file` was just fsynced. For a directory, `names` is what it holds.
-pub fn synced(file: &File, names: Option<Vec<CString>>) {
+/// Record only a successful sync, and only on an armed test thread.
+pub fn synced(
+    file: &File,
+    result: std::io::Result<()>,
+    directory: Option<&crate::key_file::Directory>,
+) -> std::io::Result<()> {
+    result?;
+    if !RECORDING.get() {
+        return Ok(());
+    }
     let metadata = file.metadata().unwrap();
-    let durable = match names {
-        Some(names) => Durable::Names(names),
+    let durable = match directory {
+        Some(dir) => Durable::Names(dir.names()?),
         None => {
             let mut bytes = vec![0; usize::try_from(metadata.len()).unwrap()];
             file.read_exact_at(&mut bytes, 0).unwrap();
@@ -88,10 +97,12 @@ pub fn synced(file: &File, names: Option<Vec<CString>>) {
         }
     };
     DURABLE.with_borrow_mut(|all| all.insert(inode(&metadata), durable));
+    Ok(())
 }
 
-/// Forget what was fsynced, as a new process knows nothing of it.
+/// Start a fresh fsync log on this thread, as for a new process.
 pub fn forget_synced() {
+    RECORDING.set(true);
     DURABLE.take();
 }
 

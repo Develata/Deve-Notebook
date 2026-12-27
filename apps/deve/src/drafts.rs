@@ -336,6 +336,7 @@ mod tests {
     #[cfg(feature = "owner")]
     #[test]
     fn what_was_not_signed_is_kept_whole() {
+        crate::test_support::forget_synced();
         use crate::entries::{Draft, GovernanceAction};
         use deve_ledger::store::{codec::Detail, identity::Cut};
         use deve_model::{

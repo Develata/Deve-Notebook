@@ -211,9 +211,10 @@ impl Publish for Directory {
         #[cfg(test)]
         crate::test_support::checkpoint("temp-created");
         let state = write(&mut file)?;
-        file.sync_all()?;
+        let result = file.sync_all();
         #[cfg(test)]
-        crate::test_support::synced(&file, None);
+        let result = crate::test_support::synced(&file, result, None);
+        result?;
         file.rewind()?;
         let result = verify(&mut file, state)?;
 

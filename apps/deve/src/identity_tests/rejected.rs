@@ -197,6 +197,7 @@ fn the_chain_goes_on_past_a_rejection_only() {
 
 /// Recover a rejected request, and let `init` send the one that replaced it.
 fn act(scratch: &Path) {
+    forget_synced();
     fixtures(2, 1);
     let p = Paths::new(scratch);
     assert_eq!(p.recover().unwrap(), (p.pin(), 1));

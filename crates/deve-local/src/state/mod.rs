@@ -397,6 +397,7 @@ mod tests {
     /// What was opened and checked is what gets the new directory, and what is fsynced.
     #[test]
     fn a_directory_is_made_in_the_root_that_was_opened() {
+        forget_synced();
         let scratch = tempfile::tempdir().unwrap();
         let [path, aside] = ["root", "aside"].map(|name| scratch.path().join(name));
         let root = StateRoot::open(&path).unwrap();

@@ -190,6 +190,7 @@ fn trace_create(
 
 #[test]
 fn publication_and_init_checkpoints() {
+    test_support::forget_synced();
     fixtures(2, 1);
     let dir = TempDir::new().unwrap();
     let p = Paths::new(dir.path());

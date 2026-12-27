@@ -176,9 +176,10 @@ impl<'d> Publication<'d> {
 
     /// Make the contents durable. A file has its name only after this.
     pub(crate) fn sync(&mut self) -> io::Result<()> {
-        self.file().sync_all()?;
+        let result = self.file().sync_all();
         #[cfg(test)]
-        synced(self.file(), None);
+        let result = synced(self.file(), result, None);
+        result?;
         #[cfg(test)]
         checkpoint("temp-synced");
         #[cfg(feature = "testkit")]
