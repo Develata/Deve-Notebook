@@ -158,6 +158,7 @@ Negative controls: random request IDs (the second row fails), `n` never advanced
 ## What the build settled
 
 - Step 1. Creating the same name reopens its key. A missing, insecure or unreadable candidate grants no authority.
+- Step 1. At bind and at the writer's cut, each failed lookup reports its code and entry ID once per current host log. A new log or rollover clears that set. P6 excludes names, paths and key material. The [agent guide](../guide/agents.md#connect) explains how to match an ID to an entry. Lookup still stops at the first matching key. A failure does not change the reply or block a later candidate.
 - Step 1. A journal command stranded by a host key change is refused locally, even if the host could now bind that key as an agent.
 - Step 1. The host key keeps its own session even if copied under an agent name. MCP refuses that key.
 - Step 2. Accept the CLI store options and pin the agent key across reconnects. Never follow an alias.
