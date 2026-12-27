@@ -21,6 +21,10 @@ class Step:
     value: object = None
 
 
+def offered_bytes(cut):
+    return sum(f.op.weight for f in cut.eligible.values())
+
+
 def directory(search, other, limit):
     """Yield the transcript, omitting exactly the groups inferred locally."""
     heads = search.heads
@@ -105,9 +109,9 @@ class Session:
                     yield None
                     continue
             pages = x.sender.cut.pages
-            offered = sum(f.op.weight for f in x.sender.cut.eligible.values())
-            needs_place = offered > SMALL
-            yield "plan", (link.target, len(pages), offered)
+            remaining = offered_bytes(x.sender.cut)
+            needs_place = remaining > SMALL
+            yield "plan", (link.target, len(pages), remaining)
             for number, ids in enumerate(pages):
                 # Only the sink lends a place. The reverse direction can
                 # continue even while this sender waits for its grant.
@@ -120,6 +124,10 @@ class Session:
                     yield "ready", number
                 request = x.request()
                 yield "page", (number, request.direct, ids)
+                # Check every offered length, even for an empty Want.
+                remaining -= sum(x.sender.cut.eligible[k].op.weight for k in ids)
+                if remaining < 0:
+                    raise Stop("page exceeds plan bytes")
                 if not request.direct:
                     yield "want", request.ids
                 answer = x.sender.serve(request)
@@ -146,6 +154,8 @@ class Session:
             if not x.scanned:
                 raise Stop("short transfer")
             yield "end", len(pages)
+            if remaining:
+                raise Stop("short of plan bytes")
             link.finish(x)
             del x, pages
             if link.incomplete:

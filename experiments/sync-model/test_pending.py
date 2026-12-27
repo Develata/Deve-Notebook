@@ -105,6 +105,16 @@ class Pressure(unittest.TestCase):
         ])
         self.assertEqual(log.peer.heights.keys(), {1, 2, 7})
 
+    def test_reuse_space_freed_inside_the_slice(self):
+        log = Delivery(peer(Op(2, (1,))), pending=Pending(1, 1))
+        frames = [Copy(Op(3, (9,))), Copy(Op(1)), Copy(Op(4, (9,)))]
+        self.assertEqual(list(log.pending.receive(log, frames, 3)), [
+            ("transaction", (1, 4)), ("withheld", 3),
+        ])
+        self.assertEqual(log.peer.pending, {4})
+        self.assertNotIn(3, log.peer.kept)
+        self.assertEqual(log.rows[1][1], (1, 2))
+
 
 class Orders(unittest.TestCase):
     def test_all_four_vertex_graphs_in_every_arrival_order(self):

@@ -139,8 +139,11 @@ ahead and reused numbers, missing rows, repeated and invalid credit acks
 and a commit larger than its credit window.
 
 [Duplex traces](test_session.py) check bursts of 1, 10 and 100 commits
-of 300 bytes each in one live plan per burst (three round trips), plus four cases with injected page,
-window, part and slice limits. Fixing the salt makes prefixes repeatable.
+of 300 bytes each in one live plan per burst (three round trips).
+Understated plan bytes fail before staging the offending page.
+Overstated totals fail at End without rolling back committed pages.
+Four more cases inject page, window, part and slice limits. Fixing
+the salt makes prefixes repeatable.
 
 - Lose the connection at every boundary of a trace with an equal group
   of 257 heads, divergent edits and a late root. Check the exact records
@@ -240,7 +243,7 @@ does not implement the ledger interface needed for this in production.
 offers the last parent. Both refused it under the old rule. It also
 takes 2,000 usable frames in eight slices of up to 256 at capacity
 (previously 2,000), sends an unnamed ancestor, checks both quotas,
-keeps a permanent rejection on reopen, and exercises
+reuses space freed within a slice, keeps a rejection on reopen and exercises
 a duplicate and a bad copy. With a version gap a mixed page skips a
 slot, repairs a later one and preserves the reverse transfer. At a full
 pool a later edit in another document arrives without repeating

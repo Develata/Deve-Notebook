@@ -554,14 +554,15 @@ No in-session retries. Zero counts close empty sequences explicitly.
    Report the mask of filtered rules even if none are common.
    Count all offered frame lengths before Want, including echoes.
    Check the running sum against bytes before staging and equality at End.
-   * Up to and including 64 KiB in the **whole plan**, send Page
+   * Zero pages go straight to End. Otherwise, up to and including
+     64 KiB in the **whole plan**, send Page
      immediately after Plan, then after each page reply while pages
      remain. Use the follower's private buffer. No Queued or Ready.
    * Above that threshold the receiver requests a local place for
      exactly the next page. If it waits, send ← `Queued(index)` once.
      Send ← `Ready(index)` on allocation, immediately if possible. Both
      cite Plan and use normal reply credit. Each Ready permits one Page.
-     Zero pages use neither. The first grant costs a round trip. A later
+     The first grant costs a round trip. A later
      one can follow the previous page's reply in the same flush.
    * In either case send → `Page(index,mode,[(OpId,length)])` with 1..b
      slots, IDs unique within the plan, lengths ≥ 4+2+64 and sum ≤ W
@@ -581,7 +582,7 @@ No in-session retries. Zero counts close empty sequences explicitly.
      reply advances the page scan only. Remember any deferral through
      End even if a later page succeeds. Release page storage in either
      case. For larger plans await Ready before each further page.
-5. **Finish.** → `End(pages,slots,bytes)` must match Plan and actual counts,
+5. **Finish.** → `End(pages,slots)` must match Plan and actual counts,
    including zeros. Recheck source heads locally for the cut. Release
    the plan and, after the last lane using it, comparison scratch.
    * If all plans on this lane through this End have no deferrals,
@@ -633,7 +634,8 @@ every interleaving each lane's matched Done implies §5's record cover.
 Concurrent writes can only grow R. Each first admission is in the cut
 or one later numbered commit. By §1 induction no Done skips a row, even
 an all-filtered one. After a hole the scan can pass it but that lane
-cannot issue Done again on this connection. A commit between finding tip and sleeping changes
+cannot issue Done again on this connection. A commit between finding
+tip and sleeping changes
 the watched value and stays observable. Registering afterwards could
 miss the last wake forever. Progress needs fair service, sufficient
 resources, timely delivery and a suffix retained until read.

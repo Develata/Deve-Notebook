@@ -43,6 +43,22 @@ def events_until_idle(session):
 
 
 class Duplex(unittest.TestCase):
+    def test_wrong_plan_bytes_cannot_complete(self):
+        for declared in (65536, 65538):
+            left, right = Delivery(peer(Op(1, weight=65537))), Delivery(Replica())
+            s = Session(left, right, Limit(256, 2 << 20), part=65536,
+                        window=2 << 20, slice_frames=256)
+            trace = []
+            with patch("session.offered_bytes",
+                       side_effect=lambda cut: declared if cut.pages else 0):
+                with self.assertRaisesRegex(Stop, "plan bytes"):
+                    trace.extend(events_until_idle(s))
+            self.assertFalse(any(e.lane == 0 and e.kind == "done" for e in trace))
+            # Understatement must fail before staging. Overstatement
+            # is detected at End and cannot undo a committed page.
+            self.assertEqual(1 in right.peer.kept, declared == 65538)
+            self.assertFalse(right.places.live or right.places.active)
+
     def test_live_bursts_use_one_plan(self):
         left, right = Delivery(Replica()), Delivery(Replica())
         session = Session(left, right, Limit(256, 2 << 20), part=65536,
