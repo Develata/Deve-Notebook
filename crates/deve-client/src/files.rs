@@ -112,14 +112,18 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 }
 
 fn id(hex: &str) -> Option<FileId> {
-    if hex.len() != 32
+    unhex(hex)
+}
+
+fn unhex<const N: usize>(hex: &str) -> Option<[u8; N]> {
+    if hex.len() != N * 2
         || !hex
             .bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
     {
         return None;
     }
-    let mut out = [0; 16];
+    let mut out = [0; N];
     for (byte, pair) in out.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
         *byte = u8::from_str_radix(str::from_utf8(pair).ok()?, 16).ok()?;
     }
@@ -292,8 +296,8 @@ impl Files {
                     continue;
                 }
             };
-            match Backup::decode(&bytes) {
-                Ok(b) if b.repo == repo && b.address == at && !b.takes.contains(&file) => {
+            match checked_backup(&bytes, repo, at, file) {
+                Ok(b) => {
                     valid.insert(file, b);
                 }
                 _ => unreadable.push(path),
@@ -350,8 +354,16 @@ impl Files {
     }
 }
 
-struct Inventory {
-    roots: Vec<Backup>,
+fn checked_backup(data: &[u8], repo: RepoId, at: Address, file: FileId) -> io::Result<Backup> {
+    let b = Backup::decode(data)?;
+    if b.repo != repo || b.address != at || b.takes.contains(&file) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(b)
+}
+
+struct Inventory<T = Backup> {
+    roots: Vec<T>,
     found: Vec<FileId>,
     takes: BTreeSet<FileId>,
     unreadable: Vec<PathBuf>,
@@ -359,13 +371,24 @@ struct Inventory {
 
 fn inventory(
     valid: BTreeMap<FileId, Backup>,
-    mut unreadable: Vec<PathBuf>,
+    unreadable: Vec<PathBuf>,
     path: impl Fn(FileId) -> PathBuf,
 ) -> Inventory {
+    inventory_by(valid, unreadable, path, |b| &b.takes)
+}
+
+// Both whole backups and their summaries must select exactly the same
+// roots, including an empty successor that suppresses older texts.
+fn inventory_by<T>(
+    valid: BTreeMap<FileId, T>,
+    mut unreadable: Vec<PathBuf>,
+    path: impl Fn(FileId) -> PathBuf,
+    predecessors: impl Fn(&T) -> &BTreeSet<FileId>,
+) -> Inventory<T> {
     let mut found: Vec<_> = valid.keys().copied().collect();
     let takes: BTreeSet<_> = valid
         .values()
-        .flat_map(|b| b.takes.iter().copied())
+        .flat_map(|b| predecessors(b).iter().copied())
         .collect();
     let roots: Vec<_> = valid
         .into_iter()
@@ -374,7 +397,10 @@ fn inventory(
     // A cycle could otherwise suppress every copy of a text. Each
     // ignored file must have a live successor naming it directly, since
     // a takeover always keeps the entire ancestry.
-    let covered: BTreeSet<_> = roots.iter().flat_map(|b| b.takes.iter().copied()).collect();
+    let covered: BTreeSet<_> = roots
+        .iter()
+        .flat_map(|b| predecessors(b).iter().copied())
+        .collect();
     found.retain(|&id| {
         if takes.contains(&id) && !covered.contains(&id) {
             unreadable.push(path(id));
