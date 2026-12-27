@@ -711,6 +711,9 @@ impl Application {
     }
     /// Query the marked text through the platform client.
     pub fn marked_probe(&self) -> bool {
+        // At (0, 0), window and screen coordinates would agree by accident.
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        self.window.setFrameOrigin(NSPoint::new(73., 91.));
         let c = self.view.client().unwrap();
         assert!(self.view.inputContext().is_none());
         self.key();

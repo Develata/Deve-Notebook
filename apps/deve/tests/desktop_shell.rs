@@ -694,6 +694,29 @@ fn put_has_own_undo() {
 }
 
 #[test]
+fn put_reports_handoff_failure() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "b");
+        s.handle(0, Event::Insert("a".into()));
+        // Putting back flushes the earlier typing with the new backup.
+        // After shutdown the client can still take the backup alone.
+        app.shutdown();
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(read(&mut s).0, "abbody");
+        assert!(read(&mut s).1.contains("Not saved"));
+        assert!(!s.enabled(Paste));
+        close(&mut s, task).await;
+    });
+}
+
+#[test]
 fn composition_focus_and_late_calls() {
     run(async {
         let f = Fixture::initialized();
