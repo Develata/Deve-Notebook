@@ -795,48 +795,32 @@ deltas on every path, and preserve pre-existing excess. The rules in S1
 §§2, 5–6 require the original, its first verified signature and its state
 to survive. Do not evict it, expire it or roll back a delivery.
 
-Reserve **one incoming frame at the writer outside the pending quota**.
-Use the staged page through the visit. The largest v1 original fits
-that page. Use the reserve to judge a single frame and deliver it if
-eligible. No extra parked row can occupy it between visits.
+Use the ordinary bounded writer slice. Inside its one transaction,
+judge each frame against the effects of earlier frames and their
+wake-ups, including space they freed. Charge every consumed frame
+against the slice limits. Keep the usual copy checks, Stop and Guard.
 
-1. Take the longest prefix fitting the normal slice limits whose
-   worst possible additions fit both remaining quotas. Deliver it as
-   usual. Recompute from the committed state after each slice.
-2. If even the first frame does not fit, always let it through the
-   reserve **alone**. Under the sole writer, prepare that frame with
-   the ledger's own copy checks and B5 judgment, without publishing.
-   If it admits, dispatch it regardless of either quota. This includes
-   a parent that frees nothing yet and an ancestor absent from
-   `waiting`. A valid duplicate also passes. A bad copy or early
-   rejection takes the ordinary failure path. Never trust the peer's
-   claim about an ID, dependency or outcome.
-3. Only if a fresh frame would itself occupy a new pending row that
-   cannot fit, decline that input **before** S1 delivery. Keep a bit
-   in this page, advance past that slot and continue, including later
-   pages. No state of this frame has changed. Its source keeps it.
-   Any later attempt judges it afresh. A record already there is never
-   deferred. Wake-ups can move pending rows to admitted or change their
-   state in place. They cannot increase the pending count or frame bytes.
+1. Admit a usable original directly to `dag_log` even at either cap.
+   This includes an ancestor absent from `waiting`. Its fixpoint can
+   only reduce pending occupancy. A duplicate adds nothing. Copy
+   refusals and early rejections take their usual failure path.
+2. Only a new original that would stay unadmitted needs room. If it
+   fits both quotas, keep it as usual. Otherwise report **no room**
+   for that slot and write nothing for it. Count it as never arrived.
+   Continue within the same slice and through later pages. Report the
+   holes after commit. Their source keeps the originals for reoffer.
+   No finite pool can keep every unresolved body of an arbitrarily
+   long chain on its first arrival in reverse order.
 
-The required ledger interface is a non-publishing preparation and
-conditional dispatch with no intervening writer. Share the existing
-judgment and use at most one delivery transaction per visit. Never
-retain trial effects in replicas, caches, holds, indexes or events.
-The current [slice](../../crates/deve-ledger/src/store/mod.rs) bounds
-work by frames, bytes and a soft clock. It supplies no such preparation.
-This is a proposal for a reviewed extension. No new table, peer cursor,
-change to B5 outcomes or change to the signed transaction rule.
-
-**Why the reserve is reusable.** A ready new admission goes directly
-to `dag_log`. Its fixpoint can only reduce pending occupancy. A duplicate
-adds nothing. The earlier rule could refuse a full pool's last missing
-parent forever. A separate permanent slot alone would fill on a parent
-missing its own parent. On a long enough chain received newest first,
-no finite reserve can store every unready body on its first arrival.
-The reserve guarantees a turn for each such body and immediate passage
-for every usable repair. Durable storage of an unresolved excess body
-needs a later offer.
+This is a proposed slice report, outside B5 outcomes. No separate
+ledger operation, transaction per frame or change to S1. Verify in
+[the writer](../../crates/deve-ledger/src/store/engine.rs) that a
+deferred frame leaves no change flag, row, dependency, publication or
+replica edit. In particular `judge` currently marks a document held
+on capacity failure. Install neither the disk nor in-memory hold for
+a deferral, and preserve any prior hold. Test after restart as well.
+A refused tree operation can discard the resident tree. Measure the
+reload on the next use, including repeated refusals.
 
 **Candidate progress argument.** Fix a finite dependency-closed set of
 valid originals within support and replica limits. Assume a settled

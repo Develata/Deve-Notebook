@@ -16,6 +16,15 @@ from test_traces import peer
 
 
 class Pressure(unittest.TestCase):
+    def test_full_pool_still_batches_usable_frames(self):
+        log = Delivery(peer(*(Op(k, (9999,)) for k in range(1024))))
+        frames = [Copy(Op(2000 + i)) for i in range(2000)]
+        steps = list(log.pending.receive(log, frames, 256))
+        self.assertEqual(len(steps), 8)
+        self.assertEqual(log.tip.number, 8)
+        self.assertEqual(len(log.peer.pending), 1024)
+        self.assertEqual(len(log.peer.heights), 2000)
+
     def test_full_by_count_or_bytes_still_takes_the_parent(self):
         limits = Pending()
         for count, weight in ((1024, 256), (32, 1 << 20)):
@@ -23,8 +32,7 @@ class Pressure(unittest.TestCase):
                 log = Delivery(peer(*(Op(k, (0,), weight=weight) for k in range(1, count + 1))))
                 self.assertEqual(len(log.peer.pending), count)
                 parent = Copy(Op(0, weight=(1 << 20) + 68))
-                self.assertEqual(limits.prefix(log.peer, [parent]), 1)
-                self.assertEqual(log.commit(parent), (Outcome.ADMITTED,))
+                self.assertEqual(log.commit(parent, quota=limits), (Outcome.ADMITTED,))
                 self.assertFalse(log.peer.pending)
                 self.assertEqual(len(log.rows[1][1]), count + 1)
 
@@ -34,15 +42,13 @@ class Pressure(unittest.TestCase):
         self.assertEqual(log.peer.missing(), {2})
         root = Copy(Op(3, weight=4))
         parent = Copy(Op(2, (3,), weight=3))
-        self.assertEqual(pending.prefix(log.peer, [root, parent]), 1)
-        log.commit(root)
+        log.commit(root, quota=pending)
         self.assertEqual(log.peer.pending, {1})
-        self.assertEqual(pending.prefix(log.peer, [parent]), 1)
-        log.commit(parent)
+        log.commit(parent, quota=pending)
         self.assertEqual(log.rows[2][1], (2, 1))
         self.assertFalse(log.peer.pending)
 
-    def test_the_reserve_cannot_be_spent_on_an_extra_pending_row(self):
+    def test_no_room_and_repair_in_one_slice(self):
         for bad in ((-1, 1), (1, -1)):
             with self.assertRaises(ValueError):
                 Pending(*bad)
@@ -52,22 +58,17 @@ class Pressure(unittest.TestCase):
             list(q.receive(log, [], 0))
         small = Copy(Op(2, (9,), weight=2))
         big = Copy(Op(3, (9,), weight=3))
-        self.assertEqual(q.prefix(log.peer, [small]), 1)
-        self.assertEqual(q.prefix(log.peer, [big]), 0)
-        self.assertEqual(Pending(4, 6).prefix(log.peer, [small, big]), 1)
-        self.assertEqual(Pending(2, 6).prefix(log.peer, [small, small]), 1)
-        self.assertEqual(Pending(1, 20).prefix(log.peer, [small]), 0)
+        for cap in (Pending(4, 6), Pending(2, 20)):
+            other = Delivery(peer(Op(1, auth=(9,), weight=2)))
+            self.assertEqual(other.commit(small, big, quota=cap), (Outcome.PARKED, None))
+            self.assertNotIn(3, other.peer.kept)
         root = Copy(Op(9))
-        self.assertEqual(q.prefix(log.peer, [small, big, root]), 1)
         steps = list(q.receive(log, [small, big, root, big], 4))
-        self.assertEqual(steps, [
-            ("transaction", (2,)), ("withheld", 3),
-            ("transaction", (9,)), ("transaction", (3,)),
-        ])
+        self.assertEqual(steps, [("transaction", (2, 9, 3)), ("withheld", 3)])
         self.assertFalse(log.peer.pending)
         self.assertEqual(log.rows[1][1][0], 9)
-        self.assertEqual(set(log.rows[1][1][1:]), {1, 2})
-        self.assertEqual(log.rows[2][1], (3,))
+        self.assertEqual(set(log.rows[1][1][1:3]), {1, 2})
+        self.assertEqual(log.rows[1][1][3:], (3,))
         self.assertEqual(log.peer.kept[3], big)
 
     def test_a_permanent_rejection_cannot_consume_the_repair_turn(self):
@@ -83,14 +84,9 @@ class Pressure(unittest.TestCase):
         good = Copy(Op(5))
         duplicate = Copy(regression, 99)
         before = dict(sink.kept)
-        self.assertEqual(q.prefix(sink, [invalid]), 0)
-        self.assertEqual(q.prefix(sink, [parked]), 0)
-        self.assertEqual(q.prefix(sink, [good]), 1)
-        self.assertEqual(q.prefix(sink, [duplicate]), 1)
-        self.assertEqual(sink.kept, before)
         self.assertEqual(list(q.receive(log, [invalid, parked, good, duplicate], 2)), [
-            ("withheld", 3), ("withheld", 4),
-            ("transaction", (5,)), ("transaction", (2,)),
+            ("transaction", ()), ("withheld", 3), ("withheld", 4),
+            ("transaction", (5, 2)),
         ])
         self.assertEqual(sink.pending, {2})
         self.assertEqual(sink.kept, before | {5: good})
@@ -105,7 +101,7 @@ class Pressure(unittest.TestCase):
         frames = [Copy(Op(k, (7,), weight=2)) for k in range(1, 4)] + [Copy(Op(7))]
         self.assertEqual(list(log.pending.receive(log, frames, 1)), [
             ("transaction", (1,)), ("transaction", (2,)),
-            ("withheld", 3), ("transaction", (7,)),
+            ("transaction", ()), ("withheld", 3), ("transaction", (7,)),
         ])
         self.assertEqual(log.peer.heights.keys(), {1, 2, 7})
 
@@ -174,7 +170,7 @@ class MixedPlan(unittest.TestCase):
                     self.assertFalse(session.follow[0].active.done)
                     self.assertNotIn(2, right.peer.kept)
                     self.assertFalse(right.peer.pending)
-                    self.assertEqual(right.rows[2][1], (4, 5))
+                    self.assertEqual(right.rows[1][1], (3, 4, 5))
                     self.assertIsNone(session.follow[1].cursor)
         kinds = [(e.lane, e.kind) for e in events]
         self.assertNotIn((0, "done"), kinds)
@@ -251,7 +247,8 @@ class MixedPlan(unittest.TestCase):
             events.extend(events_until_idle(start(pair())))
         for kind in ("withheld", "deferred", "incomplete"):
             self.assertEqual([e.lane for e in events if e.kind == kind], [0, 1])
-        self.assertFalse(any(e.kind in ("recorded", "done", "transaction") for e in events))
+        self.assertFalse(any(e.kind in ("recorded", "done") for e in events))
+        self.assertEqual([e.value for e in events if e.kind == "transaction"], [(), ()])
         for cut in range(len(events) + 1):
             logs = pair()
             original = [dict(log.peer.kept) for log in logs]

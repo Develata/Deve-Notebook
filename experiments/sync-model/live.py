@@ -48,11 +48,11 @@ class Delivery:
         self.tip = self.floor = Position(generation, 0, sha256(TAG + generation).digest())
         self.rows = {}
 
-    def commit(self, *frames, abbreviated=False):
+    def commit(self, *frames, abbreviated=False, quota=None):
         # Replica inserts exactly once into heights, in admission order.
         # Read just the suffix, including old records woken by this batch.
         start = len(self.peer.heights)
-        outcomes = tuple(self.peer.put(frame) for frame in frames)
+        outcomes = tuple(self.peer.put(frame, quota=quota) for frame in frames)
         count = len(self.peer.heights) - start
         if count:
             ids = tuple(islice(reversed(self.peer.heights), count))[::-1]

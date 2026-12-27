@@ -98,14 +98,14 @@ class Replica:
             return Outcome.REJECTED
         return Outcome.ADMITTED
 
-    def preview(self, frame: Copy) -> Outcome:
-        """Non-publishing check at the writer, on the very same state."""
-        return self._copy_result(frame) or self._judge(frame.op)
-
-    def put(self, frame: Copy) -> Outcome:
+    def put(self, frame: Copy, *, quota=None) -> Outcome | None:
+        """None reports no room to the slice, without a delivery."""
         if (result := self._copy_result(frame)) is not None:
             return result
         op = frame.op
+        first = self._judge(op)
+        if first != Outcome.ADMITTED and quota is not None and not quota.fits(self, frame):
+            return None
         self.kept[op.id] = frame
         self.pending.add(op.id)
         for dep in op.deps:
@@ -116,7 +116,7 @@ class Replica:
             if self.state.get(key) in (Outcome.ADMITTED, Outcome.REJECTED):
                 continue
             body = self.kept[key].op
-            state = self._judge(body)
+            state = first if key == op.id else self._judge(body)
             if state == Outcome.ADMITTED:
                 self._admit(body)
             self.state[key] = state

@@ -219,10 +219,12 @@ sync slot today. This experiment omits time and stalled replies.
 
 ### At the pending limit
 
-[pending.py](pending.py) asks the same symbolic judge as ordinary
-delivery before a pressured writer dispatches one frame. It recounts
-committed rows, keeps the original signature and checks both remaining
-quotas. In [session.py](session.py) a withheld body costs a writer
+[pending.py](pending.py) models one ordinary transaction per bounded
+slice. The judge checks remaining records and bytes for new unadmitted
+frames before writing anything. A no-room report leaves a hole, and
+the rest of the slice can still repair the pool. The transaction event
+lists stored or duplicate IDs, possibly none. Each withheld event
+reports a slot of that same
 turn. Its page gets Deferred and its unit gets Incomplete instead of
 a completion. The other direction drains its current unit. Reset
 indicates an automatic fresh comparison to the caller. The model has
@@ -231,8 +233,8 @@ does not implement the ledger interface needed for this in production.
 
 [test_pending.py](test_pending.py) fills 1,024 slots or 32 MiB and
 offers the last parent. Both refused it under the old rule. It also
-sends an unnamed ancestor, tries to spend the reserve on another
-parked row, keeps a permanent rejection on reopen, and exercises
+takes 2,000 usable frames in eight slices of up to 256 at capacity
+(previously 2,000), sends an unnamed ancestor, checks both quotas, keeps a permanent rejection on reopen, and exercises
 a duplicate and a bad copy. With a version gap a mixed page skips a
 slot, repairs a later one and preserves the reverse transfer. A live
 pass cannot advance over a hole. Check recovery with new comparisons,
@@ -255,7 +257,7 @@ The 52,488 cases finished as follows.
 | Cases | 23,728 | 23,672 | 4,872 | 216 |
 
 Broken variants sent only directly named parents, exceeded either
-quota, treated a preview as a delivery, stopped at a deferral, erased
+quota, stored a deferred body, stopped at a deferral, erased
 a hole, confirmed an incomplete page, skipped the reverse plan or
 advanced a live position. Each turned a check red. A count limit first
 masked charging one byte per frame. The cumulative byte case now
