@@ -141,7 +141,7 @@ fn an_old_copy_without_quota_stays_on_disk_until_its_bytes_can_be_kept() {
 }
 
 #[test]
-fn deleting_a_public_invalid_file_only_ends_its_own_pause() {
+fn a_trashed_record_keeps_its_public_pause() {
     let (_dir, mut e, _) = fixture();
     let fs = files();
     let (mut active, node) = start(&fs, &mut e);
@@ -150,10 +150,10 @@ fn deleting_a_public_invalid_file_only_ends_its_own_pause() {
     std::fs::remove_file(fs.location().unwrap().join(P)).unwrap();
     let report = names(&mut active, &mut e, FIRST + 1);
     assert!(report.missing.contains(&node));
-    assert!(document(&e, active.id, node).pause.is_some());
+    let pause = document(&e, active.id, node).pause.unwrap();
     assert_eq!(kept(&e, node, &bytes).unwrap(), bytes);
     names(&mut active, &mut e, FIRST + 10_001);
-    assert!(document(&e, active.id, node).pause.is_none());
+    assert_eq!(document(&e, active.id, node).pause, Some(pause));
     assert!(
         Snapshot::read(&e, active.id, node)
             .unwrap()
