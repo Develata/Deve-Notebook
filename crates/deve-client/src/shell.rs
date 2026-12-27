@@ -11,12 +11,10 @@ use crate::{
 };
 use deve_editor::{Access, Code, EditId, HostEvent, Kept, Request, Start};
 use deve_model::{ActorId, RepoId, SignerKey, wire::Bytes};
-pub(crate) use events::Message;
-use events::Queue;
+pub(crate) use events::{Activity, Inbox, Message, Queue, Waiter};
 use std::{
     collections::BTreeSet,
     io,
-    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -24,8 +22,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use tokio::{
-    sync::{Notify, Semaphore, futures::OwnedNotified},
-    time::{Duration, Instant},
+    sync::{Notify, Semaphore},
+    time::Duration,
 };
 
 pub(crate) const WINDOWS: usize = 4;
@@ -152,8 +150,7 @@ impl Client {
                 access: Access::Paused("Connecting".into()),
                 peer: None,
                 slow: false,
-                elapsed: Duration::ZERO,
-                running: None,
+                activity: Activity::default(),
                 current: None,
                 resync: None,
                 waiting: None,
@@ -227,12 +224,11 @@ struct Mail {
     starter: Option<Waker>,
     start: Option<(Start, Arc<Point>)>,
     file_error: Option<FileError>,
-    queue: Queue,
+    queue: Queue<Message>,
     peer: Option<Peer>,
     access: Access,
     slow: bool,
-    elapsed: Duration,
-    running: Option<Instant>,
+    activity: Activity,
     current: Option<EditId>,
     resync: Option<Option<EditId>>,
     waiting: Option<Code>,
@@ -302,19 +298,14 @@ impl Port {
     /// Only the socket task reads the runtime clock. A slow call for
     /// another window also suspends this window's snapshot deadline.
     fn tick(&self, m: &mut Mail) {
-        let now = Instant::now();
-        if let Some(start) = m.running.take() {
-            m.elapsed += now - start;
-        }
-        if !matches!(self.effective(m), Access::Paused(_)) {
-            m.running = Some(now);
-        }
+        let paused = matches!(self.effective(m), Access::Paused(_));
+        m.activity.tick(paused);
     }
 
     pub fn active(&self) -> (Duration, bool) {
         let mut m = self.inner.lock().unwrap();
         self.tick(&mut m);
-        (m.elapsed, m.running.is_some())
+        m.activity.elapsed()
     }
 
     pub fn ended(&self) -> bool {
@@ -392,7 +383,7 @@ pub struct Document {
     access: Option<Access>,
     committed: Option<EditId>,
     awaiting_snapshot: bool,
-    waiter: Option<(Pin<Box<OwnedNotified>>, Waker)>,
+    waiter: Waiter,
     retired: bool,
     ended: bool,
 }
@@ -404,6 +395,16 @@ impl Drop for WakeOnDrop {
         if let Some(waker) = self.0.take() {
             waker.wake();
         }
+    }
+}
+
+impl Inbox for Document {
+    type Event = HostEvent;
+    fn take_event(&mut self) -> Option<HostEvent> {
+        self.try_next()
+    }
+    fn waiter(&mut self) -> (&Arc<Notify>, &mut Waiter) {
+        (&self.port.ready, &mut self.waiter)
     }
 }
 
@@ -508,26 +509,7 @@ impl Document {
         if self.point.is_none() || self.retired || self.ended {
             return Poll::Ready(None);
         }
-        // One wake can be in the waiter and one more in Notify.
-        // Consume both and arm again. Yield under continuous churn.
-        for _ in 0..3 {
-            if let Some(event) = self.try_next() {
-                return Poll::Ready(Some(event));
-            }
-            // Notify keeps a permit for arrivals between try_next and
-            // registration. Reuse one pinned waiter across notifications.
-            let ready = &self.port.ready;
-            let (waiter, shell) = self.waiter.get_or_insert_with(|| {
-                (Box::pin(ready.clone().notified_owned()), cx.waker().clone())
-            });
-            shell.clone_from(cx.waker());
-            if waiter.as_mut().poll(cx).is_pending() {
-                return Poll::Pending;
-            }
-            waiter.as_mut().set(ready.clone().notified_owned());
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
+        self.poll_event(cx)
     }
 
     /// Wait for the next event after start. None after the terminal event.
