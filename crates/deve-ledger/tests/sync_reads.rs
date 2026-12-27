@@ -17,6 +17,34 @@ use harness::{Rng, descriptor, frame, signed};
 use support::{World, branch, repo};
 
 #[test]
+fn position_counts_only_the_lookups_reached() {
+    let dir = group_f::Directory::new();
+    let mut store = Store::create(
+        &dir.0,
+        &descriptor(),
+        repo("R1"),
+        Options::default(),
+        &|| Some(42),
+    )
+    .unwrap();
+    let reader = store.reader();
+    Reader::take_sync_row_reads();
+    assert_eq!(reader.at_cut(|v| v.delivery_position()).unwrap().number, 0);
+    assert_eq!(Reader::take_sync_row_reads(), 4);
+    store
+        .test_edit_raw_row("counters", b"next_commit", Some(&[0]))
+        .unwrap();
+    Reader::take_sync_row_reads();
+    assert!(matches!(
+        reader.at_cut(|v| v.delivery_position()),
+        Err(deve_ledger::store::StoreError::StoreCorrupt(
+            "record version"
+        ))
+    ));
+    assert_eq!(Reader::take_sync_row_reads(), 1);
+}
+
+#[test]
 fn raw_rows_and_prefix_match_scan() {
     let w = World::build();
     for seed in 0..5 {

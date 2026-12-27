@@ -40,8 +40,15 @@ impl Reader {
 impl ReadCut<'_> {
     /// Tip in this snapshot, including a rebuilt generation at number zero.
     pub fn delivery_position(&self) -> Result<DeliveryPosition> {
-        charge_rows(4);
-        commits::tip(self.rows)
+        #[cfg(feature = "testkit")]
+        use crate::store::disk::REQUIRED_READS;
+
+        #[cfg(feature = "testkit")]
+        let before = REQUIRED_READS.get();
+        let result = commits::tip(self.rows);
+        #[cfg(feature = "testkit")]
+        charge_rows(REQUIRED_READS.get().wrapping_sub(before));
+        result
     }
 
     /// All raw heads in target, branch, ID order. No alias or visibility filter.
