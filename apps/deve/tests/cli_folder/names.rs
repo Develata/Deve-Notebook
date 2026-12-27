@@ -532,7 +532,10 @@ fn status_result(f: &Fixture) -> serde_json::Value {
 }
 
 fn bad_ignore(bytes: &[u8], line: u64, code: &str) {
-    let f = folder();
+    // First publish only the completed text. An empty predecessor
+    // could make "changed" a better match for an older version.
+    let f = with_editor();
+    fs::create_dir(notes(&f)).unwrap();
     let host = root(&f);
     let dir = notes(&f);
     let doc = create(&f, "/a.md");
@@ -542,6 +545,7 @@ fn bad_ignore(bytes: &[u8], line: u64, code: &str) {
     for path in ["/left.md", "/right.md", "/a.md", "/b.md"] {
         edit(&f, path, 0, 0, "start");
     }
+    super::attach::attach(&f, &dir);
     scan(&f);
     stop(host);
     let ignore = dir.join(".deveignore");

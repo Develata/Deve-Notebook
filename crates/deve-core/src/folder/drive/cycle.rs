@@ -340,7 +340,12 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                     .wait(self.time.now.saturating_add(d.as_millis() as u64));
             }
             Taken::Paused(code) | Taken::Keep(code, _) => return Err(Error::Code(code)),
-            Taken::Edited | Taken::Asked | Taken::Recorded => self.plan.pace.settled(node, old),
+            Taken::Edited | Taken::Asked | Taken::Recorded => {
+                if matches!(result, Taken::Asked) {
+                    self.plan.candidates += 1;
+                }
+                self.plan.pace.settled(node, old);
+            }
         }
         Ok(())
     }

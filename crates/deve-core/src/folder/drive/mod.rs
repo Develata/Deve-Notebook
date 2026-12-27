@@ -43,6 +43,7 @@ pub struct Run<'a> {
 
 #[derive(Default)]
 struct Schedule {
+    candidates: u64,
     warning: Option<Error>,
     pace: pace::Pace,
     waiting: BTreeMap<NodeId, Option<u64>>,
@@ -188,6 +189,11 @@ impl Run<'_> {
     pub fn id(&self) -> [u8; 16] {
         self.bound.id
     }
+    /// New candidate rows committed by the latest pass.
+    pub fn candidates_created(&self) -> u64 {
+        self.plan.candidates
+    }
+
     /// Watch only this absolute path.
     pub fn root(&self) -> &Path {
         Path::new(OsStr::from_bytes(&self.bound.row.path))
@@ -245,6 +251,7 @@ impl Run<'_> {
         watching: bool,
     ) -> Result<()> {
         let plan = &mut self.plan;
+        plan.candidates = 0;
         if time.now >= plan.periodic || plan.force {
             plan.periodic = time
                 .now

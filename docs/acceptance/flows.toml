@@ -9199,16 +9199,17 @@ tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_old_file
 
 [[flows]]
 id = "folder_candidates"
-outcome = "A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
+outcome = "Scan counts new candidates and status counts open ones. A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
 surface = "cli"
 due = "M3"
 spec = "docs/work/3-intake.md#Asked: a candidate"
 quote = "One save that is asked is one branch and one row."
-covers = ["folder.candidates", "folder.candidates.show", "folder.scan"]
+covers = ["folder.candidates", "folder.candidates.show", "folder.scan", "folder.status"]
 state = "required"
 lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::restarts::folder_candidates" },
+    { binary = "deve::cli_folder", test = "product::intake::folder_ambiguous" },
     { binary = "deve::cli_folder", test = "product::intake::equally_near_saved_and_published_versions_leave_a_candidate" },
 ]
 

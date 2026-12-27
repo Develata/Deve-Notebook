@@ -93,8 +93,8 @@ All are methods of the wire as well (`folder.*`), with the same codes, and take 
 | Command | Does |
 |---|---|
 | `deve folder attach DIR` | [Tries the folder](3-publish.md#the-folder), shows what will come in and go out, asks, and attaches. `--yes` for scripts |
-| `deve folder status` | The folder, its watcher, the last scan; for each document that is not clean: its state, code, and since when |
-| `deve folder scan [--full]` | Looks now, and answers when what it found has been entered |
+| `deve folder status` | The folder, its watcher, the last scan, the number of open candidates across bindings; for each document that is not clean: its state, code, and since when |
+| `deve folder scan [--full]` | Looks now, and answers when what it found has been entered. Counts saves put into new candidates since this request, including follow-up passes. Both replies carry `candidates` on the wire and in JSON and point readers to `deve folder candidates` in person |
 | `deve folder detach`, `forget ID` | Stops, and leaves files and [records](3-names.md#the-first-scan). `forget` removes the records of a folder that is not attached |
 | `deve folder move DIR` | The folder was moved by the user: checks `folder.json` there and goes on |
 | `deve folder resume [DOC]` | **The files are right.** Ends a halt, or the pause of one document, and reads the files as always. The answer is stored until it is carried out |

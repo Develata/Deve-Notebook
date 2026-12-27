@@ -124,7 +124,7 @@ methods! {
     FolderAttach => ("folder.attach", FolderAttach, FolderAttachment, Write),
     FolderDetach => ("folder.detach", Empty, FolderDetached, Write),
     FolderStatus => ("folder.status", Empty, FolderStatusResult, Ordinary),
-    FolderScan => ("folder.scan", FolderScan, Empty, Write),
+    FolderScan => ("folder.scan", FolderScan, FolderScanResult, Write),
     FolderResume => ("folder.resume", FolderTarget, Empty, Write),
     FolderRestore => ("folder.restore", FolderTarget, Empty, Write),
     FolderMove => ("folder.move", FolderPath, Empty, Write),

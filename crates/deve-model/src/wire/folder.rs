@@ -67,12 +67,17 @@ object! { FolderStatusResult {
     since: Option<u64>,
     last_scan: Option<u64>,
     problems: u64,
+    candidates: u64,
     largest: Option<Bytes>,
     largest_size: u64,
     holder: Option<u32>,
     changed: Option<u64>,
     recognised: Option<u64>,
     missing: Option<u64>,
+} }
+
+object! { FolderScanResult {
+    candidates: u64,
 } }
 
 object! { FolderScan {

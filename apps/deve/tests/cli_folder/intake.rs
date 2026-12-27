@@ -240,10 +240,28 @@ fn folder_ambiguous() {
     assert_eq!(shown.matches("pending since ").count(), 2, "{shown}");
     worker.tick(2_000);
     worker.hear("scan 2000");
-    complete(client);
+    let out = client.output(Instant::now() + std::time::Duration::from_secs(125));
+    assert!(out.status.success(), "{out:?}");
+    let message = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        message.contains("1 save") && message.contains("deve folder candidates"),
+        "{message}"
+    );
     drop(worker);
     let host = root(&f);
-    scan(&f);
+    let json = |command| {
+        let answer = done(ask(&f, &["folder", command], &["--json"]));
+        let reply: serde_json::Value =
+            serde_json::from_str(answer.lines().last().unwrap()).unwrap();
+        reply["result"]["candidates"].clone()
+    };
+    assert_eq!(json("scan"), "0");
+    assert_eq!(json("status"), "1");
+    let summary = status(&f);
+    assert!(
+        summary.contains("1 open") && summary.contains("deve folder candidates"),
+        "{summary}"
+    );
     both(&f, "alone.md", "aaaaa");
     authors(&f, "/alone.md", 1, 1);
     both(&f, "other.md", "aaxaa");

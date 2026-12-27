@@ -4,7 +4,7 @@ use super::{Code, Error, Result, bridge::Writer, jobs};
 use crate::Engine;
 use deve_ledger::store::{
     self,
-    folder::{Strategy, Token},
+    folder::{Candidate, Strategy, Token},
 };
 use deve_model::ActorId;
 
@@ -28,6 +28,8 @@ pub struct Status {
     pub identity: bool,
     /// Both the descriptor and the mapping were detected.
     pub can_ask: bool,
+    /// Open candidates across bindings, as in folder candidates.
+    pub candidates: u64,
     /// The whole folder is waiting on this condition.
     pub code: Option<Code>,
 }
@@ -67,7 +69,15 @@ impl Controls {
                 Err(other) => return Err(other),
             }
         };
+        let mut candidates = 0;
+        writer.reader().folder(|view| {
+            view.visit::<Candidate>(&[], |_, _| {
+                candidates += 1;
+                Ok(true)
+            })
+        })?;
         Ok(Status {
+            candidates,
             id,
             path: row.path,
             author: row.author,
