@@ -151,6 +151,7 @@ object! { FolderShowCandidate {
 object! { FolderMarkId {
     doc: NodeId,
     number: u64,
+    stamp: [u8;32],
 } }
 
 object! { FolderMark {

@@ -290,3 +290,43 @@ fn equally_near_saved_and_published_versions_leave_a_candidate() {
         stop(host);
     }
 }
+
+#[test]
+fn an_old_clear_cannot_remove_a_later_mark_at_the_same_number() {
+    let f = folder();
+    let host = super::child::Child::start(&f, "fast");
+    create(&f, "/a.md");
+    edit(&f, "/a.md", 0, 0, "letter ");
+    scan(&f);
+    let file = notes(&f).join("a.md");
+    for save in ["letter A", "letter B"] {
+        fs::write(&file, save).unwrap();
+        scan(&f);
+        both(&f, "a.md", save);
+    }
+    let list = || done(ask(&f, &["folder", "marks"], &["--saved-over"]));
+    let first = list();
+    let old = first.split_whitespace().next().unwrap();
+    done(ask(&f, &["folder", "marks", "clear"], &[old]));
+    assert!(list().trim().is_empty());
+    host.terminate();
+    let host = super::child::Child::start(&f, "fast");
+    fs::write(&file, "letter C").unwrap();
+    scan(&f);
+    both(&f, "a.md", "letter C");
+    let second = list();
+    let new = second.split_whitespace().next().unwrap();
+    let clear = common::cli::said(ask(&f, &["folder", "marks", "clear"], &[old]));
+    let show = common::cli::said(ask(&f, &["folder", "marks", "show"], &[old]));
+    assert_eq!(list(), second, "stale clear returned {clear:?}");
+    assert_ne!(old, new);
+    assert_ne!(clear.0, 0);
+    assert_ne!(show.0, 0);
+    host.terminate();
+    let host = root(&f);
+    assert!(done(ask(&f, &["folder", "marks", "show"], &[new])).contains('B'));
+    done(ask(&f, &["folder", "marks", "clear"], &[new]));
+    assert!(list().trim().is_empty());
+    authors(&f, "/a.md", 1, 3);
+    stop(host);
+}

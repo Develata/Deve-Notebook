@@ -62,6 +62,13 @@ impl Hooks for Tools {
                     .open(base.join("notes/a.md"))?;
                 file.write_all(b"x")?;
             }
+            if step == "ExportBlock" || step == "ExportMiddle" {
+                let save = base.join(format!("save-{step}"));
+                if save.exists() {
+                    fs::write(base.join("notes/.deve/old/orphan"), fs::read(&save)?)?;
+                    fs::remove_file(save)?;
+                }
+            }
             if step == "Move" || step == "Gap" {
                 let save = base.join(format!("save-{step}"));
                 if save.exists() {

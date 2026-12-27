@@ -36,8 +36,12 @@ pub enum Action {
 fn copy(s: &str) -> Result<FolderCopy, &'static str> {
     let (owner, key) = s.split_once(':').ok_or("expected DOC:HASH or old:HEX")?;
     let (doc, key) = if owner == "old" {
-        if key.is_empty() || key.len() > 510 || !key.len().is_multiple_of(2) || !key.is_ascii() {
-            return Err("expected the hex name shown by folder kept");
+        // The key is the hash and one native name in hex.
+        if !(66..=2 * (32 + 1024)).contains(&key.len())
+            || !key.len().is_multiple_of(2)
+            || !key.is_ascii()
+        {
+            return Err("expected the key shown by folder kept");
         }
         let mut bytes = Vec::with_capacity(key.len() / 2);
         for pair in key.as_bytes().chunks_exact(2) {
@@ -58,10 +62,14 @@ fn copy(s: &str) -> Result<FolderCopy, &'static str> {
 }
 
 fn mark(s: &str) -> Result<FolderMarkId, &'static str> {
-    let (doc, number) = s.split_once(':').ok_or("expected DOC:NUMBER")?;
+    let (doc, tail) = s.split_once(':').ok_or("expected DOC:NUMBER:HASH")?;
+    let (number, stamp) = tail
+        .split_once(':')
+        .ok_or("expected the key shown by folder marks")?;
     Ok(FolderMarkId {
         doc: NodeId(hex(doc).ok_or("expected a document ID")?),
         number: number.parse().map_err(|_| "invalid mark number")?,
+        stamp: hex(stamp).ok_or("expected the mark hash")?,
     })
 }
 
@@ -88,7 +96,7 @@ pub(super) fn extend(folder: Clap) -> Clap {
     let note = |name| {
         at_host(name).arg(
             Arg::new("mark")
-                .value_name("DOC:NUMBER")
+                .value_name("DOC:NUMBER:HASH")
                 .required(true)
                 .value_parser(mark),
         )

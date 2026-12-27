@@ -464,3 +464,84 @@ fn a_restore_killed_before_publish_needs_an_answer_for_a_later_broken_save() {
     authors(&f, "/held.md", 1, 0);
     stop(host);
 }
+
+#[test]
+fn a_late_save_cannot_be_discarded_or_exported_as_an_earlier_unclaimed_copy() {
+    let f = folder();
+    let file = notes(&f).join(".deve/old/orphan");
+    let old = vec![0xff; 70_000];
+    let saved = vec![0xfe; old.len()];
+    fs::write(&file, &old).unwrap();
+    let host = root(&f);
+    let key = copies(&f).pop().unwrap();
+    assert_eq!(export(&f, &key, "first"), old);
+    stop(host);
+    // An editor can still write through the old file after restoring
+    // a store whose rows no longer name it.
+    fs::write(&file, &saved).unwrap();
+    let host = root(&f);
+    let out = f.base.path().join("refused");
+    failure(
+        &f,
+        &["folder", "kept", "export"],
+        &[&key, out.to_str().unwrap()],
+        "PathBlocked",
+    );
+    let discard = common::cli::said(ask(&f, &["folder", "kept", "discard"], &[&key]));
+    assert!(file.exists(), "discard of the old key returned {discard:?}");
+    assert_eq!(fs::read(&file).unwrap(), saved);
+    assert_ne!(discard.0, 0);
+    assert!(!out.exists());
+    let fresh = copies(&f).pop().unwrap();
+    assert_ne!(fresh, key);
+    stop(host);
+    let host = root(&f);
+    assert_eq!(export(&f, &fresh, "new"), saved);
+    done(ask(&f, &["folder", "kept", "discard"], &[&fresh]));
+    assert!(!file.exists());
+    assert!(command(&f, "kept").is_empty());
+    stop(host);
+}
+
+#[test]
+fn a_page_of_old_files_uses_the_selected_spelling_and_revision() {
+    let f = folder();
+    let dir = notes(&f).join(".deve/old");
+    let files = deve_model::wire::FOLDER_ROWS * 2 + 1;
+    for index in 0..files {
+        fs::write(dir.join(format!("held-{index:03}")), index.to_be_bytes()).unwrap();
+    }
+    let host = root(&f);
+    let all = copies(&f);
+    assert_eq!(all.len(), files);
+    let mut keys = all.clone();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), files);
+    stop(host);
+    let host = root(&f);
+    assert_eq!(copies(&f), all);
+    for index in [0, 31, 32, 63, 64] {
+        assert_eq!(
+            export(&f, &all[index], &format!("copy-{index}")),
+            index.to_be_bytes()
+        );
+    }
+    let first = dir.join("held-000");
+    let other = f.base.path().join("also");
+    fs::hard_link(&first, &other).unwrap();
+    failure(
+        &f,
+        &["folder", "kept", "discard"],
+        &[&all[0]],
+        "PathBlocked",
+    );
+    assert!(first.exists());
+    fs::remove_file(other).unwrap();
+    done(ask(&f, &["folder", "kept", "discard"], &[&all[0]]));
+    assert!(!first.exists());
+    stop(host);
+    let host = root(&f);
+    assert_eq!(copies(&f), all[1..]);
+    stop(host);
+}

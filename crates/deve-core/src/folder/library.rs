@@ -5,11 +5,14 @@ use super::{
     bridge::{Connection, Writer},
     intake, jobs,
 };
-use deve_ledger::store::folder::{Candidate, Kept, Kind, Mark, Reason, Write};
+use deve_ledger::store::{
+    self,
+    folder::{Candidate, Fingerprint, Kept, Kind, Mark, Reason, Row, View, Write},
+};
 use deve_model::{BranchId, DocId, Target};
 use std::{collections::VecDeque, fmt::Write as _};
 
-const PAGE: usize = 32;
+pub(super) const PAGE: usize = 32;
 
 /// Bounded result for lists of unknown length.
 pub struct Page<T> {
@@ -37,6 +40,8 @@ pub struct Note {
     pub doc: DocId,
     /// Device-local number.
     pub number: u64,
+    /// Identifies the exact note at this number, including its intent and heads.
+    pub stamp: [u8; 32],
     /// Which text needs review.
     pub range: std::ops::Range<u64>,
     /// Why.
@@ -78,6 +83,19 @@ impl<T> Window<T> {
 
 const ABSENT: Error = Error::Code(Code::NoFolder);
 
+// A number can be used again after clearing the newest mark or
+// restoring a backup. Identify a note by its key and canonical value.
+fn stamp<R: Row>(key: R::Key, row: &R) -> store::Result<[u8; 32]> {
+    Ok(Fingerprint::of(&row.encode(key)?).hash)
+}
+
+fn selected(view: &View, key: (DocId, u64), expected: [u8; 32]) -> store::Result<Option<Mark>> {
+    let Some(note) = view.get::<Mark>(key)? else {
+        return Ok(None);
+    };
+    Ok((stamp(key, &note)? == expected).then_some(note))
+}
+
 impl Connection {
     /// List one page, without consulting the current folder.
     pub fn candidates(&self, offset: u64) -> Result<Page<Proposal>> {
@@ -98,10 +116,10 @@ impl Connection {
     }
 
     /// A discarded mark can never remove the save or its history.
-    pub fn clear_mark(&mut self, doc: DocId, number: u64) -> Result<()> {
+    pub fn clear_mark(&mut self, doc: DocId, number: u64, expected: [u8; 32]) -> Result<()> {
         jobs::local(self, move |_, view, writes, _, _| {
             let key = (doc, number);
-            if view.get::<Mark>(key)?.is_none() {
+            if selected(view, key, expected)?.is_none() {
                 return Ok(Write::Skip(Err(ABSENT)));
             }
             writes.remove::<Mark>(key);
@@ -123,6 +141,7 @@ impl Connection {
                 let note = Note {
                     doc,
                     number,
+                    stamp: stamp((doc, number), &m)?,
                     range: m.range,
                     reason: m.kind,
                 };
@@ -149,10 +168,10 @@ impl Connection {
     }
 
     /// Render the marked text at the recorded cut, before later edits.
-    pub fn show_mark(&self, doc: DocId, number: u64) -> Result<String> {
+    pub fn show_mark(&self, doc: DocId, number: u64, expected: [u8; 32]) -> Result<String> {
         let m = self
             .reader()
-            .folder(|view| view.get::<Mark>((doc, number)))?
+            .folder(|view| selected(view, (doc, number), expected))?
             .ok_or(ABSENT)?;
         let version = intake::text(self.reader(), doc, &m.heads, BranchId::MAIN)?;
         let length = m.range.end.saturating_sub(m.range.start);

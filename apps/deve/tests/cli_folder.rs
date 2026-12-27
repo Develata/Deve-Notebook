@@ -235,6 +235,7 @@ fn a_rebound_session_cannot_change_the_host_binding() {
             Call::FolderMarkClear(FolderMarkId {
                 doc: deve_model::NodeId([4; 32]),
                 number: 7,
+                stamp: [9; 32],
             }),
         ] {
             common::reads::refused(&mut peer, &call, Error::CommandNeedsHostSession(Empty {}))

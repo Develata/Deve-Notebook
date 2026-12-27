@@ -151,7 +151,7 @@ fn spelled_id(id: &deve_model::NodeId) -> String {
     spelled(id)
 }
 fn note(id: &FolderMarkId) -> String {
-    format!("{}:{}", spelled(&id.doc), id.number)
+    format!("{}:{}:{}", spelled(&id.doc), id.number, hex(&id.stamp))
 }
 fn reason(bytes: &Bytes) -> String {
     line(&String::from_utf8_lossy(&bytes.0))
@@ -263,8 +263,13 @@ async fn content(
     target: Option<Target>,
     command: &Found,
 ) -> Answer {
+    use sha2::{Digest, Sha256};
     let mut draft = target.as_ref().map(Target::begin).transpose()?;
-    let mut stamp = None;
+    let mut hash = Sha256::new();
+    let mut stamp = match &what {
+        Action::Export(copy, _) => Some(*copy.key.0.first_chunk::<32>().ok_or_else(inconsistent)?),
+        _ => None,
+    };
     let mut offset = 0;
     for _ in 0..MAX_PAGES {
         let call = match &what {
@@ -298,12 +303,18 @@ async fn content(
         }
         if let Some(file) = draft.as_mut() {
             file.write_bytes(&block.data.0)?;
+            hash.update(&block.data.0);
         } else {
             let text = std::str::from_utf8(&block.data.0).map_err(|_| inconsistent())?;
             out.page(&block, |paper| paper.content(text))?;
         }
         let Some(n) = block.next else {
             if let Some(file) = draft {
+                // An old descriptor can still write between blocks,
+                // even twice inside one filesystem clock tick.
+                if <[u8; 32]>::from(hash.finalize()) != block.stamp {
+                    return Err(inconsistent());
+                }
                 file.publish(|| command.in_time().map_err(End::from))?;
                 let total = offset + block.data.0.len() as u64;
                 out.people(|p| writeln!(p, "Exported {total} bytes"))?;

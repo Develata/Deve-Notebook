@@ -124,6 +124,7 @@ impl Review {
                         id: FolderMarkId {
                             doc: v.doc,
                             number: v.number,
+                            stamp: v.stamp,
                         },
                         start: v.range.start,
                         end: v.range.end,
@@ -141,20 +142,21 @@ impl Review {
                 req.offset,
                 || {
                     writer
-                        .show_mark(req.id.doc, req.id.number)
+                        .show_mark(req.id.doc, req.id.number, req.id.stamp)
                         .map(String::into_bytes)
                 },
             )?),
             Request::MarkClear(req) => {
                 self.0 = None;
-                writer.clear_mark(req.doc, req.number)?;
+                writer.clear_mark(req.doc, req.number, req.stamp)?;
                 Reply::FolderMarkClear(Empty {})
             }
             Request::Kept(req) => {
-                let mut rows: Vec<_> = writer
-                    .copies()?
-                    .into_iter()
-                    .map(|(doc, hash, bytes)| FolderKeptItem {
+                let rows = writer.copies()?;
+                let (range, mut next) = page(req.offset, rows.len());
+                let mut copies: Vec<_> = rows[range]
+                    .iter()
+                    .map(|&(doc, hash, bytes)| FolderKeptItem {
                         id: FolderCopy {
                             doc: Some(doc),
                             key: Bytes(hash.to_vec()),
@@ -162,20 +164,23 @@ impl Review {
                         bytes,
                     })
                     .collect();
-                if let Some(run) = run {
-                    rows.extend(run.unknown(writer)?.into_iter().map(|item| FolderKeptItem {
+                if next.is_none()
+                    && let Some(run) = run
+                {
+                    let skip = req.offset.saturating_sub(rows.len() as u64);
+                    let (items, more) = run.unknown(writer, skip, FOLDER_ROWS - copies.len())?;
+                    copies.extend(items.into_iter().map(|item| FolderKeptItem {
                         id: FolderCopy {
                             doc: None,
-                            key: Bytes(item.name),
+                            key: Bytes(item.key),
                         },
                         bytes: item.size,
                     }));
+                    if more {
+                        next = req.offset.checked_add(copies.len() as u64);
+                    }
                 }
-                let (range, next) = page(req.offset, rows.len());
-                Reply::FolderKept(FolderKeptPage {
-                    copies: rows[range].to_vec(),
-                    next,
-                })
+                Reply::FolderKept(FolderKeptPage { copies, next })
             }
             Request::Export(req) => {
                 let key = req.copy.key.0.as_slice();

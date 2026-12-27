@@ -294,3 +294,62 @@ fn an_equal_existing_hfs_path_binds_without_a_second_node_or_an_alias() {
         }
     });
 }
+
+#[test]
+fn a_same_tick_rewrite_between_export_blocks_cannot_publish_mixed_bytes() {
+    use std::os::unix::fs::MetadataExt;
+    let times = |path: &Path| {
+        let s = fs::metadata(path).unwrap();
+        (
+            s.ino(),
+            s.len(),
+            s.mtime(),
+            s.mtime_nsec(),
+            s.ctime(),
+            s.ctime_nsec(),
+        )
+    };
+    volume("HFS+", |mount| {
+        let f = with_editor();
+        let dir = mount.join("notes");
+        fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&dir, notes(&f)).unwrap();
+        bind(&f, &dir);
+        let host = Child::start(&f, "fast");
+        scan(&f);
+        let path = dir.join(".deve/old/orphan");
+        let old = vec![0xab; 131_073];
+        let new = vec![0xcd; old.len()];
+        for again in [true, false] {
+            let mut caught = false;
+            for i in 0..8 {
+                fs::write(&path, &old).unwrap();
+                let initial = times(&path);
+                let key = super::invalid::copies(&f).pop().unwrap();
+                let output = f.base.path().join(format!("partial-{again}-{i}"));
+                fs::write(f.base.path().join("save-ExportBlock"), &new).unwrap();
+                if again {
+                    fs::write(f.base.path().join("save-ExportMiddle"), &old).unwrap();
+                }
+                let (code, _, _) = common::cli::said(ask(
+                    &f,
+                    &["folder", "kept", "export"],
+                    &[&key, output.to_str().unwrap()],
+                ));
+                assert_eq!(&fs::read(&path).unwrap(), if again { &old } else { &new });
+                if times(&path) == initial {
+                    caught = true;
+                    assert_ne!(code, 0, "published a mix of two versions");
+                    assert!(!output.exists());
+                    break;
+                }
+            }
+            assert!(caught, "no two writes in the same tick");
+        }
+        host.terminate();
+        let host = root(&f);
+        let key = super::invalid::copies(&f).pop().unwrap();
+        assert_eq!(super::invalid::export(&f, &key, "whole"), new);
+        stop(host);
+    });
+}
