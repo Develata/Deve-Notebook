@@ -166,6 +166,8 @@ fn a_failed_fsync_after_the_end_is_a_notice() {
         let (code, out) = inside(&abandon, breaks()).join().unwrap();
         let told = heard(code, &out);
         assert_eq!((told.exit, told.settled.len()), (0, 0), "{told:?}");
+        // Nobody can tell what it asked for, so nobody can rule it out.
+        assert_eq!(told.last["result"]["may_still_commit"], true);
         let why = told.last["notices"]["unsynced"].as_str().unwrap();
         // Also if no host has it now: one could take it then.
         let expected = "a request that was given up may be back after a power loss, and may still be carried out: StateIo";

@@ -60,7 +60,7 @@ pub(super) fn command(
     })
 }
 
-pub(super) fn receipt(r: store::Receipt) -> store::Result<Receipt> {
+pub(crate) fn receipt(r: store::Receipt) -> store::Result<Receipt> {
     let state = match r.state {
         codec::ReceiptState::Committed => ReceiptState::Committed,
         codec::ReceiptState::Rejected { code, failing } => ReceiptState::Rejected(Rejection {

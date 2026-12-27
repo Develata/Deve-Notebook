@@ -89,6 +89,11 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 
 **进程模型**：一个仓库同一时刻只由一个 **host 进程**打开（redb 5.0.0 默认的 `ExclusiveWriter` 模式在文件上分几段加字节范围锁：Linux 与 macOS 用 `fcntl(F_OFD_SETLK)` 的 OFD 锁，Windows 用 `LockFileEx`；锁冲突映射为 `DatabaseAlreadyOpen`。Linux 上另有一次短暂的 `File::try_lock` 探测，用来识别旧版 redb。若文件系统两种锁都不支持，源码允许无锁打开，所以“同一时刻只有一个 host”只在支持锁的文件系统上成立。OFD 锁归打开的文件描述所有，所以同一进程里再打开、再关闭同一文件，不会像 POSIX 记录锁那样连带释放锁。字节范围锁返回不支持时，才退回 `File::try_lock` 锁整个文件（见其 CHANGELOG 的“File locking changes”，以及源码 `file_backend/range_lock.rs`、`optimized.rs`；2026-12-02 更正，此前写的是 `flock`）。第二个进程打开时返回 `DatabaseAlreadyOpen`，macOS 上由两进程测试 `crates/deve-proto-bench/tests/redb_lock.rs` 验证，Linux 在 B6 主机上复测；D39 起从 2.6.3 改为 5.0.0）。host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动规则：先探测现有 host 的 IPC 端点；没有则自己担任 host；已有时，桌面作为客户端连接，`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。【议】原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 
+- **CLI 是 host 的客户端**，用 `deve-protocol` 的客户端会话，没有第二条进入账本的路；只有 `deve recover` 和 `deve check` 在没有 host 时自己打开账本【定 D100，`docs/work/2-p7.md`】。
+  - 它自己保存的都在状态根 `~/.deve` 下：设备密钥、各仓库的可信配置、请求日志、被拒绝的请求和草稿。
+  - 每个写入先进请求日志再发送。结果不明时重跑同一条命令，会先结清日志里的那个请求，不会重复生效【定 D100、D101】。
+  - 根密钥只在 CLI 进程里解锁和签名，不交给 host；不带 `owner` 特性的构建没有这些命令。
+  - 命令名对应协议的方法，`--json` 每行输出一个 JSON 对象，错误码与 host 相同。用法见 `docs/guide/cli.md`。
 - `deve-proto-bench` 不发布，是测量工具，不在上图的产品依赖里：没有任何 crate 依赖它；它依赖 `deve-protocol` 只是为了作为 host 的客户端发起负载【定 D102】。
 - `deve-crdt` 是形式化目标：参考解释器与优化实现并存，两者在相同事件上输出的 `(字符 ID, 值, 作者)` 序列必须一致。【定 ADR 0017】
 - `deve-core` 是仓库引擎：只依赖 `deve-ledger`（`store` 特性）与 `deve-model`，`deve-crdt` 的类型经 `deve-ledger` 转出，不直接依赖。它在单一写线程上持有 store。

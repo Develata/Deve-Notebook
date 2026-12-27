@@ -8,6 +8,8 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
+#[cfg(feature = "owner")]
+use std::time::Instant;
 
 use crate::key_file::uid;
 #[cfg(feature = "owner")]
@@ -21,7 +23,8 @@ pub(crate) struct UnlockLock {
 
 #[cfg(feature = "owner")]
 impl UnlockLock {
-    pub(crate) fn acquire() -> io::Result<Self> {
+    /// Waits for it no longer than until then.
+    pub(crate) fn acquire(until: Option<Instant>) -> io::Result<Self> {
         #[cfg(not(test))]
         let root = account_home()?.join(".deve");
         #[cfg(test)]
@@ -30,7 +33,7 @@ impl UnlockLock {
         let directory = Directory::open_or_create_private(&root)?;
         // The root may be new, or its creator may have died before this (S2 §1.8, r5).
         sync_parent(&root)?;
-        let file = directory.lock(c"unlock.lock")?;
+        let file = directory.lock(c"unlock.lock", until)?;
         Ok(Self { _file: file })
     }
 }
@@ -104,7 +107,7 @@ mod tests {
     fn the_state_root_is_durable_before_its_lock_is_used() {
         for _ in 0..2 {
             let stages = crate::test_support::traced(|| {
-                super::UnlockLock::acquire().unwrap();
+                super::UnlockLock::acquire(None).unwrap();
             });
             assert_eq!(stages, ["parent-synced"]);
         }

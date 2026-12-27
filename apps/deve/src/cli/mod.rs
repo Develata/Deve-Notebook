@@ -8,6 +8,8 @@ mod error;
 mod host;
 mod mcp;
 mod output;
+#[cfg(feature = "owner")]
+mod owner;
 pub mod path;
 pub mod prompt;
 mod read;
@@ -150,6 +152,8 @@ fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
                 request::run(found, link, output, request).await
             })
         }
+        #[cfg(feature = "owner")]
+        Command::Owner(common, owner) => owner::run(env, form, *common, owner),
     }
 }
 
@@ -195,7 +199,59 @@ fn at_host(
     output.end(end, |stopped| found.why(stopped))
 }
 
-/// The places of a command. Nothing was contacted for them, or made.
+/// Where a command works, before it is known in which repository. Nothing was contacted for
+/// these places, or made.
+struct Places {
+    /// The state root.
+    root: PathBuf,
+    /// The store as it was given.
+    store: PathBuf,
+    /// Its real path.
+    instance: PathBuf,
+    /// The directory of this device's key.
+    device_dir: PathBuf,
+    /// The end of the command's time, if it has one.
+    until: Option<Instant>,
+}
+
+impl Places {
+    /// `directories` are those of the root that the command may write to.
+    fn find(
+        common: &Common,
+        default_root: fn() -> io::Result<PathBuf>,
+        began: Instant,
+        directories: impl IntoIterator<Item = &'static str>,
+    ) -> Result<Self, Failure> {
+        let until = common.deadline.map(|limit| began + limit.min(CENTURY));
+        let root = state_root(common.state_dir.clone(), default_root)?;
+        let store = common.store.clone();
+        let instance = state::instance(&store)?;
+        for directory in directories {
+            state::outside(&root.join(directory), &instance)?;
+        }
+        let device_dir = match &common.device_dir {
+            Some(directory) => directory.clone(),
+            None => root.join("device"),
+        };
+        Ok(Self {
+            root,
+            store,
+            instance,
+            device_dir,
+            until,
+        })
+    }
+
+    /// Check the way to the directory of the key, if it is the root's own.
+    fn check_device_dir(&self) -> Result<(), state::StateError> {
+        if self.device_dir == self.root.join("device") {
+            state::below(&self.root, &self.device_dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// The places of a command, with its repository.
 struct Found {
     /// The state root.
     root: PathBuf,
@@ -242,24 +298,20 @@ fn find(
     uid: u32,
     began: Instant,
 ) -> Result<Found, Failure> {
-    let until = common.deadline.map(|limit| began + limit.min(CENTURY));
-    let root = state_root(common.state_dir, default_root)?;
-    let instance = state::instance(&common.store)?;
-    for directory in journal::DIRECTORIES.into_iter().chain([drafts::DIRECTORY]) {
-        state::outside(&root.join(directory), &instance)?;
-    }
-    let repo = state::repository(&root, &instance, common.repo)?;
-    let device_dir = match common.device_dir {
-        Some(directory) => directory,
-        None => {
-            let own = root.join("device");
-            state::below(&root, &own)?;
-            own
-        }
-    };
+    let directories = journal::DIRECTORIES.into_iter().chain([drafts::DIRECTORY]);
+    let places = Places::find(&common, default_root, began, directories)?;
+    let repo = state::repository(&places.root, &places.instance, common.repo)?;
+    places.check_device_dir()?;
+    let Places {
+        root,
+        store,
+        instance,
+        device_dir,
+        until,
+    } = places;
     let place = session::Place {
         exe: exe.map_err(Failure::host_io)?,
-        store: common.store,
+        store,
         instance: Bytes(instance.into_os_string().into_vec()),
         repo,
         device_dir,

@@ -12,10 +12,10 @@ use super::{
 };
 use crate::{
     journal::{
-        self, EntryId, Head, Journal, Listed, Patience, Want,
+        self, EntryId, Form, Head, Journal, Listed, Patience, Want,
         step::{self, Answer as Judged, Open, Role, Unsendable},
     },
-    session::{Heard, Link, Stopped, Worked},
+    session::{Beside, Heard, Link, Stopped, Worked},
     state::{StateError, StateRoot},
 };
 use deve_model::wire::ReceiptState;
@@ -281,7 +281,12 @@ impl Work<'_, '_> {
                 }
                 step::End::Settled(_) => {
                     let heard = worked.heard.as_ref().expect("it has a receipt");
-                    if !give(self.output, &work, heard, None, true, true) {
+                    let entry = work.entry().expect("it was asked about");
+                    let beside = Beside {
+                        draft: None,
+                        grant: self.link.grant(entry, heard).await,
+                    };
+                    if !give(self.output, &work, heard, &beside, true, true) {
                         return Err(self.output.not_given());
                     }
                     refused = refused.or_else(|| rejected(heard));
@@ -364,8 +369,7 @@ impl Work<'_, '_> {
     fn removed(&mut self, id: EntryId, work: &journal::Work<'_>, worked: &Worked) -> Answer {
         let conflict = worked.end == step::End::Dequeued(Judged::Conflict);
         let record = work.record().filter(|_| conflict);
-        // Every other command that is given up unknown goes nowhere any more (S2 §1.8).
-        let late = matches!(worked.heard, Some(Heard::Unbound));
+        let late = may_still_commit(work, worked);
         self.output.people(|out| {
             writeln!(out, "removed {id}")?;
             if let Some(record) = record {
@@ -379,7 +383,31 @@ impl Work<'_, '_> {
             }
             Ok(())
         })?;
-        Ok(Some(Box::new(row(id, "removed").value())))
+        let row = row(id, "removed").put("may_still_commit", &late.then_some(true));
+        Ok(Some(Box::new(row.value())))
+    }
+}
+
+/// Whether a host may still carry out what was given up, if it was sent before (D145, D147).
+fn may_still_commit(work: &journal::Work<'_>, worked: &Worked) -> bool {
+    // A receipt or a conflict is the end of its request.
+    if worked.end != step::End::Removed {
+        return false;
+    }
+    match (&worked.heard, worked.unsendable) {
+        (Some(Heard::Unbound), _) => true,
+        // A resend of it that was on its way is judged again.
+        (Some(Heard::Waiting(_)), _) => true,
+        // One of an old host key ended with the host that had it (S2 §1.8).
+        (Some(_), _) => false,
+        // The same, where that key is not this device's either. Any session of its key can
+        // have sent a signed entry.
+        (None, Some(Unsendable::Key)) => {
+            let form = work.entry().map(|entry| entry.form());
+            !matches!(form, Some(Form::Command(_)))
+        }
+        // Another host has it, or it cannot be read: nobody was asked.
+        (None, _) => true,
     }
 }
 

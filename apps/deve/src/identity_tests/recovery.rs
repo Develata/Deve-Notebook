@@ -240,11 +240,11 @@ fn machine_loss_restores_history_from_disk_file_and_card() {
                 r.repo_id(),
                 pass(),
                 pass(),
-                UnlockOptions::Standard,
+                UnlockOptions::STANDARD,
             )
             .unwrap();
         } else {
-            card.restore(r.repo_id(), &q.root, pass(), UnlockOptions::Standard)
+            card.restore(r.repo_id(), &q.root, pass(), UnlockOptions::STANDARD)
                 .unwrap();
         }
         assert!(matches!(
@@ -306,11 +306,11 @@ fn lost_passphrase_lost_card_and_exposure_require_different_recoveries() {
     let new_phrase = || Passphrase::from("public-replacement-passphrase".to_owned());
     let other = dir.path().join("restored.age");
     let card = PaperCard::encode(&r);
-    card.restore(pin, &other, new_phrase(), UnlockOptions::Standard)
+    card.restore(pin, &other, new_phrase(), UnlockOptions::STANDARD)
         .unwrap();
     assert_eq!(fs::read(&p.root).unwrap(), original);
-    assert!(root_file::open(&other, pass(), UnlockOptions::Standard).is_err());
-    let bytes = root_file::open(&other, new_phrase(), UnlockOptions::Standard).unwrap();
+    assert!(root_file::open(&other, pass(), UnlockOptions::STANDARD).is_err());
+    let bytes = root_file::open(&other, new_phrase(), UnlockOptions::STANDARD).unwrap();
     let recovered = RootPayload::decode(&bytes).unwrap();
     let replacement = PaperCard::encode(&recovered);
     assert!(replacement.words.as_str() == public_card_input().words.as_str());
@@ -334,18 +334,18 @@ fn lost_passphrase_lost_card_and_exposure_require_different_recoveries() {
     rejected(s.settle(&e, NOW).unwrap(), "Unauthorized:RootOnly", bad);
     grant_device(&mut s, &new_root, 7, person(), 4);
     assert!(
-        card.restore(q.pin(), &other, new_phrase(), UnlockOptions::Standard)
+        card.restore(q.pin(), &other, new_phrase(), UnlockOptions::STANDARD)
             .is_err()
     );
     assert!(
-        card.restore(pin, &q.root, pass(), UnlockOptions::Standard)
+        card.restore(pin, &q.root, pass(), UnlockOptions::STANDARD)
             .is_err()
     );
     let mut wrong = PaperCard::encode(&r);
     wrong.nonce = "01".repeat(16);
     assert!(
         wrong
-            .restore(pin, &other, new_phrase(), UnlockOptions::Standard)
+            .restore(pin, &other, new_phrase(), UnlockOptions::STANDARD)
             .is_err()
     );
 }

@@ -310,13 +310,13 @@ fn assert_refuses_directory_suffix(suffix: &str) {
         raw.push(suffix);
         let result = DeviceKey::open_or_create(Path::new(&raw));
         assert!(
-            matches!(&result, Err(DeviceKeyError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+            matches!(&result, Err(DeviceKeyError::PathRefused(_))),
             "{raw:?}: {:?}",
             result.err()
         );
         let result = DeviceKey::open(Path::new(&raw));
         assert!(
-            matches!(&result, Err(DeviceKeyError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+            matches!(&result, Err(DeviceKeyError::PathRefused(_))),
             "{raw:?}: {:?}",
             result.err()
         );

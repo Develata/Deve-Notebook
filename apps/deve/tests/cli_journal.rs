@@ -107,6 +107,11 @@ async fn receipt(f: &Fixture, peer: &mut Peer, request: &Value) -> Value {
 /// How often a lost answer is asked for.
 const STATUSES: usize = 3;
 
+/// What a removal says of a request that a host may still carry out (D147).
+fn removed_late(entry: &str) -> Value {
+    json!({"id": entry, "state": "removed", "may_still_commit": true})
+}
+
 /// A create whose reply was lost has its receipt given to the next run, which makes
 /// nothing. The run after that is a new action.
 #[test]
@@ -839,7 +844,7 @@ fn cli_journal_corrupt_entry() {
                 continue;
             }
             assert_eq!(gone.exit, 0, "{damage}: {gone:?}");
-            assert_eq!(gone.last["result"], is(&entry, "removed"));
+            assert_eq!(gone.last["result"], removed_late(&entry));
             assert!(!path.exists() && files(&front, "rejected").is_empty());
             assert_eq!(journal.join("aside").exists(), damage == "link");
         }
@@ -919,8 +924,11 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         let calls = seen.calls().split_off(before);
         let methods: Vec<_> = calls.iter().map(|call| &call["method"]).collect();
+        // Then whether it is revoked now, which any session may ask.
         let way = ["hello", "session.bind", "request.status", "entry.submit"];
-        assert_eq!(methods, way);
+        assert_eq!(methods[..4], way);
+        assert_eq!(methods[4..], ["hello", "identity.grants"]);
+        assert_eq!(told.settled[0]["revoked"], false);
         assert_eq!(calls[1]["params"]["key"], entry[..64]);
         tell(&with_old, &["request", "abandon"], &[&granted]);
 
@@ -932,7 +940,14 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
         assert!(gone.settled.is_empty(), "its result is out of reach");
+        // What the host with that key had ended with it.
+        assert_eq!(gone.last["result"], is(&entry, "removed"));
         assert!(entries(&front).is_empty());
+        // A signed entry can have been sent by any session of its key.
+        let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
+        let granted = leave_of(&front, old, &action, 8, None, signed.encode());
+        let gone = tell(&front, &["request", "abandon"], &[&granted]);
+        assert_eq!(gone.last["result"], removed_late(&granted), "{gone:?}");
         drop(host);
     });
 }
@@ -982,8 +997,10 @@ fn an_entry_of_another_place_is_never_sent() {
             assert_eq!((other.exit, other.named().len()), (0, 0), "{other:?}");
         }
         assert!(sent(&seen).iter().all(|id| *id != entry[65..]));
+        // The host of that place was not asked, and can have it.
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
+        assert_eq!(gone.last["result"], removed_late(&entry));
         assert!(entries(&front).is_empty());
     });
 }
@@ -1566,7 +1583,7 @@ fn a_command_of_another_author_can_be_given_up() {
         let told = abandon(&command);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&command, "removed"));
+        assert_eq!(told.last["result"], removed_late(&command));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         assert_eq!(entries(front), from_ref(&signed));
 
@@ -1790,8 +1807,8 @@ fn cli_journal_abandon_waiting() {
         let (front, seen) = behind(&mut f, |_| Fate::Pass);
         let host = f.start();
         let mut peer = host.client().await.0;
-        let missing = grant(f.repo, f.key(), 2, [f.genesis()].into());
-        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&missing).unwrap().body);
+        let parent = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&parent).unwrap().body);
         let frame = grant(f.repo, f.key(), 3, [missing].into());
         let frames = [&frame[..]];
         let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
@@ -1823,7 +1840,7 @@ fn cli_journal_abandon_waiting() {
         let told = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&entry, "removed"));
+        assert_eq!(told.last["result"], removed_late(&entry));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         let listed = result(ask(&front, &["request", "list"], &["--all"]));
         assert_eq!(listed, list([]));
@@ -1838,6 +1855,12 @@ fn cli_journal_abandon_waiting() {
             StatusOutcome::Waiting,
             "the claim stays with the host"
         );
+
+        // What it waits for comes, and then a resend that was on its way.
+        let parent = Call::EntrySubmit(f.entry(2, &parent));
+        committed(peer.call(&parent).await.unwrap());
+        let late = Call::EntrySubmit(f.entry(7, &frame));
+        committed(peer.call(&late).await.unwrap());
     });
 }
 

@@ -59,7 +59,8 @@ pub struct Config {
 }
 
 impl Config {
-    /// A v1 client with provisional polling and transport limits.
+    /// A v1 client with the polling and transport limits that part 9 keeps
+    /// (`docs/work/2-p6-9.md`, section 4).
     pub fn new(repo: RepoId, instance: Bytes, uid: u32, deadline: Duration) -> Self {
         Self {
             repo,

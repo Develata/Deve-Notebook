@@ -1,13 +1,78 @@
 //! Descriptor-relative Unix key-file publication.
 
 use std::ffi::{CStr, CString};
-use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions, TryLockError};
 use std::io::{self, Seek};
 use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use std::ptr::NonNull;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How often a waiting process looks at a lock again. `flock` has no time limit of its own.
+const POLL: Duration = Duration::from_millis(20);
+
+/// What this module says itself, inside the `io::Error` that carries it.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub(crate) enum Refused {
+    /// A key path, or the source of a restore (P4 §A.3).
+    #[error("{0}")]
+    Path(&'static str),
+    /// The time was over before a lock was free, or before a file got its name.
+    #[error("the time ran out")]
+    Time,
+}
+
+impl Refused {
+    pub(crate) fn of(error: &io::Error) -> Option<Self> {
+        error.get_ref()?.downcast_ref().copied()
+    }
+}
+
+impl From<Refused> for io::Error {
+    fn from(refused: Refused) -> Self {
+        let kind = match refused {
+            Refused::Path(_) => io::ErrorKind::InvalidInput,
+            Refused::Time => io::ErrorKind::TimedOut,
+        };
+        Self::new(kind, refused)
+    }
+}
+
+/// Refuse to begin a step once the time is over.
+pub(crate) fn in_time(until: Option<Instant>) -> io::Result<()> {
+    match until {
+        Some(until) if Instant::now() >= until => Err(Refused::Time.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Take the exclusive lock if it is free.
+pub(crate) fn try_lock(file: &File) -> io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
+/// Take the exclusive lock, waiting for it until the deadline. It is tried once in any case,
+/// and never again when that has passed.
+pub(crate) fn wait_lock(file: &File, deadline: Instant) -> io::Result<bool> {
+    loop {
+        if try_lock(file)? {
+            return Ok(true);
+        }
+        #[cfg(test)]
+        crate::test_support::checkpoint("blocked");
+        thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+    }
+}
 
 pub(crate) fn uid() -> u32 {
     // SAFETY: getuid takes no arguments and reads process state only.
@@ -47,7 +112,7 @@ pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
 pub(crate) fn filename(path: &Path) -> io::Result<CString> {
     let name = path
         .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a key filename"))?;
+        .ok_or(Refused::Path("expected a key filename"))?;
     CString::new(name.as_bytes()).map_err(io::Error::other)
 }
 
@@ -80,19 +145,13 @@ pub(crate) fn check_path(path: &Path) -> io::Result<()> {
     // Inspect the spelling before path normalization or kernel resolution.
     let bytes = path.as_os_str().as_bytes();
     if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a key path must not end with '/' or '/.'",
-        ));
+        return Err(Refused::Path("a key path must not end with '/' or '/.'").into());
     }
     if path
         .components()
         .any(|component| component == Component::ParentDir)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "a key path must not contain '..'",
-        ));
+        return Err(Refused::Path("a key path must not contain '..'").into());
     }
     Ok(())
 }
@@ -105,10 +164,10 @@ fn check_final_name(name: &CStr) -> io::Result<()> {
             .iter()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
+        return Err(Refused::Path(
             "expected a lowercase ASCII key filename using [a-z0-9._-] without a leading dot",
-        ));
+        )
+        .into());
     }
     Ok(())
 }
@@ -207,6 +266,16 @@ impl Directory {
         }
     }
 
+    /// Make this directory's own name durable in the one above it, which is found from the
+    /// open directory: a path can be `.`, or lead through links.
+    #[cfg(feature = "owner")]
+    pub(crate) fn sync_name(&self) -> io::Result<()> {
+        let above = Self(self.open_at(c"..", libc::O_RDONLY | libc::O_DIRECTORY)?);
+        #[cfg(feature = "testkit")]
+        crate::steps::reached("directory-above");
+        above.sync()
+    }
+
     /// The same open directory once more.
     pub(crate) fn again(&self) -> io::Result<Self> {
         self.0.try_clone().map(Self)
@@ -292,19 +361,18 @@ impl Directory {
         let destination = self.0.metadata()?;
         let source = source_dir.0.metadata()?;
         if (destination.dev(), destination.ino()) == (source.dev(), source.ino()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
+            return Err(Refused::Path(
                 "restore source is in the destination directory. Retry from a separate backup directory",
-            ));
+            )
+            .into());
         }
 
         let name = source_name.to_bytes().to_ascii_lowercase();
         let stem = publication_stem(final_name);
         if name.strip_prefix(stem.as_slice()) == Some(b"lock") || is_temp_name(&name, &stem) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "restore source uses a name reserved by the destination",
-            ));
+            return Err(
+                Refused::Path("restore source uses a name reserved by the destination").into(),
+            );
         }
         Ok(())
     }
@@ -328,7 +396,8 @@ impl Directory {
         }
     }
 
-    pub(crate) fn lock(&self, name: &CStr) -> io::Result<File> {
+    /// Lock the file, making it if it is not there. It waits no longer than until then.
+    pub(crate) fn lock(&self, name: &CStr, until: Option<Instant>) -> io::Result<File> {
         let flags = libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT;
         let file = match self.open_at(name, flags | libc::O_EXCL) {
             Ok(file) => {
@@ -343,7 +412,11 @@ impl Directory {
         check_private_file(&file)?;
         #[cfg(test)]
         crate::test_support::observe_contention(name, &file);
-        file.lock()?;
+        match until {
+            None => file.lock()?,
+            Some(until) if wait_lock(&file, until)? => {}
+            Some(_) => return Err(Refused::Time.into()),
+        }
         Ok(file)
     }
 
@@ -351,6 +424,7 @@ impl Directory {
     /// Restore preserves leftovers because its source may alias one.
     pub(crate) fn publish<T, S, E: From<io::Error>>(
         &self,
+        until: Option<Instant>,
         final_name: &CStr,
         leftovers: LeftoverTemps,
         existing: impl FnOnce(File) -> Result<T, E>,
@@ -360,7 +434,7 @@ impl Directory {
         check_final_name(final_name)?;
         let stem = publication_stem(final_name);
         let lock_name = CString::new([stem.as_slice(), b"lock"].concat()).unwrap();
-        let _lock = self.lock(&lock_name)?;
+        let _lock = self.lock(&lock_name, until)?;
 
         let existing = match self.open_input(final_name) {
             Ok(file) => Some(existing(file)),
@@ -386,9 +460,12 @@ impl Directory {
         crate::test_support::checkpoint("temp-created");
         let state = write(&mut file)?;
         file.sync_all()?;
+        #[cfg(test)]
+        crate::test_support::synced(&file, None);
         file.rewind()?;
         let result = verify(&mut file, state)?;
 
+        in_time(until)?;
         self.link(temp.name(), final_name)?;
         #[cfg(test)]
         crate::test_support::checkpoint("linked");
@@ -624,6 +701,7 @@ mod tests {
         let directory = Directory::open(scratch.path()).unwrap();
         for name in [c".root.age.lock", c".root.age.0123456789abcdef.tmp"] {
             let result: io::Result<()> = directory.publish(
+                None,
                 name,
                 LeftoverTemps::Remove,
                 |_| Ok(()),
@@ -662,6 +740,7 @@ mod tests {
         let directory = Directory::open(scratch.path()).unwrap();
         let opened = directory.open_input(alias);
         let published: io::Result<()> = directory.publish(
+            None,
             alias,
             LeftoverTemps::Remove,
             |_| Ok(()),
@@ -818,6 +897,7 @@ mod tests {
         fs::write(outside.join(stale), b"untouched").unwrap();
         directory
             .publish(
+                None,
                 c"key",
                 LeftoverTemps::Remove,
                 |_| panic!("the bound directory has no final key"),

@@ -6,7 +6,7 @@ mod agents;
 #[allow(dead_code)]
 mod common;
 use common::{
-    Fixture, WAIT, async_test, check_status, descriptor,
+    Fixture, WAIT, async_test, check_status, descriptor, deve,
     host::{
         Raw, command, command_as, create, entry,
         grant::{AUTHOR, grant, grant_op, signed},
@@ -316,7 +316,68 @@ async fn assert_busy(mut stream: UnixStream) {
     );
 }
 
-// P6-9's candidate only. The production-defaults row waits for signature.
+/// The shipped defaults (D137) with nothing of a test in the host: the product
+/// binary, started as `deve host`.
+#[test]
+fn ipc_default_connections() {
+    use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as TransportError};
+
+    run(async {
+        let limits = HostLimits::default();
+        assert_eq!(limits.connections, 12);
+        let f = Fixture::initialized();
+        let mut host = ready(&f, deve());
+        let stream = || async { UnixStream::connect(f.socket()).await.unwrap() };
+        let connect = |io| Client::connect(io, &limits, f.repo, f.instance());
+        let greet = async |peer: &mut Peer| {
+            let Response::Result(Reply::Hello(h)) =
+                peer.call(&common::host::hello()).await.unwrap()
+            else {
+                panic!("expected hello")
+            };
+            assert_eq!(h.limits, limits.wire);
+            assert_eq!((h.repo, h.instance), (f.repo, f.instance()));
+        };
+
+        let mut held = Vec::new();
+        for _ in 0..limits.connections {
+            let mut client = connect(stream().await).await.unwrap();
+            greet(&mut client).await;
+            held.push(client);
+        }
+        assert_busy(stream().await).await;
+        drop(held.pop().unwrap());
+
+        // The host may still be retiring the closed connection. Retry only the
+        // admission refusal, never a failed greeting or a failed read.
+        let mut fresh = tokio::time::timeout(WAIT, async {
+            loop {
+                match connect(stream().await).await {
+                    Ok(client) => break client,
+                    Err(Failure::Transport(TransportError::Busy)) => tokio::task::yield_now().await,
+                    Err(e) => panic!("reconnecting: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("a reservation released");
+        greet(&mut fresh).await;
+        assert_busy(stream().await).await;
+        for peer in [&mut fresh, &mut held[0]] {
+            let Response::Result(Reply::RepoStatus(s)) =
+                peer.call(&Call::RepoStatus(Empty {})).await.unwrap()
+            else {
+                panic!("expected repo.status")
+            };
+            assert_eq!((s.repo, s.instance), (f.repo, f.instance()));
+            assert_eq!(s.state, RepoState::Initialized);
+        }
+        assert!(host.child().try_wait().unwrap().is_none(), "one host");
+    });
+}
+
+/// What `ipc_default_connections` does not reach: the byte budget beside the
+/// count, one byte short and with room to spare.
 #[test]
 fn ipc_candidate_connections() {
     use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as TransportError};
@@ -333,7 +394,7 @@ fn ipc_candidate_connections() {
             (9_437_184, 25_798_397, 319_017_948)
         );
 
-        // At the exact candidate, then one byte short, then with a spare
+        // At the exact budget, then one byte short, then with a spare
         // slot in bytes only. Raising the count alone buys only seven.
         for (budget, expected) in [
             (bytes, N),
