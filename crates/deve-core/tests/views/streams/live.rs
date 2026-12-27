@@ -1243,7 +1243,7 @@ fn a_recorded_step_joins_the_runs_of_one_insert() {
 /// cap, and a stream that keeps paging keeps its own.
 #[test]
 fn marks_are_capped_and_a_paging_stream_keeps_its_own() {
-    // The streams the candidate limits let be open at once.
+    // The streams the shipped limits let be open at once.
     const CAP: u128 = 96;
     let w = World::build();
     let (_dir, mut e, scope) = long_document(&w, u64::MAX);
