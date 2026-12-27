@@ -177,3 +177,4 @@ Negative controls: random request IDs (the second row fails), `n` never advanced
 - Step 4. A session opened before the grant can still give `AuthorNotBound` once. The next call binds again.
 - Step 4. Race two clients after a lost answer, a killed adapter and a host restart. Check the stored counts before and after replay.
 - Step 4. Use P7's typed relay comparison. A tool cursor, line or limit can control paging locally. The branch, actor, intent and merge choice come from the server.
+- Step 4. The owner-driven authority test needs `owner`. The other MCP tests keep their own feature requirements. The `deve` product feature check also runs `cargo check --locked -p deve --tests --no-default-features` once. This checks the test targets without linking a second suite.
