@@ -9,8 +9,10 @@ publish.workspace = true
 
 [features]
 testkit = []
+probe = ["dep:serde"]
 
 [dependencies]
+serde = { workspace = true, optional = true }
 deve-client = { path = "../deve-client" }
 deve-editor = { path = "../deve-editor", features = ["layout"] }
 deve-render = { path = "../deve-render" }

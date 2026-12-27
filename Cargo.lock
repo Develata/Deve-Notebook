@@ -756,6 +756,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-io-surface",
  "objc2-quartz-core",
+ "serde_json",
  "tokio",
 ]
 
@@ -874,6 +875,7 @@ dependencies = [
  "deve-client",
  "deve-editor",
  "deve-render",
+ "serde",
  "thiserror 2.0.21",
 ]
 

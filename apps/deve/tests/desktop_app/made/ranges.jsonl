@@ -1,0 +1,13 @@
+{"version":1,"system":"made","source":"test","commit":"fixture","origin":"made","field":true,"selection":false}
+{"field":true,"call":"Key"}
+{"answer":"done","state":["中a😀bé文","中a😀bé文",[]]}
+{"field":true,"call":{"Text":{"start":3,"end":3}}}
+{"answer":["😀",2,4],"state":["中a😀bé文","中a😀bé文",[]]}
+{"field":true,"call":{"Rect":{"start":3,"end":3}}}
+{"points":[99,99,100,100],"answer":{"rect":{"start":2,"end":4}},"state":["中a😀bé文","中a😀bé文",[]]}
+{"field":true,"call":{"Mark":["你",{"start":1,"end":1},null]}}
+{"answer":"done","state":["中a😀bé文","中a😀你bé文",[]]}
+{"field":true,"call":"Marked"}
+{"answer":[4,5],"state":["中a😀bé文","中a😀你bé文",[]]}
+{"field":true,"call":{"Insert":["你好",null]}}
+{"answer":"done","state":["中a😀bé文","中a😀你好bé文",[]]}

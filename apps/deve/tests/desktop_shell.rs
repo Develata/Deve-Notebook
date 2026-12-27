@@ -26,6 +26,36 @@ use std::{
 };
 use tokio::{net::UnixStream, task::JoinHandle};
 
+#[cfg(feature = "owner")]
+#[test]
+fn guest_init_without_a_terminal() {
+    use common::{cli::at_terminal, owner::*, writes::*};
+    with_cli_within(LONG, async {
+        let mut f = Fixture::empty();
+        f.device = f.base.path().join("new-device");
+        let mut cmd = owner(&f, &["init"], &["--passphrase-fd", "100"]);
+        at_terminal(&mut cmd, None);
+        let mut random = [0u8; 32];
+        getrandom::getrandom(&mut random).unwrap();
+        let pass = format!(
+            "{:032x}{:032x}",
+            u128::from_ne_bytes(random[..16].try_into().unwrap()),
+            u128::from_ne_bytes(random[16..].try_into().unwrap())
+        );
+        inherits(&mut cmd, 100, holding(&format!("{pass}\n")));
+        let card = with_card(&mut cmd);
+        let told = tells(cmd);
+        assert_eq!(told.exit, 0);
+        let repo = told.last["result"]["repo"].as_str().unwrap();
+        f.repo = deve_model::RepoId(std::array::from_fn(|i| {
+            u8::from_str_radix(&repo[2 * i..2 * i + 2], 16).unwrap()
+        }));
+        assert!(!card.recv_timeout(common::WAIT).unwrap().is_empty());
+        assert!(root_path(&f).is_file());
+        end_host(&f).await;
+    });
+}
+
 fn at(doc: OpId) -> Address {
     Address {
         branch: BranchId::MAIN,
@@ -39,8 +69,11 @@ fn window(f: &Fixture, doc: OpId) -> (Shell, JoinHandle<()>) {
 }
 
 fn connected(f: &Fixture) -> (deve_client::Client, JoinHandle<()>) {
+    connect_at(f, f.base.path().join("client"))
+}
+fn connect_at(f: &Fixture, home: std::path::PathBuf) -> (deve_client::Client, JoinHandle<()>) {
     let path = f.socket();
-    let files = Files::open(f.base.path().join("client")).unwrap();
+    let files = Files::open(home).unwrap();
     let (app, driver) = client(f.repo, f.instance(), files).unwrap();
     let task = tokio::spawn(driver.run(move |repo, store| {
         let path = path.clone();
@@ -456,6 +489,354 @@ fn writing_saves_deletions_and_undo_only_on_receipt() {
         close(&mut s, task).await;
     })
 }
+
+#[path = "desktop_shell/crash.rs"]
+mod crash;
+use deve_shell::{Answer, Call};
+fn ime(s: &mut Shell, c: Call) -> Answer {
+    s.input(0, s.target(), c)
+}
+fn mark(s: &mut Shell, w: &str) {
+    ime(s, Call::Key);
+    assert_eq!(ime(s, Call::Mark(w.into(), 1..1, None)), Answer::Done);
+}
+fn commit(s: &mut Shell, w: &str) {
+    ime(s, Call::Insert(w.into(), None));
+}
+fn refuse(s: &mut Shell, w: &str) {
+    mark(s, "a");
+    ime(s, Call::Insert(w.into(), Some(0..2)));
+    assert_eq!(s.refused().last(), Some(w));
+}
+fn late(s: &mut Shell) {
+    let before = read(s);
+    for c in [
+        Call::Insert("late".into(), None),
+        Call::Mark("late".into(), 0..0, None),
+        Call::Unmark,
+    ] {
+        assert_eq!(ime(s, c), Answer::None);
+    }
+    assert_eq!(read(s), before);
+}
+#[test]
+fn composition_focus_and_late_calls() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(ime(&mut s, Call::Selected), Answer::None);
+        assert_eq!(ime(&mut s, Call::Text(0..1)), Answer::None);
+        mark(&mut s, "中a😀be\u{301}文");
+        assert_ne!(read(&mut s).1, "Saved");
+        s.handle(0, Event::Front(false));
+        assert_eq!(ime(&mut s, Call::Marked), Answer::Range(0..8));
+        assert_eq!(
+            ime(&mut s, Call::Command("deleteBackward:".into())),
+            Answer::None
+        );
+        for i in 0..=8 {
+            let r = if i == 3 { 2..4 } else { i..i };
+            let Answer::Rect(rect, Some(actual)) = ime(&mut s, Call::Rect(Some(i..i))) else {
+                panic!("missing {i}")
+            };
+            assert_eq!(r, actual);
+            assert!(matches!(
+                ime(&mut s, Call::At(rect.x, rect.y)),
+                Answer::Index(_)
+            ));
+        }
+        let layer = s.panels()[PanelId::Field as usize].frame.unwrap();
+        s.handle(0, Event::Press(layer.x + 1., layer.y + 1., 1, false));
+        assert_eq!(read(&mut s).0, "body");
+        ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        ime(&mut s, Call::Key);
+        assert_eq!(read(&mut s).1, "Saved");
+        mark(&mut s, "甲");
+        s.handle(0, Event::Command(Edge(Forward, false)));
+        late(&mut s);
+        mark(&mut s, "乙");
+        s.handle(0, Event::Press(41., 220., 2, false));
+        late(&mut s);
+        assert_eq!(read(&mut s).0, "甲body乙");
+        mark(&mut s, "丙");
+        s.handle(0, Event::Mode(Mode::Source));
+        late(&mut s);
+        let old = s.target();
+        close(&mut s, t).await;
+        late(&mut s);
+        drop(s);
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        for call in [
+            Call::Key,
+            Call::Insert("late".into(), None),
+            Call::Unmark,
+            Call::Mark("x".into(), 0..1, None),
+        ] {
+            assert_eq!(s.input(0, old, call), Answer::None);
+        }
+        mark(&mut s, "字");
+        s.poll(10_000, &mut Context::from_waker(Waker::noop()));
+        assert_eq!(s.next_wake(), None);
+        close(&mut s, t).await;
+    });
+}
+#[test]
+fn composition_survives_empty_mark_in_pause() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "ni");
+        drop(a);
+        drop(host);
+        until(&mut s, |_, m| m.contains("paused")).await;
+        ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        commit(&mut s, "你");
+        commit(&mut s, "ignored");
+        assert_eq!(s.refused().collect::<Vec<_>>(), ["你"]);
+        let body = s.panels()[PanelId::Body as usize].frame.unwrap();
+        let line = s.panels()[PanelId::Refusal as usize].frame.unwrap();
+        assert!(body.y + body.height <= line.y);
+        assert!(!s.enabled(PutRefused));
+        assert_eq!(
+            ime(&mut s, Call::Mark("拒".into(), 0..0, None)),
+            Answer::None
+        );
+        assert_eq!(s.take_discard(), Some(s.target()));
+        let _host = f.start();
+        until(&mut s, |_, m| m.contains("Not saved")).await;
+        refuse(&mut s, "好");
+        assert!(matches!(clipboard(&mut s,CopyRefused),Some(Effect::Write(_,w)) if w=="你"));
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(s.refused().collect::<Vec<_>>(), ["好"]);
+        s.handle(0, Event::Command(DiscardRefused));
+        assert!(!s.enabled(PutRefused));
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(read(&mut s).0, "你body");
+        close(&mut s, t).await;
+    })
+}
+#[test]
+fn composition_too_large_to_put_stays_available() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "a");
+        let long = "x".repeat((1 << 20) + 1);
+        assert_eq!(
+            ime(&mut s, Call::Mark(long.clone(), 0..0, None)),
+            Answer::None
+        );
+        assert_eq!(ime(&mut s, Call::Marked), Answer::Range(0..1));
+        commit(&mut s, &long);
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(s.refused().next(), Some(long.as_str()));
+        assert_eq!(read(&mut s).0, "body");
+        s.handle(0, Event::Command(DiscardRefused));
+        close(&mut s, t).await;
+    })
+}
+
+#[test]
+fn putting_back_supersedes_a_due_backup() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "汉");
+        s.handle(0, Event::Insert("a".into()));
+        let snapshots = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = snapshots.clone();
+        s.observe_handoff(move |request| {
+            if let deve_editor::Request::Backup(kept) = request {
+                log.borrow_mut().push(
+                    kept.iter()
+                        .flat_map(|k| &k.words)
+                        .any(|w| w.come.contains('汉')),
+                );
+            }
+        });
+        s.handle(1500, Event::Command(PutRefused));
+        assert_eq!(*snapshots.borrow(), [true]);
+        close(&mut s, t).await;
+    })
+}
+
+#[test]
+fn refused_survives_close_and_disk_failure() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "你好");
+        let home = f.base.path().join("client");
+        common::mode(&home, 0o500);
+        s.handle(0, Event::Close);
+        assert_eq!(decision(&mut s, 1).await, Effect::Stay);
+        assert!(matches!(clipboard(&mut s,CopyRefused),Some(Effect::Write(_,w)) if w=="你好"));
+        common::mode(&home, 0o700);
+        close(&mut s, t).await;
+        drop(s);
+        let saved = Files::open(home).unwrap().saved(f.repo, at(doc)).unwrap();
+        assert_eq!(saved.texts[0].words[0].come, "你好");
+    })
+}
+#[test]
+fn composition_click_uses_old_picture() {
+    run(async {
+        for y in [38.5, 110.] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut a, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut a, "abcdefghijklmno\nsecond line").await;
+            let (mut s, t) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Mode(Mode::Source));
+            s.handle(0, Event::Press(110., y, 1, false));
+            s.handle(0, Event::Release);
+            s.handle(0, Event::Insert("|".into()));
+            let expected = read(&mut s).0;
+            s.handle(0, Event::Front(false));
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Command(Undo));
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Command(Edge(Back, false)));
+            let long = "word ".repeat(45);
+            mark(&mut s, &long);
+            s.handle(0, Event::Press(110., y, 2, false));
+            s.handle(0, Event::Drag(400., 200.));
+            s.handle(0, Event::Insert("|".into()));
+            assert_eq!(
+                read(&mut s).0.replace('\n', ""),
+                format!("{long}{expected}").replace('\n', "")
+            );
+            close(&mut s, t).await;
+        }
+    })
+}
+#[test]
+fn composition_remote_steps() {
+    run(async {
+        for (at, expect) in [(0, "!aXde"), (5, "aXde!"), (2, "aXde")] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut a, _) = host.client().await;
+            let (doc, last) = make_doc(&f, &mut a, "abcde").await;
+            let (mut s, t) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            for extend in [false, true, true] {
+                s.handle(0, Event::Command(Move(Motion::Next, extend)));
+            }
+            mark(&mut s, "x");
+            splice(&f, &mut a, 3, node(doc), last, (at, 0), "!").await;
+            until(&mut s, |w, _| w.contains('!')).await;
+            commit(&mut s, "X");
+            assert_eq!(read(&mut s).0, expect);
+            close(&mut s, t).await;
+        }
+    })
+}
+#[test]
+fn composition_quit_in_both_orders() {
+    use common::relay::*;
+    run(async {
+        for first in [false, true] {
+            for case in 0..3 {
+                let mut f = Fixture::initialized();
+                let (mut front, _) = behind(&mut f, move |m| {
+                    if method(m) == "undo.intent" {
+                        Fate::Hold
+                    } else {
+                        Fate::Pass
+                    }
+                });
+                let host = f.start();
+                let (mut a, _) = host.client().await;
+                let (doc, _) = make_doc(&f, &mut a, "body").await;
+                if case != 2 {
+                    front.run = f.run.clone();
+                }
+                let (mut s, t) = window(&front, doc);
+                until(&mut s, |_, m| m == "Saved").await;
+                if case == 2 {
+                    s.handle(0, Event::Insert("z".into()));
+                    s.handle(0, Event::Front(false));
+                    until(&mut s, |_, m| m == "Saved").await;
+                    s.handle(0, Event::Command(Undo));
+                }
+                mark(&mut s, "汉");
+                let mut host = Some(host);
+                if case == 1 {
+                    drop(a);
+                    drop(host.take());
+                    until(&mut s, |_, m| m.contains("paused")).await;
+                }
+                if first {
+                    commit(&mut s, "汉");
+                }
+                s.handle(0, Event::Close);
+                if !first {
+                    late(&mut s);
+                }
+                if case == 2 {
+                    assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
+                    if !first {
+                        late(&mut s);
+                    }
+                    assert!(s.enabled(Paste));
+                    s.handle(1001, Event::Close);
+                }
+                assert_eq!(
+                    decision(&mut s, if case == 2 { 2001 } else { 1 }).await,
+                    Effect::Quit
+                );
+                t.await.unwrap();
+                drop(s);
+                if case == 1 {
+                    host = Some(f.start());
+                }
+                front.run = f.run.clone();
+                let (app, task) = connected(&front);
+                let mut d = app.open(at(doc), true).unwrap();
+                let start = d.start().await.unwrap();
+                let count = start.text.to_string().matches('汉').count();
+                assert_eq!(count, usize::from(case == 0));
+                assert_eq!(
+                    count
+                        + start
+                            .earlier
+                            .iter()
+                            .flat_map(|k| &k.words)
+                            .map(|w| w.come.matches('汉').count())
+                            .sum::<usize>(),
+                    1
+                );
+                drop(d);
+                app.shutdown();
+                task.await.unwrap();
+                drop(host);
+            }
+        }
+    })
+}
 #[test]
 fn writing_to_trash_reports_the_draft_or_lost_undo() {
     use deve_model::{
@@ -464,7 +845,7 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
         wire::Call,
     };
     run(async {
-        for undo in [false, true] {
+        for (undo, leaving) in [(false, false), (true, false), (true, true)] {
             let f = Fixture::initialized();
             let host = f.start();
             let (mut author, _) = host.client().await;
@@ -488,13 +869,20 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
             common::reads::committed(author.call(&call).await.unwrap());
             if undo {
                 s.handle(0, Event::Command(Undo));
+                if leaving {
+                    s.handle(0, Event::Close);
+                    assert_eq!(decision(&mut s, 1).await, Effect::Stay);
+                }
             } else {
                 s.handle(0, Event::Insert("draft".into()));
                 s.handle(0, Event::Front(false));
             }
             until(&mut s, |_, m| m != "Saving…").await;
             let (text, msg) = read(&mut s);
-            assert!(msg.contains("MovedToTrash"), "{msg}");
+            assert!(
+                msg.contains("MovedToTrash") || msg.contains("TargetTrashed"),
+                "{msg}"
+            );
             if undo {
                 assert!(msg.contains("Undo"), "{msg}");
                 assert_eq!(text, "wordtail");
@@ -860,12 +1248,17 @@ fn leave_after_a_failed_send_skips_the_wait_but_keeps_the_text() {
 fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
     use common::relay::*;
     run(async {
-        for redo in [false, true] {
+        for (redo, end) in [(false, false), (true, false), (false, true)] {
             let mut f = Fixture::initialized();
             let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let slow = hold.clone();
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let notify = arrived.clone();
             let (front, _) = behind(&mut f, move |text| {
-                if method(text) == "doc.edit" && slow.load(Ordering::SeqCst) {
+                if matches!(method(text).as_str(), "undo.intent" | "redo.ops")
+                    && slow.load(Ordering::SeqCst)
+                {
+                    notify.notify_one();
                     Fate::Hold
                 } else {
                     Fate::Pass
@@ -874,7 +1267,8 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             let host = f.start();
             let (mut author, _) = host.client().await;
             let (doc, _) = make_doc(&f, &mut author, "body").await;
-            let (mut s, task) = window(&front, doc);
+            let (app, task) = connected(&front);
+            let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
             until(&mut s, |_, m| m == "Saved").await;
             s.handle(0, Event::Insert("word".into()));
             s.handle(0, Event::Front(false));
@@ -891,7 +1285,14 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
                 assert!(s.enabled(Redo));
                 s.handle(0, Event::Command(Redo));
             }
-            assert_eq!(read(&mut s).1, "Saving…");
+            arrived.notified().await;
+            if end {
+                app.shutdown();
+                until(&mut s, |_, m| m.contains("ClientShutdown")).await;
+                assert!(read(&mut s).1.contains("Undo"), "{}", read(&mut s).1);
+            } else {
+                assert_eq!(read(&mut s).1, "Saving…");
+            }
             s.handle(0, Event::Close);
             assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
             assert!(read(&mut s).1.contains("Close again"));
@@ -1008,7 +1409,7 @@ fn accepted_letters_survive_random_closes() {
             splice(&f, &mut other, 2, node(doc), last, (0, 0), "R").await;
             until(&mut s, |t, _| t == "R").await;
             drop(other);
-            let _host = if round % 3 == 0 {
+            let mut active_host = if round % 3 == 0 {
                 drop(host);
                 until(&mut s, |_, m| m.contains("paused")).await;
                 let host = f.start();
@@ -1025,14 +1426,24 @@ fn accepted_letters_survive_random_closes() {
                 s.handle(0, Event::Command(Edge(Forward, false)));
                 let ch = char::from_u32(0x410 + i).unwrap();
                 let before = expected.clone();
-                let action = next() % 4;
+                let action = next() % 6;
                 if action == 0 && expected.len() > 1 {
                     s.handle(0, Event::Command(Delete(Unit::Cluster, Back)));
                     if mode != Mode::Preview {
                         expected.pop();
                     }
                 } else {
-                    if action == 1 && mode != Mode::Preview {
+                    if action >= 3 && mode != Mode::Preview {
+                        mark(&mut s, &ch.to_string());
+                        match action {
+                            3 => commit(&mut s, &ch.to_string()),
+                            4 => s.handle(0, Event::Press(5., 300., 1, false)),
+                            _ => {
+                                ime(&mut s, Call::Mark("".into(), 0..0, None));
+                                ime(&mut s, Call::Key);
+                            }
+                        }
+                    } else if action == 1 && mode != Mode::Preview {
                         let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
                             panic!()
                         };
@@ -1040,7 +1451,7 @@ fn accepted_letters_survive_random_closes() {
                     } else {
                         s.handle(0, Event::Insert(ch.to_string()));
                     }
-                    if mode != Mode::Preview {
+                    if mode != Mode::Preview && action != 5 {
                         expected.push(ch);
                     }
                 }
@@ -1055,6 +1466,20 @@ fn accepted_letters_survive_random_closes() {
                     assert_eq!(read(&mut s).0, expected);
                 }
             }
+            if round % 3 == 1 {
+                mark(&mut s, "候");
+                drop(active_host);
+                until(&mut s, |_, m| m.contains("paused")).await;
+                commit(&mut s, "候");
+                assert_eq!(s.refused().next(), Some("候"));
+                active_host = f.start();
+                until(&mut s, |_, m| m.contains("Not saved")).await;
+                s.handle(0, Event::Command(Edge(Forward, false)));
+                s.handle(0, Event::Command(PutRefused));
+                expected.push('候');
+                until(&mut s, |_, m| m == "Saved").await;
+            }
+            let _host = active_host;
             let delayed = next() % 2 == 0;
             slow.store(delayed, Ordering::SeqCst);
             s.handle(0, Event::Command(Edge(Forward, false)));

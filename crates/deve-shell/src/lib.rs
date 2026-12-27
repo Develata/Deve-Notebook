@@ -4,6 +4,11 @@ mod commands;
 use commands::send;
 pub use commands::{Command, MENU, MenuAction, MenuItem};
 pub use deve_editor::{Direction, Motion, Unit};
+mod field;
+mod ime;
+#[cfg(feature = "probe")]
+mod probe;
+pub use field::{Answer, Call, Control, TargetId};
 mod panel;
 mod pointer;
 mod status;
@@ -88,11 +93,13 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
+    input: ime::Input,
     client: Client,
     document: Option<Document>,
     closing: Option<Closing>,
     leave_by: Option<u64>,
     warned: Option<deve_editor::EditId>,
+    lost_on_close: bool,
     lost: Option<deve_editor::Reason>,
     clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
     effect: Option<Effect>,
@@ -146,6 +153,7 @@ impl Shell {
             status::opening(deve_client::Waiting::Host("Connecting".into())),
         );
         Ok(Self {
+            input: ime::Input::default(),
             client,
             document: Some(document),
             panel,
@@ -153,6 +161,7 @@ impl Shell {
             closing: None,
             leave_by: None,
             warned: None,
+            lost_on_close: false,
             lost: None,
             clipboard: None,
             effect: None,
@@ -240,10 +249,44 @@ impl Shell {
         if !self.panel.pointer_down {
             self.edge = None;
         }
+        self.panel.refusal_line(
+            self.input
+                .refused
+                .front()
+                .map(|s| status::refused(s, self.input.refused.len())),
+        );
         self.panel.selection = f.as_ref().map(|f| f.selection);
         self.panel
             .refresh(f.map(|f| f.document), self.now, scroll, advance);
-        self.panel.blink(self.front && self.lit);
+        let origin = frame(&mut self.editor)
+            .and_then(|doc| self.panel.start(doc))
+            .or(self.panel.caret);
+        let field = self
+            .input
+            .composing
+            .as_ref()
+            .filter(|f| f.marked().is_some());
+        #[cfg(feature = "probe")]
+        let (field, origin) = if let Some(control) = self
+            .input
+            .control
+            .as_ref()
+            .filter(|_| self.input.focus_field || field.is_none())
+        {
+            (
+                Some(&control.field),
+                Some(deve_render::Rect {
+                    x: 40.,
+                    y: 220.,
+                    width: 1.,
+                    height: 24.,
+                }),
+            )
+        } else {
+            (field, origin)
+        };
+        self.panel.blink(field.is_none() && self.front && self.lit);
+        self.panel.overlay(field, origin);
         self.say();
     }
     /// Insertion point in window coordinates, also during a blink.
@@ -253,6 +296,33 @@ impl Shell {
     /// Apply input. Poll afterwards to perform pending client work.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.now = now;
+        #[cfg(feature = "probe")]
+        if self.input.focus_field
+            && matches!(
+                event,
+                Event::Close | Event::Command(_) | Event::Mode(_) | Event::Press(..)
+            )
+        {
+            if let Event::Press(x, y, ..) = event
+                && self.panel.inside(x, y)
+            {
+                return;
+            }
+            self.leave_field();
+        }
+        if matches!(
+            event,
+            Event::Close
+                | Event::Command(_)
+                | Event::Mode(_)
+                | Event::Insert(_)
+                | Event::Taken(..)
+                | Event::Pasted(..)
+        ) && self.input.composing.is_some()
+        {
+            self.end_input();
+            self.refresh(Scroll::Keep, false);
+        }
         let scroll = match event {
             Event::Resize(w, h, s) => {
                 self.panel.resize(w, h, s);
@@ -266,7 +336,11 @@ impl Shell {
             }
             Event::Press(x, y, count, shift) => {
                 self.release();
-                self.press(x, y, count, shift);
+                if self.input.composing.is_some() {
+                    self.click_away(x, y)
+                } else {
+                    self.press(x, y, count, shift);
+                }
                 Scroll::Keep
             }
             Event::Drag(x, y) => {
@@ -334,10 +408,14 @@ impl Shell {
                 return;
             }
         };
+        self.active();
+        self.refresh(scroll, false);
+    }
+    fn active(&mut self) {
+        let now = self.now;
         self.lit = true;
         self.blink_at = self.front.then(|| now.saturating_add(500));
         self.idle_at = Some(now.saturating_add(10_000));
-        self.refresh(scroll, false);
     }
 
     fn try_close(&mut self) {
@@ -363,6 +441,11 @@ impl Shell {
         };
         // Text backups cannot represent history commands. Require a second
         // close for the same outstanding command, never replay it blindly.
+        if std::mem::take(&mut self.lost_on_close) {
+            self.say();
+            self.effect = Some(Effect::Stay);
+            return;
+        }
         if let Some(id) = outstanding(editor)
             && self.warned != Some(id)
         {
@@ -371,7 +454,8 @@ impl Shell {
             self.effect = Some(Effect::Stay);
             return;
         }
-        let backup = editor.backup();
+        let mut backup = editor.backup();
+        self.input.include(&mut backup);
         let Some(mut document) = self.document.take() else {
             return;
         };
@@ -388,7 +472,8 @@ impl Shell {
         if self.blink_at.is_some_and(|t| self.idle() || t <= now) {
             self.lit = self.idle() || !self.lit;
             self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
-            self.panel.blink(self.lit && self.front);
+            self.panel
+                .blink(self.lit && self.front && !self.composing());
         }
         if self.effect.is_some() {
             return self.effect.take();
@@ -428,6 +513,7 @@ impl Shell {
                     return None;
                 }
                 Poll::Ready(Ok(start)) => {
+                    self.input.limit = start.max_edit;
                     let Ok(editor) = Editor::open(start, now) else {
                         self.stopped = true;
                         self.panel.say(status::INVALID.into());
@@ -448,7 +534,7 @@ impl Shell {
             now,
             self.leave_by.is_some(),
             |requests, yield_now| {
-                self.failed |= !send(document, requests);
+                send(document, requests, &self.input, &mut self.failed);
                 if yield_now {
                     cx.waker().wake_by_ref();
                     return None;

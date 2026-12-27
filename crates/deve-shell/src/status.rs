@@ -4,6 +4,18 @@ use deve_editor::{Access, Editor, Reason};
 
 pub const UNCONFIRMED: &str =
     "Undo or redo unconfirmed. Close again to leave without confirmation.";
+#[cfg(feature = "probe")]
+pub const WRONG_FIXTURE: &str = "Recording refused. Open the input method test document.";
+pub const KEPT: &str = "Not saved. Use Edit to insert, copy or discard the first text.";
+pub const COMPOSING: &str = "Composing…";
+pub fn refused(s: &str, count: usize) -> String {
+    let preview: String = s
+        .chars()
+        .take(512)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("Not in the document ({count})  {preview}")
+}
 pub const CLOSING: &str = "Closing…";
 pub const INVALID: &str = "Could not open this document.";
 pub const LONG: &str = "This document is too long to display.";
@@ -85,7 +97,11 @@ fn reason(why: &Reason) -> &str {
 }
 
 pub fn trashed(why: &Reason) -> bool {
-    matches!(why, Reason::Refused(code) if code.as_str() == "BaseConflict:MovedToTrash")
+    matches!(why, Reason::Refused(code) if matches!(code.as_str(), "TargetTrashed" | "BaseConflict:MovedToTrash"))
+}
+
+pub fn ended(reason: &str) -> String {
+    format!("Undo or redo unconfirmed. Close again to leave without confirmation. {reason}")
 }
 
 pub fn lost(why: &Reason) -> String {
@@ -114,5 +130,12 @@ pub fn reading(editor: &Editor, unreadable: bool) -> String {
         }
         Access::ReadOnly(c) => format!("Read only ({}).", c.as_str()),
         Access::Paused(c) => connection(c.as_str()),
+    }
+}
+
+#[test]
+fn trash_before_and_after_the_client_learns_of_it() {
+    for code in ["BaseConflict:MovedToTrash", "TargetTrashed"] {
+        assert!(trashed(&Reason::Refused(code.into())), "{code}");
     }
 }

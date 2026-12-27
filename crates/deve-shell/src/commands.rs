@@ -27,6 +27,12 @@ pub enum Command {
     Undo,
     /// Redo the last undo.
     Redo,
+    /// Retry the oldest refusal at the caret.
+    PutRefused,
+    /// Copy without removing.
+    CopyRefused,
+    /// Remove the oldest refusal.
+    DiscardRefused,
 }
 
 fn editing(e: &Editor, displayed: bool, preview: bool) -> Result<(), String> {
@@ -78,6 +84,14 @@ impl Shell {
     pub fn enabled(&self, c: Command) -> bool {
         let Some(e) = &self.editor else { return false };
         match c {
+            Command::CopyRefused => !self.input.refused.is_empty(),
+            Command::DiscardRefused => {
+                !self.input.refused.is_empty()
+                    && !self.retry
+                    && self.document.is_some()
+                    && self.leave_by.is_none()
+            }
+            Command::PutRefused => !self.input.refused.is_empty() && self.gate().is_ok(),
             Command::Copy => !e.selection().is_empty(),
             Command::Move(..) | Command::Edge(..) | Command::Page(_) | Command::SelectAll => true,
             _ => {
@@ -92,7 +106,7 @@ impl Shell {
         }
     }
 
-    fn gate(&self) -> Result<(), String> {
+    pub(super) fn gate(&self) -> Result<(), String> {
         let Some(e) = &self.editor else {
             return Err(status::CLOSING.into());
         };
@@ -122,7 +136,9 @@ impl Shell {
         let Some(e) = &mut self.editor else { return };
         if let Some(reason) = e.lost_undos().pop() {
             self.lost = Some(reason);
-            if self.leave_by.take().is_some() {
+            let leaving = self.leave_by.take().is_some();
+            self.lost_on_close = e.closed().is_some() && !leaving;
+            if leaving {
                 self.effect = Some(Effect::Stay);
             }
         }
@@ -135,11 +151,20 @@ impl Shell {
             && self.closing.is_none()
         {
             match gate {
-                Err(reason) => format!("{} {reason}", status::UNCONFIRMED),
+                Err(reason) => status::ended(&reason),
                 Ok(()) => status::UNCONFIRMED.into(),
             }
+        } else if e.closed().is_some()
+            && self.lost.is_some()
+            && let Err(reason) = &gate
+        {
+            status::ended(reason)
         } else if let Err(reason) = gate {
             reason
+        } else if !self.input.refused.is_empty() {
+            status::KEPT.into()
+        } else if self.composing() {
+            status::COMPOSING.into()
         } else if let Some(reason) = &self.lost {
             status::lost(reason)
         } else if let Some(reason) = self.notice {
@@ -156,7 +181,7 @@ impl Shell {
 
     pub(super) fn flush(&mut self) {
         if let (Some(e), Some(d)) = (&mut self.editor, &mut self.document) {
-            self.failed |= !send(d, e.requests());
+            send(d, e.requests(), &self.input, &mut self.failed);
         }
     }
 
@@ -167,6 +192,18 @@ impl Shell {
             return Ok(Scroll::Keep);
         };
         match c {
+            PutRefused => return self.put(),
+            DiscardRefused => {
+                self.discard();
+                return Ok(Scroll::Keep);
+            }
+            CopyRefused => {
+                self.effect = Some(Effect::Write(
+                    Ticket(Default::default()),
+                    self.input.refused[0].clone(),
+                ));
+                return Ok(Scroll::Keep);
+            }
             Copy | Cut | Paste => {
                 let id = Ticket(Default::default());
                 let sel = e.selection();
@@ -266,7 +303,9 @@ impl Shell {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
-        self.lost.take_if(|why| !status::trashed(why));
+        if !self.lost_on_close {
+            self.lost.take_if(|why| !status::trashed(why));
+        }
         result.unwrap_or_else(|err| {
             self.notice = Some(refusal(err));
             Scroll::Keep
@@ -299,12 +338,24 @@ pub(super) fn bring(e: &mut Editor) -> Result<Scroll, VisualError> {
 
 // The editor retains pending edits and drafts independently of the
 // drained request list. Continue to hand off backups even on failure.
-pub(super) fn send(d: &mut Document, requests: Vec<Request>) -> bool {
-    let mut ok = true;
-    for r in requests {
-        ok &= d.send(r).is_ok();
+pub(super) fn send(
+    d: &mut Document,
+    requests: Vec<Request>,
+    input: &ime::Input,
+    failed: &mut bool,
+) {
+    for mut r in requests {
+        if let Request::Backup(b) = &mut r {
+            input.include(b);
+        } else if *failed {
+            continue;
+        }
+        #[cfg(feature = "testkit")]
+        if let Some(f) = &input.observer {
+            f(&r);
+        }
+        *failed |= d.send(r).is_err();
     }
-    ok
 }
 
 /// Actions addressed by a stable index in MENU.
@@ -337,6 +388,24 @@ pub const MENU: &[MenuItem] = &[
         "Select All",
         "a",
         MenuAction::Edit(Command::SelectAll),
+    ),
+    (
+        "Edit",
+        "Insert Refused Text",
+        "",
+        MenuAction::Edit(Command::PutRefused),
+    ),
+    (
+        "Edit",
+        "Copy Refused Text",
+        "",
+        MenuAction::Edit(Command::CopyRefused),
+    ),
+    (
+        "Edit",
+        "Discard Refused Text",
+        "",
+        MenuAction::Edit(Command::DiscardRefused),
     ),
     ("View", "Toggle Live / Source", "/", MenuAction::Toggle),
     ("View", "Live", "", MenuAction::View(Mode::Live)),
