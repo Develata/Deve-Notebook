@@ -253,6 +253,81 @@ fn attach_names_the_required_grant_without_a_terminal() {
     stop(host);
 }
 
+#[cfg(feature = "owner")]
+#[test]
+fn a_server_without_root_code_gives_a_usable_editor_grant() {
+    use common::{host::server_binary, owner};
+
+    // The test process can sign. Neither the server nor its attach
+    // client has the root commands or their dependencies.
+    let target = tempfile::tempdir_in(deve().parent().unwrap()).unwrap();
+    let server = server_binary(target.path());
+    let f = Fixture::initialized();
+    common::cli::configure(&f, &f.store, &f.repo.0);
+    let dir = notes(&f);
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("server.md"), "outside").unwrap();
+    let attach = || {
+        let cmd = ask(&f, &["folder", "attach"], &[path(&dir), "--yes"]);
+        let mut command = std::process::Command::new(&server);
+        command
+            .env_clear()
+            .current_dir(f.base.path())
+            .args(cmd.get_args());
+        command
+    };
+    let host = ready(&f, &server);
+    let ((exit, out, err), shown) = owner::converse(attach(), |question| {
+        question
+            .ends_with("Root file path (empty to stop): ")
+            .then(|| "\n".into())
+    });
+    assert_eq!((exit, out.as_str(), shown.as_str()), (1, "", ""), "{err}");
+    assert!(err.contains("FolderAuthorMissing"), "{err}");
+    let grant = err
+        .lines()
+        .find_map(|line| {
+            line.split_once("deve grant --root FILE ")
+                .map(|(_, args)| args)
+        })
+        .unwrap_or_else(|| panic!("{err}"));
+    assert_eq!(
+        grant,
+        format!(
+            "--device {} --author new:external_editor --caps text,tree --label folder-editor",
+            common_key(&f)
+        )
+    );
+    assert!(!dir.join(".deve").exists());
+    stop(host);
+
+    let host = ready(&f, &server);
+    failure(&f, &["folder", "status"], &[], "NoFolder");
+    // The owner supplies the root file at the placeholder. Follow
+    // the displayed arguments exactly, without invoking a shell.
+    owner::seal_root(&f);
+    let signed = owner::signs(
+        &f,
+        &["grant"],
+        &grant.split_whitespace().collect::<Vec<_>>(),
+    );
+    assert_eq!(signed.exit, 0, "{signed:?}");
+    done(attach());
+    both(&f, "server.md", "outside");
+    let editor = status(&f)
+        .lines()
+        .find_map(|l| l.strip_prefix("author: "))
+        .unwrap()
+        .to_owned();
+    assert!(past(&f, "/server.md").contains(&format!("author {editor} intent ")));
+    stop(host);
+    let host = ready(&f, &server);
+    scan(&f);
+    both(&f, "server.md", "outside");
+    assert!(status(&f).contains(&format!("author: {editor}")));
+    stop(host);
+}
+
 fn common_key(f: &Fixture) -> String {
     f.key().0.iter().map(|n| format!("{n:02x}")).collect()
 }
