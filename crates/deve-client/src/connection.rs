@@ -90,6 +90,12 @@ impl Driver {
                     match outcome {
                         Ok(()) => continue,
                         Err(Lost::Stop) => break,
+                        Err(Lost::RecordStopped) => {
+                            // The record thread still owns its files. Joining
+                            // it here would undo cancellation of a hung write.
+                            hub.drained().await;
+                            return;
+                        }
                         Err(Lost::Contradiction) => unreachable!("handled by the requesting edit"),
                         Err(Lost::Drop) => ("Reconnecting".into(), SLOW, true),
                         Err(Lost::Connection {

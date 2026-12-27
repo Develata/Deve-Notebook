@@ -35,7 +35,7 @@ fn setup(tmp: &Scratch) -> (Client, Driver) {
     client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap()
 }
 
-fn begin(client: &Client, backups: bool) -> Document {
+pub(crate) fn begin(client: &Client, backups: bool) -> Document {
     let mut doc = client.open(example().address, backups).unwrap();
     let p = Point::after(None, vec![OpId([0; 32])], [7; 32], Bytes(vec![1]), 0).unwrap();
     doc.port.access(

@@ -116,6 +116,8 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
 
+**A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown stops waiting for a pending record, with no `Refused` promised. The worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work.
+
 **What 6a shows of durability.** The directory is created when first needed, and its parent is fsynced before a file in it is relied on. The steps of taking over and replacing are one function. A model test runs it with a kill at each step and with the loss of any subset of what was not fsynced. On Linux and macOS a process is also killed at each step. Windows (replacing, flushing a directory), Android (the lock) and iOS are open until their shells.
 
 ## Limits on memory

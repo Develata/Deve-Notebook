@@ -1,8 +1,8 @@
 //! A request can outlive both its editor's interest and the window.
 //! Its bytes are charged until the terminal evidence is complete.
-use super::socket::{Lost, Round, Socket};
+use super::socket::{Lost, Round, Socket, observe};
 use crate::{
-    disk::Records,
+    Driver,
     files::Writing,
     policy::{Evidence, Next, Pause, decide},
     proof::{Pages, Proof},
@@ -127,7 +127,7 @@ impl Open {
     pub async fn turn<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         socket: &mut Socket<S>,
-        writer: &Records,
+        driver: &Driver,
         upload: &mut Option<RequestId>,
     ) -> Round<Option<Settled>> {
         let work = &self.item.work;
@@ -200,7 +200,12 @@ impl Open {
                         if !writing.expects(&b.0) {
                             return Err(Lost::Contradiction);
                         }
-                        let io = record(writer, move |files| writing.append(files, &b.0)).await;
+                        let io = record(
+                            driver,
+                            tokio::time::sleep(crate::policy::SLOW),
+                            move |files| writing.append(files, &b.0),
+                        )
+                        .await?;
                         return Ok(self.written(io, Some(reason)));
                     }
                     Err(code) => return Ok(self.page_error(code)),
@@ -232,10 +237,12 @@ impl Open {
                     ReceiptState::Rejected(rejection) => Code::from(rejection.code.name()),
                     _ => unreachable!("already classified"),
                 });
-                let io = record(writer, move |files| {
-                    files.record(key, id, digest, plan.bytes(), receipt.as_deref())
-                })
-                .await;
+                let io = record(
+                    driver,
+                    tokio::time::sleep(crate::policy::SLOW),
+                    move |files| files.record(key, id, digest, plan.bytes(), receipt.as_deref()),
+                )
+                .await?;
                 return Ok(self.written(io, reason));
             }
             Next::Unknown => return Ok(Some(self.unknown("HostKeyChanged"))),
@@ -322,8 +329,83 @@ impl Open {
 }
 
 async fn record(
-    writer: &Records,
+    driver: &Driver,
+    alarm: impl Future,
     write: impl FnOnce(&crate::Files) -> io::Result<Option<Box<Writing>>> + Send + 'static,
-) -> io::Result<Option<Box<Writing>>> {
-    writer.write(write)?.await.map_err(io::Error::other)?
+) -> Round<io::Result<Option<Box<Writing>>>> {
+    let mut alarm = std::pin::pin!(alarm);
+    let operation = async {
+        driver
+            .records
+            .write(write)?
+            .await
+            .map_err(io::Error::other)?
+    };
+    // Reconnecting cannot finish a local write. Only shutdown can
+    // detach it, and a detached writer never reports Refused.
+    observe(&driver.hub, operation, false, |cx, slow| {
+        slow || alarm.as_mut().poll(cx).is_ready()
+    })
+    .await
+    .map_err(|_| Lost::RecordStopped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Files,
+        backup::example,
+        client,
+        files::tests::Scratch,
+        shell::tests::{begin, complete},
+    };
+    use deve_editor::Access;
+    use std::{
+        sync::mpsc,
+        task::{Context, Waker},
+        time::Duration,
+    };
+    use tokio::sync::oneshot;
+
+    #[test]
+    fn stalled_record_warns_both_windows_and_shutdown_can_leave_it() {
+        let tmp = Scratch::new();
+        let b = example();
+        let (client, driver) = client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap();
+        let mut a = begin(&client, false);
+        let mut b = begin(&client, true);
+        let (entered, started) = mpsc::channel();
+        let (release, held) = mpsc::channel();
+        let (ring, alarm) = oneshot::channel();
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut pending = Box::pin(record(&driver, alarm, move |_| {
+            entered.send(()).unwrap();
+            held.recv_timeout(Duration::from_secs(15))
+                .map_err(io::Error::other)?;
+            Ok(None)
+        }));
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        started.recv_timeout(Duration::from_secs(15)).unwrap();
+        assert!(a.try_next().is_none() && b.try_next().is_none());
+        ring.send(()).unwrap();
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        for doc in [&mut a, &mut b] {
+            assert!(
+                matches!(doc.try_next(), Some(HostEvent::Access(Access::Paused(c))) if c.as_str() == "SlowAnswer")
+            );
+        }
+        client.try_now();
+        assert!(pending.as_mut().poll(&mut cx).is_pending());
+        client.shutdown();
+        assert!(matches!(
+            pending.as_mut().poll(&mut cx),
+            std::task::Poll::Ready(Err(Lost::RecordStopped))
+        ));
+        drop(pending);
+        complete(a.close(vec![])).unwrap();
+        complete(b.close(vec![])).unwrap();
+        release.send(()).unwrap();
+        complete(driver.records.stop()).unwrap();
+    }
 }

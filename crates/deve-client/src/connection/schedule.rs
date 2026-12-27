@@ -76,7 +76,7 @@ impl Lane {
             // Earlier requests that were given up can be blocked, or
             // waiting for a retry. They must not hold a later edit back.
             let edit = self.writes[i].item.work.edit;
-            let result = match self.writes[i].turn(socket, &d.records, upload).await {
+            let result = match self.writes[i].turn(socket, d, upload).await {
                 Ok(None) => return Ok(true),
                 Ok(Some(result)) => {
                     let work = self.writes.remove(i).item.work;

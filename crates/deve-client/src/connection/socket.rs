@@ -18,6 +18,7 @@ use tokio::{
 
 pub(super) enum Lost {
     Contradiction,
+    RecordStopped,
     Connection { code: Code, damage: bool },
     Drop,
     Stop,
@@ -103,10 +104,30 @@ pub(super) async fn watch<T>(
     clock: Option<&CallClock>,
     operation: impl Future<Output = T>,
 ) -> Round<T> {
-    let mut op = pin!(operation);
-    let mut signal = pin!(hub.interrupt.notified());
     let mut timeout = pin!(time::sleep(SLOW));
     let mut since = None;
+    observe(hub, operation, true, |cx, slow| {
+        let current = clock.and_then(CallClock::since);
+        let changed = current != since;
+        if changed {
+            since = current;
+            if let Some(start) = since {
+                timeout.as_mut().reset(start + SLOW);
+            }
+        }
+        since.is_some() && ((!changed && slow) || timeout.as_mut().poll(cx).is_ready())
+    })
+    .await
+}
+
+pub(super) async fn observe<T>(
+    hub: &Hub,
+    operation: impl Future<Output = T>,
+    interruptible: bool,
+    mut overdue: impl FnMut(&mut std::task::Context<'_>, bool) -> bool,
+) -> Round<T> {
+    let mut op = pin!(operation);
+    let mut signal = pin!(hub.interrupt.notified());
     let mut slow = false;
     let mut clicks = hub.clicks();
     let tell = |slow| {
@@ -125,23 +146,13 @@ pub(super) async fn watch<T>(
             signal.set(hub.interrupt.notified());
             cx.waker().wake_by_ref();
         }
-        let current = clock.and_then(CallClock::since);
-        if current != since {
-            if slow {
-                tell(false);
-                slow = false;
-            }
-            since = current;
-            if let Some(start) = since {
-                timeout.as_mut().reset(start + SLOW);
-            }
-        }
-        if since.is_some() && !slow && timeout.as_mut().poll(cx).is_ready() {
-            slow = true;
-            tell(true);
+        let next = overdue(cx, slow);
+        if next != slow {
+            slow = next;
+            tell(slow);
         }
         let now = hub.clicks();
-        if now != clicks && slow {
+        if interruptible && now != clicks && slow {
             return Poll::Ready(Err(Lost::Drop));
         }
         clicks = now;
