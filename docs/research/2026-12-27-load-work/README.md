@@ -157,12 +157,12 @@ Measured on the kernel: 18,281, 141,265, 1,110,945 and 8,812,353 shifts at 66, 1
 **Theorem 13 [P, C, M].** Let `ρ` be the number of character ranges stored for all deletes. Today a text visits order
 `n²ρ ≤ n⁴` of them, and a history of order `n` events and links, without undo, reaches that order.
 
-*Proof.* Each shift of a delete visits each of its ranges (`count_targets`), and one move shifts it once. There are order `n²` moves, since each event replays at most the ones before it once (Theorem 3), and order `n` ranges
-per delete. For the family take an unrelated root, `m` inserts at
-the front of the line, `m` sibling deletes of all of them, their join, then `m` turns between the join and the root. A
-record never spans two ops, so each delete has `m` ranges and each turn visits `m²` of them: order `m³`. Then `m`
-rounds as in §2.3 replay all turns: order `m⁴`. ∎ Counted: 9,648, 143,072 and 2,194,368 visits at `m` = 8, 16, 32. The
-kernel makes the same number of shifts [M].
+*Proof.* Each shift of a delete visits each of its ranges (`count_targets`), and one move shifts it once. There are
+order `n²` moves, since each event replays at most the ones before it once (Theorem 3), and order `n` ranges per
+delete. For the family take an unrelated root, `m` inserts at the front of the line, `m` sibling deletes of all of
+them, their join, then `m` turns between the join and the root. A record never spans two ops, so each delete has `m`
+ranges and each turn visits `m²` of them: order `m³`. Then `m` rounds as in §2.3 replay all turns: order `m⁴`. ∎
+Counted: 9,648, 143,072 and 2,194,368 visits at `m` = 8, 16, 32. The kernel makes the same number of shifts [M].
 
 [Eg-walker §3.7](https://arxiv.org/html/2409.14252v1#S3.SS7) states `O(n² log n)` for one replay of the graph. It does
 not apply here: this kernel follows the arrival order and starts a new replay after each clear.
@@ -281,9 +281,10 @@ Three changes, each proved apart.
    so shifts are of order `n²` [P, C]. I expect no ordinary load to get there [J].
 2. **Sweep in place of the cascade.** When a move shifts a control, or a control arrives, find the undone ops of the
    wanted version by §4.1 and flip the difference.
-3. **Only when it pays.** Run today's cascade with a meter and change to the sweep when it has cost as much as one.
-   That at most doubles the bound, and a load whose cascades stay cheaper than a pass runs as now. Once changed, the
-   walker has bits and no counts, and keeps to the sweep.
+3. **Only when it pays.** Run today's cascades with one meter over the *whole load*. Each event first adds to an
+   allowance the price of the sweeps it would take: one if its move shifts a control, two if it is a control, each at
+   Theorem 9's bound for the graph so far. A cascade pays one unit per entry and per link. When a unit would go over
+   the allowance, stop, drop all counts, and sweep from there on (Theorem 14).
 
 **Theorem 10 [P, C].** With one walker from the empty version and change 2, a text load takes at most
 `2n·((n+E)·⌈s/64⌉ + g)` units, `2n²` flips and `n²/2` shifts. With change 1 in its place all keep their order.
@@ -292,8 +293,25 @@ Three changes, each proved apart.
 flips each. Before event `i` the walker shifts at most `i` events. Change 1 adds at most `3n` replayed events, each
 with one version and at most `n` shifts. ∎
 
-For few keys and `E = O(n)` this is quadratic, which Theorem 7 says is right up to `n^(o(1))`. On the family of §2.3
-the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. At `k = 32`, `b = 4`: 42,691,968 links
+**Theorem 14 [P, C].** Let `A` be the sum of all allowances, at most the bound of Theorem 10 with change 1, and `q`
+the price of one sweep of the whole graph. With change 3 the cascades and sweeps of a load cost at most `A + 4q`, and
+a load whose cascades stay within the allowance runs exactly as today.
+
+*Proof.* Up to the stop, at event `i`, the cascades cost at most the allowance of events `0` to `i`. From event `i` on
+each event sweeps at most what it added. Only event `i` is in both sums, with at most `2q`. *Recovery:* a cascade
+changes counts first and gives its flips to the sequence only when it is complete. So at a stop the sequence shows
+exactly the version `P'` that the completed shifts lead to, and in the effect version either all events before `i` or
+`i` too, while the counts belong to no version. One sweep at `P'`, and one for the effect version if `i` is a control
+not yet applied there, give the bits that the sequence shows: at most `2q`. From them the move goes on as in Theorem
+10. ∎
+
+A meter for each cascade alone fails: `k` sibling undos of `k` ops, their join, then `k` turns cost `k` entries in
+each cascade and order `k³` in all, where sweeps need order `k²` [C, control]. So does reading the bits off the counts
+after a stop [C, control]. The suite stops 1,800 loads at random units, also inside a cascade [C]. At the end of the
+load Theorem 12 gives the counts back, once for all events and once for the prepare version.
+
+For few keys and `E = O(n)` Theorem 10 is quadratic, which Theorem 7 says is right up to `n^(o(1))`. On the family of
+§2.3 the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. At `k = 32`, `b = 4`: 42,691,968 links
 today against 34,635 units, and 1,331,752,224 against 234,909 [C].
 
 **What this leaves: the ranges of deletes.** Theorem 10 counts shifts, not the ranges that a shifted delete visits.
@@ -433,9 +451,9 @@ returns. *Options:* (a) none, with progress shown. (b) What needs no replica: ra
 to peers. (c) Also reading a document by ID once its own text is loaded, marked "place not known yet". *Recommended:*
 (c). All that needs paths or a judgment waits: listing, moving, creating, every edit, and taking frames from others. A
 peer that sends gets Limit. As `5-sync.md` says, nothing is then acknowledged that is not recorded, and the peer asks
-again later, so a Limit is a "not now" and never a receipt. A damaged store still stops everything as it does today,
-exports by the rules for damaged stores excepted: a load that waits must not look like one that failed. The cost is a
-second state of the engine in every caller, and a reader who sees a text without its place.
+again later, so a Limit is a "not now" and never a receipt. A damaged store still stops everything as it does today: a
+load that waits must not look like one that failed. The cost is a second state of the engine in every caller, and a
+reader who sees a text without its place.
 
 **Q3. May sibling deletes share their ranges in the walker?** Today each delete keeps its own: `m` deletes of the same
 `m` separate characters hold about `12.8 m²` bytes, and Theorem 13 is the time. No result, stored byte or signed text
