@@ -725,6 +725,8 @@ fn check(pane: &Pane, is_exact: bool) {
         }
     }
 
+    // The places in a row are sums of widths, which are rounded.
+    let is_near = |a: f32, b: f32| (a - b).abs() < 0.01;
     // A row in the middle of a long replacement has no stop, and is passed over.
     let rows: BTreeSet<usize> = names.iter().map(|at| row_of(*at)).collect();
     for at in names {
@@ -740,6 +742,11 @@ fn check(pane: &Pane, is_exact: bool) {
         let hit = layout.hit(point(caret.rect.x, middle)).at;
         assert_eq!(layout.snap(hit), Ok(hit));
         let same = layout.caret(hit).unwrap().rect;
+        let is_same = is_near(same.x, caret.rect.x)
+            && Rect {
+                x: same.x,
+                ..caret.rect
+            } == same;
         // The half of a replacement at the end of a row has a stop on one side only.
         // Between signs of the other direction, that is not the side it looks like.
         let spot = view.spot(at).unwrap();
@@ -750,7 +757,7 @@ fn check(pane: &Pane, is_exact: bool) {
         // What is wider than its column stands in the next one too.
         let is_narrow = shelves[shelf].is_narrow;
         let is_cut = !is_ltr && (cut_start || cut_end) || is_narrow;
-        assert!(is_cut || same == caret.rect, "{at:?}, {hit:?}, {text:?}");
+        assert!(is_cut || is_same, "{at:?}, {hit:?}, {text:?}");
 
         // Movements within a row and to the next one.
         let go = |step| layout.step(at, step).unwrap();
@@ -782,10 +789,10 @@ fn check(pane: &Pane, is_exact: bool) {
             let to = rect(next);
             if row_of(next) == row && stop(next) != stop(at) {
                 let is_right = by == Step::Right;
-                assert!(to.x == caret.rect.x || (to.x > caret.rect.x) == is_right);
+                assert!(is_near(to.x, caret.rect.x) || (to.x > caret.rect.x) == is_right);
                 let back = rect(layout.step(next, back).unwrap());
                 assert!(
-                    is_cut || back.x == caret.rect.x,
+                    is_cut || is_near(back.x, caret.rect.x),
                     "{at:?} {by:?} in {text:?}"
                 );
             }
@@ -888,14 +895,24 @@ fn answers_agree_on_a_sign_in_what_cannot_be_drawn() {
         "\n~~~ mermaid\na\u{fffc}",
         "~~~ mermaid\n\u{fffc}\n~~~",
         "a ![\u{fffc} b\u{fffc}](a.png)\u{fffc}",
+        "אבג![a\u{fffc} \u{2069}](a.png)12 ",
     ] {
         for state in [ExternalState::Failed, ExternalState::Blocked] {
-            let mut pane = pane(text, Live, 0.0);
-            assert_eq!(pane.answer(&[state]), 1);
-            pane.update(Scroll::Keep);
-            check(&pane, true);
+            for width in [0.0, 300.0] {
+                let mut pane = pane(text, Preview, width);
+                assert_eq!(pane.answer(&[state]), 1);
+                pane.update(Scroll::Keep);
+                check(&pane, true);
+            }
         }
     }
+}
+
+/// The blank that hangs over the edge is as wide as the rounding of a sum. From
+/// `heavy_answers` with another seed, 2026-12-27.
+#[test]
+fn answers_agree_on_a_blank_without_a_width() {
+    check(&pane("אבגe\u{301}\u{3000}$\n---\n", Live, 0.0), true);
 }
 
 #[test]

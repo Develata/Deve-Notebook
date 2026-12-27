@@ -1254,7 +1254,7 @@ Its text, the settings and the width, and now also: the parts that are source, t
 
 It is one object in each state, so a `hit` names it for a gesture. An address or a source of an image is cut after 256 characters, with `…`: an image can be written as megabytes of `data:`. Of the alternative text only the letters count: a link in it leads nowhere, an image in it is not loaded, and a formula in it has no number. A Mermaid fence without a text is code. An image with neither a text nor an address, `![]()`, shows nothing.
 
-The text in place of an image stands between U+2068 and U+2069, which isolate its direction. So its letters stay together between others of either direction, and the caret beside it is not among them.
+The text in place of an image stands between U+2068 and U+2069, which isolate its direction. So its letters stay together between others of either direction, and the caret beside it is not among them. Signs of its own for an isolation, an embedding or an override (U+2066 to U+2069, U+202A to U+202E) are left out, since one of them could end the isolation too early or keep it from its end.
 
 **An entry begins when a view shows it,** in `update` or in `advance`. An image in a line that is source has none, so typing an address asks for no file. Each block that shows an entry holds it, and so does a preview. `wanted` lists the entries of the document that are held and still `Wanted`. One that nobody holds stays for an undo; of these the last 1,024 are kept.
 

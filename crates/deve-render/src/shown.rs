@@ -1006,10 +1006,12 @@ fn enter(open: &mut Vec<(Mark, Style)>, at: u32) {
 }
 
 /// `text` in one line, and not more of it than anybody reads: an image can be
-/// written as megabytes of `data:`.
+/// written as megabytes of `data:`. It stands in an isolation, so it has none of
+/// the signs that begin or end one, or that set a direction by themselves.
 fn line_of(text: &str) -> String {
     let end = text.char_indices().nth(LONGEST).map_or(text.len(), |c| c.0);
-    let line = text[..end].chars();
+    let is_sign = |c: &char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let line = text[..end].chars().filter(|c| !is_sign(c));
     let line = line.map(|c| if c.is_control() { ' ' } else { c });
     line.chain((end < text.len()).then_some('…')).collect()
 }
