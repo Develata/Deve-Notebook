@@ -1,11 +1,11 @@
 # Phase 6b, macOS: libraries, the platform layer and the tests
 
-- **Status:** proposed on 2026-12-27 and revised after one review, with [`6b.md`](6b.md). No code yet. Where the two differ, `6b.md` counts.
+- **Status:** accepted on 2026-12-27 with [`6b.md`](6b.md) (D152). No code yet. Where the two differ, `6b.md` counts.
 - **How a claim is marked.** **[read]**: in the source or the registry data of the version named. **[tried]**: seen in the [probe](../../experiments/desktop-shell-probe/README.md) on macOS 27.3. **[inferred]**: a conclusion that nothing here shows.
 
 ## Libraries
 
-**Result: AppKit directly through `objc2-app-kit`; Core Animation layers over `IOSurface`; `deve-render` with tiny-skia for every pixel; AccessKit for the tree, with `accesskit_macos` on our own view.** On macOS there is no winit, softbuffer, muda, arboard or rfd. ADR 0020 names winit and softbuffer, so this needs the owner ([question 1](6b.md#owner-decisions)).
+**Result: AppKit directly through `objc2-app-kit`; Core Animation layers over `IOSurface`; `deve-render` with tiny-skia for every pixel; AccessKit for the tree, with `accesskit_macos` on our own view.** On macOS there is no winit, softbuffer, muda, arboard or rfd. ADR 0020 is amended for this ([D152](6b.md#what-the-owner-decided)).
 
 ### Window and text input
 
@@ -167,7 +167,7 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_modes` | F5 | Live, source and split edit one text, and a preview changes nothing. | 6b-2 |
 | `desktop_read_only` | F4 | Without an author, in a preview or while paused, no key, paste, cut, undo, menu item or input method changes the text, and the window says why. | 6b-2 |
 | `desktop_saved` | F4 | The window says "saved" only when the host has settled every edit, a deletion included. | 6b-2 |
-| `desktop_leave` | F9 | Closing or quitting right after a key keeps every character, also without a host, and if the disk refuses the document stays open and says so. | 6b-2 |
+| `desktop_leave` | F9 | Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. If the disk refuses, the document stays open and says so. | 6b-2 |
 | `desktop_text_client_trace` | F6 | Replaying a recorded trace of an input method in a field gives the text and the answers of the trace. | 6b-3 |
 | `desktop_tree` | F2 | Create, rename, move, delete and put back work from the tree, and changes by others appear in it. | 6b-4 |
 | `desktop_tree_resend` | F2 | A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end. | 6b-4 |
@@ -190,7 +190,7 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_vm_window` (`external`) | F1 | In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front. | 6b-8 |
 | `desktop_latency` (`external`) | F4 | p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages. | 6a-gate |
 
-**Level 1 has the cases behind these rows,** each with a control: a key and a close at once; a disk that refuses; a broken layout, no host and a late commit together; a crash before and after a tree command is sent; `😀ab` with a composition over `a` while others type before it and the tab changes; two edits of a formula within 40 ms.
+**Level 1 has the cases behind these rows,** each with a control: a key and a close at once; a host that answers after two seconds, where a close and a quit with four documents end after one; a connection lost inside that second, which ends the wait at once; a key inside it, which changes nothing; a commit in a pause and then a crash, after which the text is there once; a disk that refuses; a broken layout, no host and a late commit together; a crash before and after a tree command is sent; `😀ab` with a composition over `a` while others type before it and the tab changes; two edits of a formula within 40 ms.
 
 ### Only a person can check
 
