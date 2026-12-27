@@ -148,9 +148,10 @@ fn deleting_a_public_invalid_file_only_ends_its_own_pause() {
     std::fs::remove_file(fs.location().unwrap().join(P)).unwrap();
     let report = names(&mut active, &mut e, FIRST + 1);
     assert!(report.missing.contains(&node));
-    assert!(document(&e, active.id, node).pause.is_none());
+    assert!(document(&e, active.id, node).pause.is_some());
     assert_eq!(kept(&e, node, &bytes).unwrap(), bytes);
     names(&mut active, &mut e, FIRST + 10_001);
+    assert!(document(&e, active.id, node).pause.is_none());
     assert!(
         Snapshot::read(&e, active.id, node)
             .unwrap()
@@ -320,4 +321,105 @@ fn an_incomplete_kept_pair_never_authorises_replacement() {
             bytes
         );
     }
+}
+
+#[test]
+fn a_short_absence_does_not_end_a_public_pause() {
+    let (_dir, mut e, _) = fixture();
+    let fs = files();
+    let (mut active, node) = start(&fs, &mut e);
+    let bytes = [0xff, 0x17];
+    let root = fs.location().unwrap();
+    save(&mut active, &mut e, node, b"before").unwrap();
+    save(&mut active, &mut e, node, &bytes).unwrap();
+    let pause = document(&e, active.id, node).pause.unwrap();
+    std::fs::remove_file(root.join(P)).unwrap();
+    let miss = names(&mut active, &mut e, FIRST + 1);
+    assert!(miss.missing.contains(&node));
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    std::fs::write(root.join(P), bytes).unwrap();
+    names(&mut active, &mut e, FIRST + 9_999);
+    assert_eq!(document(&e, active.id, node).pause, Some(pause));
+    assert!(publish(&mut active, &mut e, node).is_err());
+    assert_eq!(std::fs::read(root.join(P)).unwrap(), bytes);
+    assert_eq!(kept(&e, node, &bytes).unwrap(), bytes);
+    assert_eq!(count(&e), 1);
+}
+
+#[test]
+fn a_restore_cannot_spend_the_same_answer_on_different_bytes() {
+    for before_observe in [false, true] {
+        let (_dir, mut e, _) = fixture();
+        let fs = files();
+        let (mut active, node) = start(&fs, &mut e);
+        let first = [0xff, 0];
+        let next = [0xff, 1];
+        save(&mut active, &mut e, node, b"mine").unwrap();
+        save(&mut active, &mut e, node, &first).unwrap();
+        active
+            .answer_document(&mut e, node, Answer::Notebook)
+            .unwrap();
+        if !before_observe {
+            assert!(matches!(
+                observe(&mut active, &mut e, node, P.into(), None).unwrap(),
+                Taken::Recorded
+            ));
+        }
+        drop(active);
+        let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+        for _ in 0..2 {
+            let taken = save(&mut active, &mut e, node, &next).unwrap();
+            assert!(matches!(taken, Taken::Paused(Code::NotUtf8)), "{taken:?}");
+            assert!(publish(&mut active, &mut e, node).is_err());
+            assert_eq!(std::fs::read(fs.location().unwrap().join(P)).unwrap(), next);
+        }
+        for bytes in [first, next] {
+            assert_eq!(kept(&e, node, &bytes).unwrap(), bytes);
+        }
+        assert_eq!(count(&e), 2);
+        active
+            .answer_document(&mut e, node, Answer::Notebook)
+            .unwrap();
+        observe(&mut active, &mut e, node, P.into(), None).unwrap();
+        publish(&mut active, &mut e, node).unwrap();
+        assert_eq!(
+            std::fs::read(fs.location().unwrap().join(P)).unwrap(),
+            b"mine"
+        );
+    }
+}
+
+#[test]
+fn recovery_can_also_name_a_second_expected_copy() {
+    let (_dir, mut e, _) = fixture();
+    let fs = files();
+    let (mut active, node) = start(&fs, &mut e);
+    let first = [0xff, 1];
+    let other = [0xfe, 2];
+    save(&mut active, &mut e, node, &other).unwrap();
+    save(&mut active, &mut e, node, &first).unwrap();
+    active
+        .answer_document(&mut e, node, Answer::Notebook)
+        .unwrap();
+    observe(&mut active, &mut e, node, P.into(), None).unwrap();
+    publish(&mut active, &mut e, node).unwrap();
+    let id = active.id;
+    let name = publish::Inventory::load(&fs, &e, id).unwrap().old(node)[0];
+    let mut old = Displaced::read(&e, id, name).unwrap().row;
+    let second = Fingerprint::of(&other);
+    old.also = Some(second);
+    jobs::local(&mut e, move |_, _, writes, _, _| {
+        writes.set((id, name), &old)?;
+        Ok(Write::Rows(Ok(())))
+    })
+    .unwrap();
+    e.reader()
+        .folder(|view| {
+            assert!(referenced(view, node, second.hash)?);
+            assert!(!referenced(view, node, Fingerprint::of(b"unrelated").hash)?);
+            assert!(!referenced(view, NodeId::from_u64(117), second.hash)?);
+            Ok(())
+        })
+        .unwrap();
 }

@@ -329,3 +329,138 @@ fn held_store_copies_are_available_while_the_root_is_missing() {
     assert_eq!(fs::read(stranger).unwrap(), b"do not touch");
     stop(host);
 }
+
+fn must_retain(f: &Fixture, key: &str, file: &str) {
+    let (code, _, err) = said(ask(f, &["folder", "kept", "discard"], &[key]));
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("PathBlocked") && err.contains("still referenced"),
+        "{err}"
+    );
+    assert_eq!(export(f, key, file), [255, 7]);
+}
+
+#[test]
+fn a_kept_copy_survives_discard_while_any_binding_still_observes_it() {
+    let f = folder();
+    let host = root(&f);
+    create(&f, "/held.md");
+    scan(&f);
+    fs::write(notes(&f).join("held.md"), [255, 7]).unwrap();
+    scan(&f);
+    let key = copies(&f).pop().unwrap();
+    must_retain(&f, &key, "active");
+    done(ask(&f, &["folder", "detach"], &[]));
+    stop(host);
+    let host = root(&f);
+    must_retain(&f, &key, "detached");
+    let other = f.base.path().join("other");
+    fs::create_dir(&other).unwrap();
+    super::attach::attach(&f, &other);
+    must_retain(&f, &key, "switched");
+    stop(host);
+}
+
+#[test]
+fn a_displaced_file_protects_its_expected_bytes_until_retirement() {
+    let f = folder();
+    // Advance the quiet interval of a real open descriptor with the test clock.
+    let host = super::child::Child::start(&f, "fast");
+    let id = create(&f, "/held.md");
+    edit(&f, "/held.md", 0, 0, "original");
+    scan(&f);
+    let path = notes(&f).join("held.md");
+    fs::write(&path, [255, 7]).unwrap();
+    let handle = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    scan(&f);
+    let key = copies(&f).pop().unwrap();
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    scan(&f);
+    both(&f, "held.md", "original");
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    must_retain(&f, &key, "old");
+    drop(handle);
+    stop(host);
+    let mut host = super::child::Child::start(&f, "miss");
+    host.tick(1_500_000);
+    host.hear("time 1500000");
+    scan(&f);
+    done(ask(&f, &["folder", "kept", "discard"], &[&key]));
+    drop(host);
+    let host = root(&f);
+    assert!(copies(&f).is_empty());
+    both(&f, "held.md", "original");
+    stop(host);
+}
+
+#[test]
+fn one_missing_scan_does_not_authorize_writing_over_a_returned_file() {
+    let f = folder();
+    let host = root(&f);
+    let id = create(&f, "/held.md");
+    edit(&f, "/held.md", 0, 0, "body");
+    scan(&f);
+    let path = notes(&f).join("held.md");
+    fs::write(&path, [255, 8]).unwrap();
+    scan(&f);
+    invalid(&f, "held.md", &[255, 8], &id);
+    edit(&f, "/held.md", 4, 0, " in app");
+    stop(host);
+    let aside = notes(&f).join(".save");
+    fs::rename(&path, &aside).unwrap();
+    let host = super::child::Child::start(&f, "miss");
+    host.hear("scan 0");
+    drop(host);
+    fs::rename(aside, &path).unwrap();
+    let host = root(&f);
+    scan(&f);
+    invalid(&f, "held.md", &[255, 8], &id);
+    assert_eq!(text(&f, "/held.md"), "body in app");
+    assert_eq!(copies(&f).len(), 1);
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    scan(&f);
+    both(&f, "held.md", "body in app");
+    stop(host);
+}
+
+#[test]
+fn a_restore_killed_before_publish_needs_an_answer_for_a_later_broken_save() {
+    let f = folder();
+    let host = super::child::Child::start(&f, "fast");
+    let id = create(&f, "/held.md");
+    edit(&f, "/held.md", 0, 0, "body");
+    scan(&f);
+    let path = notes(&f).join("held.md");
+    fs::write(&path, [255, 9]).unwrap();
+    scan(&f);
+    invalid(&f, "held.md", &[255, 9], &id);
+    // The copy and the answer are durable. Publication has not opened.
+    host.arm(&f, "Look", false);
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    host.hear("Look");
+    drop(host);
+    fs::write(&path, [255, 8]).unwrap();
+    let host = root(&f);
+    scan(&f);
+    invalid(&f, "held.md", &[255, 8], &id);
+    assert_eq!(text(&f, "/held.md"), "body");
+    let mut found = copies(&f)
+        .into_iter()
+        .enumerate()
+        .map(|(i, key)| export(&f, &key, &format!("broken-{i}")))
+        .collect::<Vec<_>>();
+    found.sort();
+    assert_eq!(found, [[255, 8], [255, 9]]);
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    scan(&f);
+    both(&f, "held.md", "body");
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "held.md", "body");
+    assert_eq!(copies(&f).len(), 2);
+    authors(&f, "/held.md", 1, 0);
+    stop(host);
+}

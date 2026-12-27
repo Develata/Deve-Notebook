@@ -207,6 +207,9 @@ impl Connection {
             if super::kept::checked(view, (doc, key), &view.kept()?)?.is_none() {
                 return Ok(Write::Skip(Err(ABSENT)));
             }
+            if super::kept::referenced(view, doc, key)? {
+                return Ok(Write::Skip(Err(Error::Code(Code::PathBlocked))));
+            }
             writes.remove::<Kept>((doc, key));
             Ok(Write::Rows(Ok(())))
         })

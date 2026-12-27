@@ -10,19 +10,15 @@ impl<F: Files> incoming::Pass<'_, F> {
             self.plan.update(change, None, None);
             return Ok(false);
         };
-        if let Some(doc) = record.doc.as_mut() {
-            if let Some(pause) = doc.pause
-                && pause.old
-            {
-                // Only a missing public file ends its own pause. An
-                // old-file pause still needs a document-level answer.
-                self.report
-                    .problems
-                    .insert(id, crate::folder::kept::reason(pause.code));
-                self.plan.update(change, None, None);
-                return Ok(false);
-            }
-            doc.pause = None;
+        if let Some(pause) = record.doc.as_ref().and_then(|d| d.pause)
+            && pause.old
+        {
+            // An old-file pause still needs a document-level answer.
+            self.report
+                .problems
+                .insert(id, crate::folder::kept::reason(pause.code));
+            self.plan.update(change, None, None);
+            return Ok(false);
         }
         let live = self.tree.live.contains(&id);
         let restore = self.folder.answer == Answer::Notebook;
@@ -60,6 +56,7 @@ impl<F: Files> incoming::Pass<'_, F> {
             }
             if let Some(doc) = record.doc.as_mut() {
                 doc.read = None;
+                doc.pause = None;
             }
             self.report.fill.insert(id);
             self.plan.update(change, movement, None);
@@ -92,7 +89,15 @@ impl<F: Files> incoming::Pass<'_, F> {
         let mut movement = None;
         let mut note = None;
         let mut gone = false;
-        match names::missing(age, settled, !live, pending) {
+        // An editor may put the very same bytes back between two
+        // scans. Only a settled absence ends a public-file pause.
+        let absence = names::missing(age, settled, !live, pending);
+        if matches!(absence, Missing::Keep | Missing::Trash)
+            && let Some(doc) = record.doc.as_mut()
+        {
+            doc.pause = None;
+        }
+        match absence {
             Missing::First => {
                 self.plan.first_miss = true;
                 record.missing = self.now;

@@ -13,13 +13,36 @@ use super::{
 use deve_ledger::store::{
     self,
     folder::{
-        Answer, Changes, Fingerprint, Folder, Kept, Old, Pause, PauseCode, Token, View, Write,
+        Answer, Changes, Fingerprint, Folder, Kept, Old, Pause, PauseCode, Record, Token, View,
+        Write,
     },
 };
 use deve_model::DocId;
 use std::path::Path;
 
 const VERSIONS: usize = 64;
+
+// Copies are global, but their references are per directory. Include
+// detached bindings. Inspect only this document's public record in
+// each, then the displaced rows, all on the cut that would discard it.
+pub(super) fn referenced(view: &View, doc: DocId, hash: [u8; 32]) -> store::Result<bool> {
+    let mut held = false;
+    view.visit::<Folder>(&[], |id, _| {
+        held = view
+            .get::<Record>((id, doc))?
+            .and_then(|r| r.doc)
+            .is_some_and(|d| d.observed.hash == hash);
+        Ok(!held)
+    })?;
+    if !held {
+        view.visit::<Old>(&[], |_, old| {
+            held = old.doc == doc
+                && (old.expected.hash == hash || old.also.is_some_and(|fp| fp.hash == hash));
+            Ok(!held)
+        })?;
+    }
+    Ok(held)
+}
 
 pub(super) fn reason(pause: PauseCode) -> Code {
     match pause {
@@ -186,9 +209,12 @@ impl Observed {
                     doc.read = None;
                     if let Some(fp) = copied {
                         doc.observed = fp;
-                        // An explicit restore permits replacement only
-                        // with a durable copy of these very bytes.
-                        if row.answer == Answer::Notebook {
+                    }
+                    if row.answer == Answer::Notebook {
+                        // A restore answers one pause. Consume it with
+                        // this observation, even if publishing is delayed.
+                        row.answer = Answer::None;
+                        if copied.is_some() && last.is_none_or(|p| p.copied == copied) {
                             doc.pause = None;
                             outcome = Taken::Recorded;
                         }

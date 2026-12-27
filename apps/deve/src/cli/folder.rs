@@ -370,7 +370,14 @@ pub(super) async fn control(
         }
     };
     found.in_time()?;
+    let kept = matches!(&call, Call::FolderDiscard(copy) if copy.doc.is_some());
     match client.call(&call).await.map_err(CallError::from)? {
+        Response::Error(error @ Error::PathBlocked(_)) if kept => {
+            let mut refusal = crate::session::Refusal::from(error);
+            refusal.text =
+                "This copy is still referenced by a folder record or an old file.".into();
+            Err(CallError::Refused(refusal).into())
+        }
         Response::Result(Reply::FolderDetach(detached)) => {
             out.people(|p| {
                 writeln!(
