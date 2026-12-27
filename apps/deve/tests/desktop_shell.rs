@@ -849,3 +849,116 @@ fn accepted_letters_survive_random_closes() {
         }
     })
 }
+#[test]
+fn writing_list_pointer_and_oversize_paste() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "- one").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Source));
+        s.handle(0, Event::Command(Edge(Forward, false)));
+        s.handle(0, Event::Command(Enter));
+        s.handle(0, Event::Insert("two".into()));
+        s.handle(0, Event::Front(false));
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(read(&mut s).0, "- one\n- two");
+        s.handle(0, Event::Press(64., 49., 3, false));
+        s.handle(0, Event::Release);
+        let Some(Effect::Write(id, line)) = clipboard(&mut s, Copy) else {
+            panic!()
+        };
+        assert_eq!(line, "- one\n");
+        s.handle(0, Event::Taken(id, true));
+        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        s.handle(0, Event::Pasted(id, Some("x".repeat((1 << 20) + 1))));
+        assert_eq!(read(&mut s).0, "- one\n- two");
+        assert!(read(&mut s).1.contains("too large"));
+        let Some(Effect::Write(id, _)) = clipboard(&mut s, Cut) else {
+            panic!()
+        };
+        s.handle(0, Event::Mode(Mode::Preview));
+        s.handle(0, Event::Taken(id, true));
+        s.handle(0, Event::Mode(Mode::Source));
+        assert_eq!(read(&mut s).0, "- one\n- two");
+        close(&mut s, task).await;
+    })
+}
+
+#[test]
+fn caret_survives_surface_eviction_and_scale_change() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "hello").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Front(true));
+        display(&mut s);
+        s.handle(0, Event::Resize(960., 640., 2.));
+        assert!(s.panels()[3].dirty);
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn leave_late_commit_is_filtered_on_reopen() {
+    use common::relay::*;
+    use std::sync::{Mutex, mpsc};
+    run(async {
+        // The relay owns the complete request. Release it a second
+        // after the deadline, even though the writing client has gone.
+        let mut f = Fixture::initialized();
+        let (release, gate) = mpsc::channel();
+        let gate = Mutex::new(Some(gate));
+        let received = Arc::new(tokio::sync::Notify::new());
+        let notify = received.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            if method(text) == "doc.edit"
+                && let Some(wait) = gate.lock().unwrap().take()
+            {
+                notify.notify_one();
+                let time = wait.recv_timeout(common::WAIT).unwrap();
+                assert_eq!(time, 2000);
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (mut witness, observer) = window(&f, doc);
+        until(&mut witness, |_, m| m == "Saved").await;
+        let (mut s, task) = window(&front, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Insert("late".into()));
+        s.handle(0, Event::Close);
+        received.notified().await;
+        assert_eq!(s.poll(999, &mut Context::from_waker(Waker::noop())), None);
+        assert_eq!(decision(&mut s, 1000).await, Effect::Quit);
+        task.await.unwrap();
+        drop(s);
+        let home = front.base.path().join("client");
+        let saved = Files::open(&home).unwrap().saved(f.repo, at(doc)).unwrap();
+        assert_eq!(saved.texts[0].words[0].come, "late");
+        release.send(2000).unwrap();
+        until_time(&mut witness, 2000, |text, _| text == "latebody").await;
+        close(&mut witness, observer).await;
+        let (mut s, task) = window(&front, doc);
+        until(&mut s, |t, _| !t.is_empty()).await;
+        assert_eq!(read(&mut s), ("latebody".into(), "Saved".into()));
+        close(&mut s, task).await;
+        drop(s);
+        assert!(
+            Files::open(home)
+                .unwrap()
+                .saved(f.repo, at(doc))
+                .unwrap()
+                .texts
+                .is_empty()
+        );
+    })
+}

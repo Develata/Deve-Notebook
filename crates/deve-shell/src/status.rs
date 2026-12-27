@@ -4,6 +4,7 @@ use deve_editor::{Access, Editor, Reason};
 
 pub const CLOSING: &str = "Closing…";
 pub const RETRY: &str = "Could not save the backup. Check the disk and close again.";
+pub const INVALID: &str = "Could not open this document.";
 pub const LONG: &str = "This document is too long to display.";
 pub const BACKUP: &str = "Some previous backups could not be read.";
 
@@ -43,7 +44,7 @@ pub fn failed(error: &ClientError) -> String {
     match error {
         ClientError::Closed(code) => stopped(code.as_str()),
         ClientError::Files(_) => "Could not read local backups. Check the disk.".into(),
-        _ => "Could not open this document.".into(),
+        _ => INVALID.into(),
     }
 }
 

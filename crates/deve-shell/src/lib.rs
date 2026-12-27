@@ -1,8 +1,8 @@
 //! One editable document. The application owns time and presentation.
 #![forbid(unsafe_code)]
 mod commands;
-pub use commands::Command;
 use commands::send;
+pub use commands::{Command, MENU, MenuAction, MenuItem};
 pub use deve_editor::{Direction, Motion, Unit};
 mod panel;
 mod pointer;
@@ -112,11 +112,15 @@ pub struct Shell {
 fn drain(
     editor: &mut Editor,
     now: u64,
+    leaving: bool,
     mut exchange: impl FnMut(Vec<Request>, bool) -> Option<HostEvent>,
 ) -> bool {
     let mut changed = false;
     for n in 0..=256 {
-        let Some(event) = exchange(editor.requests(), n == 256) else {
+        // At the first pause finish its handoff, even if the next event
+        // would immediately restore access.
+        let done = n == 256 || (leaving && editor.may_change().is_err());
+        let Some(event) = exchange(editor.requests(), done) else {
             return changed;
         };
         editor.take(now, event);
@@ -396,7 +400,12 @@ impl Shell {
                     return None;
                 }
                 Poll::Ready(Ok(start)) => {
-                    self.editor = Some(Editor::open(start, now).expect("validated snapshot"));
+                    let Ok(editor) = Editor::open(start, now) else {
+                        self.stopped = true;
+                        self.panel.say(status::INVALID.into());
+                        return None;
+                    };
+                    self.editor = Some(editor);
                     changed = true;
                 }
             }
@@ -406,17 +415,22 @@ impl Shell {
             editor.tick(now);
             changed = true;
         }
-        changed |= drain(editor, now, |requests, yield_now| {
-            self.failed |= !send(document, requests);
-            if yield_now {
-                cx.waker().wake_by_ref();
-                return None;
-            }
-            match document.poll_next(cx) {
-                Poll::Ready(event) => event,
-                Poll::Pending => None,
-            }
-        });
+        changed |= drain(
+            editor,
+            now,
+            self.leave_by.is_some(),
+            |requests, yield_now| {
+                self.failed |= !send(document, requests);
+                if yield_now {
+                    cx.waker().wake_by_ref();
+                    return None;
+                }
+                match document.poll_next(cx) {
+                    Poll::Ready(event) => event,
+                    Poll::Pending => None,
+                }
+            },
+        );
         if changed {
             if editor.closed().is_some() {
                 self.release();
@@ -449,7 +463,7 @@ mod tests {
         )
         .unwrap();
         let mut turn = 0;
-        drain(&mut editor, 0, |requests, _| {
+        drain(&mut editor, 0, false, |requests, _| {
             turn += 1;
             match turn {
                 1 => Some(HostEvent::Changed {

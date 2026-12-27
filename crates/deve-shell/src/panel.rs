@@ -146,6 +146,7 @@ pub(super) struct Panel {
     size: Size,
     scale: f32,
     pub mode: ModeChoice,
+    styles: [Settings; 3],
     right: Option<Page>,
     pub layers: [LayerInfo; 4],
     pub selection: Option<Selection>,
@@ -210,6 +211,7 @@ impl Panel {
             size,
             scale: 1.,
             mode: ModeChoice::Live,
+            styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false)),
             right: None,
             layers: [
                 PanelId::Body,
@@ -238,6 +240,10 @@ impl Panel {
         {
             self.size = size;
             self.scale = scale;
+            self.resources.forget(self.status.id());
+            // The platform also resizes on return from occlusion, after
+            // dropping the surfaces, even when no point has moved.
+            self.layers[PanelId::Caret as usize].mark();
             (self.status, self.bar) = label(
                 self.status.text().to_owned(),
                 size.width(),
@@ -344,7 +350,11 @@ impl Panel {
                 &mut view,
                 doc,
                 &mut self.resources,
-                &style(mode, false),
+                &self.styles[match mode {
+                    Mode::Live => 0,
+                    Mode::Source => 1,
+                    Mode::Preview => 2,
+                }],
                 size,
                 (
                     now,

@@ -1,5 +1,8 @@
 //! AppKit owns the event loop. No callbacks reach the connection thread.
 mod fonts;
+mod input;
+use deve_shell::{MENU, MenuAction};
+use input::{missing, plain, selector};
 mod surface;
 mod wake;
 use crate::{Options, connector::Connection};
@@ -7,7 +10,7 @@ use deve_shell::{Effect, Event, Shell, TreeUpdate};
 use objc2::{
     DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
     rc::Retained,
-    runtime::{NSObjectProtocol, ProtocolObject},
+    runtime::{AnyObject, NSObjectProtocol, ProtocolObject, Sel},
     sel,
 };
 use objc2_app_kit::*;
@@ -42,13 +45,14 @@ pub(super) fn exclude(path: &Path) -> Result<(), ()> {
 
 struct State {
     shell: Shell,
+    board: Retained<NSPasteboard>,
+    before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
     fonts: fonts::Faces,
     events: Events,
     surfaces: [Surfaces; 4],
     clock: Box<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
-    size: NSSize,
     scale: f64,
     quitting: bool,
     done: bool,
@@ -85,9 +89,43 @@ define_class!(
         fn update(&self){self.display_panel();}
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts(&self)->bool{true}
+        #[unsafe(method(keyDown:))]
+        fn key(&self,event:&NSEvent){
+            if let Some(context)=self.inputContext(){context.handleEvent(event);}
+        }
+        #[unsafe(method(insertText:))]
+        fn insert_plain(&self,string:&AnyObject){if let Some(text)=plain(string){self.drive(Some(Event::Insert(text)));}}
+        #[unsafe(method(deveAction:))]
+        fn action(&self,item:&NSMenuItem){
+            let id=item.tag() as usize;
+            let event=self.ivars().borrow().as_ref().and_then(|s|s.shell.menu(id));
+            if let Some(event)=event{
+                match MENU[id].3{
+                    MenuAction::Quit=>{NSApplication::sharedApplication(self.mtm()).terminate(None);}
+                    MenuAction::Close=>self.request(false),
+                    _=>self.drive(Some(event))
+                }
+            }
+        }
+        #[unsafe(method(mouseDragged:))]
+        fn drag(&self,event:&NSEvent){
+            let p=self.convertPoint_fromView(event.locationInWindow(),None);
+            self.drive(Some(Event::Drag(p.x as f32,p.y as f32)));
+        }
+        #[unsafe(method(mouseUp:))]
+        fn up(&self,_:&NSEvent){self.drive(Some(Event::Release));}
+        #[unsafe(method(rightMouseDown:))]
+        fn right(&self,_:&NSEvent){self.drive(Some(Event::Release));}
+        #[unsafe(method(otherMouseDown:))]
+        fn other(&self,_:&NSEvent){self.drive(Some(Event::Release));}
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self,event:&NSEvent){
             let point=self.convertPoint_fromView(event.locationInWindow(),None);
+            if point.y>=38.{
+                self.drive(Some(Event::Press(point.x as f32,point.y as f32,event.clickCount().clamp(1,3) as u8,event.modifierFlags().contains(NSEventModifierFlags::Shift))));
+                return;
+            }
+            self.drive(Some(Event::Release));
             if point.y<38. && let Some(window)=self.window(){
                 if event.clickCount()==1{window.performWindowDragWithEvent(event);}
                 else{
@@ -103,8 +141,62 @@ define_class!(
             self.drive(Some(Event::Scroll((-unit*event.scrollingDeltaX()) as f32,(-unit*event.scrollingDeltaY()) as f32)));
         }
     }
+    // SAFETY: AppKit validates our tagged items on the main thread.
+    unsafe impl NSMenuItemValidation for View{
+        #[unsafe(method(validateMenuItem:))]
+        fn validate(&self,item:&NSMenuItem)->bool{
+            self.ivars().borrow().as_ref().is_some_and(|s|s.shell.menu(item.tag() as usize).is_some())
+        }
+    }
+
+    // SAFETY: all methods use the protocol ABI and run on the main thread.
+    // There is no marked range until the composition work item.
+    unsafe impl NSTextInputClient for View {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert(&self,string:&AnyObject,range:NSRange){
+            if range.location==NSNotFound as usize && let Some(text)=plain(string){
+                self.drive(Some(Event::Insert(text)));
+            }
+        }
+        #[unsafe(method(doCommandBySelector:))]
+        fn command(&self,sel:Sel){
+            if let Ok(name)=sel.name().to_str() && let Some(c)=selector(name){
+                self.drive(Some(Event::Command(c)));
+            }
+        }
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn mark(&self,_:&AnyObject,_:NSRange,_:NSRange){}
+        #[unsafe(method(unmarkText))]
+        fn unmark(&self){}
+        #[unsafe(method(selectedRange))]
+        fn selected(&self)->NSRange{missing()}
+        #[unsafe(method(markedRange))]
+        fn marked(&self)->NSRange{missing()}
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked(&self)->bool{false}
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn substring(&self,_:NSRange,_:*mut NSRange)->Option<Retained<NSAttributedString>>{None}
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn attributes(&self)->Retained<NSArray<NSAttributedStringKey>>{NSArray::new()}
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn rect(&self,_:NSRange,_:*mut NSRange)->NSRect{
+            let caret=self.ivars().borrow().as_ref().and_then(|s|s.shell.caret());
+            if let (Some(r),Some(w))=(caret,self.window()){
+                let rect=NSRect::new(NSPoint::new(r.x.into(),r.y.into()),NSSize::new(r.width.into(),r.height.into()));
+                return w.convertRectToScreen(self.convertRect_toView(rect,None));
+            }
+            NSRect::default()
+        }
+        #[unsafe(method(characterIndexForPoint:))]
+        fn index(&self,_:NSPoint)->usize{NSNotFound as usize}
+    }
+
     // SAFETY: AppKit invokes these delegate selectors on the main thread.
     unsafe impl NSWindowDelegate for View {
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self,_:&NSNotification){self.drive(Some(Event::Front(true)));}
+        #[unsafe(method(windowDidResignKey:))]
+        fn lost_key(&self,_:&NSNotification){self.drive(Some(Event::Front(false)));}
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self,_:&NSWindow)->bool{self.request(false);false}
         #[unsafe(method(windowDidResize:))]
@@ -165,7 +257,6 @@ impl View {
                     layer.hide();
                 }
             }
-            s.size = size;
             s.scale = scale;
         }
         self.drive(Some(Event::Resize(
@@ -201,7 +292,7 @@ impl View {
             {
                 let _ = worker.join();
             }
-            if result.is_some() {
+            if matches!(result, Some(Effect::Stay | Effect::Quit)) {
                 s.quitting = false;
             }
             (
@@ -213,6 +304,33 @@ impl View {
         };
         if redraw {
             self.setNeedsDisplay(true);
+        }
+        if shown
+            && redraw
+            && let Some(input) = self.inputContext()
+        {
+            input.invalidateCharacterCoordinates();
+        }
+        // Pasteboard providers may reenter AppKit. No state borrow crosses the call.
+        if let Some(effect @ (Effect::Write(..) | Effect::Read(_))) = decision {
+            let board = self.ivars().borrow().as_ref().unwrap().board.clone();
+            let answer = match effect {
+                Effect::Write(id, text) => {
+                    let observation = self.ivars().borrow_mut().as_mut().and_then(|s| {
+                        s.before_write
+                            .take()
+                            .map(|observe| (observe, s.shell.accessibility()))
+                    });
+                    if let Some((observe, tree)) = observation {
+                        observe(tree);
+                    }
+                    Event::Taken(id, input::write(&board, &text))
+                }
+                Effect::Read(id) => Event::Pasted(id, input::read(&board)),
+                _ => unreachable!(),
+            };
+            self.drive(Some(answer));
+            return;
         }
         if shown && let Some(effect) = decision {
             let app = NSApplication::sharedApplication(self.mtm());
@@ -252,30 +370,9 @@ impl View {
     }
 }
 
-fn menu(app: &NSApplication, mtm: MainThreadMarker) {
-    let bar = NSMenu::new(mtm);
-    let item = NSMenuItem::new(mtm);
-    let menu = NSMenu::new(mtm);
-    // SAFETY: standard one-sender actions resolved through the responder chain.
-    unsafe {
-        menu.addItemWithTitle_action_keyEquivalent(
-            &NSString::from_str("Close"),
-            Some(sel!(performClose:)),
-            &NSString::from_str("w"),
-        );
-        menu.addItemWithTitle_action_keyEquivalent(
-            &NSString::from_str("Quit Deve"),
-            Some(sel!(terminate:)),
-            &NSString::from_str("q"),
-        );
-    }
-    item.setSubmenu(Some(&menu));
-    bar.addItem(&item);
-    app.setMainMenu(Some(&bar));
-}
-
 /// The only window and its connection. Create and drop on the main thread.
 pub struct Application {
+    bar: Retained<NSMenu>,
     app: Retained<NSApplication>,
     window: Retained<NSWindow>,
     view: Retained<View>,
@@ -336,13 +433,18 @@ impl Application {
         let worker = connection.start()?;
         view.ivars().replace(Some(State {
             shell,
+            before_write: None,
+            board: if shown {
+                NSPasteboard::generalPasteboard()
+            } else {
+                NSPasteboard::pasteboardWithUniqueName()
+            },
             fonts,
             events: Events::new(&view),
             surfaces: std::array::from_fn(|_| Surfaces::new()),
             clock: Box::new(clock),
             shown,
             visible: false,
-            size,
             scale: 1.,
             quitting: false,
             done: false,
@@ -351,8 +453,9 @@ impl Application {
         }));
         window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         app.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+        let bar = input::menu(&view);
         if shown {
-            menu(&app, mtm);
+            app.setMainMenu(Some(&bar));
             window.center();
             window.makeKeyAndOrderFront(None);
             window.makeFirstResponder(Some(&view));
@@ -360,6 +463,7 @@ impl Application {
         }
         view.drive(None);
         Ok(Self {
+            bar,
             app,
             window,
             view,
@@ -395,6 +499,122 @@ impl Application {
     pub fn tick(&self) {
         self.view.drive(Some(Event::Wake));
     }
+    /// Send a committed string directly to the text client.
+    pub fn insert(&self, text: &str, replace: Option<(usize, usize)>) {
+        // SAFETY: the client accepts an NSString and checks the range.
+        unsafe {
+            self.view.insertText_replacementRange(
+                &NSString::from_str(text),
+                replace.map_or_else(missing, |(a, b)| NSRange::new(a, b)),
+            );
+        }
+    }
+    /// Send a text command without a key event or input context.
+    pub fn command(&self, name: &str) {
+        if let Ok(c) = CString::new(name) {
+            // SAFETY: our client only looks up the name, never invokes it.
+            unsafe {
+                NSTextInputClient::doCommandBySelector(&*self.view, Sel::register(&c));
+            }
+        }
+    }
+    /// Validate and perform a menu item in a hidden window.
+    pub fn perform(&self, action: MenuAction) -> bool {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        let Some(i) = MENU.iter().position(|e| e.3 == action) else {
+            return false;
+        };
+        for n in 0..self.bar.numberOfItems() {
+            let menu = self.bar.itemAtIndex(n).unwrap().submenu().unwrap();
+            if let Some(item) = menu.itemWithTag(i as isize) {
+                if !self.view.validateMenuItem(&item) {
+                    return false;
+                }
+                if action == MenuAction::Quit {
+                    assert_eq!(
+                        self.view.applicationShouldTerminate(&self.app),
+                        NSApplicationTerminateReply::TerminateLater
+                    );
+                } else {
+                    menu.performActionForItemAtIndex(menu.indexOfItemWithTag(item.tag()));
+                }
+                return true;
+            }
+        }
+        false
+    }
+    /// Inspect the hidden window immediately before publishing to its private board.
+    pub fn before_write(&self, observe: impl FnOnce(TreeUpdate) + 'static) {
+        let mut state = self.view.ivars().borrow_mut();
+        let s = state.as_mut().unwrap();
+        assert!(!s.shown);
+        s.before_write = Some(Box::new(observe));
+    }
+    /// Plain text in this window's pasteboard.
+    pub fn clipboard(&self) -> Option<String> {
+        let board = self.view.ivars().borrow().as_ref()?.board.clone();
+        input::read(&board)
+    }
+    /// Simulate key status without ordering in.
+    pub fn front(&self, front: bool) {
+        self.view.drive(Some(Event::Front(front)));
+    }
+    /// Caret in screen points from the text client.
+    pub fn caret(&self) -> (f64, f64) {
+        // SAFETY: no output range requested.
+        let rect = unsafe {
+            self.view
+                .firstRectForCharacterRange_actualRange(missing(), std::ptr::null_mut())
+        };
+        (rect.origin.x, rect.origin.y)
+    }
+    /// Exercise the menu directly. Never send a key to the window.
+    pub fn shortcut(&self, key: &str, code: u16) -> bool {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        let key = NSString::from_str(key);
+        let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
+        self.bar.performKeyEquivalent(&event)
+    }
+    /// Send a mouse gesture inside the never-shown test window.
+    pub fn click(&self, x: f64, y: f64, count: isize) {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        assert!(y >= 38.);
+        let point = self.view.convertPoint_toView(NSPoint::new(x, y), None);
+        for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+            let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,point,NSEventModifierFlags::empty(),0.,self.window.windowNumber(),None,1,count,1.).unwrap();
+            let before = self.activity().2;
+            self.window.sendEvent(&event);
+            // AppKit can ignore a mouse event in an unordered window.
+            // Exercise the actual responder without ever ordering it in.
+            if self.activity().2 == before {
+                if kind == NSEventType::LeftMouseDown {
+                    self.view.mouseDown(&event);
+                } else {
+                    self.view.mouseUp(&event);
+                }
+            }
+        }
+    }
+    /// Probe the plain-input contract without a system input context.
+    pub fn marked_probe(&self) -> bool {
+        // SAFETY: valid NSString with an empty selection, no replacement.
+        unsafe {
+            self.view.setMarkedText_selectedRange_replacementRange(
+                &NSString::from_str("test"),
+                NSRange::new(0, 0),
+                missing(),
+            );
+        }
+        !self.view.hasMarkedText()
+            && self.view.markedRange() == missing()
+            && self.view.selectedRange() == missing()
+    }
+    /// Snapshot of the preview half.
+    pub fn preview_pixels(&self) -> Option<Vec<u8>> {
+        self.view.ivars().borrow().as_ref()?.surfaces[1].sample()
+    }
     /// Ask the delegate to close.
     pub fn close(&self) {
         NSWindowDelegate::windowShouldClose(&*self.view, &self.window);
@@ -413,7 +633,7 @@ impl Application {
     pub fn done(&self) -> bool {
         self.view.ivars().borrow().as_ref().unwrap().done
     }
-    /// Number of surfaces, deadline and application callback count.
+    /// Number of main pane surfaces, deadline and application callback count.
     pub fn activity(&self) -> (usize, Option<u64>, usize) {
         let state = self.view.ivars().borrow();
         let s = state.as_ref().unwrap();

@@ -8540,9 +8540,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "The last change is drawn, also if both surfaces were busy or a preview was put off."
 covers = ["desktop_last_frame"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_last_frame" }]
 
 [[flows]]
 id = "desktop_typing"
@@ -8552,9 +8552,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Typed and undone text reaches the host, and a change by another client appears while the caret keeps its place."
 covers = ["desktop_typing"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_typing" }]
 
 [[flows]]
 id = "desktop_clipboard"
@@ -8564,9 +8564,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Copy gives the Markdown source, cut removes the text only once the clipboard has it, and paste inserts plain text."
 covers = ["desktop_clipboard"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_clipboard" }]
 
 [[flows]]
 id = "desktop_modes"
@@ -8576,9 +8576,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Live, source and split edit one text, and a preview changes nothing."
 covers = ["desktop_modes"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_modes" }]
 
 [[flows]]
 id = "desktop_read_only"
@@ -8588,9 +8588,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Without an author, in a preview or while paused, no key, paste, cut, undo, menu item or input method changes the text, and the window says why."
 covers = ["desktop_read_only"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_read_only" }]
 
 [[flows]]
 id = "desktop_saved"
@@ -8600,9 +8600,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "The window says \"saved\" only when the host has settled every edit, a deletion included."
 covers = ["desktop_saved"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_saved" }]
 
 [[flows]]
 id = "desktop_leave"
@@ -8612,9 +8612,9 @@ due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. If the disk refuses, the document stays open and says so."
 covers = ["desktop_leave"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }]
 
 [[flows]]
 id = "desktop_text_client_trace"

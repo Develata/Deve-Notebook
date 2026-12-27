@@ -37,7 +37,7 @@ impl Shell {
             Command::Copy => !e.selection().is_empty(),
             Command::Move(..) | Command::Edge(..) | Command::Page(_) | Command::SelectAll => true,
             _ => {
-                self.writable()
+                self.gate().is_ok()
                     && match c {
                         Command::Cut => !e.selection().is_empty(),
                         Command::Undo => e.can_undo(),
@@ -48,33 +48,33 @@ impl Shell {
         }
     }
 
-    fn writable(&self) -> bool {
-        !self.stopped
-            && !self.failed
-            && !self.retry
-            && self.leave_by.is_none()
-            && self.closing.is_none()
-            && !self.panel.in_right
-            && self.panel.mode != Mode::Preview
-            && self.editor.as_ref().is_some_and(|e| e.may_change().is_ok())
-            && self.panel.selection.is_some()
+    fn gate(&self) -> Result<(), String> {
+        let Some(e) = &self.editor else {
+            return Err(status::CLOSING.into());
+        };
+        if self.closing.is_some() || self.leave_by.is_some() || self.stopped {
+            Err(status::CLOSING.into())
+        } else if self.retry {
+            Err(status::RETRY.into())
+        } else if self.failed {
+            Err(status::SEND.into())
+        } else if self.panel.selection.is_none() {
+            Err(status::LONG.into())
+        } else if e.may_change().is_err() {
+            Err(status::reading(e))
+        } else if self.panel.in_right || self.panel.mode == Mode::Preview {
+            Err(status::PREVIEW.into())
+        } else {
+            Ok(())
+        }
     }
 
     pub(super) fn say(&mut self) {
         let Some(e) = &self.editor else { return };
-        self.panel.writable = self.writable();
-        let message = if self.closing.is_some() || self.leave_by.is_some() {
-            status::CLOSING.into()
-        } else if self.retry {
-            status::RETRY.into()
-        } else if self.failed {
-            status::SEND.into()
-        } else if self.panel.selection.is_none() {
-            status::LONG.into()
-        } else if e.may_change().is_err() {
-            status::reading(e)
-        } else if self.panel.in_right || self.panel.mode == Mode::Preview {
-            status::PREVIEW.into()
+        let gate = self.gate();
+        self.panel.writable = gate.is_ok();
+        let message = if let Err(reason) = gate {
+            reason
         } else if self
             .document
             .as_ref()
@@ -191,7 +191,7 @@ impl Shell {
         Ok(Scroll::Keep)
     }
     pub(super) fn insert(&mut self, text: &str) -> Result<Scroll, VisualError> {
-        if !self.writable() || text.is_empty() {
+        if self.gate().is_err() || text.is_empty() {
             return Ok(Scroll::Keep);
         }
         let e = self.editor.as_mut().unwrap();
@@ -229,4 +229,61 @@ pub(super) fn send(d: &mut Document, requests: Vec<Request>) -> bool {
         ok &= d.send(r).is_ok();
     }
     ok
+}
+
+/// Actions addressed by a stable index in MENU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Ask the application to terminate.
+    Quit,
+    /// Leave the current document.
+    Close,
+    /// Editing action.
+    Edit(Command),
+    /// Presentation choice.
+    View(Mode),
+    /// Switch between rendered and plain source.
+    Toggle,
+}
+/// Submenu, title, command key (uppercase adds Shift), action.
+pub type MenuItem = (&'static str, &'static str, &'static str, MenuAction);
+/// System menus in display order.
+pub const MENU: &[MenuItem] = &[
+    ("Deve", "Quit Deve", "q", MenuAction::Quit),
+    ("File", "Close", "w", MenuAction::Close),
+    ("Edit", "Undo", "z", MenuAction::Edit(Command::Undo)),
+    ("Edit", "Redo", "Z", MenuAction::Edit(Command::Redo)),
+    ("Edit", "Cut", "x", MenuAction::Edit(Command::Cut)),
+    ("Edit", "Copy", "c", MenuAction::Edit(Command::Copy)),
+    ("Edit", "Paste", "v", MenuAction::Edit(Command::Paste)),
+    (
+        "Edit",
+        "Select All",
+        "a",
+        MenuAction::Edit(Command::SelectAll),
+    ),
+    ("View", "Toggle Live / Source", "/", MenuAction::Toggle),
+    ("View", "Live", "", MenuAction::View(Mode::Live)),
+    ("View", "Source", "", MenuAction::View(Mode::Source)),
+    ("View", "Preview", "", MenuAction::View(Mode::Preview)),
+    ("View", "Split", "", MenuAction::View(Mode::Split)),
+];
+
+impl Shell {
+    /// Validation and action dispatch use the same availability.
+    pub fn menu(&self, index: usize) -> Option<Event> {
+        Some(match MENU.get(index)?.3 {
+            MenuAction::Quit | MenuAction::Close => Event::Close,
+            MenuAction::Edit(c) if self.enabled(c) => Event::Command(c),
+            MenuAction::View(mode) if self.editor.is_some() => Event::Mode(mode),
+            MenuAction::Toggle if self.editor.is_some() => {
+                Event::Mode(if self.panel.mode == Mode::Live {
+                    Mode::Source
+                } else {
+                    Mode::Live
+                })
+            }
+            _ => return None,
+        })
+    }
 }

@@ -35,7 +35,11 @@ mod cases {
     };
     use deve_desktop::{Application, Options};
     use deve_model::{BranchId, NodeId, NodeKind, OpId};
-    use deve_shell::Role;
+    use deve_shell::{
+        Command::*,
+        MenuAction::{self, *},
+        Mode, Role,
+    };
     use libtest_mimic::Trial;
     use std::{
         cell::Cell,
@@ -46,6 +50,34 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("desktop_last_frame", || {
+                desktop_last_frame();
+                Ok(())
+            }),
+            Trial::test("desktop_typing", || {
+                desktop_typing();
+                Ok(())
+            }),
+            Trial::test("desktop_clipboard", || {
+                desktop_clipboard();
+                Ok(())
+            }),
+            Trial::test("desktop_modes", || {
+                desktop_modes();
+                Ok(())
+            }),
+            Trial::test("desktop_read_only", || {
+                desktop_read_only();
+                Ok(())
+            }),
+            Trial::test("desktop_saved", || {
+                desktop_saved();
+                Ok(())
+            }),
+            Trial::test("desktop_leave", || {
+                desktop_leave();
+                Ok(())
+            }),
             Trial::test("desktop_open_document", || {
                 open_document();
                 Ok(())
@@ -138,6 +170,273 @@ mod cases {
     fn close(app: Application) {
         app.close();
         until(&app, || app.done());
+    }
+
+    fn start(options: Options, now: &Rc<Cell<u64>>) -> Application {
+        let clock = now.clone();
+        let app = Application::new(options, false, move || clock.get()).unwrap();
+        wait(&app, Role::TextRun, "中文");
+        app.visibility(true, true, 1.);
+        app
+    }
+    fn status(app: &Application) -> String {
+        app.tree()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::Status)
+            .unwrap()
+            .1
+            .label()
+            .unwrap()
+            .into()
+    }
+    fn body(app: &Application) -> String {
+        app.tree()
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TextRun)
+            .map(|(_, n)| n.value().unwrap())
+            .collect()
+    }
+    fn menu(app: &Application, action: MenuAction) {
+        assert!(app.perform(action), "{action:?}");
+    }
+
+    fn desktop_last_frame() {
+        let (f, p, doc, _) = page();
+        let now = Rc::new(Cell::new(0));
+        let app = start(options(&f, &p, doc), &now);
+        app.display();
+        app.insert("$x$", None);
+        app.command("moveLeft:");
+        app.display();
+        let before = app.pixels().unwrap();
+        let held = app.hold_surfaces();
+        now.set(10);
+        app.insert("a", None);
+        now.set(30);
+        app.insert("b", None);
+        app.display();
+        assert_eq!(app.pixels().unwrap(), before);
+        assert_eq!(app.activity().1, Some(47));
+        drop(held);
+        now.set(47);
+        app.tick();
+        app.display();
+        let last = app.pixels().unwrap();
+        assert!(last != before);
+        assert!(body(&app).contains("xab"));
+        let due = app.activity().1.unwrap();
+        assert!(due <= 130, "{due}");
+        now.set(due);
+        app.tick();
+        app.display();
+        assert!(last != app.pixels().unwrap());
+        close(app);
+    }
+
+    fn desktop_typing() {
+        let (f, p, doc, rev) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        app.command("moveRight:");
+        let caret = app.caret();
+        common::async_test(async {
+            splice(&f, &mut peer(&f).await, 3, doc, rev, (0, 0), "!").await;
+        });
+        wait(&app, Role::TextRun, "!中文");
+        assert!(app.caret().0 > caret.0);
+        assert!(app.marked_probe());
+        app.insert("bad", Some((0, 1)));
+        app.command("unknown:");
+        app.insert("a", None);
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        assert_eq!(body(&app), "!中a文");
+        menu(&app, Edit(Undo));
+        wait(&app, Role::Status, "Saved");
+        assert_eq!(body(&app), "!中文");
+        menu(&app, Edit(Redo));
+        wait(&app, Role::Status, "Saved");
+        close(app);
+        let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+        wait(&app, Role::TextRun, "!中a文");
+        close(app);
+    }
+
+    fn desktop_clipboard() {
+        let (f, p, doc, _) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        assert!(!app.perform(Edit(Copy)));
+        app.insert("**abc**", None);
+        menu(&app, View(Mode::Preview));
+        menu(&app, Edit(SelectAll));
+        menu(&app, Edit(Copy));
+        assert_eq!(app.clipboard().as_deref(), Some("**abc**中文"));
+        menu(&app, View(Mode::Source));
+        let before = Rc::new(std::cell::RefCell::new(String::new()));
+        let seen = before.clone();
+        app.before_write(move |tree| {
+            *seen.borrow_mut() = tree
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::TextRun)
+                .map(|(_, n)| n.value().unwrap())
+                .collect();
+        });
+        menu(&app, Edit(Cut));
+        assert_eq!(&*before.borrow(), "**abc**中文");
+        assert_eq!(app.clipboard().as_deref(), Some("**abc**中文"));
+        assert_eq!(body(&app), "");
+        menu(&app, Edit(Paste));
+        assert_eq!(body(&app), "**abc**中文");
+        wait(&app, Role::Status, "Saved");
+        close(app);
+    }
+
+    fn desktop_modes() {
+        let (f, p, doc, _) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        app.insert("a", None);
+        assert!(app.shortcut("/", 44));
+        app.insert("b", None);
+        menu(&app, View(Mode::Split));
+        app.insert("c", None);
+        app.display();
+        assert!(app.preview_pixels().is_some());
+        app.click(540., 52., 1);
+        assert!(status(&app).contains("Preview"));
+        app.insert("wrong", None);
+        menu(&app, View(Mode::Preview));
+        app.insert("wrong", None);
+        app.display();
+        assert!(app.preview_pixels().is_none());
+        menu(&app, View(Mode::Live));
+        assert_eq!(body(&app), "abc中文");
+        close(app);
+    }
+
+    fn locked(app: &Application, why: &str) {
+        let text = body(app);
+        menu(app, Edit(SelectAll));
+        menu(app, Edit(Copy));
+        for action in [Cut, Paste, Undo, Redo] {
+            assert!(!app.perform(Edit(action)));
+        }
+        for name in [
+            "deleteBackward:",
+            "insertNewline:",
+            "cut:",
+            "paste:",
+            "undo:",
+            "redo:",
+        ] {
+            app.command(name);
+            assert_eq!(body(app), text);
+        }
+        app.insert("wrong", None);
+        assert_eq!(body(app), text);
+        assert!(status(app).contains(why), "{}", status(app));
+    }
+
+    fn desktop_read_only() {
+        let (f, p, doc, _) = page();
+        fs::rename(&f.device, f.base.path().join("original")).unwrap();
+        deve_app::device::DeviceKey::open_or_create(&f.device).unwrap();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        locked(&app, "AuthorNotBound");
+        close(app);
+        let (mut f, p, doc, _) = page();
+        let (front, _) = common::relay::behind(&mut f, |raw| {
+            if common::relay::method(raw) == "doc.edit" {
+                common::relay::Fate::Cut
+            } else {
+                common::relay::Fate::Pass
+            }
+        });
+        cli(&f, &p);
+        let mut opts = options(&f, &p, doc);
+        opts.runtime = Some(front.run.clone());
+        let app = start(opts, &Rc::default());
+        menu(&app, View(Mode::Preview));
+        locked(&app, "Preview");
+        menu(&app, View(Mode::Live));
+        app.insert("offline", None);
+        app.front(false);
+        until(&app, || status(&app).contains("paused"));
+        locked(&app, "paused");
+        close(app);
+    }
+    fn desktop_saved() {
+        let (f, p, doc, _) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        assert_eq!(status(&app), "Saved");
+        app.insert("z", None);
+        assert_eq!(status(&app), "Saving…");
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        app.command("deleteBackward:");
+        assert_eq!(status(&app), "Saving…");
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        assert_eq!(body(&app), "中文");
+        close(app);
+    }
+
+    fn desktop_leave() {
+        for quit in [false, true] {
+            let (f, p, doc, _) = page();
+            let app = start(options(&f, &p, doc), &Rc::default());
+            app.insert("z", None);
+            menu(&app, if quit { Quit } else { Close });
+            until(&app, || app.done());
+            drop(app);
+            let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+            wait(&app, Role::TextRun, "z中文");
+            assert_eq!(status(&app), "Saved");
+            close(app);
+        }
+        let (mut f, p, doc, _) = page();
+        let (front, seen) = common::relay::behind(&mut f, |raw| {
+            if common::relay::method(raw) == "doc.edit" {
+                common::relay::Fate::Hold
+            } else {
+                common::relay::Fate::Pass
+            }
+        });
+        cli(&f, &p);
+        let mut opts = options(&f, &p, doc);
+        opts.runtime = Some(front.run.clone());
+        let now = Rc::new(Cell::new(0));
+        let app = start(opts, &now);
+        app.insert("held", None);
+        menu(&app, Quit);
+        until(&app, || seen.methods().iter().any(|m| m == "doc.edit"));
+        now.set(999);
+        app.tick();
+        assert!(!app.done());
+        let home = root(&f).join("desktop/client");
+        common::mode(&home, 0o500);
+        now.set(1000);
+        app.tick();
+        until(&app, || status(&app).contains("close again"));
+        assert_eq!(body(&app), "held中文");
+        common::mode(&home, 0o700);
+        app.close();
+        now.set(2000);
+        app.tick();
+        until(&app, || app.done());
+        drop(app);
+        let saved = deve_client::Files::open(home)
+            .unwrap()
+            .saved(
+                f.repo,
+                deve_client::Address {
+                    doc,
+                    branch: BranchId::MAIN,
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.texts[0].words[0].come, "held");
     }
 
     fn open_document() {
