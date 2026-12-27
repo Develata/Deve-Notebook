@@ -104,9 +104,15 @@ fn signing(receipt: &wire::Receipt) -> bool {
     matches!(&receipt.state,ReceiptState::Rejected(reason) if reason.code.name().starts_with("SigningRefused:"))
 }
 
+fn committed(heard: &Heard) -> bool {
+    matches!(heard, Heard::Receipt(r, _) if r.state == ReceiptState::Committed)
+}
+
 struct Attempt {
     n: u32,
     sent: bool,
+    /// The host said that this request is committed.
+    committed: bool,
     id: RequestId,
 }
 
@@ -156,6 +162,7 @@ impl Attempt {
                 digest: request.digest,
             });
             let status = answer(client.call(&status).await?)?;
+            self.committed |= committed(&status);
             let response = match status {
                 Heard::Receipt(r, _) if signing(&r) && !self.sent && n < 31 => continue,
                 Heard::Receipt(r, _) if r.state != ReceiptState::Committed => {
@@ -171,6 +178,7 @@ impl Attempt {
                 }
                 other => other,
             };
+            self.committed |= committed(&response);
             return match response {
                 Heard::Receipt(receipt, next) => {
                     outcome(
@@ -203,8 +211,11 @@ pub(super) async fn write(
     let request = loop {
         let prepare = async {
             let client = server.host.connect(until).await?;
+            // After a revocation the host names no author, but still has the receipts.
+            server.author = client.author().or(server.author);
             let zero = writes::prepare(
                 repo,
+                server.author,
                 client,
                 &mut server.cache,
                 server.branch,
@@ -241,6 +252,7 @@ pub(super) async fn write(
     let mut attempt = Attempt {
         n: 0,
         sent: false,
+        committed: false,
         id: request.id(0),
     };
     for retry in retries..=3 {
@@ -265,7 +277,7 @@ pub(super) async fn write(
             }
             "ClockUnavailable" => return Err(attempt.unsettled()),
             "StoreCorrupt" => return Err(attempt.interrupted(failure)),
-            _ if recovering && failure.0.get("request_id").is_none() => {
+            _ if (recovering || attempt.committed) && failure.0.get("request_id").is_none() => {
                 return Err(attempt.interrupted(failure));
             }
             _ => return Err(failure),

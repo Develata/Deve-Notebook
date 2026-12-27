@@ -95,6 +95,9 @@ fn bot(f: &Fixture, lease: &str) -> String {
 }
 
 #[cfg(feature = "owner")]
+#[path = "mcp/after_send.rs"]
+mod after_send;
+
 #[path = "mcp/authority.rs"]
 mod authority;
 #[cfg(feature = "owner")]
