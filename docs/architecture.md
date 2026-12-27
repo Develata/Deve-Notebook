@@ -151,7 +151,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 ## 9. 平台与部署
 
 - **服务器**：`deve serve` 单二进制（同时是 host）；Docker Compose 一个服务、一个数据卷（账本、归档、投影目录）。TLS 交给反向代理。备份是数据卷之外的一致快照（含归档）。【定 D14】
-- **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
+- **桌面**：自绘壳。macOS 直接用 AppKit 与 `IOSurface`，输入法经 `NSTextInputClient`；Windows 与 Linux 经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020、D152】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
 - **iOS/iPadOS**：Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，不需要服务器；远程模式按仓库可选。iOS 不允许常驻 host 进程，所以引擎在 App 进程内运行，App 自己就是这个仓库的 host；也不能下载执行本地原生插件。App 被挂起、被杀或设备锁定时，已打开的账本会怎样、占多少内存、重新打开要多久，要先在 iPad 真机上试过，才能依赖它【开】。这项试验和输入探针一起做，在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58、D111】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
@@ -183,6 +183,5 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 | 规则版本 | Op v1 表达不了的需求各进哪个版本，包括随文档数变宽的锚点 | [审计](research/2026-12-22-architecture-audit/README.md) §1；Phase 3 不需要新版本（D125），其余未定 |
 | Phase 4 | 图片等非 Markdown 文件是否入账本：在带 adoption receipt 的规则版本冻结之前定；Phase 3 不入账（D125） | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
 | Phase 4 | 部分采纳的规格（设计已由 D96 确定）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
-| Phase 5 | 同步来的历史显示什么时间；一台服务器上的多个仓库 | [审计](research/2026-12-22-architecture-audit/README.md) §4、§7 |
 | Phase 6a | 连续输入多少文字合成一个 op | [审计](research/2026-12-22-architecture-audit/README.md) §6 |
 | L2、L3、L5 | 见决策日志 | 待所有者确认（L1 由 D43 以收窄形式接受，L4 由 D18 取代，L6 由 D19 批准） |

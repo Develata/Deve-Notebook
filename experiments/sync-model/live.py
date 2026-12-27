@@ -9,6 +9,8 @@ from struct import pack
 
 from delta import Delta, Transfer
 from exchange import Stop, context
+from pending import Pending
+from turns import Places
 
 TAG = b"deve-notebook.delivery\0"
 
@@ -35,8 +37,10 @@ class Position:
 class Delivery:
     """One writer. Inject eviction and abbreviation instead of modelling time."""
 
-    def __init__(self, peer):
+    def __init__(self, peer, *, places=None, pending=Pending()):
         self.peer = peer
+        self.pending = pending
+        self.places = places if places is not None else Places()
         self.rebuild()
 
     def rebuild(self):
@@ -44,12 +48,11 @@ class Delivery:
         self.tip = self.floor = Position(generation, 0, sha256(TAG + generation).digest())
         self.rows = {}
 
-    def commit(self, *frames, abbreviated=False):
+    def commit(self, *frames, abbreviated=False, quota=None):
         # Replica inserts exactly once into heights, in admission order.
         # Read just the suffix, including old records woken by this batch.
         start = len(self.peer.heights)
-        for frame in frames:
-            self.peer.put(frame)
+        outcomes = tuple(self.peer.put(frame, quota=quota) for frame in frames)
         count = len(self.peer.heights) - start
         if count:
             ids = tuple(islice(reversed(self.peer.heights), count))[::-1]
@@ -57,6 +60,7 @@ class Delivery:
             self.rows[self.tip.number] = self.tip, ids
             if abbreviated:
                 self.evict(self.tip.number)
+        return outcomes
 
     def evict(self, through):
         position, _ = self.rows[through]
@@ -97,34 +101,58 @@ class Follow:
         self.log, self.sink, self.limit = log, sink, limit
         self.binding = context(log.peer), context(sink)
         self.cursor = None
+        self.incomplete = False
         # One indivisible read in this sequential model.
         self.target = log.tip
         self.active = Delta(log.peer, sink, limit)
 
-    def _check(self):
+    def check(self):
         if self.binding != (context(self.log.peer), context(self.sink)):
             raise Reset("epoch or support")
         if self.target.generation != self.log.tip.generation:
             raise Reset("generation")
 
     def next_commit(self):
-        self._check()
+        self.check()
         if self.active is not None:
             raise Stop("unfinished transfer")
-        row = self.log.after(self.cursor)
-        if row is not None:
-            self.target, ids = row
-            source = self.log.peer
-            keys = (k for k in ids if source.kept[k].op.rules in self.sink.versions)
+        source = self.log.peer
+        keys = []
+        size = 0
+        # After a checked End, target is the scan position. The covered
+        # cursor stays behind if any plan on this lane had a hole.
+        end = self.target
+        # Check even at tip (or ahead) for eviction and prefix mismatch.
+        for _ in range(max(1, self.log.tip.number - end.number)):
+            row = self.log.after(end)
+            if row is None:
+                break
+            position, ids = row
+            eligible = [k for k in ids if source.kept[k].op.rules in self.sink.versions]
+            total = size + sum(source.kept[k].op.weight for k in eligible)
+            # A single oversized commit gets a multi-page plan of its own.
+            if len(keys) + len(eligible) > self.limit.items or total > self.limit.payload:
+                if end != self.target:
+                    break
+                keys = eligible
+                end = position
+                break
+            keys.extend(eligible)
+            size = total
+            end = position
+        if end != self.target:
+            self.target = end
             # Exact offers avoid echoing bodies, including a peer's own edits.
             self.active = Transfer(source, self.sink, self.limit, keys, set())
         return self.active
 
     def finish(self, transfer):
-        self._check()
-        if transfer is None or transfer is not self.active or not transfer.done:
+        self.check()
+        if transfer is None or transfer is not self.active or not transfer.scanned:
             raise Stop("incomplete or stale transfer")
-        self.cursor = self.target
+        self.incomplete |= not transfer.done
+        if not self.incomplete:
+            self.cursor = self.target
         self.active = None
 
 
