@@ -291,7 +291,7 @@ The delete ranges of §2.4 are a separate matter. They stay at `m²` until sibli
 
 | Candidate | Bound | Broken by | Memory | A3, and an index that errs |
 |---|---|---|---|---|
-| One pass backwards | Theorem 9 | many keys: `s/64` factors | `8n` bytes | needs Q1; the index is not read, so it can neither mislead nor stop a load |
+| One pass backwards | Theorems 9, 12 | many keys or undos: factors `s/64`, `U/64` | `8n` bytes | needs Q1; the index answers only for targets of `Revert`s |
 | Share by (key, same parents) | one selection per group | distinct parents: three chains, all groups single | one map | skipped questions; a wrong representative spreads to its siblings |
 | Persistent union, disjoint parts, else fall back | `O(n+E)` nodes per key | a diamond: two paths to one op | nodes | needs Q1 |
 | Bit set per event | `(n+E)·⌈M_K/64⌉` per key | one key of `n` ops: quadratic | `n·M_K/8` bytes | needs Q1 |
@@ -301,10 +301,34 @@ The delete ranges of §2.4 are a separate matter. They stay at `m²` until sibli
 
 All but the first still pay Theorem 6 if they must give counts.
 
-**What the pass gives up.** Counts and stored forms are not built. The first live undo or revert after such a load
-needs them for its key: one search per undo of that key, or one more pass. And a load no longer notices that the index
-is damaged. It is never wrong because of it: today a wrong answer can widen a stored undo (D121, 3), and here no
-answer is used.
+### 4.4 Today's stored state, given back
+
+The pass of §4.1 gives bits. A later live op needs more: reverting one of two undos of `x` leaves `x` undone, which a
+bit cannot tell. So a load must end with the counts and the stored covers.
+
+**Theorem 12 [P, C].** The events in order of arrival are enough to find every stored cover form, the number of
+effective undos on each op, and the `low` of a text: exactly what a load leaves today. It takes one backward pass per
+64 *undos*, at most `n + 2g + (6n+E)·⌈U/64⌉` word steps beside sorting and the stored lists themselves, 8 bytes per
+event of scratch space, and no index question for a cover.
+
+*Proof.* Give each undo of a batch one bit, whatever its key. Go back from the newest of them to the oldest op of
+their keys. At `v`, set the bit of `v` if it is in the batch, then OR its word into those of its parents. When `v` is
+read, bit `j` says that `v` is `u_j` or in its past, by the induction of Theorem 9: a path towards the past never
+comes back into the window. So the ops of the key of `u_j` that carry bit `j` are `C(u_j)`. An op's word, cut down to
+the effective undos of its own key, has one bit for each of them that covers the op, so its population count adds to
+the op's number. The sizes are the sums of the columns, found with at most one carry-save adder step per word. The
+first op, the last op and the least `low` of a column are where its bit is met first or last in the key's order. Each
+primary is read a bounded number of times per batch. ∎
+
+[`restore.py`](restore.py) finds the forms, numbers and `low` of `literal.py` on 918 loads [C]. For 12,000 moves and
+12,000 sibling undos it takes 13,574,036 steps, where a load asks 144,011,999 questions today. For 20,000 ops in a
+line with one undo per 4 intents it takes 78,910, twice `n + E`.
+
+**What stays an error.** The pass does not replace the checks that keep a replica sound. A `Revert` of an undo outside
+its past would pass it unseen [C]. So a load still refuses: an ID twice, a missing parent, a move of a reserved node
+or of one not created earlier; a `Revert` with no targets, targets out of order, a target that is absent, no control,
+not older, or outside its past (one index question for each target, `g` in all); an undo that covers nothing. Only the
+last is found later than today: by the pass, at the end of the load, with the undo's name.
 
 ## 5. Policies
 
@@ -354,11 +378,26 @@ against B. It turns a slow target into a closed one, by the act of one member.
 
 ### 5.3 The owner's questions
 
-**Q1. May a load over a sound store stop asking old, fallible index questions?** *Recommended: yes.* D119 wants a
-right answer or an error. The pass reads the stored events and no index answer, so it cannot be wrong through the
-index. What goes is an accidental check of the index during loads. A new op's judgment still asks, and still never
-walks. It needs one sentence in A3 and P2c item 1: *a pass over the stored graph during a load is materialization, not
-re-validation*, counted on its own. Until then the pass must not be built.
+**Q1. May a load find what each old undo covers by a pass over the stored graph, in place of index questions?** This
+is more than asking the index less. The owner signed the opposite for P2c: "membership by the index", "no past is ever
+walked". The state after a load stays what it is (Theorem 12), and so do the errors of §4.4. These sentences would
+change:
+
+| Signed text | Today | With the pass |
+|---|---|---|
+| [`2.md`](../../work/2.md), the A3 counters | re-validation is "every op an exact past walk visits", except a cover "found again" (D114) | a load's pass over the stored graph is materialization, also for a cover found for the first time. It has its own counter |
+| [`2-p2c.md`](../../work/2-p2c.md), "Where each check goes" | "no past is ever walked in the entry" | nor in a load, except by that pass |
+| tree table, `EmptyUndo` | cover "placed by `past` (no `past_from`)"; empty fails "where the `ControlOp` is built" | placed by the pass; fails at the end of the load |
+| "Membership", its D114 amendment, and signed item 1 | covers and targets by the index | targets by the index, covers by the pass |
+| "The zero re-validation argument", steps 5, 6 and "What it does not run" | a probe per candidate, a walk per long cover | a probe per target, the pass |
+| Tests, group B, and the stop rule | questions equal the candidates and targets; "never a walk" | questions equal the targets |
+| *Texts only:* the text table's `EmptyUndo`; the postcondition's `stats()`, `internal_records`, `internal_base` and "after each step"; a load type like `TreeLoad` in the public API | the entry works event by event and equals `apply` after each | equal in text, undo state and continuation at the end of the load |
+
+S1 §9 stays: it lets the entry "maintain undo state". A wrong index answer could then no longer widen a stored cover
+in a load (D121, 3), and a load would no longer notice a damaged index row that only a cover would have met.
+*Options:* (a) no change: loads stay as §2 says. (b) Trees only. (c) Trees and texts. *Recommended:* (b) now: six
+amendments, one function in `TreeLoad`, no public change. (c) needs §4.2 as well and a spec of its own. Until the
+owner has decided, nothing of §4 is built.
 
 **Q2. Which least service must survive a load under way?** *Recommended:* what needs no replica, namely raw export and
 sending admitted frames to peers, plus reading documents by ID once their own text is loaded, marked "place not known
@@ -396,6 +435,7 @@ From this folder, each within a minute:
 
     gtimeout 55s python3 -B check.py     # first model, 1.5 s
     gtimeout 55s python3 -B verify.py    # second model, bounds, reductions, controls, 2.5 s
+    gtimeout 55s python3 -B restore.py   # Theorem 12, the errors that stay, 5 s
     gtimeout 100s python3 -B kernel.py   # the Rust kernels, 14 s, see its header
 
 - [`model.py`](model.py) and [`check.py`](check.py) are the earlier run's. It counts by bit masks and cached costs.
