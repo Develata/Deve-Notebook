@@ -7,7 +7,8 @@ use crate::pane::Pane;
 use crate::session::{BACKUP_AFTER, Life, PAUSE, Session, paused, read_only, read_write};
 use crate::world::HOLD;
 use deve_editor::{
-    Answer, Editor, HostEvent, Kept, Pointer, Pos, Request, Revision, Selection, Then, VisualError,
+    Action, Answer, Editor, Half, HostEvent, Kept, Pointer, Pos, Request, Revision, Selection,
+    Splice, Then, VisualError,
 };
 use deve_render::{Mode, Point, Stamp};
 
@@ -212,6 +213,62 @@ fn another_press_does_not_make_it_wait_longer() {
     }
 }
 
+/// Also if an edit is in flight and nothing could show anyway (joint review of
+/// 6a). What waits for the edit alone waits for the first press from then on.
+#[test]
+fn another_press_during_a_flight_does_not_make_it_wait_longer() {
+    let answer = |desk: &mut Desk, now| {
+        desk.session.now = now;
+        let mine = report(3, 3, 0, "hel", name(3, 0));
+        desk.hears(changed(
+            1,
+            mine,
+            answer(crate::life::FIRST, &[run(3, 0, 3)]),
+        ));
+        assert_eq!(desk.session.life(), Life::Idle);
+    };
+    for releases in [false, true] {
+        let mut desk = Desk::sends(0);
+        desk.session.now = 1;
+        desk.hears(Desk::others(0, 2));
+        if releases {
+            desk.release();
+        }
+        desk.press_at(HOLD - 1000, 0.0);
+        answer(&mut desk, HOLD - 999);
+        desk.waits(HOLD - 1);
+        assert_eq!(desk.next_call(), Some(HOLD));
+        desk.shows(HOLD, "Xabhel");
+    }
+    // The press before is over, by the release or by the clock.
+    for (releases, now) in [(true, 1), (false, HOLD)] {
+        let mut desk = Desk::sends(0);
+        if releases {
+            desk.release();
+        }
+        desk.session.now = now;
+        desk.hears(Desk::others(0, 2));
+        desk.press_at(now + 4, 0.0);
+        answer(&mut desk, now + 5);
+        desk.waits(now + 3 + HOLD);
+        assert_eq!(desk.next_call(), Some(now + 4 + HOLD));
+        desk.shows(now + 4 + HOLD, "Xabhel");
+    }
+}
+
+/// A clock that goes back does not count, for a press as for all other calls.
+#[test]
+fn a_press_counts_from_the_time_of_the_editor() {
+    let mut desk = Desk::open();
+    desk.waits(2 * HOLD);
+    desk.press(0);
+    desk.session.now = 2 * HOLD + 1;
+    desk.hears(Desk::others(0, 2));
+    assert_eq!(desk.next_call(), Some(3 * HOLD));
+    desk.waits(3 * HOLD - 1);
+    desk.shows(3 * HOLD, "Xab");
+}
+
 /// A key ends the drag. It means the place that the user saw, also if the time
 /// is over and nobody has called the editor yet.
 #[test]
@@ -381,6 +438,41 @@ fn a_text_that_leaves_the_view_does_not_wait() {
     assert_eq!(desk.session.view(), "ab");
     assert_eq!(desk.session.drafts().len(), 1);
     desk.shows(HOLD, "Xab");
+}
+
+/// The first part of a draft comes after all and waits for the pointer. The user
+/// puts the second one back, which ends the drag, or did not want the first one.
+/// The second goes behind the first, on screen and in the document (joint review
+/// of 6a).
+#[test]
+fn a_text_goes_back_behind_its_first_part_that_waits() {
+    for discards in [false, true] {
+        let mut desk = Desk::open();
+        desk.session.select(Selection::caret(Pos(2)));
+        desk.session.replace("hel", false);
+        desk.session.submit().unwrap();
+        desk.session.replace("lo", false);
+        desk.session.take(unknown());
+        assert_eq!(desk.session.view(), "ab");
+        desk.press(1);
+        desk.hears(changed(0, report(2, 2, 0, "hel", name(3, 0)), None));
+        if discards {
+            desk.session.discard(0, Half::Perhaps);
+        }
+        assert!(!desk.session.put_back(0, Half::Rest).is_identity());
+        assert_eq!(desk.session.view(), "ablo");
+        assert_eq!((desk.next_call(), desk.session.sent.len()), (Some(1), 0));
+        desk.shows(1, "abhello");
+        let sent = desk.session.sent.pop_front().expect("it leaves at once");
+        let lo = Splice {
+            at: Pos(5),
+            len: 0,
+            text: "lo".into(),
+        };
+        assert_eq!(sent.base, Revision(1));
+        assert_eq!(sent.action, Action::Splices(vec![lo]));
+        assert_eq!(desk.session.drafts().len(), usize::from(!discards));
+    }
 }
 
 /// The connection is lost, something is missed, and the snapshot waits like any

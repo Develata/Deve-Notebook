@@ -304,6 +304,7 @@ impl Editor {
             closed,
             sent: false,
             perhaps: false,
+            behind: false,
             words: Vec::new(),
         });
     }
