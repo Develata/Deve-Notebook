@@ -1,8 +1,11 @@
-"""Fifth suite: the steps of one move, the meter of a whole load, delete ranges.
+"""Fifth suite: the steps of one move (Theorem 10), and what is not proved.
 
 Run with gtimeout 55s python3 -B moves.py. `Sequence` keeps the prepare state
 of walker.rs for each primary op and refuses what the walker refuses. Deletes
 hide any set of characters visible at their parents, a superset of real ones.
+`Metered` illustrates a remark of section 7 of the record. It is no model of a
+kernel that rebuilds: it keeps one walker, takes the stored covers as given
+and free, and pays for links after it has followed them.
 """
 import random
 from collections import Counter
@@ -278,11 +281,10 @@ def meters(meter="load"):
 
 # -------------------------------------------------------------- delete ranges
 
-def deletes(m, turns, own=False, rounds=0):
+def deletes(m, turns, rounds=0):
     """A lone root, m inserts, m sibling deletes, their join, then turns.
 
-    One range for each insert, since a record never spans two ops. With `own`,
-    delete i hides characters i to m only and has a parent of its own. A round
+    One range for each insert, since a record never spans two ops. A round
     joins both tips and puts an insert after the first one of the line, which
     makes today's kernel replay everything.
     """
@@ -292,9 +294,8 @@ def deletes(m, turns, own=False, rounds=0):
         p = (h.put(parents=p),)
         line.append(p[0])
     for i in range(m):
-        parents = [p[0], h.put()] if own else p
-        dels.append(h.put("D", parents, 10**6 + i))
-        hides[dels[-1]] = line[i:] if own else line
+        dels.append(h.put("D", p, 10**6 + i))
+        hides[dels[-1]] = line
     tips = [h.put(parents=dels), lone]
     for i in range(turns):
         tips[i % 2] = h.put(parents=[tips[i % 2]])
@@ -303,38 +304,41 @@ def deletes(m, turns, own=False, rounds=0):
     return L.plain(h), hides
 
 
-def ranges(ev, hides):
-    """Range visits of a kept walker: each delete alone, and shared by list."""
-    seq, here, shared = Sequence(ev, hides), set(), 0
-    for v, (_, kind, parents, _, _) in enumerate(ev):
-        there = L.closure(ev, parents)
-        for gone in (here - there, there - here):
-            lists = Counter(tuple(hides[d]) for d in gone if ev[d][1] == "D")
-            shared += sum(map(len, lists)) + sum(lists.values())
-        travel(seq, here, there, set(), set())
-        seq.shift(v, True)
-        if kind == "D":
-            shared += len(hides[v])
-        here = there | {v}
-    distinct = sum(map(len, set(map(tuple, hides.values()))))
-    n = len(ev)
-    need(seq.updates <= 2*n*sum(map(len, hides.values())), "bound: ranges alone")
-    need(shared <= 2*n*distinct + n*n, "bound: ranges shared")
-    return seq.updates, shared
+def flapping(m):
+    """One delete of m inserts, m pairs of its undo and the revert, m turns.
+
+    From the second review. Each turn costs the cascade 3m entries, and it
+    flips the delete 2m times.
+    """
+    h, hides = H.History(), {}
+    lone, p, line = h.put(), (), []
+    for _ in range(m):
+        p = (h.put(parents=p),)
+        line.append(p[0])
+    tip = h.put("D", p, 0)
+    hides[tip] = line
+    for _ in range(m):
+        undo = h.put("U", [tip], 0)
+        tip = h.put("R", [undo], targets=[undo])
+    tips = [h.put(parents=[tip]), lone]
+    for i in range(m):
+        tips[i % 2] = h.put(parents=[tips[i % 2]])
+    return L.plain(h), hides
+
+
+def visits(ev, hides, cascades):
+    """Ranges of deletes visited in the prepare version."""
+    x = Metered(ev, hides, stop_at=None if cascades else 0)
+    need(x.counting or not cascades, "meter: the cascades stay within the allowance")
+    ranges = sum(map(len, hides.values()))
+    # At most twice for each move, and once when the delete itself arrives.
+    need(x.seq.updates <= (2*len(ev) + 1)*ranges, "ranges: two visits for each move")
+    return x.seq.updates
 
 
 def slope(rows):
     (a, x), (b, y) = rows[-2:]
     return log(y/x)/log(b/a)
-
-
-def cubic(shared):
-    """Today's sibling deletes cost order m^3 range visits. Sharing gives m^2."""
-    sizes = (8, 16, 32)
-    got = [ranges(*deletes(m, m)) for m in sizes]
-    degree = slope([(m, g[shared]) for m, g in zip(sizes, got)])
-    need(degree > 2.6, "ranges: cubic")
-    return got
 
 
 def controls():
@@ -357,8 +361,8 @@ def controls():
          lambda: list(meters()), lambda: list(meters("cascade"))),
         ("after a stop the bits are read off the counts", None,
          lambda: half("sweep"), lambda: half("counts")),
-        ("shared ranges are called cubic too", "ranges: cubic",
-         lambda: cubic(0), lambda: cubic(1)),
+        ("the bound on ranges is claimed for cascades too", "ranges: two visits for each move",
+         lambda: visits(*flapping(32), False), lambda: visits(*flapping(32), True)),
     ]
     for name, check, sound, broken in table:
         sound()
@@ -399,12 +403,16 @@ if __name__ == "__main__":
     print(f"150 histories by sweeps, {stops} loads stopped inside a cascade: every state right")
     for k, today, metered, sweeps in meters():
         print(f"k={k}: entries today {today}, metered load {metered}, sweeps alone {sweeps}")
-    for own in (False, True):
-        rows = [(m, *ranges(*deletes(m, m, own))) for m in (8, 16, 32, 48)]
-        print("own parents:" if own else "siblings:   ", *(f"m={m}: {a} alone, {s} shared;" for m, a, s in rows),
-              f"last slopes {slope([r[:2] for r in rows]):.2f}, {slope([(r[0], r[2]) for r in rows]):.2f}")
-    rows = [(m, m*L.Text(deletes(m, m, rounds=m)[0]).n["deletes_moved"]) for m in (8, 16, 32)]
+    rows = [(m, visits(*flapping(m), False)) for m in (8, 16, 32)]
+    print("one delete undone and back, sweeps:", *(f"m={m}: {a};" for m, a in rows), f"last slope {slope(rows):.2f}")
+    rows = []
+    for m in (8, 16, 32):
+        x = Metered(*flapping(m))
+        need(x.counting, "meter: the cascades stay within the allowance")
+        rows.append((m, x.seq.updates))
+    print("the same, metered cascades:", *(f"m={m}: {a};" for m, a in rows), f"last slope {slope(rows):.2f}")
+    rows = [(m, m*L.Text(deletes(m, m, m)[0]).n["deletes_moved"]) for m in (8, 16, 32)]
     need(all(visits >= m**4 for m, visits in rows), "ranges: today, with rounds")
-    print("today with rounds:", *(f"m={m}: {a};" for m, a in rows), f"last slope {slope(rows):.2f}")
+    print("sibling deletes, today with rounds:", *(f"m={m}: {a};" for m, a in rows), f"last slope {slope(rows):.2f}")
     controls()
     print("OK")

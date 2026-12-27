@@ -1,7 +1,7 @@
 # The work of a load in forked histories (D114, part 3)
 
 Baseline `1852f6e3d`. Status **plausible_but_unaccepted**. Another model family read the first version and rejected
-it: Theorems 1, 2, 3 and 5 held, the others needed the repairs now made (§7). The repaired parts are candidates until
+it: Theorems 1, 2, 3 and 5 held, the others needed the repairs now made (§8). The repaired parts are candidates until
 they are read again. This record replaces the partial one of the same name. It changes no decision.
 
 Each claim carries one mark. **[P]** proved here (candidate). **[C]** a program compared results on finitely many
@@ -24,7 +24,9 @@ hypothesis it starts from is not.
 5. **For undo in a tree the unit can fall** [P]. One backward pass over the graph per 64 undone intents tells which
    ops are undone, without covers, counts or index questions about covers. One per 64 *undos* gives back the whole
    undo state that a load of a tree leaves today, in order `(n+E)·⌈U/64⌉ + (n+E+g)·log n`, placement apart. That is
-   still quadratic for many undos, and on a plain line of edits today's index questions are fewer (§4.4).
+   still quadratic for many undos, and on a plain line of edits today's index questions are fewer (§4.4). For a text
+   only one move of the walker without cascades is proved (§4.2). No better bound for a whole load of a text is
+   claimed.
 6. **No admission limit of the natural kind can bound a load** [P]: one that never retracts, gives the same answer in
    every arrival order, and treats alike ops that differ only in ID and own intent. A rule outside that class can,
    such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
@@ -170,14 +172,15 @@ of order `n³` on shifts is reached.
 alternation retreats or advances that chain. ∎
 Measured on the kernel: 18,281, 141,265, 1,110,945 and 8,812,353 shifts at 66, 130, 258 and 514 events.
 
-**Theorem 13 [P, C, M].** Let `ρ` be the number of character ranges stored for all deletes. Today a text visits order
-`n²ρ ≤ n⁴` of them, and a history of order `n` events and links, without undo, reaches that order.
+**Theorem 13 [P, C, M].** Let `ρ` be the number of character ranges stored for all deletes. Today a text without
+controls visits at most order `n²ρ ≤ n⁴` of them, and a history of order `n` events and links reaches that order.
 
 *Proof.* Each shift of a delete visits each of its ranges (`count_targets`), and one move shifts it once. There are
 order `n²` moves, since each event replays at most the ones before it once (Theorem 3), and order `n` ranges per
 delete. For the family take an unrelated root, `m` inserts at the front of the line, `m` sibling deletes of all of
 them, their join, then `m` turns between the join and the root. A record never spans two ops, so each delete has `m`
-ranges and each turn visits `m²` of them: order `m³`. Then `m` rounds as in §2.3 replay all turns: order `m⁴`. ∎
+ranges and each turn visits `m²` of them: order `m³`. Then `m` rounds as in §2.3 replay all turns: order `m⁴`. ∎ With
+controls the upper bound does not hold as it stands: a cascade can flip one delete many times in one move (§7).
 Counted: 9,648, 143,072 and 2,194,368 visits at `m` = 8, 16, 32. The kernel makes the same number of shifts [M].
 
 [Eg-walker §3.7](https://arxiv.org/html/2409.14252v1#S3.SS7) states `O(n² log n)` for one replay of the graph. It does
@@ -259,32 +262,17 @@ load ends. The same holds for Theorem 12.
 
 An OR may count a path twice without harm. A sum may not, which is where Theorem 6 bites.
 
-### 4.2 The text
+### 4.2 One move of a text's walker
 
-Three changes. The proofs, the exact rules and the numbers are in [text-load.md](text-load.md).
+Today a move between two versions shifts a control by a cascade through counts. The undone ops of the wanted version
+can come from the pass of §4.1 instead.
 
-1. **Keep the walker** once more events have been replayed than have arrived. Shifts are then of order `n²`.
-2. **Sweep in place of the cascade:** find the undone ops of the wanted version by §4.1, then *show*, *shift* and
-   *hide*, in this order. Any other order can shift an undone op or flip an absent one.
-3. **Only when it pays:** cascades run as today until they have cost, over the *whole load*, as much as the sweeps
-   would have. A meter for each cascade alone does not bound a load.
+**Theorem 10 [P, C].** Let the walker stand at one version and be wanted at another, both closed under parents, and
+let the undone ops of both be known. Then *show* what is undone only in the first, *shift* the primary ops, and *hide*
+what is undone only in the second, in this order. No step meets a state that the walker refuses. Each op shifts at
+most once and flips at most once, and each delete has its ranges visited at most twice. Both other orders fail.
 
-**Theorem 10 [P, C].** With one walker from the empty version and change 2, a text load takes at most
-`2n·(n + g + s + (n+E)·⌈s/64⌉)` units, `2n²` flips and `n²/2` shifts. With change 1 in its place all keep their order.
-
-**Theorem 14 [P, C].** With changes 1 and 3 the cost is at most that bound and four more sweeps, wherever the load
-stops its cascades, and a load whose cascades stay cheaper never sweeps.
-
-On the family of §2.3 with the product's limit of 64, covers of 65 ops and `w = 0`, today's load follows 478,296,
-6,763,824 and 115,031,136 links at `k` = 8, 16, 32. Sweeps take 11,234, 28,754 and 81,650 units [C].
-
-**What this leaves: the ranges of deletes.** Theorem 10 counts shifts, not the ranges that a shifted delete visits.
-With a kept walker those are at most order `nρ`, and the family of Theorem 13 still needs `m³`. If deletes with the
-same list of ranges share it, and a move changes each list once by the net number of its deletes that cross (after the
-retreats of deletes and before those of inserts, the other way round on the advance), the bound is order `n·ρ' + n²`,
-where `ρ'` counts the ranges of *distinct* lists. Then the family needs `m²`, in time and in memory. But if delete `i`
-has a parent of its own and removes characters `i` to `m`, all lists differ, `ρ' = m(m+1)/2`, and the work is cubic
-again [P, C: [`moves.py`](moves.py)]. So I know no quadratic bound for a text with deletes, shared or not.
+The proof is in [text-load.md](text-load.md). This speaks about one move. What it would take to bound a load is in §7.
 
 ### 4.3 The others
 
@@ -298,7 +286,7 @@ again [P, C: [`moves.py`](moves.py)]. So I know no quadratic bound for a text wi
 | Undos that differ by little: edits from one parent or base | the edits | parity blocks: order `n²` edits, whatever the bases (§3.1) | the edits, or each chain of them | needs Q1; an error spreads along the chain |
 | Compressed cover: rank on `h` chains | `O(h(n+E))` | an antichain, many keys | `O(n)` per chain | needs Q1 |
 
-All of them pay Theorem 6 if they must give counts, the pass too, with its factor 1/64 (Theorem 12).
+These concern covers alone. None says anything about the ranges of deletes in a text.
 
 ### 4.4 A tree's stored undo state, given back
 
@@ -474,15 +462,9 @@ again later, so a Limit is a "not now" and never a receipt. A damaged store stil
 load that waits must not look like one that failed. *Cost of (c):* a second state of the engine in every caller, and a
 reader who sees a text without its place.
 
-**Q3. May sibling deletes share their ranges in the walker?** Today each delete keeps its own: `m` deletes of the same
-`m` separate characters hold about `12.8 m²` bytes, and Theorem 13 is the time. No result, stored byte or signed text
-changes. Q3 is no condition for the tree half of A. For the text half it decides whether the plain case, many offline
-devices that all delete one text, is quadratic or cubic in time, and linear or quadratic in memory. It does not bound
-every history (§4.2). *Options:* (a) leave it, and rely on the memory stop. (b) Share equal lists. (c) One bit per
-delete and range, about a hundredth of the bytes, the same order. *Recommended:* (b) as a part of the text's work
-item, with the stop and C's meter beside it in any case, before a server loads others' texts. *Cost of (b):* a table
-of lists in the walker, a count per list of its deletes that are present and not undone, kept in the order of Theorem
-10, one lookup per delete in every history, and a differential test against today's walker.
+**No third question.** An earlier version asked whether sibling deletes may share their ranges in the walker. That
+concerns memory alone (§7), changes no result and no signed text, and can wait for a work item on texts. Until then
+the memory stop and the meter of C stand in for it.
 
 ## 6. The two code ideas
 
@@ -501,14 +483,38 @@ Random histories with branches, late ops and reverts of reverts agree with the d
 text [C]. Another model family reviewed both changes: no blocker, and three gaps in the tests, closed in `fe10bd28f`.
 Eleven planted defects were caught.
 
-## 7. Evidence
+## 7. Not proved
+
+Remarks. Nothing in §5 rests on them, and none of them carries the mark [P].
+
+1. **A text's load by moves of Theorem 10 alone.** With one walker kept from the first event, each event needs at most
+   two versions. That suggests order `n²` shifts and order `nρ` visits to ranges, beside `2n` passes. The model
+   [`moves.py`](moves.py) reaches the right states on 150 histories [C]. Missing: a kernel that clears and rebuilds
+   its walker. A rebuild sets the effect version from the final undo counts (`egwalker.rs`, `rebuild`), so whole bits
+   or counts must survive what the moves replace. A load must also leave counts, covers and `low` as today, and the
+   sequence lookups are not counted.
+2. **Cascades while they are cheap, and then such moves.** A meter over the whole load can bound entries and links. It
+   does **not** bound the visits to ranges. The second review's example: one delete of `m` separate inserts, then `m`
+   pairs of its undo and the revert of that, then `m` turns to an unrelated branch. A turn costs `3m` entries, far
+   within the allowance, yet flips the delete `2m` times, and each flip visits `m` ranges: order `m³`, with `ρ = m`.
+   Counted: 1,088, 8,448 and 66,560 visits at `m` = 8, 16, 32, against 192, 768 and 3,072 by moves alone [C]. A stop
+   inside a cascade also needs a record of the flips already made and the shifts already done, since the kernel
+   changes the effect counts before the document shows it (`walker.rs`, `apply_control`). The way back must be
+   charged. And a crash starts the load again, so a meter bounds one attempt, not their sum. The model has none of
+   this.
+3. **Equal lists of ranges, shared.** The siblings of §2.4 delete the same `m` characters, so they would hold one list
+   of `m` ranges in place of `m` lists: memory of order `m` in place of `m²`. This bounds **no time**: the example
+   above has one delete and one list. Nor does it bound all memory: if delete `i` has a parent of its own and removes
+   the characters `i` to `m`, all lists differ. I know no bound below cubic for the time of a text with deletes.
+
+## 8. Evidence
 
 From this folder, each within a minute:
 
     gtimeout 55s python3 -B check.py     # first model, 1.5 s
     gtimeout 55s python3 -B verify.py    # second model, bounds, reductions, 19 controls, 4 s
     gtimeout 55s python3 -B restore.py   # Theorem 12 and the errors that stay, 4 controls, 2 s
-    gtimeout 55s python3 -B moves.py     # Theorems 10, 13, 14, 5 controls, 4 s
+    gtimeout 55s python3 -B moves.py     # Theorems 10 and 13, remark 2 of §7, 5 controls, 4 s
     gtimeout 100s python3 -B kernel.py   # the Rust kernels, 15 s, see its header
 
 - [`model.py`](model.py) and [`check.py`](check.py) are the earlier run's. It counts by bit masks and cached costs.
@@ -529,10 +535,11 @@ From this folder, each within a minute:
 place in linear and in quadratic time (second review). "The pass changes seven signed sentences and S1 §9 stays": it
 misses the erratum, the strict probe of P2d and more (second review). An exact ceiling for Theorem 12 that left out
 the reading of the column sums: 30 chained moves of one intent and 64 sibling undos pass it (second review). The `low`
-of a text from the graph alone: insert `a`, append `b`, delete `b`, undo the delete (second review). A quadratic bound
-for policy A on texts with deletes (§4.2). "No admission limit can bound a load" without the premise of symmetry
-(§5.1). One bit per op as enough for what a load must leave (§4.4). A meter for each cascade. Sizes added over
-parents: a diamond. A stack in the cascade, though every control ends with the right bit.
+of a text from the graph alone: insert `a`, append `b`, delete `b`, undo the delete (second review). A bound of order
+`nρ` on range visits for cascades under a meter, and sharing equal lists as a bound on time (second review, §7). "No
+admission limit can bound a load" without the premise of symmetry (§5.1). One bit per op as enough for what a load
+must leave (§4.4). A meter for each cascade. Sizes added over parents: a diamond. A stack in the cascade, though every
+control ends with the right bit.
 
 **Debt.** *Serious:* no other model family has read the repaired Theorems 4 and 6 to 11 or the new 12 to 14. *Minor:*
 the algorithms of §4 exist in Python only, and in the kernel the bits need a new precondition in `Walker::shift`; the
