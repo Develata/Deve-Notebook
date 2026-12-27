@@ -395,9 +395,9 @@ fn a_batch_ends_during_a_press() {
 #[test]
 fn an_edit_waits_for_the_host_only() {
     let mut desk = Desk::open();
-    desk.session.take(paused());
     desk.session.select(Selection::caret(Pos(2)));
     desk.session.replace("hel", false);
+    desk.session.take(paused());
     desk.press(1);
     desk.hears(Desk::others(0, 2));
     desk.waits(BACKUP_AFTER);
@@ -430,8 +430,8 @@ fn a_text_that_leaves_the_view_does_not_wait() {
         desk.shows(HOLD, "Xab");
     }
     let mut desk = Desk::open();
-    desk.session.take(paused());
     desk.session.replace("hel", false);
+    desk.session.take(paused());
     desk.press(0);
     desk.hears(Desk::others(0, 2));
     desk.session.take(read_only());

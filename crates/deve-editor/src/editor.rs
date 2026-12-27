@@ -16,7 +16,7 @@ mod visual;
 
 pub use commands::CaretTo;
 pub use drafts::{Draft, DraftId, Half, Part};
-pub use input::InputError;
+pub use input::{InputError, Locked};
 #[cfg(feature = "layout")]
 pub use visual::{Frame, Motion, Pointer, VisualError};
 

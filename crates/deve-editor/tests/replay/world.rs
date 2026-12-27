@@ -359,9 +359,11 @@ impl World {
                 self.note("a word when something is due");
             }
         }
-        let can_type = self.session.can_write();
+        let can_type = self.session.can_type();
         match kind % 22 {
             0 | 1 if can_type => self.type_text(1 + u32::from(b) % 2, a),
+            // Without this a session would mostly wait.
+            0 => self.access(a),
             2 => self.select(a, b),
             3 if can_type => self.delete(a),
             4 | 19 if can_type => self.control(a),
@@ -1746,7 +1748,8 @@ impl World {
         self.check_order(&chain);
         // A step can be undone as long as something of it is in the document.
         let editor = &self.session.editor;
-        let can = |step: bool| self.session.can_write() && step;
+        assert_eq!(editor.may_change().is_ok(), self.session.can_type());
+        let can = |step: bool| self.session.can_type() && step;
         assert_eq!(editor.can_undo(), can(self.to_undo().is_some()));
         assert_eq!(editor.can_redo(), can(self.to_redo().is_some()));
         let lost = self.session.editor.lost_undos().len();

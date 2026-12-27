@@ -38,7 +38,7 @@ mod units;
 pub use changes::{Builder, ChangeError, Changes, Hunk, Splice};
 pub use confirmed::Confirmed;
 pub use editor::{
-    CaretTo, Draft, DraftId, Editor, Half, InputError, Part, Pending, Reason, Start, Timing,
+    CaretTo, Draft, DraftId, Editor, Half, InputError, Locked, Part, Pending, Reason, Start, Timing,
 };
 #[cfg(feature = "layout")]
 pub use editor::{Frame, Motion, Pointer, VisualError};

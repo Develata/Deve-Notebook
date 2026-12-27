@@ -95,10 +95,13 @@ impl World {
         act: impl FnOnce(&mut Editor, u64) -> Result<Changes, InputError>,
     ) {
         let before = self.session.view();
-        if !self.session.can_write() {
-            let refused = self.session.call(act).unwrap_err();
-            let codes = [InputError::Closed, InputError::ReadOnly];
-            assert!(codes.contains(&refused));
+        if !self.session.can_type() {
+            let expected = match (self.session.is_closed(), self.session.is_paused()) {
+                (true, _) => InputError::Closed,
+                (_, true) => InputError::Paused,
+                _ => InputError::ReadOnly,
+            };
+            assert_eq!(self.session.call(act), Err(expected));
             assert_eq!(self.session.view(), before);
             return self.settle();
         }
