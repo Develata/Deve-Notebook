@@ -1,6 +1,6 @@
 # 0023. Localization catalog and platform conventions
 
-- Status: Proposed
+- Status: Accepted (D152)
 - Date: 2026-11-19
 
 ## Context
@@ -96,7 +96,7 @@ Constraints:
 - Catalogs are plain files that an agent can review or fill in. CI fails on any missing key.
 - Legacy strings under `legacy/v0:apps/web/src/i18n/` and the legacy error-code catalog (`docs/plan/13_i18n.md` §6) are an inventory to port deliberately, not to bulk-copy.
 - An English and Windows reference board checks that layouts survive longer labels and the other chrome.
-- This ADR supersedes ADR 0003 for the rebuild once accepted; ADR 0003 keeps describing the legacy frontend.
+- This ADR supersedes ADR 0003 for the rebuild; ADR 0003 keeps describing the legacy frontend.
 
 ## References
 
