@@ -1,7 +1,7 @@
 //! §2–3. A single FIFO across targets. No positive ever proves a successor.
 
 use super::*;
-use sha2::{Digest, Sha256};
+use deve_model::wire::sync::Group;
 use std::collections::VecDeque;
 
 type Ids = BTreeSet<OpId>;
@@ -23,20 +23,15 @@ pub struct Search {
 }
 
 fn digests(covers: &Covers) -> [[u8; 32]; 256] {
-    let mut groups: [Sha256; 256] = std::array::from_fn(|i| {
-        Sha256::new()
-            .chain_update(b"deve.sync.heads\0")
-            .chain_update([i as u8])
-    });
+    let mut groups: [Group; 256] = std::array::from_fn(|i| Group::new(i as u8));
     for (target, ids) in covers {
-        let h = &mut groups[target[1] as usize];
-        h.update(target);
-        h.update((ids.len() as u64).to_be_bytes());
+        let group = &mut groups[target[1] as usize];
+        group.target(target, ids.len() as u64);
         for id in ids {
-            h.update(id.0);
+            group.heads(std::slice::from_ref(id));
         }
     }
-    groups.map(|h| h.finalize().into())
+    groups.map(Group::finish)
 }
 
 struct Vertex {
