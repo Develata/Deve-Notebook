@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "6a-render", "6a-editor", "6a-client"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7432,3 +7432,230 @@ state = "required"
 lane = "pr"
 control = { spec = "docs/work/2-p6.md#Negative controls of part 2", quote = "Accept a skipped upload acknowledgment and `upload_progress` fails." }
 tests = [{ binary = "deve-protocol::client", test = "upload_progress" }]
+
+# 6a: the editor, the renderer and the client's connection
+
+[[flows]]
+id = "client_host_restart"
+outcome = "After a host kill on either side of commit the client reconnects by itself, the edit has one effect and the screen agrees with view.get."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "The host is killed while an edit is in flight, once before and once after its commit, and started again. The client reconnects by itself, the edit is in the document once, and the screen ends with the text of view.get."
+covers = ["client_host_restart", "request.status", "view.get"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::client_host_restart" }]
+
+[[flows]]
+id = "client_damaged_store"
+outcome = "After two StoreCorrupt reports the client stops reconnecting, closes the document with that code and keeps all typed text in drafts."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "A host that ends with StoreCorrupt is reached once more. After the same code again no further attempt follows, the document is closed with that code, and everything typed is in drafts."
+covers = ["client_damaged_store", "StoreCorrupt"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::client_damaged_store" }]
+
+[[flows]]
+id = "client_connection_limit"
+outcome = "With all host connections occupied the client retains the text, starts no second host and resumes by itself once a place is free."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "While all connections of the host are taken, the client starts no second host and keeps the typed text. When one is free it goes on by itself."
+covers = ["client_connection_limit", "503"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::client_connection_limit" }]
+
+[[flows]]
+id = "client_slow_answer"
+outcome = "One slow connection delivers its late answer and completes the edit without a second connection."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "While the host answers late, the client opens no second connection, and the edit ends with the late answer."
+covers = ["client_slow_answer", "doc.edit"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::client_slow_answer" }]
+
+[[flows]]
+id = "client_changed_key"
+outcome = "After a change of key the unanswered edit and all earlier texts with requests are offered as possibly present and none is sent again."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "The host comes back with another key. An edit without an answer, and every text of an earlier session with a request, is offered as possibly in the document, and none is sent again."
+covers = ["client_changed_key", "request.status"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::client_changed_key" }]
+
+[[flows]]
+id = "client_dependency_boundary"
+outcome = "The normal tree of deve-client on all targets excludes deve-core, deve-ledger, deve-crdt, deve-render and redb."
+surface = "external"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "The normal dependency tree of deve-client, on all targets, names no deve-core, deve-ledger, deve-crdt, deve-render or redb."
+covers = ["client_dependency_boundary"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["Cargo.lock"]
+external = { artifact = "evidence/{source_sha}/6a-client/client_dependency_boundary.json", command = '''
+set -o pipefail
+cargo tree --locked -p deve-client -e normal --target all --prefix none |
+awk '{ print } NR == 1 && $1 == "deve-client" { root = 1 } $1 ~ /^(deve-core|deve-ledger|deve-crdt|deve-render|redb)$/ { blocked = 1 } END { exit !root || blocked }'
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
+
+[[flows]]
+id = "client_portable_builds"
+outcome = "deve-client passes cargo check on both aarch64-apple-ios and aarch64-linux-android."
+surface = "external"
+due = "6a-client"
+spec = "docs/work/6a-client.md#Planned rows"
+quote = "deve-client builds for aarch64-apple-ios and aarch64-linux-android."
+covers = ["client_portable_builds"]
+state = "required"
+mode = "automated"
+lane = "macos"
+packages = ["deve-client"]
+external = { artifact = "evidence/{source_sha}/6a-client/client_portable_builds.json", command = '''
+cargo check --locked -p deve-client --target aarch64-apple-ios &&
+cargo check --locked -p deve-client --target aarch64-linux-android
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "editor_adapter_concurrent_typing"
+outcome = "Two editors typing concurrently with undo and redo retain common character order at every step and end with each character once and both screens equal to view.get."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "Two editors type into the same paragraph through a real host at the same time, one of them undoing and redoing. Both end with the text of view.get, every typed character is there once, and no visible character ever changed its order on either screen."
+covers = ["editor_adapter_concurrent_typing", "doc.edit", "undo.intent", "redo.ops"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::editing::editor_adapter_concurrent_typing" }]
+
+[[flows]]
+id = "editor_adapter_lost_answer"
+outcome = "After a cut before or after commit with no ledger restore, the edit stays visible and appears once in the document after reconnecting."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "The connection is cut after a request is sent and before its answer, once before and once after the host commits it. After reconnecting to a host whose ledger was not restored meanwhile, the edit is in the document once, and it never left the screen."
+covers = ["editor_adapter_lost_answer", "request.status"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::editing::editor_adapter_lost_answer" }]
+
+[[flows]]
+id = "editor_adapter_refused_keeps_text"
+outcome = "After a grant revocation or a move to trash the document stays unchanged and one draft contains the refusal code, the refused text and all later typing."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "The host refuses an edit because its grant was revoked, and another because the document went to the trash. Each time the refused text and everything typed after it come back as one draft with the code, and the document is unchanged."
+covers = ["editor_adapter_refused_keeps_text", "SigningRefused:Revoked", "BaseConflict:MovedToTrash"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::editing::editor_adapter_refused_keeps_text" }]
+
+[[flows]]
+id = "editor_adapter_killed_client"
+outcome = "After a kill and restart with no ledger restore, all typing older than one interval and two local writes survives in the document or drafts and no draft promised absent is present."
+surface = "ipc"
+due = "6a-client"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "A client is killed while its host answers slowly and the user types on and puts a draft back. The ledger is never restored. After the next start, everything typed more than the backup interval and two local writes before the kill is in the document or in a draft. No draft that is offered as not in the document is there."
+covers = ["editor_adapter_killed_client", "request.status"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::ipc_flows", test = "client::crash::editor_adapter_killed_client" }]
+
+[[flows]]
+id = "editor_dependency_boundary"
+outcome = "The normal dependency tree of deve-editor, on all targets, names no deve-core, deve-ledger, deve-crdt, deve-protocol or redb."
+surface = "external"
+due = "6a-editor"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "The normal dependency tree of deve-editor, on all targets, names no deve-core, deve-ledger, deve-crdt, deve-protocol or redb."
+covers = ["editor_dependency_boundary"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["Cargo.lock"]
+packages = ["deve-editor"]
+external = { artifact = "evidence/{source_sha}/6a-editor/editor_dependency_boundary.json", command = '''
+set -o pipefail
+cargo tree --locked -p deve-editor -e normal --target all --prefix none |
+awk '{ print } NR == 1 && $1 == "deve-editor" { root = 1 } $1 ~ /^(deve-core|deve-ledger|deve-crdt|deve-protocol|redb)$/ { blocked = 1 } END { exit !root || blocked }'
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "editor_portable_builds"
+outcome = "deve-editor builds for wasm32-unknown-unknown and aarch64-apple-ios."
+surface = "external"
+due = "6a-editor"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "deve-editor builds for wasm32-unknown-unknown and aarch64-apple-ios."
+covers = ["editor_portable_builds"]
+state = "required"
+mode = "automated"
+lane = "macos"
+packages = ["deve-editor"]
+external = { artifact = "evidence/{source_sha}/6a-editor/editor_portable_builds.json", command = '''
+cargo check --locked -p deve-editor --target wasm32-unknown-unknown &&
+cargo check --locked -p deve-editor --target aarch64-apple-ios
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "editor_two_hosts_replay"
+outcome = "Two in-memory hosts replay one recorded input stream through the public host interface. The accepting host ends with the typed text, and the refusing host keeps its text while the refused text is returned as a draft."
+surface = "library"
+due = "6a-editor"
+spec = "docs/work/6a-editor.md#Planned rows"
+quote = "Two in-memory hosts replay one recorded input stream through the public host interface. The accepting host ends with the typed text, and the refusing host keeps its text while the refused text is returned as a draft."
+covers = ["editor_two_hosts_replay"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve-editor::replay", test = "two_hosts::both_hosts_replay_one_stream" }]
+
+[[flows]]
+id = "render_dependency_tree"
+outcome = "A host that links deve-render gets no other crate of this workspace, no store and no network library."
+surface = "external"
+due = "6a-render"
+spec = "docs/work/6a-render.md#Rows of the matrix"
+quote = "A host that links `deve-render` gets no other crate of this workspace, no store and no network library (ADR 0026)"
+covers = ["render_dependency_tree"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["Cargo.lock", "crates/deve-render/scripts/check-boundary.sh"]
+packages = ["deve-render"]
+external = { artifact = "evidence/{source_sha}/6a-render/render_dependency_tree.json", command = '''
+crates/deve-render/scripts/check-boundary.sh
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }
+
+[[flows]]
+id = "render_portable_builds"
+outcome = "deve-render builds for wasm32-unknown-unknown and aarch64-apple-ios."
+surface = "external"
+due = "6a-render"
+spec = "docs/work/6a-render.md#Rows of the matrix"
+quote = "It builds for `wasm32-unknown-unknown` and `aarch64-apple-ios`"
+covers = ["render_portable_builds"]
+state = "required"
+mode = "automated"
+lane = "macos"
+packages = ["deve-render"]
+external = { artifact = "evidence/{source_sha}/6a-render/render_portable_builds.json", command = '''
+cargo check --locked -p deve-render --target wasm32-unknown-unknown &&
+cargo check --locked -p deve-render --target aarch64-apple-ios
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict"] }

@@ -6,12 +6,14 @@
 //! - `crash`: the client dies at every moment, and starts again from its disk.
 //! - `hold`: what others do while the user holds the pointer down.
 //! - `typing`: batches, steps, limits and the clock.
+//! - `gate`: whether the user may change the text now, in every state.
 //! - `commands`: what a key or a menu does.
 //! - `two_hosts`: one input stream, and a second host that refuses a write
 //!   (ADR 0026, proof 1).
 
 mod commands;
 mod crash;
+mod gate;
 #[cfg(feature = "layout")]
 mod hold;
 mod ledger;
@@ -78,7 +80,7 @@ fn the_cases_are_not_empty() {
         state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
         (state >> 40) as u16
     };
-    for round in 0..1200 {
+    for round in 0..2000 {
         let mut world = World::new(6);
         for _ in 0..100 {
             world.run((draw() as u8, draw(), draw()));
@@ -111,6 +113,7 @@ fn the_cases_are_not_empty() {
         "gap with the answer",
         "nothing left to submit",
         "nothing left to undo or redo",
+        "parted when the first part does not show yet",
         "put back",
         "put back on its first part",
         "put back, perhaps there",
@@ -179,8 +182,8 @@ fn any_order_of_undos() {
 #[test]
 fn any_order_during_a_press() {
     // Little is typed, since a key ends the press.
-    const KINDS: [u8; 20] = [
-        0, 3, 7, 7, 9, 9, 11, 11, 12, 14, 14, 16, 17, 18, 20, 20, 20, 20, 20, 20,
+    const KINDS: [u8; 22] = [
+        0, 0, 3, 7, 7, 9, 9, 11, 11, 12, 14, 14, 16, 16, 17, 18, 20, 20, 20, 20, 20, 20,
     ];
     let mut seen = BTreeMap::<&str, u32>::new();
     let mut state = 0x6a_e0_06_u64;
@@ -188,7 +191,7 @@ fn any_order_during_a_press() {
         state = state.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
         (state >> 40) as u16
     };
-    for round in 0..1200 {
+    for round in 0..1800 {
         let mut world = World::new(6);
         for _ in 0..100 {
             let kind = KINDS[usize::from(draw()) % KINDS.len()];
@@ -210,6 +213,7 @@ fn any_order_during_a_press() {
         "dragged",
         "found when it shows",
         "gap",
+        "parted when the first part waits for the pointer",
         "pressed",
         "pressed when something waits",
         "refused",

@@ -185,6 +185,12 @@ impl Session {
         self.editor.closed().is_some()
     }
 
+    /// Whether the user can change the text now.
+    pub fn can_type(&self) -> bool {
+        !self.is_closed() && *self.editor.access() == Access::ReadWrite
+    }
+
+    /// Whether the host can write, now or later. What waits stays in the view.
     pub fn can_write(&self) -> bool {
         !self.is_closed() && !matches!(self.editor.access(), Access::ReadOnly(_))
     }

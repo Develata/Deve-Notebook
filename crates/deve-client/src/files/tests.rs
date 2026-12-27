@@ -97,6 +97,50 @@ fn one_claim_per_window_even_while_the_first_is_taking_over() {
 }
 
 #[test]
+fn a_read_error_blocks_takeover_but_not_listing() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let old = write(&files, 1, "draft", &[]);
+    let (mut window, roots) = files.claim(b.repo, b.address).unwrap();
+    let new = window.path(window.id);
+    // Stop after publication but before unlinking the predecessor.
+    let result = window.save_using(
+        &joined(roots),
+        |_| (),
+        File::sync_all,
+        |_| Err(io::ErrorKind::StorageFull.into()),
+    );
+    assert!(result.is_err());
+    drop(window);
+    let before = [&old, &new].map(|p| fs::read(p).unwrap());
+    for blocked in [&old, &new] {
+        let load = |path: &Path| {
+            if path == blocked {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                fs::read(path)
+            }
+        };
+        let saved = files.saved_with(b.repo, b.address, load).unwrap();
+        assert_eq!(saved.unreadable, std::slice::from_ref(blocked));
+        assert_eq!(words(&saved.texts), ["draft"]);
+        assert!(saved.texts[0].perhaps);
+        assert!(matches!(
+            files.claim_with(b.repo, b.address, load),
+            Err(FileError::Unreadable(path)) if path == *blocked
+        ));
+        assert_eq!([&old, &new].map(|p| fs::read(p).unwrap()), before);
+    }
+    let (mut window, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert_eq!(roots[0].entries[0].text.words[0].come, "draft");
+    window.save(&joined(vec![])).unwrap();
+    drop(window);
+    assert!(files.claim(b.repo, b.address).unwrap().1.is_empty());
+}
+
+#[test]
 fn unreadable_backups_survive_and_do_not_hide_the_others() {
     let tmp = Scratch::new();
     let files = Files::open(&tmp.0).unwrap();
@@ -114,13 +158,13 @@ fn unreadable_backups_survive_and_do_not_hide_the_others() {
     let saved = files.saved(b.repo, b.address).unwrap();
     assert_eq!(words(&saved.texts), ["intact"]);
     assert_eq!(saved.unreadable.len(), 2);
-    assert!(matches!(
-        files.claim(b.repo, b.address),
-        Err(FileError::Unreadable(_))
-    ));
+    let (mut window, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert!(roots[0].entries[0].text.perhaps);
+    window.save(&joined(roots)).unwrap();
     assert_eq!(fs::read(&newer).unwrap(), bytes);
     assert_eq!(fs::read(&bad).unwrap(), b"partial");
-    assert!(original.exists());
+    assert!(!original.exists());
 }
 
 #[test]
@@ -163,11 +207,118 @@ fn contradictory_ownership_never_silently_discards_words() {
     let saved = files.saved(target.repo, target.address).unwrap();
     assert_eq!(words(&saved.texts), ["c"]);
     assert_eq!(saved.unreadable.len(), 2);
-    assert!(matches!(
-        files.claim(target.repo, target.address),
-        Err(FileError::Unreadable(_))
-    ));
+    let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
+    let result = window.save_using(
+        &joined(roots),
+        |_| (),
+        File::sync_all,
+        |_| Err(io::ErrorKind::StorageFull.into()),
+    );
+    assert!(result.is_err());
+    drop(window);
+    let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
+    window.save(&joined(roots)).unwrap();
     assert!(a.exists() && b.exists());
+}
+
+#[test]
+fn disappearing_file_restarts_the_whole_inventory() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let old = write(&files, 1, "old", &[]);
+    let mut misses = 0;
+    let result = files
+        .read_with(b.repo, b.address, None, |path| {
+            if path == old {
+                misses += 1;
+                if misses == 2 {
+                    write(&files, 2, "new", &[1]);
+                    fs::remove_file(&old)?;
+                }
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            fs::read(path)
+        })
+        .unwrap();
+    assert_eq!(misses, 2);
+    assert!(result.unreadable.is_empty());
+    assert_eq!(
+        words(&joined(result.roots).offline().collect::<Vec<_>>()),
+        ["new"]
+    );
+    let mut calls = 0;
+    let result = files.read_with(b.repo, b.address, None, |_| {
+        calls += 1;
+        assert!(calls <= 4);
+        Err(io::ErrorKind::NotFound.into())
+    });
+    assert!(matches!(result, Err(FileError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn publication_requires_file_then_directory_sync() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let old = write(&files, 1, "old", &[]);
+    let (mut window, _) = files.claim(b.repo, b.address).unwrap();
+    let new = window.path(window.id);
+    for fail_file in [true, false] {
+        let result = window.save_using(
+            &b,
+            |_| (),
+            |file| {
+                assert!(!new.exists());
+                assert!(file.metadata()?.len() > 0);
+                if fail_file {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                file.sync_all()
+            },
+            |home| {
+                assert_eq!(home, files.path());
+                assert!(new.exists());
+                Err(io::ErrorKind::ReadOnlyFilesystem.into())
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().kind(),
+            if fail_file {
+                io::ErrorKind::StorageFull
+            } else {
+                io::ErrorKind::ReadOnlyFilesystem
+            }
+        );
+        assert!(old.exists());
+        assert_eq!(new.exists(), !fail_file);
+    }
+}
+
+#[cfg(unix)]
+thread_local! {
+    pub(super) static SYNCS: std::cell::RefCell<Vec<fs::FileType>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(unix)]
+#[test]
+fn both_publishers_sync_the_file_then_its_directory() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let (mut window, _) = files.claim(b.repo, b.address).unwrap();
+    let check = || {
+        let calls = SYNCS.take();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].is_file() && calls[1].is_dir());
+    };
+    SYNCS.take();
+    window.save(&b).unwrap();
+    check();
+    files
+        .record(b.key, [2; 16], [3; 32], b"material", None)
+        .unwrap();
+    check();
 }
 
 #[test]

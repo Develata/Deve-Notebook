@@ -695,6 +695,62 @@ fn unix_bind_and_uploads() {
 }
 
 #[test]
+fn isolated_edit_still_loses_the_connection_on_undecodable_bytes() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::{
+        accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response as HttpResponse},
+        },
+    };
+    runtime().block_on(async {
+        let (io, other) = tokio::io::duplex(4096);
+        let server = async {
+            let mut ws = accept_hdr_async(other, |_: &Request, mut r: HttpResponse| {
+                r.headers_mut()
+                    .insert("Sec-WebSocket-Protocol", "deve.v1".parse().unwrap());
+                Ok(r)
+            })
+            .await
+            .unwrap();
+            let mut bad = receipt();
+            bad.digest[0] ^= 1;
+            let answer = Reply::RequestStatus(RequestStatusResult {
+                outcome: StatusOutcome::Receipt(Box::new(bad)),
+            });
+            for text in [
+                Outgoing::Result("1", &greeting()).to_json(),
+                Outgoing::Result("2", &answer).to_json(),
+                "{".to_owned(),
+            ] {
+                assert!(ws.next().await.unwrap().unwrap().is_text());
+                ws.send(Message::text(text)).await.unwrap();
+            }
+        };
+        let client = async {
+            let mut c = Client::connect(
+                io,
+                &HostLimits::default(),
+                context().repo,
+                context().instance,
+            )
+            .await
+            .unwrap();
+            c.call(&hello()).await.unwrap();
+            c.isolate_edit_errors();
+            assert!(matches!(
+                c.call(&status()).await,
+                Err(Failure::Contradiction)
+            ));
+            assert!(matches!(c.call(&status()).await, Err(Failure::Protocol)));
+            assert!(matches!(c.call(&status()).await, Err(Failure::State)));
+        };
+        futures_util::future::join(server, client).await;
+    });
+}
+
+#[test]
 fn upload_progress() {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::{

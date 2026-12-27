@@ -29,6 +29,48 @@ fn accept(p: &Peer, t: Ticket, q: RequestStatus, ops: Vec<OpId>) {
     );
 }
 
+#[test]
+fn contradictory_commit_or_proof_ends_only_one_edit() {
+    run(async {
+        let mut test = Test::new();
+        let (mut d, mut p) = test.started().await;
+        for n in 1..=2 {
+            submit(&mut d, n, "word");
+            let (t, q) = p.command().await;
+            if n == 1 {
+                accept(&p, t, q, vec![]);
+            } else {
+                let id = OpId([5; 32]);
+                accept(&p, t, q, vec![id]);
+                let Job::View(t, v) = p.next().await else {
+                    panic!()
+                };
+                assert_eq!(v.ops, [id]);
+                assert_eq!(v.at, At::Frontier(Default::default()));
+                p.answer(
+                    t,
+                    Ok(&Reply::ViewInclusion(ViewInclusionResult {
+                        version: version(&[id]),
+                        answers: vec![Inclusion {
+                            visible: false,
+                            state: InclusionState::Included,
+                        }],
+                    })),
+                );
+            }
+            let event = d.next().await;
+            assert!(
+                matches!(event, Some(HostEvent::Unknown { edit, .. }) if edit == EditId(n)),
+                "{event:?}"
+            );
+        }
+        assert!(!p.task.is_finished());
+        test.quiet();
+        d.close(vec![]).await.unwrap();
+        test.finish().await;
+    });
+}
+
 async fn inclusion(p: &mut Peer, ids: &[OpId], heads: &[OpId], states: &[InclusionState]) {
     let Job::View(t, v) = p.next().await else {
         panic!("view.inclusion expected")

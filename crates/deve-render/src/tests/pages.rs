@@ -3,6 +3,7 @@
 mod clip;
 mod held;
 mod jumps;
+mod nearest;
 mod overhang;
 mod run;
 mod smash;

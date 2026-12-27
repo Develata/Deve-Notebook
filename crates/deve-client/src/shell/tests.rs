@@ -35,8 +35,11 @@ fn setup(tmp: &Scratch) -> (Client, Driver) {
     client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap()
 }
 
-fn begin(client: &Client, backups: bool) -> Document {
+pub(crate) fn begin(client: &Client, backups: bool) -> Document {
     let mut doc = client.open(example().address, backups).unwrap();
+    // The real driver waits for the disk claim before starting.
+    complete(doc.port.ready.notified());
+    doc.port.disk.opening().unwrap().unwrap();
     let p = Point::after(None, vec![OpId([0; 32])], [7; 32], Bytes(vec![1]), 0).unwrap();
     doc.port.access(
         Some(Peer {
@@ -53,7 +56,368 @@ fn begin(client: &Client, backups: bool) -> Document {
     doc
 }
 
-fn edit(n: u64) -> Request {
+#[test]
+fn shutdown_keeps_the_editors_last_backup() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let start = Start::new(Revision(0), Text::default(), Names::default());
+    let mut editor = deve_editor::Editor::open(start, 0).unwrap();
+    editor.insert(0, "typed").unwrap();
+    assert!(editor.requests().is_empty());
+    client.shutdown();
+    assert!(matches!(doc.send(edit(1)), Err(ClientError::Order)));
+    let event = complete(doc.next()).unwrap();
+    assert!(matches!(&event, HostEvent::Closed { code } if code.as_str() == "ClientShutdown"));
+    editor.take(0, event);
+    let requests = editor.requests();
+    assert!(matches!(requests.as_slice(), [Request::Backup(_)]));
+    for request in requests {
+        doc.send(request).unwrap();
+    }
+    complete(doc.close(editor.backup())).unwrap();
+    complete(driver.hub.drained());
+    let b = example();
+    let (_, roots) = driver.hub.files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots[0].entries[0].text.words[0].come, "typed");
+}
+
+#[test]
+fn shutdown_close_cannot_succeed_on_a_broken_disk() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let held = Scratch::new();
+    std::fs::rename(&tmp.0, &held.0).unwrap();
+    client.shutdown();
+    let text = example().entries.remove(0).text;
+    assert!(matches!(
+        complete(doc.close(vec![text])),
+        Err(ClientError::Files(_))
+    ));
+    assert!(!doc.retired);
+    drop(doc);
+    complete(driver.hub.drained());
+}
+
+#[test]
+fn close_rejects_text_without_a_writable_window() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    for backups in [false, true] {
+        let mut doc = begin(&client, backups);
+        let live = Arc::new(Wakes::default());
+        assert!(poll(&mut doc, &live).is_pending());
+        if backups {
+            complete(doc.close(vec![])).unwrap();
+        }
+        let text = example().entries.remove(0).text;
+        assert!(matches!(
+            complete(doc.close(vec![text])),
+            Err(ClientError::Order)
+        ));
+        assert_eq!(live.0.load(Ordering::Relaxed), u64::from(!backups));
+        complete(doc.close(vec![])).unwrap();
+    }
+}
+
+#[test]
+fn stopped_below_fence_returns_the_bytes_and_releases_the_lane() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let held = Scratch::new();
+    std::fs::rename(&tmp.0, &held.0).unwrap();
+    doc.send(Request::Backup(vec![example().entries.remove(0).text]))
+        .unwrap();
+    doc.send(edit(1)).unwrap();
+    let ticket = doc.ids.request(EditId(1)).unwrap();
+    let mut deck = crate::connection::Deck::default();
+    let hub = &driver.hub;
+    assert!(deck.collect(hub, doc.peer));
+    assert!(hub.orders.lock().unwrap().charged() > 0);
+    let disk = doc.port.disk.clone();
+    drop(doc);
+    complete(async {
+        while !disk.status().stopped {
+            hub.wake.notified().await;
+        }
+    });
+    assert!(disk.status().failed.is_some());
+    assert!(!deck.collect(hub, None));
+    assert_eq!(hub.orders.lock().unwrap().charged(), 0);
+    assert!(ticket.sent.get().is_none());
+}
+
+#[test]
+fn first_close_after_repair_reports_its_own_write() {
+    for shutdown in [false, true] {
+        let tmp = Scratch::new();
+        let (client, driver) = setup(&tmp);
+        let mut doc = begin(&client, true);
+        let held = Scratch::new();
+        std::fs::rename(&tmp.0, &held.0).unwrap();
+        if shutdown {
+            client.shutdown();
+            assert!(matches!(
+                complete(doc.next()),
+                Some(HostEvent::Closed { .. })
+            ));
+        }
+        let text = example().entries.remove(0).text;
+        doc.send(Request::Backup(vec![text.clone()])).unwrap();
+        assert!(matches!(
+            complete(doc.close(vec![text.clone()])),
+            Err(ClientError::Files(_))
+        ));
+        assert!(!doc.retired);
+        std::fs::rename(&held.0, &tmp.0).unwrap();
+        complete(doc.close(vec![text.clone()])).unwrap();
+        let b = example();
+        let (_, roots) = driver.hub.files.claim(b.repo, b.address).unwrap();
+        assert_eq!(roots[0].entries[0].text, text);
+    }
+}
+
+#[derive(Default)]
+struct Wakes(AtomicU64);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn poll(doc: &mut Document, count: &Arc<Wakes>) -> Poll<Option<HostEvent>> {
+    let waker = Waker::from(count.clone());
+    doc.poll_next(&mut Context::from_waker(&waker))
+}
+
+fn changed() -> HostEvent {
+    HostEvent::Changed {
+        from: Revision(0),
+        to: Revision(1),
+        changes: Changes::identity(0),
+        answer: None,
+    }
+}
+
+#[test]
+fn a_failed_digest_rewrite_after_close_keeps_the_in_flight_warning() {
+    use crate::backup::Found;
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let start = Start::new(Revision(0), Text::default(), Names::default());
+    let mut editor = deve_editor::Editor::open(start, 0).unwrap();
+    editor.insert(0, "sent").unwrap();
+    editor.end_step(0);
+    editor.insert(1, "queued").unwrap();
+    for request in editor.requests() {
+        doc.send(request).unwrap();
+    }
+    let item = driver
+        .hub
+        .orders
+        .lock()
+        .unwrap()
+        .ready
+        .pop_front()
+        .unwrap()
+        .freeze();
+    let work = item.work;
+    let disk = Arc::downgrade(&item.disk);
+    *item.disk.before_write.lock().unwrap() = Some(Box::new(move |file| {
+        // Send after the final text was prepared, before it reaches disk.
+        if work.ticket.sent.set(work.identity()).is_ok() {
+            disk.upgrade().unwrap().sent();
+            Ok(())
+        } else {
+            assert_eq!(
+                file.entries[0].request,
+                Some((work.ticket.id, Some(work.identity().1)))
+            );
+            Err(io::ErrorKind::StorageFull.into())
+        }
+    }));
+    let result = complete(doc.close(editor.backup()));
+    let status = item.disk.status();
+    assert!(status.stopped);
+    assert_eq!((status.durable, status.attempted), (1, 2));
+    assert_eq!(status.failed, Some(io::ErrorKind::StorageFull));
+    let b = example();
+    let (_, mut roots) = driver.hub.files.claim(b.repo, b.address).unwrap();
+    let file = roots.pop().unwrap();
+    assert_eq!(file.checks(&b.store, b.key).next().unwrap().digest, [0; 32]);
+    for answer in [Found::Unknown, Found::Conflict] {
+        let mut answers = [answer, Found::Unknown].into_iter();
+        let kept = file.clone().restore(&b.store, b.key, &mut answers).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0].words[0].come, "sent");
+        assert!(kept[0].perhaps);
+        assert_eq!(kept[1].words[0].come, "queued");
+        // A conflict leaves the queued text as the first unknown.
+        assert_eq!(kept[1].perhaps, answer == Found::Conflict);
+    }
+    result.unwrap();
+}
+
+#[test]
+fn failed_close_wakes_the_last_poller_and_retry_retires_quietly() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let stale = Arc::new(Wakes::default());
+    let live = Arc::new(Wakes::default());
+    assert!(poll(&mut doc, &stale).is_pending());
+    assert!(poll(&mut doc, &live).is_pending());
+    let held = Scratch::new();
+    std::fs::rename(&tmp.0, &held.0).unwrap();
+    let text = example().entries.remove(0).text;
+    assert!(matches!(
+        complete(doc.close(vec![text.clone()])),
+        Err(ClientError::Files(_))
+    ));
+    assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+    assert_eq!(live.0.swap(0, Ordering::Relaxed), 1);
+    assert!(matches!(
+        poll(&mut doc, &live),
+        Poll::Ready(Some(HostEvent::Access(Access::Paused(code)))) if code.as_str() == "ClientIo"
+    ));
+    std::fs::rename(&held.0, &tmp.0).unwrap();
+    doc.send(Request::Backup(vec![text.clone()])).unwrap();
+    assert!(matches!(
+        complete(doc.next()),
+        Some(HostEvent::Access(Access::ReadWrite))
+    ));
+    assert!(poll(&mut doc, &live).is_pending());
+    complete(doc.close(vec![text])).unwrap();
+    assert_eq!(live.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn cancelling_close_returns_the_wake_to_the_shell() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let live = Arc::new(Wakes::default());
+    assert!(poll(&mut doc, &live).is_pending());
+    let (release, held) = mpsc::channel();
+    *doc.port.disk.before_write.lock().unwrap() = Some(Box::new(move |_| {
+        held.recv_timeout(Duration::from_secs(15))
+            .map_err(io::Error::other)
+    }));
+    {
+        let mut close = std::pin::pin!(doc.close(vec![]));
+        assert!(
+            close
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    release.send(()).unwrap();
+    assert_eq!(live.0.swap(0, Ordering::Relaxed), 1);
+    assert!(!doc.retired);
+    release.send(()).unwrap();
+    complete(doc.close(vec![])).unwrap();
+}
+
+#[test]
+fn poll_next_replaces_the_waker_and_wakes_once_for_each_kind() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let stale = Arc::new(Wakes::default());
+    let live = Arc::new(Wakes::default());
+    for event in [
+        HostEvent::Access(Access::ReadOnly("read".into())),
+        changed(),
+        HostEvent::Snapshot {
+            revision: Revision(2),
+            text: Text::default(),
+            names: Names::default(),
+            answer: None,
+        },
+        HostEvent::Refused {
+            edit: EditId(1),
+            code: "no".into(),
+            then: deve_editor::Then::Draft,
+        },
+        HostEvent::Unknown {
+            edit: EditId(2),
+            code: "lost".into(),
+        },
+        HostEvent::Closed {
+            code: "done".into(),
+        },
+    ] {
+        assert!(poll(&mut doc, &stale).is_pending());
+        assert!(poll(&mut doc, &live).is_pending());
+        let kind = std::mem::discriminant(&event);
+        match event {
+            HostEvent::Access(access) => doc.port.access(None, access),
+            HostEvent::Closed { code } => doc.port.end(code),
+            e => {
+                if let HostEvent::Refused { edit, .. } | HostEvent::Unknown { edit, .. } = &e {
+                    doc.port.track(Some(*edit));
+                    doc.port.inner.lock().unwrap().waiting = None;
+                }
+                doc.port.push(Message::new(e, None, 0));
+            }
+        }
+        assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+        assert_eq!(live.0.swap(0, Ordering::Relaxed), 1);
+        let Poll::Ready(Some(e)) = poll(&mut doc, &live) else {
+            panic!()
+        };
+        assert_eq!(std::mem::discriminant(&e), kind);
+    }
+    assert!(matches!(poll(&mut doc, &live), Poll::Ready(None)));
+    complete(doc.close(vec![])).unwrap();
+}
+
+#[test]
+fn poll_next_allows_send_and_shares_order_with_try_next() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let live = Arc::new(Wakes::default());
+    assert!(poll(&mut doc, &live).is_pending());
+    doc.send(edit(1)).unwrap();
+    assert!(poll(&mut doc, &live).is_pending());
+    live.0.store(0, Ordering::Relaxed);
+    doc.port.push(Message::new(changed(), None, 0));
+    doc.port.push(Message::new(
+        HostEvent::Unknown {
+            edit: EditId(1),
+            code: "lost".into(),
+        },
+        None,
+        0,
+    ));
+    doc.port.access(None, Access::Paused("pause".into()));
+    assert_eq!(live.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(doc.try_next(), Some(HostEvent::Access(_))));
+    assert!(matches!(
+        poll(&mut doc, &live),
+        Poll::Ready(Some(HostEvent::Changed { .. }))
+    ));
+    assert!(matches!(doc.try_next(), Some(HostEvent::Unknown { .. })));
+    assert!(poll(&mut doc, &live).is_pending());
+    assert_eq!(live.0.load(Ordering::Relaxed), 1);
+    doc.port.access(None, Access::ReadWrite);
+    assert_eq!(live.0.load(Ordering::Relaxed), 2);
+    assert!(matches!(
+        doc.try_next(),
+        Some(HostEvent::Access(Access::ReadWrite))
+    ));
+    assert!(poll(&mut doc, &live).is_pending());
+    complete(doc.close(vec![])).unwrap();
+    assert!(matches!(poll(&mut doc, &live), Poll::Ready(None)));
+}
+
+pub(crate) fn edit(n: u64) -> Request {
     Request::Submit {
         edit: EditId(n),
         step: StepId(n),
@@ -241,6 +605,7 @@ fn the_shell_can_give_up_an_edit_while_the_end_is_still_queued() {
         complete(doc.next()),
         Some(HostEvent::Closed { .. })
     ));
+    assert!(matches!(doc.send(edit(3)), Err(ClientError::Order)));
     complete(doc.close(vec![])).unwrap();
     complete(driver.records.stop()).unwrap();
 }

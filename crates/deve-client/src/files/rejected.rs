@@ -136,12 +136,16 @@ pub(crate) struct Writing {
 }
 
 impl Writing {
+    pub fn expects(&self, page: &[u8]) -> bool {
+        page.len() as u64 == self.left.min(PAGE)
+    }
+
     pub fn append(
         mut self: Box<Self>,
         files: &Files,
         page: &[u8],
     ) -> io::Result<Option<Box<Self>>> {
-        if page.len() as u64 != self.left.min(PAGE) {
+        if !self.expects(page) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         self.out.put(page)?;
@@ -171,7 +175,7 @@ fn publish(
     flush: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let sum = out.finish()?;
-    temp.file.sync_all()?;
+    super::sync_file(&temp.file)?;
     let name = format!("{}-{}-{}.rej", hex(&key.0), hex(&id), hex(&sum));
     temp.publish(files.path().join(name))?;
     flush(files.path())

@@ -421,7 +421,7 @@ impl View {
         if let Some(s) = &self.sheets {
             // A page margin belongs to the closest text area. Within it
             // use the same vertical search and cell choice as in Scroll.
-            let distance = |Part { block, map }: Part| {
+            let distance = |Part { block, map }: Part, point: Point| {
                 let laid = self.laid(block).filter(|laid| !laid.lines.is_empty())?;
                 let (x, y) = map.local(point);
                 let row = laid.row_at(x, y.clamp(map.start, map.end - 1));
@@ -443,15 +443,23 @@ impl View {
                     },
                 ))
             };
-            let nearest = |parts: &mut dyn Iterator<Item = Part>| {
+            let nearest = |parts: &mut dyn Iterator<Item = Part>, point: Point| {
                 parts
-                    .filter_map(distance)
+                    .filter_map(|part| distance(part, point))
                     .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
                     .map(|p| p.2)
             };
-            // The sheets on screen can be without a line, and there can be none.
-            return nearest(&mut s.visible().flat_map(|n| s.parts(n, false)))
-                .or_else(|| nearest(&mut s.near().flat_map(|n| s.parts(n, false))));
+            // The sheets on screen can be without a line, and there can be none. What is
+            // laid out has the nearest line for each point on the screen.
+            let edge = |at: f32, size: f32| at.clamp(0.0, size.max(0.0));
+            let (width, height) = (s.viewport.width(), s.viewport.height());
+            let inside = Point::new(edge(point.x(), width), edge(point.y(), height));
+            return nearest(&mut s.visible().flat_map(|n| s.parts(n, false)), point).or_else(
+                || {
+                    let mut near = s.near().flat_map(|n| s.parts(n, false));
+                    nearest(&mut near, inside.unwrap_or(point))
+                },
+            );
         }
         let y = units(point.y()).clamp(0, self.screen()) + self.top();
         let x = point.x() - self.left();
@@ -605,7 +613,8 @@ impl<'a> Layout<'a> {
     }
 
     /// The object that ends or begins at a place, if there is one: before it, or
-    /// after it.
+    /// after it. A diagram that is shown as its source is text and none, and only
+    /// [`Self::hit`] names it.
     ///
     /// # Errors
     ///
@@ -618,6 +627,7 @@ impl<'a> Layout<'a> {
             Affinity::After => objects.partition_point(|o| o.shown.start < stop.at),
         });
         let object = object.filter(|object| match side {
+            _ if object.thing.is_source() => false,
             Affinity::Before => object.shown.end == stop.at,
             Affinity::After => object.shown.start == stop.at,
         });
@@ -977,7 +987,8 @@ impl<'a> Layout<'a> {
         })
     }
 
-    /// The part of a row from `left` to `right` in the text area.
+    /// The part of a row from `left` to `right` in the text area, as far as it is on
+    /// the sheet.
     fn rect(&self, row: OnScreen<'_>, left: f32, right: f32) -> Rect {
         let line = row.laid.lines[row.row];
         row.map.rect(left, line.top, right - left, line.height)
@@ -1044,7 +1055,7 @@ impl<'a> Layout<'a> {
                 continue;
             };
             let baseline = row.map.at(laid.lines[row.row].baseline);
-            out.extend(formula.links.iter().map(|link| {
+            let links = formula.links.iter().map(|link| {
                 let [x, y] = laid.places[(set.places.start + link.piece) as usize];
                 let [left, top, right, bottom] = link.place;
                 let [left, right] = [left, right].map(|at| set.x + (x + at) * set.size);
@@ -1053,14 +1064,16 @@ impl<'a> Layout<'a> {
                     range: self.source(block, &object.source),
                     class: link.class,
                     target: &link.target,
-                    rect: Rect {
+                    rect: row.map.cut(Rect {
                         x: row.map.left(left),
                         y: baseline + top * row.map.scale,
                         width: (right - left) * row.map.scale,
                         height: (bottom - top) * row.map.scale,
-                    },
+                    }),
                 }
-            }));
+            });
+            // One that is beside the sheet has nothing left.
+            out.extend(links.filter(|link| link.rect.width > 0.0 && link.rect.height > 0.0));
         }
         let text = &laid.sheet.rows[row.row].text;
         let body = &self.doc.blocks()[block].body;

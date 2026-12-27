@@ -135,7 +135,7 @@ pub enum Scroll {
     Keep,
     /// By a distance in the text: down and to the right if it is positive.
     By(Delta),
-    /// To the line of a place.
+    /// To the line in which the caret of a place stands.
     To {
         /// The place.
         at: Pos,

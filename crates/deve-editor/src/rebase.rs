@@ -19,7 +19,8 @@ pub enum First {
     Queued,
     /// The step's. For text that left the screen and may be in the document: it
     /// can come in with the step, and what was typed behind it then stays
-    /// behind it.
+    /// behind it. Also for text of the view that was typed behind such a text,
+    /// as long as the host has said something that does not show.
     Step,
 }
 

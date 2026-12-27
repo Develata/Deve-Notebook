@@ -25,6 +25,10 @@ pub enum Failure {
     /// Unexpected, malformed or inconsistent answer.
     #[error("invalid server answer")]
     Protocol,
+    /// A decoded edit result contradicted the outstanding call. Only
+    /// returned in isolation mode. The shared connection remains usable.
+    #[error("inconsistent edit evidence")]
+    Contradiction,
     /// The endpoint answered for a different store.
     #[error("unexpected repository or instance")]
     Identity,
@@ -52,6 +56,7 @@ pub fn ends(said: Result<(ErrorCode, Option<ErrorCode>), &Failure>) -> Option<bo
     match said {
         Err(Failure::Transport(PeerClosed { reason, .. })) => Some(reason == StoreCorrupt.name()),
         Err(Failure::Acknowledgement(code)) => Some(*code == StoreCorrupt),
+        Err(Failure::Contradiction) => None,
         Err(_) => Some(false),
         Ok((code, cause)) => {
             let why = cause.unwrap_or(code);
@@ -130,6 +135,7 @@ pub struct Session {
     next: u64,
     pending: Option<Pending>,
     closed: bool,
+    isolate_edits: bool,
     bind_allowed: bool,
     streams: stage::Streams,
 }
@@ -146,6 +152,7 @@ impl Session {
             next: 1,
             pending: None,
             closed: false,
+            isolate_edits: false,
             bind_allowed: true,
             streams: stage::Streams::default(),
         }
@@ -291,7 +298,7 @@ impl Session {
     /// A message that `staged` found to be no push.
     fn reply<'a>(&mut self, text: &'a str) -> Result<Response<'a>, Failure> {
         let result = self.accept(text);
-        if result.is_err() {
+        if !matches!(result, Ok(_) | Err(Failure::Contradiction)) {
             self.close();
         }
         result
@@ -386,6 +393,21 @@ impl Session {
                     self.repo,
                     self.peer.as_ref().ok_or(Failure::Protocol)?,
                 ) {
+                    // Only a correlated and decoded result, with no
+                    // change to binding, stream state or upload credit.
+                    if self.isolate_edits
+                        && matches!(
+                            reply,
+                            Reply::Command(_)
+                                | Reply::WriteFinish(_)
+                                | Reply::RequestStatus(_)
+                                | Reply::RequestDetail(_)
+                                | Reply::ViewInclusion(_)
+                                | Reply::HistoryList(_)
+                        )
+                    {
+                        return Err(Failure::Contradiction);
+                    }
                     return Err(Failure::Protocol);
                 }
                 Ok(Response::Result(reply))

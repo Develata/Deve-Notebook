@@ -1,6 +1,5 @@
 use super::peer::*;
 use crate::paused;
-use deve_client::{ClientError, FileError};
 use deve_editor::{Access, EditId, HostEvent, Kept, Request, Swap};
 use deve_model::{SignerKey, wire::*};
 use std::fs;
@@ -14,6 +13,63 @@ fn kept(n: u64, s: &str) -> Kept {
             come: s.into(),
         }],
     }
+}
+
+#[test]
+fn shutdown_before_the_backup_timer_survives_restart_or_reports_failure() {
+    run(async {
+        for failures in 0..=2 {
+            let mut test = Test::new();
+            let mut d = test.client.open(DOC, true).unwrap();
+            let mut p = test.connect().await;
+            p.snapshot().await;
+            let mut editor = deve_editor::Editor::open(d.start().await.unwrap(), 0).unwrap();
+            p.applied().await;
+            editor.insert(0, "last").unwrap();
+            assert!(editor.requests().is_empty());
+            test.client.shutdown();
+            let closed = d.next().await.unwrap();
+            assert!(
+                matches!(&closed, HostEvent::Closed { code } if code.as_str()=="ClientShutdown")
+            );
+            editor.take(0, closed);
+            let path = test.home.path().join("client");
+            let held = test.home.path().join("held");
+            if failures > 0 {
+                fs::rename(&path, &held).unwrap();
+            }
+            for request in editor.requests() {
+                d.send(request).unwrap();
+            }
+            for _ in 0..failures {
+                assert!(matches!(
+                    d.close(editor.backup()).await,
+                    Err(deve_client::ClientError::Files(_))
+                ));
+            }
+            if failures == 2 {
+                assert_eq!(editor.backup()[0].words[0].come, "last");
+                drop(d);
+                test.finish().await;
+                continue;
+            }
+            if failures == 1 {
+                fs::rename(&held, &path).unwrap();
+            }
+            d.close(editor.backup()).await.unwrap();
+            drop(d);
+            let mut test = test.restart().await;
+            let mut d = test.client.open(DOC, true).unwrap();
+            let mut p = test.connect().await;
+            p.snapshot().await;
+            let earlier = d.start().await.unwrap().earlier;
+            assert_eq!(earlier.len(), 1);
+            assert_eq!(earlier[0].words[0].come, "last");
+            p.applied().await;
+            d.close(earlier).await.unwrap();
+            test.finish().await;
+        }
+    });
 }
 
 #[test]
@@ -153,7 +209,7 @@ fn the_last_untimed_backup_is_recovered_once_per_file_before_open() {
 }
 
 #[test]
-fn a_damage_in_a_takeover_is_reported_without_a_stream_or_deletion() {
+fn damage_is_reported_alongside_a_working_stream() {
     run(async {
         let mut test = Test::new();
         let mut d = test.client.open(DOC, true).unwrap();
@@ -161,20 +217,31 @@ fn a_damage_in_a_takeover_is_reported_without_a_stream_or_deletion() {
         p.snapshot().await;
         d.start().await.unwrap();
         p.applied().await;
-        d.close(vec![kept(1, "saved")]).await.unwrap();
+        let mut draft = kept(1, "saved");
+        draft.edit = None;
+        d.close(vec![draft]).await.unwrap();
         advance(0).await;
         let path = fs::read_dir(test.home.path().join("client"))
             .unwrap()
             .map(|e| e.unwrap().path())
             .find(|p| p.extension().is_some_and(|s| s == "bak"))
             .unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let path = path.with_file_name(format!(
+            "{}{}.bak",
+            &name[..name.len() - 36],
+            "0".repeat(32)
+        ));
         fs::write(&path, b"new format").unwrap();
         let mut d = test.open();
-        let b = test.connect().await;
-        assert!(
-            matches!(d.start().await,Err(ClientError::Files(FileError::Unreadable(p))) if p==path)
-        );
-        assert!(b.jobs.is_empty());
+        let mut b = test.connect().await;
+        b.snapshot().await;
+        let inherited = d.start().await.unwrap().earlier;
+        assert_eq!(inherited.len(), 1);
+        assert!(inherited[0].perhaps);
+        assert_eq!(inherited[0].words[0].come, "saved");
+        b.applied().await;
+        assert_eq!(d.unreadable_backups(), std::slice::from_ref(&path));
         assert_eq!(fs::read(&path).unwrap(), b"new format");
         assert_eq!(test.files.saved(REPO, DOC).unwrap().unreadable, [path]);
         d.close(vec![]).await.unwrap();

@@ -52,10 +52,16 @@ impl Window {
         self.save_with(backup, |_| ())
     }
 
-    pub(super) fn save_with(
+    pub(super) fn save_with(&mut self, backup: &Backup, after: impl FnMut(Step)) -> io::Result<()> {
+        self.save_using(backup, after, super::sync_file, sync)
+    }
+
+    pub(super) fn save_using(
         &mut self,
         backup: &Backup,
         mut after: impl FnMut(Step),
+        flush: impl Fn(&fs::File) -> io::Result<()>,
+        barrier: impl Fn(&std::path::Path) -> io::Result<()>,
     ) -> io::Result<()> {
         let home = &self.files.0.home;
         let mut writing = None;
@@ -71,7 +77,7 @@ impl Window {
                     };
                     backup.write_with(BufWriter::new(file), names)?;
                 }
-                Step::Flush => writing.as_ref().expect("written").file.sync_all()?,
+                Step::Flush => flush(&writing.as_ref().expect("written").file)?,
                 Step::Publish => writing
                     .take()
                     .expect("synced")
@@ -81,7 +87,7 @@ impl Window {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                     result => result?,
                 },
-                Step::Barrier => sync(home)?,
+                Step::Barrier => barrier(home)?,
             }
             after(step);
             Ok(())

@@ -1,6 +1,6 @@
 //! What the host says, and the step that each word of it makes.
 
-use super::{Editor, Reason};
+use super::{Draft, Editor, Reason};
 use crate::edit::{Edit, FITS, Work, carry, joined};
 use crate::host::{Access, Answer, Code, HostEvent, Request, Revision, Then};
 use crate::{ChangeError, Changes, Confirmed, First, Pos};
@@ -114,6 +114,10 @@ impl Editor {
         let is_free = self.flight.is_none() || answer.is_some();
         if is_free && !self.has_room(report.len_after(), 0) {
             return Err(ChangeError::TooLong);
+        }
+        #[cfg(feature = "layout")]
+        if self.head == self.revision {
+            self.forget_press();
         }
         self.held = match answer {
             Some(answer) => self.absorb(&answer, &report)?,
@@ -234,6 +238,10 @@ impl Editor {
                 view.apply(changes).expect(FITS);
             }
             Self::ride(&mut self.drafts, Some(edit.id), &over);
+        }
+        let drafts = self.drafts.iter_mut().flat_map(Draft::edits_mut);
+        for edit in self.queue.iter_mut().chain(drafts) {
+            edit.behind = false;
         }
         self.view = view;
         if self.deletions() != before {

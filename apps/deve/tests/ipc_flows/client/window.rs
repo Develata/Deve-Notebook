@@ -133,6 +133,7 @@ impl Shell {
         let mut window = Window {
             port,
             editor,
+            backups,
             now: 0,
         };
         window.flush();
@@ -149,6 +150,7 @@ pub struct Window {
     pub port: Document,
     pub editor: Editor,
     pub now: u64,
+    backups: bool,
 }
 
 impl Window {
@@ -167,6 +169,12 @@ impl Window {
         self.editor.insert(self.now, text).unwrap();
         self.editor.end_step(self.now);
         self.flush();
+    }
+
+    /// Typed, and its batch is still open. The clock of a test stands, so
+    /// only a pause closes the batch, and nothing of it leaves before.
+    pub fn type_open(&mut self, text: &str) {
+        self.editor.insert(self.now, text).unwrap();
     }
 
     pub fn view(&self) -> String {
@@ -225,7 +233,12 @@ impl Window {
 
     pub async fn close(mut self) {
         self.flush();
-        self.port.close(self.editor.backup()).await.unwrap();
+        let texts = if self.backups {
+            self.editor.backup()
+        } else {
+            Vec::new()
+        };
+        self.port.close(texts).await.unwrap();
     }
 }
 

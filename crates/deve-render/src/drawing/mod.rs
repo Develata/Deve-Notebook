@@ -207,6 +207,7 @@ impl DisplayList {
             book,
             opacity: 255,
             overlay: false,
+            sheet: None,
             origin: [0.0, 0.0],
             scale: 1.0,
         })
@@ -256,6 +257,7 @@ impl DisplayList {
         for n in export.into_iter().chain(visible) {
             let page = export.map_or_else(|| sheets.rect(n), |_| whole);
             pen.place(0.0, 0.0, 1.0);
+            pen.sheet = Some(page);
             pen.background(page, paper);
             // The viewport is the clip of a sheet alone.
             if export.is_none() {
@@ -311,6 +313,8 @@ struct Pen<'a> {
     opacity: u8,
     /// The panel of the float lies above the rest of the content.
     overlay: bool,
+    /// What the background may cover. It has no clips.
+    sheet: Option<Rect>,
     origin: [f32; 2],
     scale: f32,
 }
@@ -340,8 +344,7 @@ impl Pen<'_> {
         ]
     }
 
-    /// The content goes on inside of the last rectangle. Nothing in the background
-    /// leaves the text area of its sheet.
+    /// The content goes on inside of the last rectangle.
     fn clip_to_last(&mut self) {
         let last = self.out.rectangles.len() - 1;
         self.out.content.push(Draw::Clip(last));
@@ -360,7 +363,13 @@ impl Pen<'_> {
             return;
         }
         let color = self.color(color);
-        let rect = self.placed(rect);
+        let mut rect = self.placed(rect);
+        if behind && let Some(sheet) = self.sheet {
+            rect = rect.within(sheet);
+            if rect.width <= 0.0 || rect.height <= 0.0 {
+                return;
+            }
+        }
         let index = self.out.rectangles.len();
         self.out.rectangles.push(Rectangle { rect, color });
         let order = if behind {

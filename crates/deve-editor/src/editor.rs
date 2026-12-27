@@ -16,7 +16,7 @@ mod visual;
 
 pub use commands::CaretTo;
 pub use drafts::{Draft, DraftId, Half, Part};
-pub use input::InputError;
+pub use input::{InputError, Locked};
 #[cfg(feature = "layout")]
 pub use visual::{Frame, Motion, Pointer, VisualError};
 
@@ -408,6 +408,12 @@ impl Editor {
         let step = self.shown(step, place);
         self.settle_down();
         step
+    }
+
+    /// Whether the host has said something that does not show yet. In a gap its
+    /// words are not known, but the snapshot will have them.
+    fn waits_to_show(&self) -> bool {
+        self.gap.is_some() || !self.held.is_identity()
     }
 
     /// When what is held shows, if nothing else happens. None if nothing is held,

@@ -21,6 +21,10 @@ pub(crate) struct Edit {
     pub sent: bool,
     /// Its text came out of an edit without an answer.
     pub perhaps: bool,
+    /// It was typed behind a text that is not below it any more, and that can be
+    /// in what the host has said and does not show yet. Until that shows, it goes
+    /// behind everything that comes into its gap.
+    pub behind: bool,
     /// What it does, for a draft.
     pub words: Words,
 }
@@ -89,9 +93,10 @@ pub(crate) fn carry<'a>(
     first: First,
 ) -> Changes {
     for edit in edits {
-        let first = match edit.may_be_there() {
-            true => first,
-            false => First::Queued,
+        let first = match (edit.behind, edit.may_be_there()) {
+            (true, _) => First::Step,
+            (false, true) => first,
+            (false, false) => First::Queued,
         };
         if let Work::Text(changes) = &mut edit.work {
             let rebased = rebase(changes, &step, first).expect(FITS);

@@ -38,6 +38,13 @@ cli_start_after_exit required
 cli_start_host_full required
 cli_start_refused required
 cli_usable_notebook planned
+client_changed_key required
+client_connection_limit required
+client_damaged_store required
+client_dependency_boundary required
+client_host_restart required
+client_portable_builds required
+client_slow_answer required
 clippy_bench_engine required
 clippy_bench_wire required
 commands_step1_tests required
@@ -55,6 +62,13 @@ device_key_concurrent_publish required
 diff_v1_reference required
 diff_v1_tests required
 diff_v1_trace_digests_current required
+editor_adapter_concurrent_typing required
+editor_adapter_killed_client required
+editor_adapter_lost_answer required
+editor_adapter_refused_keeps_text required
+editor_dependency_boundary required
+editor_portable_builds required
+editor_two_hosts_replay required
 engine_a3_at_scale planned
 engine_achieved_authorization required
 engine_alias_compare_and_set required
@@ -510,6 +524,8 @@ protocol_upload_numbers required
 protocol_version_checks required
 protocol_write_clock required
 protocol_write_storage required
+render_dependency_tree required
+render_portable_builds required
 store_counter_stop required
 store_derived_open required
 store_lower_limit required

@@ -7,7 +7,7 @@ use deve_editor::{
 };
 use deve_render::{
     Affinity, ExternalState, Layout, Length, Mode, Object, ObjectKind, Passage, Point,
-    Pos as Place, QueryError, Size, Stale, Stamp, Step, TextRevision,
+    Pos as Place, QueryError, Selection as Places, Size, Stale, Stamp, Step, TextRevision,
 };
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -1012,6 +1012,156 @@ fn a_key_that_moves_nothing_on_screen_selects_nothing() {
         layout.rects(range, &mut rects).unwrap();
         assert!(rects.iter().any(|rect| rect.width > 0.0), "{text:?}");
     }
+}
+
+/// Whether something can be seen to be selected.
+fn shows_a_selection(e: &mut Editor, p: &mut Pane, s: &Stamp) -> bool {
+    let Places { anchor, head, .. } = e.frame().unwrap().selection;
+    let range = anchor.offset.min(head.offset)..anchor.offset.max(head.offset);
+    let rects = ask(e, p, s, |layout| {
+        let mut rects = Vec::new();
+        layout.rects(range.clone(), &mut rects)?;
+        Ok(rects)
+    });
+    rects.unwrap().iter().any(|rect| rect.width > 0.0)
+}
+
+/// The anchor is inside of an entity. The head goes on and then comes back to
+/// where the anchor is drawn. Nothing is selected there, and not the hidden half
+/// (joint review of 6a).
+#[test]
+fn a_selection_that_is_turned_round_selects_nothing_hidden() {
+    let (on, back) = (Direction::Forward, Direction::Back);
+    for (text, at, start) in [
+        ("&eacute; x", 3, 0),
+        ("&amp; x", 2, 0),
+        ("a &eacute; x", 5, 2),
+    ] {
+        let mut e = open(text);
+        let mut p = Pane::new(&mut e, Mode::Preview);
+        let s = p.update(&mut e);
+        let caret = Selection::caret(Pos(at));
+        for (away, home) in [
+            (Motion::Word(on), Motion::Word(back)),
+            (Motion::Next, Motion::Previous),
+            (Motion::Right, Motion::Left),
+        ] {
+            e.select(0, caret);
+            press(&mut e, &mut p, &s, away, true);
+            assert!(e.selection().head > Pos(at), "{text:?} {away:?}");
+            assert!(shows_a_selection(&mut e, &mut p, &s));
+            while e.selection().head > Pos(at) {
+                press(&mut e, &mut p, &s, home, true);
+            }
+            assert_eq!(e.selection(), caret, "{text:?} {home:?}");
+            // It goes on over the anchor.
+            press(&mut e, &mut p, &s, home, true);
+            let Selection { anchor, head } = e.selection();
+            assert_eq!(anchor, Pos(at));
+            assert_eq!(head < Pos(at), start > 0, "{text:?} {home:?}");
+            assert_eq!(shows_a_selection(&mut e, &mut p, &s), start > 0);
+        }
+        // The same with the pointer.
+        let document = e.frame().unwrap().document;
+        let place = Place {
+            offset: start,
+            affinity: Affinity::Before,
+        };
+        let layout = p.view.layout(document, &s).unwrap();
+        let caret_at = layout.caret(place).unwrap().rect;
+        let point = Point::new(caret_at.x, caret_at.y + caret_at.height / 2.0).unwrap();
+        e.select(0, caret);
+        e.pointer(0, &p.view, &s, point, Pointer::Extend).unwrap();
+        assert_eq!(e.selection(), caret, "{text:?}");
+        let far = Point::new(400.0, point.y()).unwrap();
+        for (point, is_empty) in [(far, false), (point, true)] {
+            e.pointer(0, &p.view, &s, point, Pointer::Drag).unwrap();
+            let is = e.selection();
+            assert_eq!((is.anchor, is.is_empty()), (Pos(at), is_empty));
+        }
+    }
+}
+
+/// Two keys with the shift key, from every place of random texts. What is
+/// selected then is seen, or it is nothing. The two sides of a wrap or of a
+/// change of direction are drawn in different places, and so are blank lines.
+#[test]
+fn two_keys_with_shift_select_nothing_that_looks_like_nothing() {
+    let keys = [
+        [
+            Motion::Word(Direction::Forward),
+            Motion::Word(Direction::Back),
+        ],
+        [Motion::Next, Motion::Previous],
+        [Motion::Right, Motion::Left],
+        [Motion::LineEnd, Motion::LineStart],
+        [Motion::Down, Motion::Up],
+    ];
+    let own = [
+        "a\n\n\n\nb",
+        "&eacute;&amp;\n\n&amp;",
+        "ab **אב**[t](u)**אב** אב**c**",
+        "אב[t](u)אב **c** אב",
+    ];
+    let own = own.map(String::from).into_iter();
+    let (mut turned, mut nothing) = (0, 0);
+    for text in own.chain(texts(100)) {
+        for mode in [Mode::Live, Mode::Preview] {
+            let mut e = open(&text);
+            let mut p = Pane::new(&mut e, mode);
+            for at in (0..=e.view().end().0).map(Pos) {
+                e.select(0, Selection::caret(at));
+                let at = e.selection().head;
+                let s = p.update(&mut e);
+                let seen = |e: &mut Editor, p: &mut Pane, place: Place| {
+                    ask(e, p, &s, |layout| {
+                        let passage = layout.passage(place)?;
+                        let caret = layout.caret(place)?;
+                        Ok((ends(&passage), passage.at, caret.rect))
+                    })
+                };
+                let here = e.frame().unwrap().selection.head;
+                // A preview can show nothing at all.
+                let Some(here) = seen(&mut e, &mut p, here) else {
+                    continue;
+                };
+                for [one, other] in keys {
+                    for [first, second] in [[one, other], [other, one]] {
+                        e.select(0, Selection::caret(at));
+                        press(&mut e, &mut p, &s, first, true);
+                        let between = e.selection();
+                        press(&mut e, &mut p, &s, second, true);
+                        let is = e.selection();
+                        assert_eq!(is.anchor, at);
+                        let head = e.frame().unwrap().selection.head;
+                        let there = seen(&mut e, &mut p, head).unwrap();
+                        let what =
+                            format!("{text:?} {mode:?} {first:?} {at:?}: {between:?} {is:?}");
+                        assert!(is.is_empty() || there != here, "{what}");
+                        turned += usize::from(!between.is_empty());
+                        nothing += usize::from(!between.is_empty() && is.is_empty());
+                    }
+                }
+            }
+        }
+    }
+    assert!(turned > 10_000 && nothing > 5_000, "{turned} {nothing}");
+}
+
+/// An anchor that is not laid out is somewhere else, and the key does not wait
+/// for it.
+#[test]
+fn a_far_anchor_does_not_stop_the_key() {
+    let mut e = open(&format!("a b c\n\n{}", "word\n\n".repeat(300)));
+    let mut p = Pane::new(&mut e, Mode::Preview);
+    let anchor = e.view().end();
+    let head = Pos(1);
+    e.select(0, Selection { anchor, head });
+    let s = p.update(&mut e);
+    let key = Motion::Word(Direction::Forward);
+    e.move_visual(0, &p.view, &s, key, true).unwrap();
+    let head = Pos(3);
+    assert_eq!(e.selection(), Selection { anchor, head });
 }
 
 /// With the shift key the head goes where the caret would go without it. Only if

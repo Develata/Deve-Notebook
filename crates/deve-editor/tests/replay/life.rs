@@ -21,10 +21,16 @@ pub fn run(run: u8, offset: u32, len: u32) -> NameRun {
 
 /// A text that came as one run each.
 pub fn text(runs: &[(u8, &str)]) -> Confirmed {
-    let all: String = runs.iter().map(|run| run.1).collect();
+    let runs: Vec<_> = runs.iter().map(|(id, text)| (*id, 0, *text)).collect();
+    pieces(&runs)
+}
+
+/// The same for parts of runs, each with the place where it begins in its run.
+fn pieces(runs: &[(u8, u32, &str)]) -> Confirmed {
+    let all: String = runs.iter().map(|run| run.2).collect();
     let runs = runs
         .iter()
-        .map(|(id, text)| run(*id, 0, text.chars().count() as u32));
+        .map(|(id, at, text)| run(*id, *at, text.chars().count() as u32));
     let names = Names::new(runs).unwrap();
     Confirmed::new(all.as_str().try_into().unwrap(), names).unwrap()
 }
@@ -118,7 +124,7 @@ fn drafts(session: &Session) -> Vec<(String, String)> {
 
 /// `ab` is in the document. The user has typed `hel`, and then `lo`. If nothing
 /// is in flight, both are one batch that can still grow.
-fn state(life: Life) -> Session {
+pub fn state(life: Life) -> Session {
     let mut session = Session::open(&text(&[(1, "ab")]), 0);
     if life == Life::Idle {
         return session;
@@ -658,6 +664,368 @@ fn a_late_edit_is_there_once_with_its_rest() {
     assert_eq!(session.view(), "abhello");
     // What may be in the document is still a draft of its own.
     assert_eq!(drafts(&session), [("hel".into(), "".into())]);
+}
+
+/// The `hel` of the user is lost, and what they typed on `abhel` since is a
+/// draft. The `hel` comes after all, but another edit is in flight, so it does
+/// not show yet. The draft is put back then, or a moment later. Returns the view
+/// after both, which must be the same.
+#[track_caller]
+fn put_back_when_it_came(typed: &[(u32, u32, &str)], discards: bool) -> String {
+    let views = [true, false].map(|waits| {
+        let mut session = Session::open(&text(&[(1, "ab")]), 0);
+        write(&mut session, 2, 2, "hel", false);
+        session.submit().unwrap();
+        for (from, to, text) in typed {
+            write(&mut session, *from, *to, text, false);
+        }
+        session.take(unknown());
+        write(&mut session, 0, 0, "x", false);
+        let edit = session.submit().unwrap().edit;
+        session.take(changed(0, report(2, 2, 0, "hel", name(3, 0)), None));
+        assert_eq!(session.view(), "xab");
+        let put_back = |session: &mut Session| {
+            if discards {
+                session.discard(0, Half::Perhaps);
+            }
+            session.put_back(0, Half::Rest);
+            session.check();
+        };
+        if waits {
+            put_back(&mut session);
+        }
+        let mine = report(5, 0, 0, "x", name(4, 0));
+        session.take(changed(1, mine, answer(edit, &[run(4, 0, 1)])));
+        if !waits {
+            assert_eq!(session.view(), "xabhel");
+            put_back(&mut session);
+        }
+        session.check();
+        // It goes to the document from the place where it is seen.
+        let mut sent = session.editor.confirmed().text().clone();
+        assert_eq!(sent.to_string(), "xabhel");
+        while let Some(next) = session.sent.pop_front() {
+            assert_eq!(next.base, Revision(2));
+            let Action::Splices(splices) = next.action else {
+                panic!("no text");
+            };
+            let changes = Changes::from_splices(sent.len(), &splices).unwrap();
+            sent.apply(&changes).unwrap();
+        }
+        if typed.len() == 1 {
+            assert_eq!(sent, *session.editor.view());
+        }
+        session.view()
+    });
+    assert_eq!(views[0], views[1], "{typed:?}");
+    views[0].clone()
+}
+
+/// What the host has said counts, also if it does not show yet. So the second
+/// part goes back to where it would go a moment later (joint review of 6a).
+#[test]
+fn the_rest_goes_behind_a_first_part_that_does_not_show_yet() {
+    for discards in [false, true] {
+        for (typed, view) in [
+            (&[(5, 5, "lo")][..], "xabhello"),
+            // Between the two, and in front of both.
+            (&[(5, 5, "lo"), (5, 5, "!")], "xabhel!lo"),
+            (&[(5, 5, "lo"), (2, 2, "Z"), (3, 3, "!")], "xabZ!hello"),
+            // Inside of it, and in its place.
+            (&[(4, 4, "!"), (5, 5, "?")], "xabhel!?"),
+            (&[(2, 5, "bye"), (5, 5, "!")], "xabhelbye!"),
+            (&[(2, 5, "bye"), (2, 2, "!")], "xab!helbye"),
+            (&[(1, 2, "B"), (5, 5, "lo")], "xaBhello"),
+        ] {
+            assert_eq!(put_back_when_it_came(typed, discards), view);
+        }
+    }
+}
+
+/// The same if nobody knows yet what has come, and if another text of the user's
+/// is at the same place.
+#[test]
+fn the_rest_goes_behind_a_first_part_from_a_snapshot() {
+    let mut session = state(Life::InFlight);
+    session.take(unknown());
+    session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+    assert!(session.editor.waits_for_snapshot());
+    session.put_back(0, Half::Rest);
+    assert_eq!(session.view(), "ablo");
+    session.take(snapshot(8, &text(&[(1, "ab"), (3, "hel")]), None));
+    session.check();
+    assert_eq!(session.view(), "abhello");
+
+    // The `x` can be on either side in the document.
+    for (at, discards, view) in [
+        (2, false, "abxhello"),
+        (5, false, "abhelxlo"),
+        (2, true, "abxhello"),
+        (5, true, "abhelxlo"),
+    ] {
+        let mut session = state(Life::InFlight);
+        session.take(unknown());
+        write(&mut session, 2, 2, "x", false);
+        let edit = session.submit().unwrap().edit;
+        session.take(changed(0, report(2, 2, 0, "hel", name(3, 0)), None));
+        if discards {
+            session.discard(0, Half::Perhaps);
+        }
+        session.put_back(0, Half::Rest);
+        assert_eq!(session.view(), "abxlo");
+        let mine = report(5, at, 0, "x", name(4, 0));
+        session.take(changed(1, mine, answer(edit, &[run(4, 0, 1)])));
+        session.check();
+        assert_eq!(session.view(), view);
+    }
+}
+
+/// All replacements in a text of this length, as `(from, to, new)`.
+fn replacements(len: u32, new: &'static str) -> impl Iterator<Item = (u32, u32, &'static str)> {
+    let ranges = (0..=len).flat_map(move |from| (from..=len).map(move |to| (from, to)));
+    let all = ranges.flat_map(move |(from, to)| [(from, to, ""), (from, to, new)]);
+    all.filter(|(from, to, new)| from < to || !new.is_empty())
+}
+
+/// The same for every two edits. Meanwhile others have written something, or have
+/// deleted a letter beside the first part. What they have written, the `Q`, can
+/// be on the other side of the user's. In a few cases it is between two of them.
+#[test]
+fn it_is_the_same_to_put_the_rest_back_now_or_later() {
+    let letters = [
+        (1, 0, "a"),
+        (1, 1, "b"),
+        (3, 0, "hel"),
+        (1, 2, "c"),
+        (1, 3, "d"),
+    ];
+    let mut documents = vec![letters.to_vec()];
+    for at in 1..5 {
+        let mut one = letters.to_vec();
+        one.insert(at, (2, 0, "Q"));
+        documents.push(one);
+    }
+    for at in [1, 3] {
+        let mut one = letters.to_vec();
+        one.remove(at);
+        documents.push(one.clone());
+        one.insert(at, (2, 0, "Q"));
+        documents.push(one);
+    }
+    let documents: Vec<_> = documents.iter().map(|letters| pieces(letters)).collect();
+    let view = |edits: [(u32, u32, &str); 2], document: &Confirmed, waits| {
+        let mut session = Session::open(&text(&[(1, "abcd")]), 0);
+        write(&mut session, 2, 2, "hel", false);
+        session.submit().unwrap();
+        for (from, to, new) in edits {
+            write(&mut session, from, to, new, false);
+        }
+        session.take(unknown());
+        session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+        // The two can cancel out.
+        let has_rest = session.drafts()[0].rest().is_some();
+        if waits && has_rest {
+            session.put_back(0, Half::Rest);
+        }
+        session.take(snapshot(8, document, None));
+        if !waits && has_rest {
+            session.put_back(0, Half::Rest);
+        }
+        session.view()
+    };
+    let (mut count, mut apart) = (0, 0);
+    let is_apart = |view: &str| view.contains("yQz") || view.contains("zQy");
+    for one @ (from, to, new) in replacements(7, "y") {
+        let len = 7 - (to - from) + new.len() as u32;
+        for two in replacements(len, "z") {
+            for document in &documents {
+                let [now, later] = [true, false].map(|waits| view([one, two], document, waits));
+                let what = format!("{one:?} {two:?} {}: {now} {later}", document.text());
+                assert_eq!(now.replace('Q', ""), later.replace('Q', ""), "{what}");
+                count += 1;
+                apart += usize::from(is_apart(&now) != is_apart(&later));
+            }
+        }
+    }
+    assert_eq!((count, apart), (22_716, 12));
+}
+
+/// The first part has text in two places. The user deletes the first text, and
+/// the second one counts as before. The limit: what they typed directly before
+/// the second one goes behind it, because it is behind the first one.
+#[test]
+fn the_rest_goes_behind_the_last_text_of_the_first_part() {
+    for (deletes, at) in [(true, 4), (false, 5), (false, 4)] {
+        let mut session = Session::open(&text(&[(1, "abcd")]), 0);
+        let texts = [(1, "X"), (3, "Y")].map(|(at, text)| Splice {
+            at: Pos(at),
+            len: 0,
+            text: text.into(),
+        });
+        let caret = Selection::caret(Pos(0));
+        let both = |editor: &mut Editor, now| editor.edit(now, &texts, caret);
+        session.call(both).unwrap();
+        session.submit().unwrap();
+        assert_eq!(session.view(), "aXbcYd");
+        if deletes {
+            write(&mut session, 1, 2, "", false);
+        }
+        write(&mut session, at, at, "z", false);
+        session.take(unknown());
+        session.take(changed(7, report(9, 0, 0, "Q", name(2, 0)), None));
+        session.put_back(0, Half::Rest);
+        assert_eq!(session.view(), "abczd");
+        let all = [
+            (1, 0, "a"),
+            (3, 0, "X"),
+            (1, 1, "bc"),
+            (3, 1, "Y"),
+            (1, 3, "d"),
+        ];
+        session.take(snapshot(8, &pieces(&all), None));
+        session.check();
+        assert_eq!(session.view(), "aXbcYzd");
+    }
+}
+
+/// The limit: an edit goes as a whole. The user makes the `hel` bold, and both
+/// marks go behind it.
+#[test]
+fn an_edit_on_both_sides_of_the_first_part_goes_behind_it() {
+    let mut session = Session::open(&text(&[(1, "ab")]), 0);
+    write(&mut session, 2, 2, "hel", false);
+    session.submit().unwrap();
+    let mark = |at| Splice {
+        at: Pos(at),
+        len: 0,
+        text: "**".into(),
+    };
+    let marks = [mark(2), mark(5)];
+    let bold = |editor: &mut Editor, now| editor.edit(now, &marks, Selection::caret(Pos(9)));
+    session.call(bold).unwrap();
+    assert_eq!(session.view(), "ab**hel**");
+    session.take(unknown());
+    session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+    session.put_back(0, Half::Rest);
+    session.take(snapshot(8, &text(&[(1, "ab"), (3, "hel")]), None));
+    session.check();
+    assert_eq!(session.view(), "abhel****");
+}
+
+/// Once all has shown, the text is a queued one like any other, and stays before
+/// what others put into its gap.
+#[test]
+fn the_rest_lets_others_in_front_of_it_only_until_all_shows() {
+    let mut session = state(Life::InFlight);
+    session.take(unknown());
+    let gap = changed(7, report(9, 0, 0, "X", name(2, 0)), None);
+    session.take(gap);
+    session.put_back(0, Half::Rest);
+    // A pause keeps it here.
+    session.take(paused());
+    session.take(snapshot(8, &text(&[(1, "ab"), (3, "hel")]), None));
+    assert_eq!(session.view(), "abhello");
+    session.take(changed(8, report(5, 5, 0, "X", name(2, 0)), None));
+    session.check();
+    assert_eq!(session.view(), "abhelloX");
+}
+
+/// Also in a draft. The user does not want the `hel`, and puts the `lo` back
+/// when all has shown and others have gone on.
+#[test]
+fn a_draft_lets_others_in_front_of_it_only_until_all_shows() {
+    let mut session = state(Life::InFlight);
+    session.take(unknown());
+    session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+    session.discard(0, Half::Perhaps);
+    session.take(snapshot(8, &text(&[(1, "ab"), (3, "hel")]), None));
+    session.take(changed(8, report(5, 5, 0, "X", name(2, 0)), None));
+    assert_eq!(session.view(), "abhelX");
+    session.put_back(0, Half::Rest);
+    session.check();
+    assert_eq!(session.view(), "abhelloX");
+}
+
+/// The limit: nothing waits when the second part goes back. It is text like any
+/// other then, and the first part is the text of somebody else.
+#[test]
+fn a_first_part_that_comes_only_later_goes_behind_the_rest() {
+    let mut session = state(Life::InFlight);
+    session.take(unknown());
+    write(&mut session, 0, 0, "x", false);
+    let edit = session.submit().unwrap().edit;
+    session.put_back(0, Half::Rest);
+    session.take(changed(0, report(2, 2, 0, "hel", name(3, 0)), None));
+    let mine = report(5, 0, 0, "x", name(4, 0));
+    session.take(changed(1, mine, answer(edit, &[run(4, 0, 1)])));
+    session.check();
+    assert_eq!(session.view(), "xablohel");
+}
+
+/// The `lo` waits for the `hel`. Then it goes into another draft with a text far
+/// behind it, and comes back without that text. It still waits for the `hel`.
+#[test]
+fn the_rest_of_two_drafts_goes_behind_the_first_part_of_both() {
+    let mut session = Session::open(&text(&[(1, "abcd")]), 0);
+    write(&mut session, 2, 2, "hel", false);
+    session.submit().unwrap();
+    write(&mut session, 5, 5, "lo", false);
+    session.take(unknown());
+    write(&mut session, 4, 4, "x", false);
+    session.submit().unwrap();
+    session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+    session.put_back(0, Half::Rest);
+    assert_eq!(session.view(), "ablocdx");
+    session.give_up();
+    let parts = [("hel".into(), "".into()), ("x".into(), "lo".into())];
+    assert_eq!(drafts(&session), parts);
+    session.put_back(1, Half::Rest);
+    assert_eq!(session.view(), "ablocd");
+    let all = pieces(&[(1, 0, "ab"), (3, 0, "hel"), (1, 2, "cd")]);
+    session.take(snapshot(8, &all, None));
+    session.check();
+    assert_eq!(session.view(), "abhellocd");
+}
+
+/// The user has replaced the first part and a letter behind it, or has deleted
+/// both. Others have written behind that letter, and that is not between two
+/// texts of the user's.
+#[test]
+fn a_text_behind_a_replaced_first_part_stays_behind_what_came() {
+    for (typed, view) in [
+        (&[(2, 6, "bye"), (5, 5, "!")][..], "abhelbye!Qd"),
+        (
+            &[(5, 5, "lo"), (2, 5, ""), (4, 5, ""), (4, 4, "!")],
+            "abhello!Qd",
+        ),
+    ] {
+        for waits in [true, false] {
+            let mut session = Session::open(&text(&[(1, "abcd")]), 0);
+            write(&mut session, 2, 2, "hel", false);
+            session.submit().unwrap();
+            for (from, to, new) in typed {
+                write(&mut session, *from, *to, new, false);
+            }
+            session.take(unknown());
+            session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+            if waits {
+                session.put_back(0, Half::Rest);
+            }
+            let all = [
+                (1, 0, "ab"),
+                (3, 0, "hel"),
+                (1, 2, "c"),
+                (2, 0, "Q"),
+                (1, 3, "d"),
+            ];
+            session.take(snapshot(8, &pieces(&all), None));
+            if !waits {
+                session.put_back(0, Half::Rest);
+            }
+            session.check();
+            assert_eq!(session.view(), view, "{waits}");
+        }
+    }
 }
 
 /// The change with the answer is the one that got lost.
