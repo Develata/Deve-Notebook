@@ -1,6 +1,7 @@
 //! Compare the shell's last taken tree to a separate read of the host.
 mod abandon;
 mod actions;
+mod kill;
 mod namespace;
 mod recovery;
 use super::*;
