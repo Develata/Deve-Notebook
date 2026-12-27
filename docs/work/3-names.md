@@ -171,7 +171,7 @@ An image, a PDF, a file of data.
 
 - **A document moved on its own leaves its images behind,** and a relative link to them breaks. ADR 0022 leaves the rewriting of links to a later decision.
 
-**Whether the ledger should keep them** is a question of the model, and this phase does not need the answer:
+**The ledger does not keep them (D160, 2026-12-28).** A module of its own will sync them between devices, beside the ledger, in Phase 5. It has a spec and an ADR of its own when it comes. The options as they stood:
 
 | Option | What it gives, and what it costs |
 |---|---|
@@ -179,6 +179,6 @@ An image, a PDF, a file of data.
 | **B. A node of a new kind,** which names the content by its hash | Images sync with the text and have a history. It needs a later rules version, an ADR, and a store for bytes that cannot be rebuilt from the ledger, which touches invariant 1 |
 | **C. The bytes in the ledger's ops** | No second store. But every device holds every version of every image for good, against a server of 512 MB |
 
-**Phase 3 has A (D125).** B should be decided before the rules version that brings the adoption receipt is frozen: that version is the next chance for a new node kind. Nothing in Phase 3 stands in the way of B.
+**Phase 3 has A (D125),** and D160 adds the module to it. B and C are not taken, so the rules version of the adoption receipt does not wait for this.
 
 **A `.md` file that is no valid UTF-8** is another matter: ADR 0022 has decided it, and [3-publish.md](3-publish.md#bytes-that-are-not-a-text) carries it out.
