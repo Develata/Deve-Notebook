@@ -75,6 +75,12 @@ impl Claims {
     fn contains(&self, id: &FileId) -> bool {
         self.windows.contains_key(id) || self.predecessors.contains(id)
     }
+
+    fn retire(&mut self, found: &mut Vec<FileId>) {
+        for old in found.drain(..) {
+            self.predecessors.remove(&old);
+        }
+    }
 }
 
 fn sync_file(file: &File) -> io::Result<()> {
@@ -457,10 +463,7 @@ impl Window {
 
     fn retire(&mut self) {
         if !self.found.is_empty() {
-            let mut active = self.files.0.active.lock().unwrap();
-            for old in self.found.drain(..) {
-                active.predecessors.remove(&old);
-            }
+            self.files.0.active.lock().unwrap().retire(&mut self.found);
             self.takes.clear();
         }
     }
@@ -468,8 +471,15 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        self.retire();
-        self.files.0.active.lock().unwrap().windows.remove(&self.id);
+        // An interrupted takeover may still have both generations on disk.
+        // An opener must never see a predecessor alone while we close.
+        let mut active = self.files.0.active.lock().unwrap();
+        active.retire(&mut self.found);
+        #[cfg(test)]
+        if let Some(open) = tests::MID_CLOSE.take() {
+            open(&self.files);
+        }
+        active.windows.remove(&self.id);
     }
 }
 

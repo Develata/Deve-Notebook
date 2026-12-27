@@ -367,3 +367,51 @@ fn even_an_existing_directory_has_to_force_its_parent() {
         );
     }
 }
+
+thread_local! {
+    pub(super) static MID_CLOSE: std::cell::Cell<Option<fn(&Files)>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn closing_releases_a_takeover_together() {
+    for settled in [true, false] {
+        let tmp = Scratch::new();
+        let files = Files::open(&tmp.0).unwrap();
+        let b = example();
+        write(&files, 1, "draft", &[]);
+        let (mut first, roots) = files.claim(b.repo, b.address).unwrap();
+        let next = if settled {
+            joined(vec![])
+        } else {
+            joined(roots)
+        };
+        first
+            .save_using(
+                &next,
+                |_| (),
+                File::sync_all,
+                |_| Err(io::ErrorKind::StorageFull.into()),
+            )
+            .unwrap_err();
+
+        // Try the other opening exactly after releasing the predecessor.
+        // It must wait or see the successor covering it.
+        MID_CLOSE.set(Some(|files| {
+            if files.0.active.try_lock().is_ok() {
+                let b = example();
+                let (second, _) = files.claim(b.repo, b.address).unwrap();
+                assert_eq!(second.found.len(), 2, "only the predecessor was visible");
+            }
+        }));
+        drop(first);
+        assert!(MID_CLOSE.take().is_none());
+        let (mut second, roots) = files.claim(b.repo, b.address).unwrap();
+        assert_eq!(roots.len(), 1);
+        let next = joined(roots);
+        assert_eq!(next.entries.len(), usize::from(!settled));
+        second.save(&next).unwrap();
+        drop(second);
+        let saved = files.saved(b.repo, b.address).unwrap();
+        assert_eq!(saved.texts.len(), usize::from(!settled));
+    }
+}

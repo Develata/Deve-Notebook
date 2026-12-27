@@ -225,6 +225,9 @@ stream limits apply as above.
   3. Only then may the new file drop the names, or go when it is empty.
 
   So a crash at any point, and one after it, offers nothing twice.
+  On close release the window's own file and all unfinished predecessors
+  under the same registry lock. An opening between the two releases could
+  otherwise inherit settled words from a predecessor alone.
 - **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed. The marks are set for each file found by itself, before the texts are put together. A text without a mark is surely not in the document only if the ledger was not restored since the text was first sent (`6a-editor.md`, "The marks after a crash").
 - **A damaged file, or one of a newer version,** stays where it is. The document opens and the shell reports the paths from `Document::unreadable_backups` after start. A file with contradictory ownership is also left in place. An unreadable successor may have replaced an older file or submitted a draft. Mark every inherited text at that opening as possibly in the document, even without a request ID. Keep the marks in the takeover file. A file gone between listing and reading restarts the inventory from scratch. Four interrupted scans return `WouldBlock`.
   Whoever defines the next file version must say how its reader learns that an older program ran in between.
