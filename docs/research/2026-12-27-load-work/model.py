@@ -184,7 +184,8 @@ class Covers:
                 self.cost["shared_pairs"] += len(passed)
             assert shared[group] == found
             self.cost["undo_q"] += q
-            self.cost["intent"] += len(key) if text else len(key)-len(inherited)
+            self.cost["intent"] += len(key) - (0 if text or not inherited or self.forms[last][2]
+                                                  else len(inherited))
             stored = len(passed) <= self.limit or (text and len(passed) <= 2)
             self.forms[i] = (len(passed), passed if stored else (passed[0], passed[-1]), stored)
             self.cost["cover_bytes"] += ((4 if text else 32)*len(passed) if stored
@@ -455,6 +456,60 @@ class Text:
         cost["propagations"] += 1
 
 
+def disjoint(g, us, primary, active, cost):
+    """Try a shared union expression per key. Masks audit the circuit only.
+
+    On overlapping spans with different pointers the caller has the general
+    chain sweep. Leave no partial answer. A node is either a primary leaf or
+    a sum of two children with disjoint ID sets, certified by delivery rank.
+    """
+    nodes, slots, masks = [], [], []
+
+    def put(lo, hi, children, mask):
+        nodes.append((lo, hi, children))
+        masks.append(mask)
+        return len(nodes)-1
+
+    chosen = set(primary)
+    for i, e in enumerate(g.events):
+        cost["tested"] += 1 + len(e.parents)
+        root = None
+        for p in e.parents:
+            t = slots[p]
+            if t is None or t == root:
+                continue
+            if root is None:
+                root = t
+                continue
+            a, b, _ = nodes[root]
+            x, y, _ = nodes[t]
+            if not (b < x or y < a):
+                cost["fallback"] += 1
+                return
+            root = put(min(a, x), max(b, y), (root, t), masks[root] | masks[t])
+        if i in chosen:
+            t = put(i, i, (), 1 << i)
+            if root is None:
+                root = t
+            else:
+                root = put(nodes[root][0], i, (root, t), masks[root] | masks[t])
+        slots.append(root)
+    weights = [0]*len(nodes)
+    for u in us:
+        assert masks[slots[u]] == g.cover[u]
+        weights[slots[u]] += (active >> u) & 1
+    want = g.counts(prefix(g.n))
+    for t in reversed(range(len(nodes))):
+        i, _, children = nodes[t]
+        if children:
+            for child in children:
+                weights[child] += weights[t]
+        else:
+            assert weights[t] == want[i]
+    cost["nodes"] += len(nodes)
+    cost["certified"] += len(us)
+
+
 def alternatives(g):
     """Full set sweep, largest single parent plus differences, chain columns.
 
@@ -468,6 +523,7 @@ def alternatives(g):
         by_key[g.events[u].key].append(u)
     for key, us in by_key.items():
         primary = g.keys[key]
+        disjoint(g, us, primary, active, cost)
         # Dense local coordinates, with one bit per primary of this key.
         pos = {op: k for k, op in enumerate(primary)}
         words = (len(primary)+63)//64
