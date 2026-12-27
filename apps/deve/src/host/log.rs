@@ -1,8 +1,9 @@
 //! A bounded, single-write event log. No user-supplied strings.
-use crate::{
+use deve_local::{
     endpoint::{CheckedDirectory, SocketName},
     key_file::uid,
 };
+
 use deve_model::wire::RequestId;
 use std::{
     ffi::CString,

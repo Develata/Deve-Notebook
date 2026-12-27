@@ -19,9 +19,9 @@ use crate::{
     session::{
         self, Beside, CallError, Client, Heard, Link, Node, Start, Stopped, Version, Worked, within,
     },
-    state::{StateError, StateRoot},
 };
 use deve_ledger::store::codec::RequestKey;
+use deve_local::state::{StateError, StateRoot};
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, NodeKind, RepoId,
     json::{Scratch, splices},

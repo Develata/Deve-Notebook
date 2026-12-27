@@ -16,10 +16,8 @@ use super::{
     output::{Answer, Outcome, Output},
     prompt::{Terminal, line_of, waited},
 };
-use crate::{
-    key_file::Refused,
-    root_file::{self, Passphrase, UnlockOptions},
-};
+use crate::root_file::{self, Passphrase, UnlockOptions};
+use deve_local::key_file::Refused;
 use std::{
     fs::File,
     io,

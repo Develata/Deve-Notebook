@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fails closed unless the product build of `deve` has `deve-core`, `deve-model` and
+# Fails closed unless the product build of `deve` has `deve-local`, `deve-core`, `deve-model` and
 # `deve-protocol` without `testkit`, and `deve` itself without its own `testkit`
 # (the test seams of `host::Env`). `deve`'s `--all-features` selection is not
 # checked for `deve`: that selection enables it by definition.
@@ -118,7 +118,7 @@ if [ "$#" -gt 0 ]; then
 else
   mode=product
   crates=("$crate")
-  if [ -z "${CRATE:-}" ]; then crates+=(deve-model deve-protocol deve); fi
+  if [ -z "${CRATE:-}" ]; then crates+=(deve-local deve-model deve-protocol deve); fi
   for crate in "${crates[@]}"; do
     check -p deve
     check -p deve --no-default-features

@@ -22,12 +22,12 @@ use crate::{
     root_payload::RootPayload,
     root_signer::{RootSignError, RootSigner},
     session::{self, Link, Version, spelled, unexpected, within},
-    state::StateRoot,
 };
 use deve_ledger::{
     op_id, parse_frame,
     store::{codec::RequestKey, identity::Cut},
 };
+use deve_local::state::StateRoot;
 use deve_model::{
     ActorId, AuthorEntry, Grant, IntentId, OpId, ProposalScope, Revocation,
     wire::{Call, IdentityGrants, Reply},

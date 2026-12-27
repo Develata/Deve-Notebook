@@ -1,8 +1,10 @@
 //! A checkout's bytes, and the one new file that they go to (P7, "Checkout").
 
-use crate::key_file::{Directory, Temp, parent_directory};
+use crate::key_file::Publish;
+use crate::key_file::Temp;
 #[cfg(feature = "testkit")]
 use crate::steps::reached;
+use deve_local::key_file::{Directory, parent_directory};
 use deve_model::{DocId, Frontier, json::Encode, wire::ExportPart};
 use std::{
     ffi::CString,

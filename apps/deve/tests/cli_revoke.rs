@@ -19,10 +19,10 @@ use common::{
 use deve_app::{
     device::DeviceKey,
     journal::{EntryId, Journal},
-    state::{self, StateRoot},
     steps,
 };
 use deve_ledger::{op_id, parse_frame};
+use deve_local::state::{self, StateRoot};
 use deve_model::{
     IntentId, Op, OpId, Payload, RepoId, RevocationReason, SignerKey,
     code::Code,

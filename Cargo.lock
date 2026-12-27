@@ -556,6 +556,7 @@ dependencies = [
  "deve-core",
  "deve-editor",
  "deve-ledger",
+ "deve-local",
  "deve-model",
  "deve-protocol",
  "ed25519",
@@ -637,6 +638,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "deve-local"
+version = "0.0.0"
+dependencies = [
+ "deve-model",
+ "deve-protocol",
+ "errno",
+ "libc",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

@@ -304,7 +304,7 @@ pub enum RunError {
     Io(#[from] io::Error),
     /// Socket removal failed.
     #[error(transparent)]
-    Remove(#[from] crate::endpoint::Refusal),
+    Remove(#[from] deve_local::endpoint::Refusal),
     /// Store failure while serving or closing.
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -329,7 +329,8 @@ pub fn recover(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
 /// Verify a private copy of a stopped store without changing the original.
 pub fn check(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
     Store::check(store, repo, |source| {
-        use crate::key_file::{Directory, check_private_file};
+        use crate::key_file::Publish;
+        use deve_local::key_file::{Directory, check_private_file};
         let dir = Directory::open_followed(&std::env::temp_dir())?;
         if dir.inside(&[source])? {
             return Err(io::Error::other("scratch directory is inside the store"));

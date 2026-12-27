@@ -4,7 +4,8 @@ use std::fs::File;
 use std::io;
 
 #[cfg(target_os = "macos")]
-pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
+/// Does the file grant access beyond its owner?
+pub fn allows_others(file: &File) -> io::Result<bool> {
     macos::allows_others(file)
 }
 
@@ -258,7 +259,8 @@ pub(crate) fn has_entries(_: &File) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn allows_others(file: &File) -> io::Result<bool> {
+/// Does the file grant access beyond its owner?
+pub fn allows_others(file: &File) -> io::Result<bool> {
     const NAME: &std::ffi::CStr = c"system.posix_acl_access";
     // Linux limits xattrs to 64 KiB. Query the size first so the common case
     // (no ACL) allocates nothing and a grown one fails closed.
@@ -317,7 +319,8 @@ fn posix_allows_others(bytes: &[u8], owner: u32) -> io::Result<bool> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-pub(crate) fn allows_others(_: &File) -> io::Result<bool> {
+/// Does the file grant access beyond its owner?
+pub fn allows_others(_: &File) -> io::Result<bool> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "cannot verify key file ACLs on this platform",

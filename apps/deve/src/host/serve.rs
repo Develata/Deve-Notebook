@@ -5,7 +5,7 @@ use super::{
     engine::{Job, Worker},
     log::{Event, Log},
 };
-use crate::key_file::uid;
+use deve_local::key_file::uid;
 use deve_protocol::{
     limits::HostLimits,
     server::{self, Admission, Context},

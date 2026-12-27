@@ -3,12 +3,13 @@
 mod chain;
 mod record;
 
+use crate::key_file::Publish;
 use crate::{
     device::{DeviceKey, DeviceKeyError, KeyStore},
     drill::Verified,
     identity_ipc::{HostError, HostPlace},
     identity_store::{Entry, IdentityStore, Opener, SeamError, SubmitError},
-    key_file::{Directory, LeftoverTemps, Refused, in_time, sync_parent},
+    key_file::{LeftoverTemps, in_time},
     paper_card::PaperCard,
     root_file::{self, Ask, InitRootError, UnlockOptions},
     root_payload::RootPayload,
@@ -22,6 +23,7 @@ use deve_ledger::{
         identity::AuthorRead,
     },
 };
+use deve_local::key_file::{Directory, Refused, sync_parent};
 use deve_model::{
     ActorId, ActorKind, AuthorEntry, Caps, Frontier, Grant, IntentId, OpId, ProposalScope, RepoId,
     SignerKey,

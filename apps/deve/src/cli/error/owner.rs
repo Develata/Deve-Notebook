@@ -14,9 +14,9 @@ use crate::{
     root_payload::PayloadError,
     root_signer::RootSignError,
     session::{CallError, spelled},
-    state::StateError,
 };
 use deve_ledger::store::{ErrorClass, Settlement, StoreError};
+use deve_local::state::StateError;
 use deve_model::{
     RepoId,
     code::Code,
@@ -521,7 +521,7 @@ mod tests {
     /// The time is not a failure of the files.
     #[test]
     fn the_time_has_one_code() {
-        let over = || io::Error::from(crate::key_file::Refused::Time);
+        let over = || io::Error::from(deve_local::key_file::Refused::Time);
         assert_eq!(code(DeviceKeyError::from(over())), "DeadlineExceeded");
         assert_eq!(code(RootFileError::from(over())), "DeadlineExceeded");
         assert_eq!(code(journal::cut::CutError::Deadline), "DeadlineExceeded");

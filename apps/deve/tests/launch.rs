@@ -1,15 +1,14 @@
 //! Exercise the CLI launcher against real local sockets and detached children.
 #![cfg(unix)]
 
-use deve_app::{
-    device::DeviceKey,
-    endpoint::{self, SocketName},
-    host,
-    launch::{self, Config, Env, FinalError, StartError, TimeoutReason},
-};
+use deve_app::{device::DeviceKey, host};
 use deve_ledger::{
     Descriptor,
     store::{Options, Store},
+};
+use deve_local::{
+    endpoint::{self, SocketName},
+    launch::{self, Config, Env, FinalError, StartError, TimeoutReason},
 };
 use deve_model::{
     RepoId,

@@ -8,10 +8,8 @@ use super::{
     files::{self, Opened, Publication},
     format::{Fields, Hashed, Name, ReadError, most},
 };
-use crate::{
-    key_file::{Refused, in_time},
-    state::StateError,
-};
+use crate::key_file::in_time;
+use deve_local::{key_file::Refused, state::StateError};
 use deve_model::{Frontier, IntentId, OpId, RepoId, RevocationReason, SignerKey};
 use sha2::{Digest, Sha256};
 use std::{
@@ -584,7 +582,7 @@ mod tests {
         drop(run);
 
         forget_synced();
-        let root = crate::state::StateRoot::open(&setup.path.join("root")).unwrap();
+        let root = deve_local::state::StateRoot::open(&setup.path.join("root")).unwrap();
         let journal = Journal::open(&root).unwrap();
         let run = resume(&journal).unwrap().unwrap();
         assert!(is_durable(&setup, &cut_name(&cut()), false), "resumed");

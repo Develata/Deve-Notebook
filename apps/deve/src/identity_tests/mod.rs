@@ -236,6 +236,7 @@ impl Paths {
     }
 }
 fn fixtures(device: u8, root: u8) {
+    deve_local::test_support::observe_identity(crate::test_support::identity);
     DEVICE_SEED.set(Some(device));
     ROOT_SEED.set(Some(root));
 }

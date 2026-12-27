@@ -1,8 +1,8 @@
 //! What a refused command leaves of its input for its user (S2 §2.7, §6.2; P7, "Drafts"). The
 //! files are written here and nowhere else, and nothing reads them back.
 
-use crate::{
-    journal::{Entry, EntryId, Publication},
+use crate::journal::{Entry, EntryId, Publication};
+use deve_local::{
     key_file::Directory,
     state::{StateError, StateRoot},
 };

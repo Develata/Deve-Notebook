@@ -20,6 +20,7 @@ owner = ["dep:age", "dep:bip39"]
 testkit = []
 
 [dependencies]
+deve-local = { path = "../../crates/deve-local" }
 deve-core.workspace = true
 deve-ledger = { workspace = true, features = ["store"] }
 deve-model.workspace = true
@@ -44,6 +45,7 @@ libc.workspace = true
 errno.workspace = true
 
 [dev-dependencies]
+deve-local = { path = "../../crates/deve-local", features = ["testkit"] }
 deve-client = { path = "../../crates/deve-client" }
 # Exercise a real editor against the socket host without linking it into the server.
 deve-editor = { path = "../../crates/deve-editor", default-features = false, features = ["layout"] }

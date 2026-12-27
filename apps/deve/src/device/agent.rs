@@ -26,7 +26,7 @@ impl Name {
 
 pub(crate) fn device(path: &Path) -> Result<Directory, DeviceKeyError> {
     let device = Directory::open_or_create_private(path).map_err(directory_error)?;
-    crate::key_file::sync_parent(path)?;
+    deve_local::key_file::sync_parent(path)?;
     Ok(device)
 }
 

@@ -10,9 +10,10 @@ use super::{
     writes::{Told, end_host, files, heard},
 };
 use deve_app::{
-    identity_store::Entry, paper_card::PaperCard, root_file, root_payload::RootPayload, state,
+    identity_store::Entry, paper_card::PaperCard, root_file, root_payload::RootPayload,
 };
 use deve_ledger::store::{ReceiptState, Settlement, codec::RequestKey};
+use deve_local::state;
 use deve_model::{
     Op, OpId, RepoId, SignerKey,
     json::Encode,

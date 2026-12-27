@@ -18,10 +18,10 @@ use common::{
 };
 use deve_app::{
     journal::{EntryId, Journal, Target, TargetKind, Want},
-    state::{self, StateRoot},
     steps::break_syncs,
 };
 use deve_ledger::store::codec::RequestKey;
+use deve_local::state::{self, StateRoot};
 use deve_model::{
     NodeId,
     request::{Command, EditInput, Splice},

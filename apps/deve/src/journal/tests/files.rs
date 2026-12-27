@@ -7,11 +7,10 @@ use super::super::{
     step::{Answer, End, Role},
 };
 use crate::{
-    key_file::Directory,
-    state::StateError,
     steps::break_syncs,
     test_support::{observed, traced},
 };
+use deve_local::{key_file::Directory, state::StateError};
 use std::{
     ffi::{CStr, CString},
     fs,

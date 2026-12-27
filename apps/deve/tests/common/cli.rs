@@ -1,7 +1,7 @@
 //! What the CLI's own suites share: its command lines, what it says, and what it leaves.
 
 use super::{DEADLINE, Fixture, Running, WAIT, deve, private};
-use deve_app::state;
+use deve_local::state;
 use serde_json::Value;
 use std::{
     cell::RefCell,

@@ -16,11 +16,13 @@ use crate::{acl, unlock::account_home};
 pub struct CheckedDirectory(PathBuf, Directory);
 
 impl CheckedDirectory {
-    pub(crate) fn directory(&self) -> &Directory {
+    /// Open handle for the host log.
+    pub fn directory(&self) -> &Directory {
         &self.1
     }
 
-    pub(crate) fn same_as(&self, earlier: &Self) -> Result<bool, Refusal> {
+    /// Recheck identity before publication.
+    pub fn same_as(&self, earlier: &Self) -> Result<bool, Refusal> {
         let metadata = |dir: &Self| {
             dir.1
                 .file()

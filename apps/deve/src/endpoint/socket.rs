@@ -9,7 +9,7 @@ use std::path::Path;
 use deve_model::wire::EndpointReason;
 
 use super::{CheckedDirectory, Refusal, SocketName};
-use crate::key_file::uid;
+use deve_local::key_file::uid;
 
 /// Publish under the store lock with the caller's private umask. Pass
 /// `|| {}` in production. The hook precedes the final stale-name check.

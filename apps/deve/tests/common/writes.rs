@@ -14,10 +14,10 @@ use super::{
 use deve_app::{
     cli,
     journal::{Action, EntryId, Journal, Target, TargetKind, Want},
-    state::{self, StateRoot},
     steps,
 };
 use deve_ledger::store::codec::RequestKey;
+use deve_local::state::{self, StateRoot};
 use deve_model::{
     BranchId, Frontier, IntentId, NodeId, NodeKind, SignerKey,
     json::Encode,

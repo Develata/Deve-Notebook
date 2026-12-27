@@ -40,11 +40,12 @@ pub mod upload;
 #[allow(dead_code)]
 pub mod writes;
 
-use deve_app::{device::DeviceKey, endpoint::SocketName};
+use deve_app::device::DeviceKey;
 use deve_ledger::{
     Descriptor,
     store::{Options, Store, with_repair_observer},
 };
+use deve_local::endpoint::SocketName;
 use deve_model::{RepoId, json, wire::*};
 use deve_protocol::{
     client::{Client, Response},

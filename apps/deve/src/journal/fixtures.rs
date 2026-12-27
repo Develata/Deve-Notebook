@@ -6,11 +6,9 @@ use super::{
     format::Hex,
     step::{Answer, End, Role, Unsendable},
 };
-use crate::{
-    state::{StateError, StateRoot},
-    test_support::{forget_synced, is_durable, is_durably_gone},
-};
+use crate::test_support::{forget_synced, is_durable, is_durably_gone};
 use deve_ledger::store::codec::{DETAIL_PAGE_BYTES, RequestKey};
+use deve_local::state::{StateError, StateRoot};
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, RepoId, SignerKey,
     request::{Command, CommandBase, EditInput, RequestV1, Splice, request_digest},

@@ -5,7 +5,7 @@ use super::super::{
     fixtures::{Setup, command, edit, entry, id, target, write_private},
     step::{Answer, End, Open, Role, Unsendable},
 };
-use crate::state::StateError;
+use deve_local::state::StateError;
 use deve_model::RepoId;
 use std::{
     ffi::CString,

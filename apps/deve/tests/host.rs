@@ -3,13 +3,13 @@
 
 use deve_app::{
     device::{DeviceKey, Domain, KeyStore},
-    endpoint::{self, SocketName},
     host::{self, Config, Env, Hooks, Point, RunError, Stop},
 };
 use deve_ledger::{
     Descriptor,
     store::{LockFault, Options, Store, StoreError, with_repair_observer},
 };
+use deve_local::endpoint::{self, SocketName};
 use deve_model::{
     BranchId,
     code::Code,

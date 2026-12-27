@@ -3,13 +3,11 @@
 
 mod common;
 use common::*;
-use deve_app::{
-    host::{self, Env, Hooks, Point, Stop},
-    launch,
-};
+use deve_app::host::{self, Env, Hooks, Point, Stop};
 use deve_ledger::store::{
     CrashEvent, LockFault, Options, Store, with_crash_observer, with_repair_observer,
 };
+use deve_local::launch;
 use deve_model::{code::Code, json, wire::*};
 use sha2::{Digest, Sha256};
 use std::{

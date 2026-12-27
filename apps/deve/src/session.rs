@@ -8,7 +8,25 @@ pub use link::{Beside, Heard, Link, Stopped, Worked, within};
 pub(crate) use link::{HOST_WAIT, heard};
 pub use pages::{Start, ask, pages};
 
-use crate::{host, launch};
+use crate::host;
+use deve_local::launch;
+
+pub(crate) fn host_command(program: &Path, child: &host::Config) -> std::process::Command {
+    let extra = child.descriptor.as_ref().map(|descriptor| {
+        [
+            "--descriptor".into(),
+            crate::launch::descriptor_to_hex(descriptor).into(),
+        ]
+    });
+    launch::host_command(launch::Host {
+        program,
+        store: &child.store,
+        repo: child.repo,
+        device_dir: &child.device_dir,
+        runtime_dir: child.runtime_dir.as_deref(),
+        extra: extra.as_slice().as_flattened(),
+    })
+}
 use deve_ledger::Descriptor;
 use deve_model::{
     BranchId, Frontier, NodeId, NodeKind, OpId, RepoId,
@@ -80,7 +98,7 @@ pub async fn start(
     child.runtime_dir = place.runtime_dir;
     child.descriptor = place.descriptor;
     let env = launch::Env {
-        child: Box::new(move || launch::host_command(&place.exe, &child)),
+        child: Box::new(move || host_command(&place.exe, &child)),
     };
     launch::start_after(config, env, damaged).await
 }

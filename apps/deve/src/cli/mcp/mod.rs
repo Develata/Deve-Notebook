@@ -102,7 +102,7 @@ struct Host {
 impl Host {
     async fn connect(&mut self, until: Instant) -> Result<&mut Client> {
         if self.client.is_none() {
-            crate::state::present(&self.place.store, self.place.real())
+            deve_local::state::present(&self.place.store, self.place.real())
                 .map_err(|e| Fault::new(&super::Failure::from(e).code))?;
             let proof = agent::open(&self.place.device_dir, &self.name)
                 .map_err(|_| Fault::new("DeviceKeyUnavailable"))?;

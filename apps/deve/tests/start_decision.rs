@@ -4,7 +4,7 @@
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
 
-use deve_app::launch::{
+use deve_local::launch::{
     Child, Decision as D, FinalError, Observation, Poll, State, TimeoutReason as T, step,
 };
 use deve_model::code::Code;

@@ -2,7 +2,8 @@
 //! script's input is no answer of a person.
 
 use super::output;
-use crate::key_file::{Refused, in_time};
+use crate::key_file::in_time;
+use deve_local::key_file::Refused;
 use std::{
     fs::File,
     io::{self, Read, Write},

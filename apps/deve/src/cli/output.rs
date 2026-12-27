@@ -2,10 +2,8 @@
 //! writes to standard output or standard error, `deve host` and `deve recover` apart.
 
 use super::{entry::Notices, error::Failure};
-use crate::{
-    session::{CallError, Stopped},
-    state::StateError,
-};
+use crate::session::{CallError, Stopped};
+use deve_local::state::StateError;
 use deve_model::{RepoId, json::Encode, wire::Bytes};
 use std::io::{self, Write};
 

@@ -16,9 +16,9 @@ use crate::{
     journal,
     paper_card::PaperCard,
     session::spelled,
-    state::{self, StateRoot},
 };
 use deve_ledger::store::{Receipt, Settlement, identity::AuthorRead};
+use deve_local::state::{self, StateRoot};
 use deve_model::{RepoId, wire::Bytes};
 use std::{cell::Cell, fs::File, io::Write, os::unix::ffi::OsStringExt};
 

@@ -11,7 +11,7 @@ mod repository;
 pub use repository::{LookupError, configuration, instance, present, repository};
 
 use crate::key_file::{Directory, filename, parent_directory, placed, sync_parent};
-#[cfg(test)]
+#[cfg(any(test, feature = "testkit"))]
 use crate::test_support::checkpoint;
 use std::{
     io,
@@ -45,7 +45,7 @@ pub enum StateError {
 
 impl StateError {
     /// An error at this path. A refusal that is not the system's own is the private check's.
-    pub(crate) fn io(path: PathBuf) -> impl FnOnce(io::Error) -> Self {
+    pub fn io(path: PathBuf) -> impl FnOnce(io::Error) -> Self {
         |source| match (source.raw_os_error(), source.kind()) {
             (None, io::ErrorKind::PermissionDenied) => Self::Insecure { path },
             _ => Self::Io { path, source },
@@ -53,7 +53,7 @@ impl StateError {
     }
 
     /// An error at a path that is to be this user's alone.
-    pub(crate) fn opening(path: &Path, source: io::Error) -> Self {
+    pub fn opening(path: &Path, source: io::Error) -> Self {
         match source.raw_os_error() {
             // Something other than a directory, another user's, or one with a wrong mode. If
             // nothing is to be seen at the path, that is what is above it.
@@ -132,7 +132,7 @@ fn found(path: &Path, opened: io::Result<Directory>) -> Result<Option<Directory>
 
 /// Open the directory at `path`, which is below the root, if it is there. Each one on the
 /// way is opened in the one before it, and checked like the root itself.
-pub(crate) fn below(root: &Path, path: &Path) -> Result<Option<Directory>, StateError> {
+pub fn below(root: &Path, path: &Path) -> Result<Option<Directory>, StateError> {
     let names = path.strip_prefix(root).expect("a path below the root");
     let (mut here, mut directory) = (root.to_owned(), checked(root)?);
     for name in names {
@@ -186,18 +186,18 @@ impl StateRoot {
     }
 
     /// Open a directory of the root, creating it if it is missing.
-    pub(crate) fn directory(&self, name: &str) -> Result<Directory, StateError> {
+    pub fn directory(&self, name: &str) -> Result<Directory, StateError> {
         let path = self.path(name);
         let child = self.directory.open_or_create_private_child(&named(&path)?);
         let directory = child.map_err(|source| StateError::opening(&path, source))?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         checkpoint("directory-opened");
         self.sync()?;
         Ok(directory)
     }
 
     /// Open a directory of the root for a command that only reads.
-    pub(crate) fn find_directory(&self, name: &str) -> Result<Option<Directory>, StateError> {
+    pub fn find_directory(&self, name: &str) -> Result<Option<Directory>, StateError> {
         let path = self.path(name);
         let directory = found(&path, self.directory.private_child(&named(&path)?))?;
         if directory.is_some() {
@@ -210,7 +210,7 @@ impl StateRoot {
         self.directory
             .sync()
             .map_err(StateError::io(self.path.clone()))?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "testkit"))]
         checkpoint("root-synced");
         Ok(())
     }
