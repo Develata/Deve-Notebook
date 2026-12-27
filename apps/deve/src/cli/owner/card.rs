@@ -6,10 +6,11 @@ use crate::{
     cli::{error::Failure, prompt::Terminal},
     drill::{CardInput, Verified, drill},
     init::Presented,
-    key_file::{Refused, in_time},
+    key_file::in_time,
     paper_card::PaperCard,
 };
 use deve_ledger::Descriptor;
+use deve_local::key_file::Refused;
 use deve_model::RepoId;
 use std::{
     fs::File,

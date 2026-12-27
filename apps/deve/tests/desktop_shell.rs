@@ -1,0 +1,1253 @@
+//! Headless single-window contract on the real local transport.
+#![cfg(all(unix, feature = "testkit"))]
+#[allow(dead_code)]
+mod common;
+#[path = "common/desktop.rs"]
+mod desktop;
+
+use common::{
+    Fixture,
+    host::{hello, run},
+    reads::{Peer, make, node, splice},
+};
+use deve_client::{Address, Attempt, ConnectError, Files, client};
+use deve_model::{BranchId, NodeId, NodeKind, OpId, wire::Reply};
+use deve_protocol::{client::Response, limits::HostLimits};
+use deve_shell::{
+    Command::*, Direction::*, Effect, Event, Mode, Motion, PanelId, Role, Shell, Unit,
+};
+use std::{
+    future::poll_fn,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
+use tokio::{net::UnixStream, task::JoinHandle};
+
+fn at(doc: OpId) -> Address {
+    Address {
+        branch: BranchId::MAIN,
+        doc: node(doc),
+    }
+}
+
+fn window(f: &Fixture, doc: OpId) -> (Shell, JoinHandle<()>) {
+    let (app, task) = connected(f);
+    (Shell::new(app, at(doc), vec![]).unwrap(), task)
+}
+
+fn connected(f: &Fixture) -> (deve_client::Client, JoinHandle<()>) {
+    let path = f.socket();
+    let files = Files::open(f.base.path().join("client")).unwrap();
+    let (app, driver) = client(f.repo, f.instance(), files).unwrap();
+    let task = tokio::spawn(driver.run(move |repo, store| {
+        let path = path.clone();
+        async move {
+            let result = match UnixStream::connect(path).await {
+                Ok(io) => {
+                    let mut p = Peer::connect(io, &HostLimits::default(), repo, store)
+                        .await
+                        .unwrap();
+                    assert!(matches!(
+                        p.call(&hello()).await.unwrap(),
+                        Response::Result(Reply::Hello(_))
+                    ));
+                    Ok(p)
+                }
+                Err(_) => Err(ConnectError::Later("Offline".into())),
+            };
+            Attempt {
+                result,
+                damaged: false,
+            }
+        }
+    }));
+    (app, task)
+}
+
+fn read(s: &mut Shell) -> (String, String) {
+    let mut text = Vec::new();
+    let mut status = String::new();
+    for (_, n) in s.accessibility().nodes {
+        match n.role() {
+            Role::TextRun => text.push(n.value().unwrap().to_owned()),
+            Role::Status => status = n.label().unwrap().to_owned(),
+            _ => {}
+        }
+    }
+    (text.join("\n"), status)
+}
+
+async fn until(s: &mut Shell, done: impl Fn(&str, &str) -> bool) {
+    until_time(s, 0, done).await
+}
+async fn until_time(s: &mut Shell, now: u64, done: impl Fn(&str, &str) -> bool) {
+    let mut calls = 0;
+    poll_fn(|cx| {
+        calls += 1;
+        assert!(calls <= 512);
+        s.poll(now, cx);
+        let (text, msg) = read(s);
+        if done(&text, &msg) {
+            return Poll::Ready(());
+        }
+        if s.next_wake() == Some(now) {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+async fn close(s: &mut Shell, task: JoinHandle<()>) {
+    s.handle(20_000, Event::Close);
+    let effect = poll_fn(|cx| s.poll(20_000, cx).map_or(Poll::Pending, Poll::Ready)).await;
+    assert_eq!(effect, Effect::Quit);
+    task.await.unwrap();
+}
+
+async fn make_doc(f: &Fixture, p: &mut Peer, text: &'static str) -> (OpId, OpId) {
+    let doc = make(f, p, 1, NodeKind::Doc, NodeId::ROOT, "page.md", &[]).await;
+    let last = if text.is_empty() {
+        doc
+    } else {
+        splice(f, p, 2, node(doc), doc, (0, 0), text).await
+    };
+    (doc, last)
+}
+
+#[test]
+fn live_changes_reconnect_read_only_and_idle() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "first\nsecond").await;
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |text, _| !text.is_empty()).await;
+        assert_eq!(read(&mut shell).0, "first\nsecond");
+        splice(&f, &mut author, 3, node(doc), last, (12, 0), "!").await;
+        until(&mut shell, |text, _| text.ends_with('!')).await;
+        assert_eq!(read(&mut shell).0, "first\nsecond!");
+        drop(author);
+        drop(host);
+        until(&mut shell, |_, status| status.contains("Offline")).await;
+        assert_eq!(read(&mut shell).0, "first\nsecond!");
+        refused(&mut shell, "Offline");
+        let restarted = f.start();
+        until(&mut shell, |_, status| status == "Saved").await;
+        let mut cx = Context::from_waker(Waker::noop());
+        shell.handle(0, Event::Resize(640., 400., 1.));
+        assert_eq!(shell.next_wake(), Some(10_000));
+        shell.poll(10_000, &mut cx);
+        display(&mut shell);
+        shell.poll(11_000, &mut cx);
+        assert_eq!(shell.next_wake(), None);
+        assert!(!shell.marked());
+        close(&mut shell, task).await;
+        drop(shell);
+        drop(restarted);
+        let other = f.base.path().join("other");
+        deve_app::device::DeviceKey::open_or_create(&other).unwrap();
+        let _host = f.start_with(|config, _| config.device_dir = other);
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |text, msg| {
+            !text.is_empty() && msg.contains("AuthorNotBound")
+        })
+        .await;
+        refused(&mut shell, "AuthorNotBound");
+        assert_eq!(read(&mut shell).0, "first\nsecond!");
+        close(&mut shell, task).await;
+    });
+}
+
+#[test]
+fn unreadable_backup_does_not_hide_a_lost_connection() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let home = f.base.path().join("client");
+        desktop::seed(&f, author, &home, at(doc)).await;
+        let path = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|s| s == "bak"))
+            .unwrap();
+        std::fs::write(&path, b"unknown format").unwrap();
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |_, msg| msg.contains("could not be read")).await;
+        shell.handle(0, Event::Insert("z".into()));
+        assert_eq!(read(&mut shell).1, "Saving…");
+        shell.handle(0, Event::Front(false));
+        until(&mut shell, |_, msg| msg.contains("could not be read")).await;
+        shell.handle(0, Event::Insert("x".repeat((1 << 20) + 1)));
+        assert!(read(&mut shell).1.contains("too large"));
+        drop(host);
+        until(&mut shell, |_, msg| msg.contains("Offline")).await;
+        close(&mut shell, task).await;
+        assert_eq!(std::fs::read(path).unwrap(), b"unknown format");
+    });
+}
+
+#[test]
+fn a_remote_edit_does_not_reset_a_scrolled_view() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let text = TEXT.get_or_init(|| (0..80).map(|i| format!("line {i:02}\n\n")).collect());
+        let (doc, last) = make_doc(&f, &mut author, text).await;
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |_, msg| msg == "Saved").await;
+        shell.handle(0, Event::Scroll(0., 680.));
+        let visible = read(&mut shell).0;
+        let mut lines = visible.lines();
+        let top = lines.next().unwrap();
+        assert_ne!(top, "line 00");
+        let next = lines.find(|line| !line.is_empty()).unwrap();
+        assert!(!top.is_empty());
+        let pos = text.find(next).unwrap() as u32;
+        splice(&f, &mut author, 3, node(doc), last, (pos, 0), "updated ").await;
+        until(&mut shell, |text, _| text.contains("updated")).await;
+        assert_eq!(read(&mut shell).0.lines().next(), Some(top));
+        close(&mut shell, task).await;
+    });
+}
+
+fn long_text() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| "line of text here!\n\n".repeat(5000))
+}
+
+#[test]
+fn resize_scroll_and_finish_layout() {
+    common::host::run_within(std::time::Duration::from_secs(180), async {
+        for text in ["", long_text()] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, text).await;
+            let (mut shell, task) = window(&f, doc);
+            until(&mut shell, |_, msg| msg == "Saved").await;
+            let mut cx = Context::from_waker(Waker::noop());
+            for _ in 0..256 {
+                if shell.next_wake() != Some(0) {
+                    break;
+                }
+                shell.poll(0, &mut cx);
+            }
+            assert_eq!(shell.next_wake(), None);
+            shell.handle(0, Event::Scroll(0., 1e7));
+            let (y, max) = shell.offset().unwrap();
+            assert!((y - max).abs() < 1.);
+            assert_eq!(y > 0., !text.is_empty());
+            for w in (640..=1280).chain((640..1280).rev()) {
+                shell.handle(0, Event::Resize(w as f32, 400., 1.));
+                let (y, max) = shell.offset().unwrap();
+                assert!((0.0..=max + 0.1).contains(&y));
+            }
+            close(&mut shell, task).await;
+        }
+    });
+}
+
+#[test]
+fn cancel_before_connect_and_stop_after_one_final() {
+    run(async {
+        let f = Fixture::initialized();
+        let home = f.base.path().join("client");
+        let calls = Arc::new(AtomicUsize::new(0));
+        for cancel in [true, false] {
+            let files = Files::open(&home).unwrap();
+            let (client, driver) = client(f.repo, f.instance(), files).unwrap();
+            let mut s = Shell::new(client, at(f.genesis()), vec![]).unwrap();
+            assert_eq!(read(&mut s).1, "Connecting to Deve…");
+            let count = calls.clone();
+            let task = tokio::spawn(driver.run(move |_, _| {
+                if !cancel {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                async move {
+                    Attempt::<UnixStream> {
+                        damaged: false,
+                        result: Err(ConnectError::Final("StoreCorrupt".into())),
+                    }
+                }
+            }));
+            if !cancel {
+                until(&mut s, |_, status| status.contains("StoreCorrupt")).await;
+                assert_eq!(s.next_wake(), None);
+            }
+            close(&mut s, task).await;
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        Files::open(home).unwrap();
+    });
+}
+
+#[test]
+fn disk_and_text_waits_cancel_and_backup_survives_a_refused_close() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let (front, _seen) = common::relay::behind(&mut f, |text| {
+            if common::relay::method(text) == "hello" {
+                common::relay::Fate::Pass
+            } else {
+                common::relay::Fate::Hold
+            }
+        });
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "body").await;
+        let (mut shell, task) = window(&front, doc);
+        until(&mut shell, |_, msg| msg == "Loading the document…").await;
+        close(&mut shell, task).await;
+        drop(shell);
+        Files::open(front.base.path().join("client")).unwrap();
+
+        let home = f.base.path().join("client");
+        desktop::seed(&f, author, &home, at(doc)).await;
+        common::mode(&home, 0o500);
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |_, msg| {
+            msg == "Reading or saving local backups…"
+        })
+        .await;
+        close(&mut shell, task).await;
+        common::mode(&home, 0o700);
+        drop(shell);
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |text, _| text == "body").await;
+        common::mode(&home, 0o500);
+        shell.handle(0, Event::Close);
+        let effect = poll_fn(|cx| shell.poll(0, cx).map_or(Poll::Pending, Poll::Ready)).await;
+        assert_eq!(effect, Effect::Stay);
+        assert!(read(&mut shell).1.contains("close again"));
+        common::mode(&home, 0o700);
+        let (mut peer, _) = host.client().await;
+        splice(&f, &mut peer, 3, node(doc), last, (4, 0), "!").await;
+        until(&mut shell, |text, _| text == "body!").await;
+        assert!(read(&mut shell).1.contains("close again"));
+        drop(peer);
+        drop(host);
+        tokio::time::timeout(
+            common::WAIT,
+            until(&mut shell, |_, msg| {
+                msg.contains("Text may be stale (Offline)")
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(read(&mut shell).1.contains("close again"));
+        close(&mut shell, task).await;
+        drop(shell);
+        let saved = Files::open(home).unwrap().saved(f.repo, at(doc)).unwrap();
+        assert_eq!(saved.texts.len(), 1);
+        assert_eq!(saved.texts[0].words[0].come, "previous");
+    });
+}
+
+fn display(shell: &mut Shell) {
+    for p in shell.panels().to_vec() {
+        if !p.dirty {
+            continue;
+        }
+        if let Some(r) = p.frame {
+            let w = r.width.round() as u32;
+            let mut pixels = vec![0; w as usize * r.height.round() as usize * 4];
+            shell.draw(p.id, &mut pixels, w).unwrap();
+        }
+        shell.presented(p);
+    }
+}
+#[test]
+fn each_mode_finishes_and_the_last_frame_wins() {
+    use deve_shell::{Mode::*, PanelId};
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "**body**").await;
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |t, _| !t.is_empty()).await;
+        shell.handle(0, Event::Mode(Split));
+        let old = shell.panels().to_vec();
+        let mut pixels = vec![0; 480 * 572 * 4];
+        for id in [PanelId::Body, PanelId::Right] {
+            shell.draw(id, &mut pixels, 480).unwrap();
+        }
+        splice(&f, &mut author, 3, node(doc), last, (8, 0), "!").await;
+        until(&mut shell, |t, _| t.ends_with('!')).await;
+        for id in [PanelId::Body, PanelId::Right] {
+            shell.presented(old[id as usize]);
+            assert!(shell.panels()[id as usize].dirty);
+        }
+        assert_eq!(shell.lines().collect::<Vec<_>>(), ["**body**!", "body!"]);
+        let body = shell.panels()[0];
+        shell.draw(PanelId::Body, &mut pixels, 480).unwrap();
+        for (i, m) in [Preview, Live, Source, Split].into_iter().enumerate() {
+            let now = i as u64 * 11000;
+            shell.handle(now, Event::Mode(m));
+            shell.presented(body);
+            assert!(shell.marked());
+            shell.poll(now + 10000, &mut Context::from_waker(Waker::noop()));
+            display(&mut shell);
+            assert!(!shell.marked());
+            assert_eq!(shell.next_wake(), None);
+        }
+        close(&mut shell, task).await;
+    });
+}
+
+fn refused(s: &mut Shell, reason: &str) {
+    let original = read(s).0;
+    s.handle(0, Event::Command(SelectAll));
+    for event in [
+        Event::Insert("wrong".into()),
+        Event::Command(Delete(Unit::Cluster, Back)),
+        Event::Command(Delete(Unit::Word, Forward)),
+        Event::Command(Enter),
+        Event::Command(Cut),
+        Event::Command(Paste),
+        Event::Command(Undo),
+        Event::Command(Redo),
+    ] {
+        s.handle(0, event);
+        assert!(s.poll(0, &mut Context::from_waker(Waker::noop())).is_none());
+        let (t, msg) = read(s);
+        assert_eq!(t, original);
+        assert!(msg.contains(reason), "{msg}");
+    }
+}
+#[test]
+fn writing_saves_deletions_and_undo_only_on_receipt() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "tail").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Preview));
+        refused(&mut s, "Preview");
+        s.handle(0, Event::Mode(Mode::Source));
+        s.handle(0, Event::Command(Move(Motion::Left, false)));
+        s.handle(0, Event::Insert("字".into()));
+        assert_eq!(read(&mut s), ("字tail".into(), "Saving…".into()));
+        s.handle(0, Event::Front(false));
+        until(&mut s, |_, m| m == "Saved").await;
+        for (c, expected) in [
+            (Delete(Unit::Cluster, Back), "tail"),
+            (Undo, "字tail"),
+            (Redo, "tail"),
+        ] {
+            assert!(s.enabled(c));
+            s.handle(0, Event::Command(c));
+            assert_eq!(read(&mut s).1, "Saving…");
+            s.handle(0, Event::Front(false));
+            until(&mut s, |_, m| m == "Saved").await;
+            assert_eq!(read(&mut s).0, expected);
+        }
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn writing_to_trash_reports_the_draft_or_lost_undo() {
+    use deve_model::{
+        IntentId,
+        request::{Command, CommandBase},
+        wire::Call,
+    };
+    run(async {
+        for undo in [false, true] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, "tail").await;
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            if undo {
+                s.handle(0, Event::Insert("word".into()));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+            }
+            let trash = Command::TreeDelete {
+                node: node(doc),
+                base: CommandBase {
+                    branch: BranchId::MAIN,
+                    base: [doc].into(),
+                    intent: IntentId([3; 16]),
+                },
+            };
+            let call = Call::Command(common::host::command(&f, 3, trash));
+            common::reads::committed(author.call(&call).await.unwrap());
+            if undo {
+                s.handle(0, Event::Command(Undo));
+            } else {
+                s.handle(0, Event::Insert("draft".into()));
+                s.handle(0, Event::Front(false));
+            }
+            until(&mut s, |_, m| m != "Saving…").await;
+            let (text, msg) = read(&mut s);
+            assert!(msg.contains("MovedToTrash"), "{msg}");
+            if undo {
+                assert!(msg.contains("Undo"), "{msg}");
+                assert_eq!(text, "wordtail");
+            } else {
+                assert!(msg.contains("Not saved") && msg.contains("draft"), "{msg}");
+                assert_eq!(text, "tail");
+            }
+            assert!(!s.enabled(Paste));
+            s.handle(0, Event::Insert("more".into()));
+            assert_eq!(read(&mut s).0, text);
+            close(&mut s, task).await;
+            drop(s);
+            if !undo {
+                let saved = Files::open(f.base.path().join("client"))
+                    .unwrap()
+                    .saved(f.repo, at(doc))
+                    .unwrap();
+                assert_eq!(saved.texts[0].words[0].come, "draft");
+            }
+        }
+    })
+}
+
+#[test]
+fn writing_follows_confirmed_undo_and_redo() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, long_text()).await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Insert("word".into()));
+        s.handle(0, Event::Front(false));
+        until(&mut s, |_, m| m == "Saved").await;
+        for command in [Undo, Redo] {
+            s.handle(0, Event::Command(Edge(Forward, false)));
+            assert!(s.offset().unwrap().0 > 0.);
+            s.handle(0, Event::Command(command));
+            until(&mut s, |_, m| m == "Saved").await;
+            assert!(s.caret().is_some());
+            assert_eq!(s.offset().unwrap().0, 0.);
+        }
+        close(&mut s, task).await;
+    })
+}
+
+#[test]
+fn writing_brings_caret_but_remote_insert_keeps_its_line() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, {
+            static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            TEXT.get_or_init(|| "top\n\n".repeat(80))
+        })
+        .await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Front(true));
+        s.handle(0, Event::Command(Edge(Forward, false)));
+        assert!(s.offset().unwrap().0 > 0.);
+        for _ in 0..4 {
+            s.handle(0, Event::Command(Move(Motion::Up, false)));
+        }
+        for _ in 0..10 {
+            if s.next_wake() != Some(0) {
+                break;
+            }
+            s.poll(0, &mut Context::from_waker(Waker::noop()));
+        }
+        let caret = s.caret().unwrap();
+        display(&mut s);
+        assert_eq!(s.next_wake(), Some(500));
+        splice(&f, &mut author, 3, node(doc), last, (0, 0), "before\n\n").await;
+        let old = s.offset().unwrap().0;
+        poll_fn(|cx| {
+            s.poll(0, cx);
+            if s.offset().unwrap().0 > old {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        for _ in 0..10 {
+            if s.next_wake() != Some(0) {
+                break;
+            }
+            s.poll(0, &mut Context::from_waker(Waker::noop()));
+        }
+        assert_eq!(s.next_wake(), Some(500));
+        assert_eq!(s.caret(), Some(caret));
+        display(&mut s);
+        s.poll(500, &mut Context::from_waker(Waker::noop()));
+        assert_eq!(
+            s.panels()
+                .iter()
+                .filter(|p| p.dirty)
+                .map(|p| p.id)
+                .collect::<Vec<_>>(),
+            [PanelId::Caret]
+        );
+        s.handle(500, Event::Front(false));
+        assert!(s.panels()[3].frame.is_none());
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn writing_deferred_formula_paints_the_last_edit() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "$x$").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Command(Move(Motion::Right, false)));
+        s.handle(10, Event::Insert("a".into()));
+        s.handle(30, Event::Insert("b".into()));
+        assert_eq!(read(&mut s).0, "$abx$");
+        let due = s.next_wake().unwrap();
+        assert!(due > 30 && due <= 130, "{due}");
+        display(&mut s);
+        s.poll(due, &mut Context::from_waker(Waker::noop()));
+        assert!(s.panels()[0].dirty);
+        assert!(s.next_wake().is_none_or(|t| t > due));
+        s.handle(due, Event::Front(false));
+        until_time(&mut s, due, |_, m| m == "Saved").await;
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn pointer_lost_front_releases_held_text() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "body").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Press(41., 50., 1, false));
+        s.handle(1, Event::Drag(81., 50.));
+        assert_eq!(s.next_wake(), Some(10001));
+        splice(&f, &mut author, 3, node(doc), last, (0, 0), "new ").await;
+        poll_fn(|cx| {
+            s.poll(1, cx);
+            if s.next_wake() == Some(10000) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        assert_eq!(read(&mut s).0, "body");
+        s.handle(2, Event::Front(false));
+        assert!(s.next_wake().unwrap() <= 2);
+        s.poll(2, &mut Context::from_waker(Waker::noop()));
+        assert_eq!(read(&mut s).0, "new body");
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn pointer_stops_on_mode_change_and_session_end() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
+        until(&mut s, |_, m| m == "Saved").await;
+        for end in [false, true] {
+            s.handle(0, Event::Press(41., 50., 1, false));
+            s.handle(0, Event::Drag(88., 800.));
+            assert_eq!(s.next_wake(), Some(32));
+            if end {
+                app.shutdown();
+                until(&mut s, |_, m| m.contains("ClientShutdown")).await;
+            } else {
+                s.handle(0, Event::Mode(Mode::Source));
+            }
+            s.handle(0, Event::Drag(88., 800.));
+            assert_eq!(s.next_wake(), Some(10000));
+        }
+        close(&mut s, task).await;
+    })
+}
+
+#[test]
+fn pointer_preview_focus_and_edge_timer() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, long_text()).await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Split));
+        let caret = s.caret().unwrap();
+        s.handle(0, Event::Press(600., 55., 2, false));
+        refused(&mut s, "Preview");
+        assert_eq!(s.caret(), Some(caret));
+        s.handle(0, Event::Press(43., 51., 1, false));
+        s.handle(0, Event::Drag(88., 800.));
+        assert!(s.next_wake().unwrap() <= 32);
+        s.poll(32, &mut Context::from_waker(Waker::noop()));
+        assert!(s.offset().unwrap().0 > 0.);
+        s.handle(32, Event::Release);
+        for _ in 0..200 {
+            if s.next_wake() != Some(32) {
+                break;
+            }
+            s.poll(32, &mut Context::from_waker(Waker::noop()));
+        }
+        assert_eq!(s.next_wake(), Some(10032));
+        close(&mut s, task).await;
+    })
+}
+fn clipboard(s: &mut Shell, c: deve_shell::Command) -> Option<Effect> {
+    s.handle(0, Event::Command(c));
+    s.poll(0, &mut Context::from_waker(Waker::noop()))
+}
+
+#[test]
+fn clipboard_waits_for_the_same_selection_and_version() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "**body**").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(clipboard(&mut s, Copy), None);
+        s.handle(0, Event::Mode(Mode::Preview));
+        s.handle(0, Event::Command(SelectAll));
+        let Some(Effect::Write(id, text)) = clipboard(&mut s, Copy) else {
+            panic!()
+        };
+        assert_eq!(text, "**body**");
+        s.handle(0, Event::Taken(id, true));
+        s.handle(0, Event::Mode(Mode::Source));
+        for i in 0..4 {
+            s.handle(0, Event::Command(SelectAll));
+            let Some(Effect::Write(id, text)) = clipboard(&mut s, Cut) else {
+                panic!()
+            };
+            assert_eq!(read(&mut s).0, text);
+            if i == 1 {
+                s.handle(0, Event::Command(Edge(Back, false)));
+                s.handle(0, Event::Command(Move(Motion::Right, true)));
+                assert!(s.enabled(Cut));
+            }
+            if i == 2 {
+                splice(&f, &mut author, 3, node(doc), last, (8, 0), "!").await;
+                until(&mut s, |t, _| t.ends_with('!')).await;
+            }
+            let before = read(&mut s).0;
+            s.handle(0, Event::Taken(id, i != 0));
+            assert_eq!(read(&mut s).0, if i == 3 { "" } else { &before });
+        }
+        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        s.handle(0, Event::Mode(Mode::Preview));
+        s.handle(0, Event::Pasted(id, Some("blocked".into())));
+        s.handle(0, Event::Mode(Mode::Source));
+        assert_eq!(read(&mut s).0, "");
+        let Some(Effect::Read(old)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        s.handle(0, Event::Pasted(old, Some("wrong".into())));
+        s.handle(0, Event::Pasted(id, Some("plain".into())));
+        assert_eq!(read(&mut s).0, "plain");
+        until(&mut s, |_, m| m == "Saved").await;
+        close(&mut s, task).await;
+    })
+}
+
+async fn decision(s: &mut Shell, now: u64) -> Effect {
+    let mut n = 0;
+    tokio::time::timeout(
+        common::WAIT,
+        poll_fn(|cx| {
+            n += 1;
+            assert!(n < 512);
+            s.poll(now, cx).map_or(Poll::Pending, Poll::Ready)
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+#[test]
+fn leave_drains_following_batch_and_takes_final_backup() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "").await;
+        for count in 1..=2 {
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            for _ in 1..count {
+                s.handle(0, Event::Insert("a".into()));
+                s.handle(0, Event::Front(false));
+            }
+            s.handle(0, Event::Insert("b".into()));
+            s.handle(0, Event::Close);
+            s.handle(1, Event::Insert("wrong".into()));
+            assert_eq!(decision(&mut s, 1).await, Effect::Quit);
+            task.await.unwrap();
+            drop(s);
+            let saved = Files::open(f.base.path().join("client"))
+                .unwrap()
+                .saved(f.repo, at(doc))
+                .unwrap();
+            assert!(saved.texts.is_empty());
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            assert_eq!(read(&mut s).0, if count == 1 { "b" } else { "abb" });
+            close(&mut s, task).await;
+        }
+    })
+}
+
+#[test]
+fn leave_after_a_failed_send_skips_the_wait_but_keeps_the_text() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Insert("word".into()));
+        // The client now rejects Submit but accepts Backup. End the batch
+        // before polling the terminal notification.
+        app.shutdown();
+        s.handle(0, Event::Front(false));
+        assert!(read(&mut s).1.contains("Not saved"));
+        assert!(!s.enabled(Paste));
+        s.handle(0, Event::Close);
+        assert_eq!(s.next_wake(), Some(10000));
+        assert_eq!(decision(&mut s, 0).await, Effect::Quit);
+        task.await.unwrap();
+        drop(s);
+        drop(app);
+        let saved = Files::open(f.base.path().join("client"))
+            .unwrap()
+            .saved(f.repo, at(doc))
+            .unwrap();
+        assert_eq!(saved.texts[0].words[0].come, "word");
+    })
+}
+
+#[test]
+fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
+    use common::relay::*;
+    run(async {
+        for redo in [false, true] {
+            let mut f = Fixture::initialized();
+            let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let slow = hold.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.edit" && slow.load(Ordering::SeqCst) {
+                    Fate::Hold
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, "body").await;
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Insert("word".into()));
+            s.handle(0, Event::Front(false));
+            until(&mut s, |_, m| m == "Saved").await;
+            if !redo {
+                s.handle(0, Event::Command(Delete(Unit::Word, Back)));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+                assert_eq!(read(&mut s).0, "body");
+            }
+            hold.store(true, Ordering::SeqCst);
+            s.handle(0, Event::Command(Undo));
+            if redo {
+                assert!(s.enabled(Redo));
+                s.handle(0, Event::Command(Redo));
+            }
+            assert_eq!(read(&mut s).1, "Saving…");
+            s.handle(0, Event::Close);
+            assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
+            assert!(read(&mut s).1.contains("Close again"));
+            s.handle(1001, Event::Close);
+            assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+            task.await.unwrap();
+        }
+    })
+}
+
+#[test]
+fn leave_deadline_and_pause_keep_the_letter() {
+    use common::relay::*;
+    run(async {
+        for cut in [false, true] {
+            let mut f = Fixture::initialized();
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let notify = arrived.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.edit" {
+                    notify.notify_one();
+                    if cut { Fate::Cut } else { Fate::Hold }
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, "body").await;
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+                panic!()
+            };
+            s.handle(0, Event::Insert("z".into()));
+            s.handle(100, Event::Close);
+            arrived.notified().await;
+            s.handle(101, Event::Close);
+            s.handle(102, Event::Pasted(id, Some("wrong".into())));
+            assert_eq!(read(&mut s).0, "zbody");
+            if !cut {
+                assert_eq!(s.poll(1099, &mut Context::from_waker(Waker::noop())), None);
+                assert_eq!(s.next_wake(), Some(1100));
+            }
+            assert_eq!(
+                decision(&mut s, if cut { 103 } else { 1100 }).await,
+                Effect::Quit
+            );
+            task.await.unwrap();
+            drop(s);
+            let home = front.base.path().join("client");
+            let saved = Files::open(&home).unwrap().saved(f.repo, at(doc)).unwrap();
+            assert_eq!(saved.texts[0].words[0].come, "z");
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m.contains("Not saved")).await;
+            assert_eq!(read(&mut s).0, "body");
+            close(&mut s, task).await;
+        }
+    })
+}
+#[test]
+fn leave_disk_refusal_preserves_copy_and_retry() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        let home = f.base.path().join("client");
+        s.handle(0, Event::Insert("x".into()));
+        common::mode(&home, 0o500);
+        s.handle(0, Event::Close);
+        assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
+        assert!(read(&mut s).1.contains("close again"));
+        s.handle(1000, Event::Insert("wrong".into()));
+        s.handle(1000, Event::Command(SelectAll));
+        s.handle(1000, Event::Command(Copy));
+        assert!(
+            matches!(s.poll(1000,&mut Context::from_waker(Waker::noop())),Some(Effect::Write(_,t)) if t=="xbody")
+        );
+        common::mode(&home, 0o700);
+        s.handle(1001, Event::Close);
+        assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+        task.await.unwrap();
+    })
+}
+#[test]
+fn accepted_letters_survive_random_closes() {
+    use common::relay::*;
+    use std::sync::atomic::AtomicBool;
+    run(async {
+        let mut seed = 0x6b02_2695_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        for round in 0..8 {
+            let mut f = Fixture::initialized();
+            let slow = Arc::new(AtomicBool::new(false));
+            let hold = slow.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.edit" && hold.load(Ordering::SeqCst) {
+                    Fate::Hold
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut other, _) = host.client().await;
+            let (doc, last) = make_doc(&f, &mut other, "").await;
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            splice(&f, &mut other, 2, node(doc), last, (0, 0), "R").await;
+            until(&mut s, |t, _| t == "R").await;
+            drop(other);
+            let _host = if round % 3 == 0 {
+                drop(host);
+                until(&mut s, |_, m| m.contains("paused")).await;
+                let host = f.start();
+                until(&mut s, |_, m| m == "Saved").await;
+                host
+            } else {
+                host
+            };
+            let mut expected = String::from("R");
+            for i in 0..(3 + next() % 8) {
+                let mode =
+                    [Mode::Live, Mode::Source, Mode::Split, Mode::Preview][next() as usize % 4];
+                s.handle(0, Event::Mode(mode));
+                s.handle(0, Event::Command(Edge(Forward, false)));
+                let ch = char::from_u32(0x410 + i).unwrap();
+                let before = expected.clone();
+                let action = next() % 4;
+                if action == 0 && expected.len() > 1 {
+                    s.handle(0, Event::Command(Delete(Unit::Cluster, Back)));
+                    if mode != Mode::Preview {
+                        expected.pop();
+                    }
+                } else {
+                    if action == 1 && mode != Mode::Preview {
+                        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+                            panic!()
+                        };
+                        s.handle(0, Event::Pasted(id, Some(ch.to_string())));
+                    } else {
+                        s.handle(0, Event::Insert(ch.to_string()));
+                    }
+                    if mode != Mode::Preview {
+                        expected.push(ch);
+                    }
+                }
+                assert_eq!(read(&mut s).0, expected);
+                s.handle(0, Event::Mode(Mode::Source));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+                if action == 2 && before != expected {
+                    s.handle(0, Event::Command(Undo));
+                    until(&mut s, |_, m| m == "Saved").await;
+                    expected = before;
+                    assert_eq!(read(&mut s).0, expected);
+                }
+            }
+            let delayed = next() % 2 == 0;
+            slow.store(delayed, Ordering::SeqCst);
+            s.handle(0, Event::Command(Edge(Forward, false)));
+            for i in 0..1 + next() % 5 {
+                let ch = char::from_u32(0x4e00 + i).unwrap();
+                s.handle(0, Event::Insert(ch.to_string()));
+                expected.push(ch);
+                if next() % 2 == 0 {
+                    s.handle(0, Event::Front(false));
+                }
+            }
+            assert_eq!(read(&mut s).0, expected);
+            s.handle(0, Event::Close);
+            assert_eq!(
+                decision(&mut s, if delayed { 1000 } else { 1 }).await,
+                Effect::Quit
+            );
+            task.await.unwrap();
+            drop(s);
+            slow.store(false, Ordering::SeqCst);
+            // Offline inspection marks everything "perhaps". Only opening
+            // against the host can tell which records really have the mark.
+            let (app, task) = connected(&front);
+            let mut opening = app.open(at(doc), true).unwrap();
+            let start = opening.start().await.unwrap();
+            let actual = start.text.to_string();
+            if !delayed {
+                assert_eq!(expected, actual);
+                assert!(start.earlier.is_empty());
+            }
+            for ch in expected.chars() {
+                let mut copies = 0;
+                for kept in &start.earlier {
+                    for word in &kept.words {
+                        let count = word.come.matches(ch).count();
+                        if count != 0 && actual.contains(ch) {
+                            assert!(kept.perhaps, "round {round}, unmarked {ch}");
+                        }
+                        copies += count;
+                    }
+                }
+                let present = actual.matches(ch).count();
+                assert!(
+                    present <= 1 && copies <= 1 && present + copies >= 1,
+                    "round {round}, {ch}: {present}/{copies}"
+                );
+            }
+            opening.close(start.earlier).await.unwrap();
+            app.shutdown();
+            task.await.unwrap();
+        }
+    })
+}
+#[test]
+fn writing_list_pointer_and_oversize_paste() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "- one").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Source));
+        s.handle(0, Event::Command(Edge(Forward, false)));
+        s.handle(0, Event::Command(Enter));
+        s.handle(0, Event::Insert("two".into()));
+        s.handle(0, Event::Front(false));
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(read(&mut s).0, "- one\n- two");
+        s.handle(0, Event::Press(64., 49., 3, false));
+        s.handle(0, Event::Release);
+        let Some(Effect::Write(id, line)) = clipboard(&mut s, Copy) else {
+            panic!()
+        };
+        assert_eq!(line, "- one\n");
+        s.handle(0, Event::Taken(id, true));
+        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        s.handle(0, Event::Pasted(id, Some("x".repeat((1 << 20) + 1))));
+        assert_eq!(read(&mut s).0, "- one\n- two");
+        assert!(read(&mut s).1.contains("too large"));
+        let Some(Effect::Write(id, _)) = clipboard(&mut s, Cut) else {
+            panic!()
+        };
+        s.handle(0, Event::Mode(Mode::Preview));
+        s.handle(0, Event::Taken(id, true));
+        s.handle(0, Event::Mode(Mode::Source));
+        assert_eq!(read(&mut s).0, "- one\n- two");
+        close(&mut s, task).await;
+    })
+}
+
+#[test]
+fn caret_survives_surface_eviction_and_scale_change() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "hello").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Front(true));
+        display(&mut s);
+        s.handle(0, Event::Resize(960., 640., 2.));
+        assert!(s.panels()[3].dirty);
+        let mut cx = Context::from_waker(Waker::noop());
+        s.poll(9_900, &mut cx);
+        s.poll(10_000, &mut cx);
+        assert_eq!(s.next_wake(), None);
+        assert!(s.panels()[3].frame.is_some());
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn leave_late_commit_is_filtered_on_reopen() {
+    use common::relay::*;
+    use std::sync::{Mutex, mpsc};
+    run(async {
+        // The relay owns the complete request. Release it a second
+        // after the deadline, even though the writing client has gone.
+        let mut f = Fixture::initialized();
+        let (release, gate) = mpsc::channel();
+        let gate = Mutex::new(Some(gate));
+        let received = Arc::new(tokio::sync::Notify::new());
+        let notify = received.clone();
+        let (front, _) = behind(&mut f, move |text| {
+            if method(text) == "doc.edit"
+                && let Some(wait) = gate.lock().unwrap().take()
+            {
+                notify.notify_one();
+                let time = wait.recv_timeout(common::WAIT).unwrap();
+                assert_eq!(time, 2000);
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (mut witness, observer) = window(&f, doc);
+        until(&mut witness, |_, m| m == "Saved").await;
+        let (mut s, task) = window(&front, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Insert("late".into()));
+        s.handle(0, Event::Close);
+        received.notified().await;
+        assert_eq!(s.poll(999, &mut Context::from_waker(Waker::noop())), None);
+        assert_eq!(decision(&mut s, 1000).await, Effect::Quit);
+        task.await.unwrap();
+        drop(s);
+        let home = front.base.path().join("client");
+        let saved = Files::open(&home).unwrap().saved(f.repo, at(doc)).unwrap();
+        assert_eq!(saved.texts[0].words[0].come, "late");
+        release.send(2000).unwrap();
+        until_time(&mut witness, 2000, |text, _| text == "latebody").await;
+        close(&mut witness, observer).await;
+        let (mut s, task) = window(&front, doc);
+        until(&mut s, |t, _| !t.is_empty()).await;
+        assert_eq!(read(&mut s), ("latebody".into(), "Saved".into()));
+        close(&mut s, task).await;
+        drop(s);
+        assert!(
+            Files::open(home)
+                .unwrap()
+                .saved(f.repo, at(doc))
+                .unwrap()
+                .texts
+                .is_empty()
+        );
+    })
+}
+#[test]
+fn stale_presentation_cannot_cancel_removing_the_preview() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "text").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Split));
+        display(&mut s);
+        s.handle(0, Event::Press(550., 50., 1, false));
+        assert!(!s.panels()[0].dirty, "preview click dirtied source");
+        s.handle(0, Event::Command(SelectAll));
+        let mut pixels = vec![0; 480 * 572 * 4];
+        let picture = s.panels()[1];
+        s.draw(PanelId::Right, &mut pixels, 480).unwrap();
+        s.handle(0, Event::Mode(Mode::Live));
+        s.presented(picture);
+        assert!(s.panels()[1].dirty);
+        display(&mut s);
+        assert!(!s.marked());
+        close(&mut s, task).await;
+    })
+}

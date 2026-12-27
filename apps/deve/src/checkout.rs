@@ -1,8 +1,10 @@
 //! A checkout's bytes, and the one new file that they go to (P7, "Checkout").
 
-use crate::key_file::{Directory, Temp, parent_directory};
+use crate::key_file::Publish;
+use crate::key_file::Temp;
 #[cfg(feature = "testkit")]
 use crate::steps::reached;
+use deve_local::key_file::{Directory, parent_directory};
 use deve_model::{DocId, Frontier, json::Encode, wire::ExportPart};
 use std::{
     ffi::CString,
@@ -128,9 +130,10 @@ impl Draft<'_> {
         let target = self.target;
         let failed = |source| target.failed(source);
         self.file.flush().map_err(failed)?;
-        self.file.get_ref().sync_all().map_err(failed)?;
+        let result = self.file.get_ref().sync_all();
         #[cfg(test)]
-        crate::test_support::synced(self.file.get_ref(), None);
+        let result = crate::test_support::synced(self.file.get_ref(), result, None);
+        result.map_err(failed)?;
         #[cfg(feature = "testkit")]
         reached("synced");
         may()?;
@@ -338,6 +341,7 @@ mod tests {
     #[cfg(feature = "testkit")]
     #[test]
     fn the_text_is_durable_before_its_name_and_the_name_at_the_end() {
+        crate::test_support::forget_synced();
         use crate::test_support::{is_durable, is_durably_gone};
         let scratch = tempfile::tempdir().unwrap();
         let path = scratch.path().join("new");

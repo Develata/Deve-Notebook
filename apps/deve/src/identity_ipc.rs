@@ -11,9 +11,7 @@ use crate::{
         AuthorRow, AuthorRows, CutError, Entry, GrantNow, IdentityStore, Opener, SeamCut,
         SeamError, SeamGrant, SubmitError,
     },
-    key_file, launch,
     session::{self, CallError, HOST_WAIT, Refusal, Version, within},
-    state,
 };
 use deve_ledger::{
     Descriptor,
@@ -23,6 +21,7 @@ use deve_ledger::{
         identity::{AuthorRead, Cut, Grants},
     },
 };
+use deve_local::{key_file, launch, state};
 use deve_model::{
     ActorId, ActorKind, BranchId, Frontier, OpId, RepoId, SignerKey,
     code::Code,

@@ -295,7 +295,14 @@ requests before taking another event. The shell also has the editor's
 clock. After every call, `release_pointer` included, it asks `next_call`
 and calls `tick` at that time. It shows the step that `tick` returns and
 then sends the requests. A single-threaded shell can
-call `Document::poll_next` and still send after `Pending`. The latest
+poll `Document::poll_start` before the first snapshot. Like `start`,
+it returns the snapshot or the same error. While pending, `waiting()`
+reports the host with its code (including older request lookups), the
+disk during claim or durable takeover, or the text during subscription.
+Connection loss takes precedence during a retry. Only the latest start
+waker is kept. A changed answer or completion wakes it. A concurrent
+completion can make the answer `None` before the next poll.
+After start, the shell can call `Document::poll_next` and still send after `Pending`. The latest
 waker replaces the previous one. After a wake, drain events and poll
 again to arm the next wake. `next` uses that same poll, and all three
 calls consume one queue in `try_next` order. At close it hands over the current

@@ -13,9 +13,9 @@ use crate::{
     paper_card::PaperCard,
     root_file,
     root_payload::RootPayload,
-    state,
 };
 use deve_ledger::Descriptor;
+use deve_local::state;
 use std::{cell::Cell, fs::File, io::Write, path::PathBuf, time::Instant};
 
 /// The places of a command whose repository is known: by its configuration, or by `--repo`.

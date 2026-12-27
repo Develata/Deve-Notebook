@@ -5,13 +5,13 @@ use super::{
     serve, signals,
     stream::MIN_WINDOW_BYTES,
 };
-use crate::{
-    device::{DeviceKey, KeyStore},
+use crate::device::{DeviceKey, KeyStore};
+use deve_core::Engine;
+use deve_ledger::store::{ErrorClass, Store, StoreError};
+use deve_local::{
     endpoint::{self, Refusal, SocketName},
     key_file::uid,
 };
-use deve_core::Engine;
-use deve_ledger::store::{ErrorClass, Store, StoreError};
 use deve_model::{
     SignerKey,
     code::Code,
@@ -282,7 +282,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     let mut worker = Worker::start(engine, session, host_key, &config, instance, services)
         .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
-        Some(meta) => endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
+        Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
     };
     let publish = || -> Result<_, Refusal> {
@@ -298,7 +298,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
             Some(listener) => (listener, None),
             None => {
                 let (listener, meta) =
-                    endpoint::publish_tracked(&checked, &name, env.before_unlink)?;
+                    crate::endpoint::publish_tracked(&checked, &name, env.before_unlink)?;
                 (listener, Some(meta))
             }
         };

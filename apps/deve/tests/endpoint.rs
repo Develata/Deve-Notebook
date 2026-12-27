@@ -11,11 +11,11 @@ use std::process::Output;
 use std::process::{Command, ExitStatus};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
-use deve_app::endpoint::{
-    MAX_PATH_BYTES, Refusal, SocketName, check, check_with, publish, remove_if_same, resolve,
-    socket_path,
+use deve_app::endpoint::{publish, remove_if_same};
+use deve_local::endpoint::{
+    MAX_PATH_BYTES, Refusal, SocketName, check, check_with, resolve, socket_path,
 };
-use deve_app::launch;
+use deve_local::launch;
 use deve_model::RepoId;
 use deve_model::code::Code;
 use deve_model::wire::{EndpointReason as Reason, StartFailure};
@@ -513,7 +513,7 @@ fn child(mask: &str, test: &str) -> bool {
     false
 }
 
-fn socket(base: &Path) -> (deve_app::endpoint::CheckedDirectory, SocketName, PathBuf) {
+fn socket(base: &Path) -> (deve_local::endpoint::CheckedDirectory, SocketName, PathBuf) {
     let dir = check(base, owner(base)).unwrap();
     let name = SocketName::new(RepoId([7; 32]), base).unwrap();
     let path = dir.socket_path(&name).unwrap();

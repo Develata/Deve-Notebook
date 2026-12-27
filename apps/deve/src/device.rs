@@ -2,6 +2,7 @@
 
 pub(crate) mod agent;
 
+use crate::key_file::Publish;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
@@ -17,7 +18,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Directory, LeftoverTemps, Refused, parent_directory, uid};
+use crate::key_file::LeftoverTemps;
+use deve_local::key_file::{Directory, Refused, parent_directory, uid};
 
 const MAX_PEM_BYTES: usize = 64 * 1024;
 
@@ -226,7 +228,7 @@ fn check_key_file(file: &File) -> Result<u64, DeviceKeyError> {
     if !metadata.is_file()
         || metadata.uid() != uid()
         || metadata.mode() & 0o7777 != 0o600
-        || crate::acl::allows_others(file)?
+        || deve_local::acl::allows_others(file)?
     {
         return Err(DeviceKeyError::InsecureFile);
     }

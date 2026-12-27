@@ -8,9 +8,9 @@ use crate::{
         EntryId, Head, Journal, Listed, Patience, Want,
         step::{End, Role},
     },
-    state::StateError,
 };
 use deve_ledger::store::RequestStatus;
+use deve_local::state::StateError;
 use deve_model::{OpId, SignerKey};
 use std::time::Duration;
 
@@ -100,7 +100,6 @@ mod tests {
     use crate::{
         identity_store::{CutError, Entry, SeamCut, SeamError, SeamGrant, SubmitError},
         journal::{Action, GRANT, Target, TargetKind},
-        state::StateRoot,
         test_support::is_durably_gone,
     };
     use deve_ledger::store::{
@@ -108,6 +107,7 @@ mod tests {
         codec::RequestKey,
         identity::{AuthorRead, Cut, Grants},
     };
+    use deve_local::state::StateRoot;
     use deve_model::{Frontier, RepoId, request::RequestV1};
     use std::{cell::RefCell, fs, path::PathBuf};
 

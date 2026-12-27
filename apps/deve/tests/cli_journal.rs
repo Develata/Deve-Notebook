@@ -26,8 +26,8 @@ use common::{
 use deve_app::{
     device::{DeviceKey, KeyStore},
     journal::{EntryId, Journal, Patience, Target, TargetKind, Want, step::Role},
-    state::{self, StateRoot},
 };
+use deve_local::state::{self, StateRoot};
 use deve_model::{
     ActorId, NodeId, NodeKind, OpId, Payload, Revocation, RevocationReason, SignerKey,
     code::Code,

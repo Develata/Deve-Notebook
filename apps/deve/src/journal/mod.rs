@@ -23,10 +23,11 @@ pub use format::{Entry, EntryId, Form, Head, Rejection, Target, TargetKind};
 
 #[cfg(test)]
 use crate::test_support::checkpoint;
-use crate::{
+use deve_local::{
     key_file::Directory,
     state::{StateError, StateRoot},
 };
+
 use deve_ledger::store::codec::{DETAIL_PAGE_BYTES, RequestKey};
 use deve_model::{RepoId, request::request_digest};
 use format::{CONFLICT, Fields, Hashed, Name, ReadError};

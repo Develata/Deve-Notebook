@@ -1,0 +1,802 @@
+use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
+use deve_render::{
+    raster::{self, Target},
+    *,
+};
+
+const TOP: f32 = 38.;
+const BAR: f32 = 30.;
+const PAPER: Color = [252, 250, 246, 255];
+const SECONDARY: Color = [104, 99, 90, 255];
+
+fn style(mode: Mode, bar: bool) -> Settings {
+    let length = |x| Length::new(x).unwrap();
+    let face = |size, line, weight| Type::new("System", size, line, weight).unwrap();
+    let link = [45, 91, 122, 255];
+    let ink = if bar { SECONDARY } else { [45, 42, 37, 255] };
+    Settings {
+        flow: Flow::Scroll,
+        mode,
+        table: TableSource::Cell,
+        palette: Palette {
+            paper: if bar { [244, 241, 235, 255] } else { PAPER },
+            text: ink,
+            faint: SECONDARY,
+            link,
+            code: ink,
+            panel: [242, 239, 233, 255],
+            rule: [215, 211, 204, 255],
+            error: [166, 58, 40, 255],
+            accent: link,
+            alerts: [
+                link,
+                [52, 107, 68, 255],
+                link,
+                [138, 90, 16, 255],
+                [166, 58, 40, 255],
+            ],
+            placeholder: SECONDARY,
+            floating: PAPER,
+            dimmed: 120,
+        },
+        metrics: Metrics {
+            text: face(16., 26., 400),
+            code: if bar {
+                face(13., 18., 400)
+            } else {
+                Type::new("Menlo", 14., 24., 400).unwrap()
+            },
+            headings: [
+                (26., 36.),
+                (20., 30.),
+                (17., 27.),
+                (16., 26.),
+                (16., 26.),
+                (16., 26.),
+            ]
+            .map(|(size, line)| face(size, line, 700)),
+            gap: length(12.),
+            indent: length(24.),
+            padding: length(6.),
+            space: length(2.),
+            placeholder: Size::new(96., 64.).unwrap(),
+            margin: length(if bar { 12. } else { 40. }),
+            column: length(65536.),
+        },
+        macros: "".into(),
+        alerts: ["Note", "Tip", "Important", "Warning", "Caution"].map(Into::into),
+    }
+}
+
+/// Presentation of the document.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ModeChoice {
+    /// Render except at the selection.
+    #[default]
+    Live,
+    /// Markdown.
+    Source,
+    /// Read only.
+    Preview,
+    /// Source followed by a preview.
+    Split,
+}
+/// Back to front. Disappearing layers are marked too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelId {
+    /// Main document.
+    Body,
+    /// Right pane.
+    Right,
+    /// Status.
+    Status,
+    /// Insertion point.
+    Caret,
+}
+/// Placement in window points and outstanding damage.
+#[derive(Clone, Copy)]
+pub struct LayerInfo {
+    /// Stable slot.
+    pub id: PanelId,
+    /// None releases the surfaces.
+    pub frame: Option<Rect>,
+    /// Needs a new presentation.
+    pub dirty: bool,
+    drawn: bool,
+    generation: u64,
+}
+impl LayerInfo {
+    fn new(id: PanelId) -> Self {
+        Self {
+            id,
+            frame: None,
+            dirty: false,
+            drawn: false,
+            generation: 0,
+        }
+    }
+    fn mark(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.dirty = true;
+        self.drawn = false;
+    }
+    fn place(&mut self, frame: Option<Rect>) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.mark();
+        }
+    }
+}
+
+struct Page {
+    view: View,
+    report: Report,
+    picture: DisplayList,
+    highlight: Vec<Rect>,
+}
+
+// A stamp also changes when the renderer learns an offscreen height.
+// Compare the instructions for both layers, including their backing arrays.
+fn same_picture(a: &DisplayList, b: &DisplayList) -> bool {
+    a.viewport() == b.viewport()
+        && a.order(Layer::Background) == b.order(Layer::Background)
+        && a.order(Layer::Content) == b.order(Layer::Content)
+        && a.runs() == b.runs()
+        && a.glyphs() == b.glyphs()
+        && a.rectangles() == b.rectangles()
+        && a.paths() == b.paths()
+        && a.segments() == b.segments()
+        && a.externals() == b.externals()
+}
+
+impl Page {
+    fn work(&self) -> bool {
+        self.report.remaining != 0 || self.report.unread != 0
+    }
+    fn layout<'a>(&'a self, doc: &'a Document) -> Layout<'a> {
+        self.view
+            .layout(doc, &self.report.stamp)
+            .expect("updated together")
+    }
+}
+
+pub(super) struct Panel {
+    resources: Resources,
+    size: Size,
+    scale: f32,
+    pub mode: ModeChoice,
+    styles: [Settings; 3],
+    right: Option<Page>,
+    pub layers: [LayerInfo; 4],
+    pub selection: Option<Selection>,
+    pub pointer_down: bool,
+    pub in_right: bool,
+    // An inactive insertion point is a painted place, never a second
+    // editable selection. Map it from the last source stamp.
+    source_head: Option<Pos>,
+    pub caret: Option<Rect>,
+    pub writable: bool,
+    body: Option<Page>,
+    status: Document,
+    bar: Page,
+}
+
+fn update(
+    view: &mut View,
+    doc: &Document,
+    res: &mut Resources,
+    settings: &Settings,
+    viewport: Size,
+    input: (u64, Scroll, Option<Selection>, bool),
+) -> Report {
+    let (now, scroll, selection, pointer_down) = input;
+    view.update(
+        doc,
+        res,
+        &Input {
+            now: Millis(now),
+            revision: doc.revision(),
+            settings,
+            viewport,
+            scroll,
+            selections: selection.as_slice(),
+            pointer_down,
+            reveal: &[],
+        },
+    )
+    .expect("current document revision and finite sizes")
+}
+
+fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
+    let doc = Document::new(text, TextRevision(0)).expect("short status");
+    let mut view = View::new(&doc);
+    let report = update(
+        &mut view,
+        &doc,
+        res,
+        &style(Mode::Source, true),
+        Size::new(width, BAR).unwrap(),
+        (0, Scroll::Keep, None, false),
+    );
+    let mut picture = DisplayList::default();
+    view.layout(&doc, &report.stamp)
+        .unwrap()
+        .paint(&mut picture);
+    (
+        doc,
+        Page {
+            view,
+            report,
+            picture,
+            highlight: vec![],
+        },
+    )
+}
+
+impl Panel {
+    pub fn new(mut resources: Resources, initial: String) -> Self {
+        let size = Size::new(960., 640.).unwrap();
+        let (status, bar) = label(initial, size.width(), &mut resources);
+        let mut panel = Self {
+            resources,
+            size,
+            scale: 1.,
+            mode: ModeChoice::Live,
+            styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false)),
+            right: None,
+            layers: [
+                PanelId::Body,
+                PanelId::Right,
+                PanelId::Status,
+                PanelId::Caret,
+            ]
+            .map(LayerInfo::new),
+            selection: None,
+            pointer_down: false,
+            in_right: false,
+            source_head: None,
+            caret: None,
+            writable: false,
+            body: None,
+            status,
+            bar,
+        };
+        panel.place();
+        panel
+    }
+    pub fn resize(&mut self, width: f32, height: f32, scale: f32) {
+        if let Some(size) = Size::new(width.max(640.), height.max(400.))
+            && scale.is_finite()
+            && scale > 0.
+        {
+            self.size = size;
+            self.scale = scale;
+            self.resources.forget(self.status.id());
+            // The platform also resizes on return from occlusion, after
+            // dropping the surfaces, even when no point has moved.
+            for p in &mut self.layers {
+                if p.frame.is_some() {
+                    p.mark();
+                }
+            }
+            (self.status, self.bar) = label(
+                self.status.text().to_owned(),
+                size.width(),
+                &mut self.resources,
+            );
+            self.place();
+        }
+    }
+    fn place(&mut self) {
+        let v = self.viewport();
+        let body = Rect {
+            x: 0.,
+            y: TOP,
+            width: v.width(),
+            height: v.height(),
+        };
+        self.layers[0].place(Some(body));
+        self.layers[1].place((self.mode == ModeChoice::Split).then_some(Rect {
+            x: v.width(),
+            ..body
+        }));
+        self.layers[2].place(Some(Rect {
+            x: 0.,
+            y: self.size.height() - BAR,
+            width: self.size.width(),
+            height: BAR,
+        }));
+    }
+    pub fn presented(&mut self, picture: LayerInfo) {
+        let layer = &mut self.layers[picture.id as usize];
+        if picture.generation == layer.generation && (layer.drawn || layer.frame.is_none()) {
+            layer.dirty = false;
+            layer.drawn = false;
+        }
+    }
+    pub fn say(&mut self, s: String) {
+        if self.status.text() != s {
+            self.resources.forget(self.status.id());
+            (self.status, self.bar) = label(s, self.size.width(), &mut self.resources);
+            self.layers[2].mark();
+        }
+    }
+    pub fn offset(&self) -> Option<(f32, f32)> {
+        let scroll = &self.body.as_ref()?.report.scroll;
+        Some((
+            scroll.offset.y(),
+            (scroll.content.height() - self.viewport().height()).max(0.),
+        ))
+    }
+    fn viewport(&self) -> Size {
+        Size::new(
+            self.size.width()
+                / if self.mode == ModeChoice::Split {
+                    2.
+                } else {
+                    1.
+                },
+            self.size.height() - TOP - BAR,
+        )
+        .unwrap()
+    }
+    pub fn refresh(&mut self, doc: Option<&Document>, now: u64, scroll: Scroll, advance: bool) {
+        self.place();
+        self.caret = None;
+        let Some(doc) = doc else {
+            if self.body.take().is_some() {
+                self.layers[0].mark();
+            }
+            if self.right.take().is_some() {
+                self.layers[1].mark();
+            }
+            return;
+        };
+        let size = self.viewport();
+        let mode = match self.mode {
+            ModeChoice::Live => Mode::Live,
+            ModeChoice::Source | ModeChoice::Split => Mode::Source,
+            ModeChoice::Preview => Mode::Preview,
+        };
+        self.source_head = if self.in_right {
+            self.body
+                .as_ref()
+                .and_then(|p| doc.map(p.report.stamp.revision(), self.source_head?))
+        } else {
+            self.selection.map(|s| s.head)
+        };
+        let source = if self.in_right {
+            self.source_head
+                .map(|head| Selection { anchor: head, head })
+        } else {
+            self.selection
+        };
+        let mut show = |slot: &mut Option<Page>, mode, scroll, right: bool| {
+            let highlight = self
+                .selection
+                .filter(|s| right == self.in_right && s.anchor.offset != s.head.offset);
+            let (mut view, old) = match slot.take() {
+                Some(page) if page.report.stamp.document() == doc.id() => (
+                    page.view,
+                    Some((page.report.stamp, page.picture, page.highlight)),
+                ),
+                _ => (View::new(doc), None),
+            };
+            if advance
+                && old
+                    .as_ref()
+                    .is_some_and(|(s, ..)| s.revision() == doc.revision())
+            {
+                view.advance(doc, &mut self.resources, 32)
+                    .expect("same revision");
+            }
+            let report = update(
+                &mut view,
+                doc,
+                &mut self.resources,
+                &self.styles[match mode {
+                    Mode::Live => 0,
+                    Mode::Source => 1,
+                    Mode::Preview => 2,
+                }],
+                size,
+                (
+                    now,
+                    scroll,
+                    if right { self.selection } else { source },
+                    self.pointer_down && self.in_right == right,
+                ),
+            );
+            let layout = view.layout(doc, &report.stamp).expect("just updated");
+            let mut rects = vec![];
+            if let Some(sel) = highlight {
+                let (a, b) = (sel.anchor.offset, sel.head.offset);
+                if layout.rects(a.min(b)..a.max(b), &mut rects).is_err() {
+                    rects.clear();
+                }
+            }
+            let layer = &mut self.layers[usize::from(right)];
+            let picture = match old {
+                Some((stamp, picture, previous)) if stamp == report.stamp => {
+                    if previous != rects {
+                        layer.mark();
+                    }
+                    picture
+                }
+                _ => {
+                    let mut picture = DisplayList::default();
+                    layout.paint(&mut picture);
+                    if old.is_none_or(|(_, prev, h)| h != rects || !same_picture(&prev, &picture)) {
+                        layer.mark();
+                    }
+                    picture
+                }
+            };
+            *slot = Some(Page {
+                view,
+                report,
+                picture,
+                highlight: rects,
+            });
+        };
+        show(
+            &mut self.body,
+            mode,
+            if self.in_right { Scroll::Keep } else { scroll },
+            false,
+        );
+        if self.mode == ModeChoice::Split {
+            // The public correspondence is a source place, even when
+            // two blocks have different heights or hide their markers.
+            let follow = self
+                .body
+                .as_ref()
+                .and_then(|p| p.layout(doc).lines().next())
+                .map_or(Scroll::Keep, |l| Scroll::To {
+                    at: Pos {
+                        offset: l.range.start,
+                        affinity: Affinity::After,
+                    },
+                    align: Align::Start,
+                });
+            show(
+                &mut self.right,
+                Mode::Preview,
+                if self.in_right { scroll } else { follow },
+                true,
+            );
+        } else {
+            self.right = None;
+        }
+        if let (Some(p), Some(sel)) = (&self.body, source)
+            && let Ok(c) = p.layout(doc).caret(sel.head)
+        {
+            let r = c.rect;
+            let y = r.y.max(0.);
+            let height = (r.y + r.height).min(size.height()) - y;
+            if height >= 1. && r.x >= 0. && r.x < size.width() {
+                self.caret = Some(Rect {
+                    x: r.x.min(size.width() - 1.),
+                    y: y + TOP,
+                    width: 1.,
+                    height,
+                });
+            }
+        }
+    }
+    pub fn blink(&mut self, on: bool) {
+        self.layers[3].place(self.caret.filter(|_| on));
+    }
+    pub fn visual(
+        &mut self,
+        editor: &mut deve_editor::Editor,
+        now: u64,
+        mut command: impl FnMut(
+            &mut deve_editor::Editor,
+            &View,
+            &Stamp,
+        ) -> Result<(), deve_editor::VisualError>,
+    ) -> Result<(), deve_editor::VisualError> {
+        use deve_editor::VisualError;
+        let mut stale = None;
+        // Word motion may cross several blocks without a stop.
+        for _ in 0..256 {
+            let page = if self.in_right {
+                self.right.as_mut()
+            } else {
+                self.body.as_mut()
+            }
+            .ok_or(QueryError::NoSuchPlace)?;
+            match command(editor, &page.view, &page.report.stamp) {
+                Err(VisualError::Query(QueryError::NotLaidOut(need))) => {
+                    let f = editor.frame().map_err(|_| QueryError::NoSuchPlace)?;
+                    page.view.prepare(f.document, &mut self.resources, &need)?;
+                }
+                Err(VisualError::Stale(_)) if stale.as_ref() != Some(&page.report.stamp) => {
+                    stale = Some(page.report.stamp.clone());
+                    let f = editor.frame().map_err(|_| QueryError::NoSuchPlace)?;
+                    self.selection = Some(f.selection);
+                    self.refresh(Some(f.document), now, Scroll::Keep, false);
+                }
+                result => return result,
+            }
+        }
+        Err(QueryError::NoSuchPlace.into())
+    }
+    pub fn due(&self, now: u64) -> Option<u64> {
+        self.body
+            .iter()
+            .chain(&self.right)
+            .filter_map(|p| {
+                if p.work() {
+                    Some(now)
+                } else {
+                    p.report.next_update.map(|t| t.0)
+                }
+            })
+            .min()
+    }
+
+    pub fn tree(&self, doc: Option<&Document>) -> TreeUpdate {
+        let mut window = Node::new(Role::Window);
+        window.set_children(vec![NodeId(1), NodeId(2)]);
+        let mut area = Node::new(Role::MultilineTextInput);
+        area.set_label("Document");
+        if !self.writable {
+            area.set_read_only();
+        }
+        let mut status = Node::new(Role::Status);
+        status.set_label(self.status.text());
+        let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
+        if let (Some(doc), Some(page)) = (doc, &self.body) {
+            let layout = page.layout(doc);
+            for line in layout.lines() {
+                let mut append = |text: &str, source: Option<&str>| {
+                    let mut run = Node::new(Role::TextRun);
+                    run.set_value(text);
+                    if let Some(tex) = source {
+                        run.set_label(tex);
+                    }
+                    run.set_character_lengths(
+                        text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>(),
+                    );
+                    let r = line.rect;
+                    let px = |v: f32| f64::from(v * self.scale);
+                    run.set_bounds(accesskit::Rect::new(
+                        px(r.x),
+                        px(TOP + r.y),
+                        px(r.x + r.width),
+                        px(TOP + r.y + r.height),
+                    ));
+                    let id = NodeId(nodes.len() as u64 + 1);
+                    area.push_child(id);
+                    nodes.push((id, run));
+                };
+                // A typed object character, a task and an image are not
+                // formulas. Ask the renderer for the source at each object.
+                let mut start = 0;
+                if line.text.contains('\u{fffc}')
+                    && let Ok(passage) = layout.passage(Pos {
+                        offset: line.range.start,
+                        affinity: Affinity::After,
+                    })
+                {
+                    for (i, ch) in line.text.match_indices('\u{fffc}') {
+                        let offset = passage.at + i;
+                        let [at, _] = passage.places(offset..offset + ch.len());
+                        if let Ok(Some(Object {
+                            kind: ObjectKind::Formula,
+                            range,
+                        })) = layout.beside(at, Affinity::After)
+                        {
+                            if start < i {
+                                append(&line.text[start..i], None);
+                            }
+                            append(ch, doc.text().get(range));
+                            start = i + ch.len();
+                        }
+                    }
+                }
+                if start == 0 || start < line.text.len() {
+                    append(&line.text[start..], None);
+                }
+            }
+        }
+        nodes.push((NodeId(1), area));
+        TreeUpdate {
+            nodes,
+            tree: Some(TreeInfo::new(NodeId(0))),
+            tree_id: TreeId::ROOT,
+            focus: NodeId(1),
+        }
+    }
+
+    pub fn lines<'a>(&'a self, doc: Option<&'a Document>) -> impl Iterator<Item = &'a str> {
+        self.body
+            .iter()
+            .chain(&self.right)
+            .filter_map(move |page| doc.map(|d| (d, page)))
+            .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
+    }
+
+    pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
+        for p in &mut self.layers {
+            if p.frame.is_some() {
+                p.mark();
+            }
+        }
+        self.resources = Resources::new(fonts, Limits::default())?;
+        (self.status, self.bar) = label(
+            self.status.text().to_owned(),
+            self.size.width(),
+            &mut self.resources,
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "testkit")]
+    pub fn glyphs(&self) -> usize {
+        // Missing characters are drawn as rectangles.
+        self.body.as_ref().map_or(0, |p| p.picture.glyphs().len())
+    }
+
+    pub fn draw(
+        &mut self,
+        id: PanelId,
+        pixels: &mut [u8],
+        width: u32,
+    ) -> Result<(), raster::Error> {
+        let scale = self.scale;
+        let layer = &mut self.layers[id as usize];
+        let frame = layer.frame.ok_or(raster::Error::Surface)?;
+        let height = (frame.height * scale).round() as u32;
+        let stride = width as usize * 4;
+        if width < (frame.width * scale).round() as u32
+            || stride.checked_mul(height as usize) != Some(pixels.len())
+            || height == 0
+        {
+            return Err(raster::Error::Surface);
+        }
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel.copy_from_slice(if id == PanelId::Caret {
+                &[45, 91, 122, 255]
+            } else {
+                &PAPER
+            });
+        }
+        let mut paint = |page: &Page, pixels: &mut [u8]| {
+            for layer in [Layer::Background, Layer::Content] {
+                if layer == Layer::Content {
+                    for r in &page.highlight {
+                        let x = |v: f32| ((v * scale).round() as usize).min(width as usize);
+                        let y = |v: f32| ((v * scale).round() as usize).min(height as usize);
+                        for row in y(r.y)..y(r.y + r.height) {
+                            let start = row * stride;
+                            for pixel in pixels[start + x(r.x) * 4..start + x(r.x + r.width) * 4]
+                                .chunks_exact_mut(4)
+                            {
+                                pixel.copy_from_slice(&[188, 218, 240, 255]);
+                            }
+                        }
+                    }
+                }
+                raster::draw(
+                    &page.picture,
+                    &mut self.resources,
+                    Target {
+                        width,
+                        height: (pixels.len() / stride) as u32,
+                        scale,
+                        pixels,
+                        layer,
+                    },
+                )?;
+            }
+            Ok::<_, raster::Error>(())
+        };
+        match id {
+            PanelId::Caret => {}
+            PanelId::Status => paint(&self.bar, pixels)?,
+            _ => {
+                let page = if id == PanelId::Body {
+                    &self.body
+                } else {
+                    &self.right
+                };
+                if let Some(page) = page {
+                    paint(page, pixels)?;
+                }
+            }
+        }
+        layer.drawn = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panel() -> Panel {
+        Panel::new(
+            Resources::new(vec![], Limits::default()).unwrap(),
+            "Read only".into(),
+        )
+    }
+
+    #[test]
+    fn heading_at_top_is_rendered_without_a_source_marker() {
+        let mut p = panel();
+        let doc = Document::new("# Heading".into(), TextRevision(1)).unwrap();
+        p.refresh(Some(&doc), 0, Scroll::Keep, false);
+        let tree = p.tree(Some(&doc));
+        let runs: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TextRun)
+            .map(|(_, n)| n.value().unwrap())
+            .collect();
+        assert_eq!(runs, ["Heading"]);
+    }
+
+    #[test]
+    fn a_formula_run_names_its_source() {
+        let mut p = panel();
+        let doc = Document::new("Here is $x^2$.".into(), TextRevision(1)).unwrap();
+        p.refresh(Some(&doc), 0, Scroll::Keep, false);
+        assert!(
+            p.tree(Some(&doc))
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::TextRun && node.label() == Some("$x^2$"))
+        );
+    }
+
+    #[test]
+    fn only_presenting_the_current_frame_clears_damage() {
+        let mut p = panel();
+        let mut pixels = vec![0; 960 * 30 * 4];
+        p.draw(PanelId::Status, &mut pixels, 960).unwrap();
+        p.presented(p.layers[0]);
+        assert!(p.layers[2].dirty);
+        p.say("Loading…".into());
+        p.presented(p.layers[2]);
+        assert!(p.layers[2].dirty);
+        p.draw(PanelId::Status, &mut pixels, 960).unwrap();
+        p.presented(p.layers[2]);
+        assert!(!p.layers[2].dirty);
+        assert!(p.layers[0].dirty);
+    }
+
+    #[test]
+    fn advance_to_idle_at_a_hundred_thousand_characters() {
+        let mut panel = panel();
+        let doc = Document::new("line of text here!\n\n".repeat(5000), TextRevision(1)).unwrap();
+        assert_eq!(doc.text().len(), 100_000);
+        panel.refresh(Some(&doc), 0, Scroll::Keep, false);
+        assert_eq!(panel.due(0), Some(0));
+        let marks = panel.layers[0].generation;
+        for n in 1..200 {
+            if panel.due(n).is_none() {
+                break;
+            }
+            panel.refresh(Some(&doc), n, Scroll::Keep, true);
+        }
+        assert_eq!(panel.due(201), None);
+        assert_eq!(panel.layers[0].generation - marks, 0);
+        panel.refresh(
+            Some(&doc),
+            201,
+            Scroll::By(Delta::new(0., -200.).unwrap()),
+            false,
+        );
+        assert_eq!(panel.layers[0].generation, marks);
+        panel.refresh(
+            Some(&doc),
+            202,
+            Scroll::By(Delta::new(0., 200.).unwrap()),
+            false,
+        );
+        assert!(panel.layers[0].generation > marks);
+    }
+}

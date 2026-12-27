@@ -94,6 +94,9 @@ impl Stream {
 
     pub fn access(&self, peer: Peer, blocked: Option<Code>) {
         let access = if let Some(code) = blocked.or_else(|| self.paused.clone()) {
+            if self.point.is_none() {
+                self.port.waiting(crate::Waiting::Host(code.clone()));
+            }
             Access::Paused(code)
         } else if !self.up {
             Access::Paused("Settling".into())

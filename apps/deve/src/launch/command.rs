@@ -1,42 +1,6 @@
-//! The argv of a host that this process starts, for the CLI and for `init`.
-
 use crate::host;
 use deve_model::RepoId;
-use std::{path::Path, process::Command};
-
-/// A repository ID as argv text: 64 lowercase hexadecimal digits.
-pub fn repo_to_hex(repo: RepoId) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(64);
-    for byte in repo.0 {
-        write!(text, "{byte:02x}").unwrap();
-    }
-    text
-}
-
-/// The one place that builds the argv of a host this process starts. It reads
-/// only the host's own `Config`, which holds paths, the repository pin and, for
-/// `init` alone, the public descriptor (root *public* key and nonce): no seed,
-/// passphrase, card or token ever reaches an argument (D5).
-pub fn host_command(exe: &Path, config: &host::Config) -> Command {
-    let mut command = Command::new(exe);
-    command
-        .args(["host", "--spawned", "--store"])
-        .arg(&config.store)
-        .arg("--repo")
-        .arg(repo_to_hex(config.repo))
-        .arg("--device-dir")
-        .arg(&config.device_dir);
-    if let Some(dir) = &config.runtime_dir {
-        command.arg("--runtime-dir").arg(dir);
-    }
-    if let Some(descriptor) = &config.descriptor {
-        command
-            .arg("--descriptor")
-            .arg(super::descriptor_to_hex(descriptor));
-    }
-    command
-}
+use std::path::Path;
 
 #[cfg(test)]
 mod tests {
@@ -62,7 +26,7 @@ mod tests {
         );
         config.runtime_dir = Some(PathBuf::from("/runtime"));
         let argv = |config: &host::Config| -> (OsString, Vec<OsString>) {
-            let command = host_command(Path::new("/bin/deve"), config);
+            let command = crate::session::host_command(Path::new("/bin/deve"), config);
             (
                 command.get_program().to_owned(),
                 command.get_args().map(OsString::from).collect(),

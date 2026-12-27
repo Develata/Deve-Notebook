@@ -1,8 +1,8 @@
 //! What a refused command leaves of its input for its user (S2 §2.7, §6.2; P7, "Drafts"). The
 //! files are written here and nowhere else, and nothing reads them back.
 
-use crate::{
-    journal::{Entry, EntryId, Publication},
+use crate::journal::{Entry, EntryId, Publication};
+use deve_local::{
     key_file::Directory,
     state::{StateError, StateRoot},
 };
@@ -336,6 +336,7 @@ mod tests {
     #[cfg(feature = "owner")]
     #[test]
     fn what_was_not_signed_is_kept_whole() {
+        crate::test_support::forget_synced();
         use crate::entries::{Draft, GovernanceAction};
         use deve_ledger::store::{codec::Detail, identity::Cut};
         use deve_model::{

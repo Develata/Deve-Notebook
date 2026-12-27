@@ -1,10 +1,12 @@
 //! Publishing a file, the leftovers of those who died at it, and the lock (S2 §1.8).
 
 use super::format::ReadError;
-use crate::key_file::{Directory, check_private_file, is_temp_name};
+use crate::key_file::Publish;
+use crate::key_file::is_temp_name;
 pub(super) use crate::key_file::{try_lock, wait_lock};
 #[cfg(test)]
 use crate::test_support::{checkpoint, synced};
+use deve_local::key_file::{Directory, check_private_file};
 use std::{
     ffi::{CStr, CString},
     fs::{File, Permissions, TryLockError},
@@ -174,9 +176,10 @@ impl<'d> Publication<'d> {
 
     /// Make the contents durable. A file has its name only after this.
     pub(crate) fn sync(&mut self) -> io::Result<()> {
-        self.file().sync_all()?;
+        let result = self.file().sync_all();
         #[cfg(test)]
-        synced(self.file(), None);
+        let result = synced(self.file(), result, None);
+        result?;
         #[cfg(test)]
         checkpoint("temp-synced");
         #[cfg(feature = "testkit")]

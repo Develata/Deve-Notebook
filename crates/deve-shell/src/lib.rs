@@ -1,0 +1,525 @@
+//! One editable document. The application owns time and presentation.
+#![forbid(unsafe_code)]
+mod commands;
+use commands::send;
+pub use commands::{Command, MENU, MenuAction, MenuItem};
+pub use deve_editor::{Direction, Motion, Unit};
+mod panel;
+mod pointer;
+mod status;
+
+pub use accesskit::{Role, TreeUpdate};
+use deve_client::{Address, Client, ClientError, Document};
+use deve_editor::{Editor, HostEvent, Request};
+use deve_render::{Delta, Limits, Resources, Scroll, raster};
+pub use deve_render::{Font, FontError};
+use panel::Panel;
+pub use panel::{LayerInfo, ModeChoice as Mode, PanelId};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+/// A window event, in logical points.
+pub enum Event {
+    /// A new viewport and its backing scale.
+    Resize(f32, f32, f32),
+    /// Positive towards the end of the document.
+    Scroll(f32, f32),
+    /// Change the presentation of this opening.
+    Mode(Mode),
+    /// Press at a window point with click count and shift state.
+    Press(f32, f32, u8, bool),
+    /// Continue in the original pane, including outside the window.
+    Drag(f32, f32),
+    /// Release or cancel, including another button.
+    Release,
+    /// Plain text committed at the current selection.
+    Insert(String),
+    /// Keyboard or menu action.
+    Command(Command),
+    /// Result of publishing Markdown.
+    Taken(Ticket, bool),
+    /// Plain text, if any, from the clipboard.
+    Pasted(Ticket, Option<String>),
+    /// Window gained or lost key status.
+    Front(bool),
+    /// The next scheduled call.
+    Wake,
+    /// Cancel an opening, close, or retry a failed close.
+    Close,
+}
+
+/// One clipboard request for one opening. Equality is by identity.
+#[derive(Debug, Clone)]
+pub struct Ticket(std::sync::Arc<()>);
+impl PartialEq for Ticket {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Ticket {}
+
+/// Platform work after input or client news.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// Publish text then return Taken.
+    Write(Ticket, String),
+    /// Read text then return Pasted.
+    Read(Ticket),
+    /// The disk has released this window.
+    Quit,
+    /// Cancel termination and let the user retry.
+    Stay,
+}
+
+/// Construction failed before any document was opened.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Invalid platform font.
+    #[error(transparent)]
+    Font(#[from] FontError),
+    /// No free opening or local storage.
+    #[error(transparent)]
+    Open(#[from] ClientError),
+}
+
+type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>>;
+
+/// The application polls on each client wake. Draw only when marked.
+pub struct Shell {
+    client: Client,
+    document: Option<Document>,
+    closing: Option<Closing>,
+    leave_by: Option<u64>,
+    warned: Option<deve_editor::EditId>,
+    lost: Option<deve_editor::Reason>,
+    clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
+    effect: Option<Effect>,
+    editor: Option<Editor>,
+    panel: Panel,
+    stopped: bool,
+    failed: bool,
+    retry: bool,
+    notice: Option<&'static str>,
+    edge: Option<(u64, f32, f32)>,
+    front: bool,
+    blink_at: Option<u64>,
+    lit: bool,
+    now: u64,
+    idle_at: Option<u64>,
+}
+
+// Polling is also the handoff point. Never look ahead past a request.
+fn drain(
+    editor: &mut Editor,
+    now: u64,
+    leaving: bool,
+    mut exchange: impl FnMut(Vec<Request>, bool) -> Option<HostEvent>,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut follow = false;
+    for n in 0..=256 {
+        // At the first pause finish its handoff, even if the next event
+        // would immediately restore access.
+        let done = n == 256 || (leaving && editor.may_change().is_err());
+        let Some(event) = exchange(editor.requests(), done) else {
+            return (changed, follow);
+        };
+        // Only an answer that explicitly places the caret overrides the
+        // selection carried along by changes from the host.
+        let before = editor.selection();
+        let change = editor.take(now, event);
+        follow |= before.carried(&change, editor.view()) != editor.selection();
+        changed = true;
+    }
+    (changed, follow)
+}
+
+impl Shell {
+    /// Open on the supplied connection, always with backups.
+    pub fn new(client: Client, address: Address, fonts: Vec<Font>) -> Result<Self, Error> {
+        let resources = Resources::new(fonts, Limits::default())?;
+        let document = client.open(address, true)?;
+        let panel = Panel::new(
+            resources,
+            status::opening(deve_client::Waiting::Host("Connecting".into())),
+        );
+        Ok(Self {
+            client,
+            document: Some(document),
+            panel,
+            editor: None,
+            closing: None,
+            leave_by: None,
+            warned: None,
+            lost: None,
+            clipboard: None,
+            effect: None,
+            stopped: false,
+            failed: false,
+            retry: false,
+            notice: None,
+            edge: None,
+            front: false,
+            blink_at: None,
+            lit: true,
+            now: 0,
+            idle_at: None,
+        })
+    }
+    /// A mark survives drawing until the platform hands the picture over.
+    pub fn marked(&self) -> bool {
+        self.panels().iter().any(|p| p.dirty)
+    }
+    /// Panel placements and changes in stacking order.
+    pub fn panels(&self) -> &[LayerInfo] {
+        &self.panel.layers
+    }
+    /// Acknowledge exactly the placement drawn or removed by the platform.
+    pub fn presented(&mut self, picture: LayerInfo) {
+        self.panel.presented(picture)
+    }
+    /// The vertical position and its upper bound, in points.
+    pub fn offset(&self) -> Option<(f32, f32)> {
+        self.panel.offset()
+    }
+    /// A window, its visible lines and its status.
+    pub fn accessibility(&mut self) -> TreeUpdate {
+        self.panel.tree(frame(&mut self.editor))
+    }
+    /// Text on screen for platform font fallback.
+    pub fn lines(&mut self) -> impl Iterator<Item = &str> {
+        self.panel.lines(frame(&mut self.editor))
+    }
+    /// Rebuild with additional font faces while holding the current line.
+    pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
+        self.panel.set_fonts(fonts)?;
+        self.refresh(Scroll::Keep, false);
+        Ok(())
+    }
+    /// Number of displayed body glyphs.
+    #[cfg(feature = "testkit")]
+    pub fn glyphs(&mut self) -> usize {
+        self.panel.glyphs()
+    }
+    /// The full visible height, with width including any row padding.
+    pub fn draw(
+        &mut self,
+        id: PanelId,
+        pixels: &mut [u8],
+        width: u32,
+    ) -> Result<(), raster::Error> {
+        self.panel.draw(id, pixels, width)
+    }
+    /// Earliest absolute deadline on the caller's millisecond clock.
+    pub fn next_wake(&self) -> Option<u64> {
+        if self.closing.is_some() || self.stopped {
+            return self.idle_at;
+        }
+        [
+            self.idle_at,
+            self.panel.due(self.now),
+            self.leave_by,
+            self.blink_at,
+            self.edge.map(|e| e.0),
+            self.editor.as_ref().and_then(Editor::next_call),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    /// Drop any spare surface when idle.
+    pub fn idle(&self) -> bool {
+        self.idle_at.is_none()
+    }
+
+    fn refresh(&mut self, scroll: Scroll, advance: bool) {
+        let f = self.editor.as_mut().and_then(|e| e.frame().ok());
+        self.panel.pointer_down = f.as_ref().is_some_and(|f| f.pointer_down);
+        if !self.panel.pointer_down {
+            self.edge = None;
+        }
+        self.panel.selection = f.as_ref().map(|f| f.selection);
+        self.panel
+            .refresh(f.map(|f| f.document), self.now, scroll, advance);
+        self.panel.blink(self.front && self.lit);
+        self.say();
+    }
+    /// Insertion point in window coordinates, also during a blink.
+    pub fn caret(&self) -> Option<deve_render::Rect> {
+        self.panel.caret
+    }
+    /// Apply input. Poll afterwards to perform pending client work.
+    pub fn handle(&mut self, now: u64, event: Event) {
+        self.now = now;
+        let scroll = match event {
+            Event::Resize(w, h, s) => {
+                self.panel.resize(w, h, s);
+                Scroll::Keep
+            }
+            Event::Scroll(x, y) => {
+                let Some(delta) = Delta::new(x, y) else {
+                    return;
+                };
+                Scroll::By(delta)
+            }
+            Event::Press(x, y, count, shift) => {
+                self.release();
+                self.press(x, y, count, shift);
+                Scroll::Keep
+            }
+            Event::Drag(x, y) => {
+                self.drag(x, y);
+                Scroll::Keep
+            }
+            Event::Release => {
+                self.release();
+                Scroll::Keep
+            }
+            Event::Mode(mode) => {
+                self.release();
+                self.panel.in_right = false;
+                self.panel.mode = mode;
+                Scroll::Keep
+            }
+            Event::Command(c) => {
+                if !self.enabled(c) {
+                    return;
+                }
+                self.release();
+                let result = self.command(c);
+                self.finish(result)
+            }
+            Event::Taken(id, ok) => {
+                let result = self.answer(id, ok, None);
+                self.finish(result)
+            }
+            Event::Pasted(id, text) => {
+                let result = self.answer(id, false, text);
+                self.finish(result)
+            }
+            Event::Insert(text) => {
+                self.release();
+                let result = self.insert(&text);
+                self.finish(result)
+            }
+            Event::Front(front) => {
+                self.front = front;
+                if !front {
+                    self.release();
+                }
+                if !front && let Some(e) = &mut self.editor {
+                    e.end_step(now);
+                    self.flush();
+                }
+                Scroll::Keep
+            }
+            Event::Wake => return,
+            Event::Close => {
+                self.release();
+                if self.leave_by.is_some() || self.document.is_none() {
+                    return;
+                }
+                self.leave_by = Some(now.saturating_add(1000));
+                self.clipboard = None;
+                self.effect = None;
+                if let Some(e) = &mut self.editor {
+                    e.end_step(now);
+                }
+                self.flush();
+                // end_step can expire a gap and change the displayed text.
+                self.refresh(Scroll::Keep, false);
+                self.try_close();
+                return;
+            }
+        };
+        self.lit = true;
+        self.blink_at = self.front.then(|| now.saturating_add(500));
+        self.idle_at = Some(now.saturating_add(10_000));
+        self.refresh(scroll, false);
+    }
+
+    fn try_close(&mut self) {
+        let Some(end) = self.leave_by else { return };
+        if self.now < end
+            && !self.failed
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.may_change().is_ok() && e.pending().next().is_some())
+        {
+            return;
+        }
+        self.leave_by = None;
+        let Some(editor) = &self.editor else {
+            // Even if start succeeded and the editor refused its text, never
+            // replace an earlier backup with an empty one.
+            self.document.take();
+            self.stopped = true;
+            self.client.shutdown();
+            self.effect = Some(Effect::Quit);
+            return;
+        };
+        // Text backups cannot represent history commands. Require a second
+        // close for the same outstanding command, never replay it blindly.
+        if let Some(id) = outstanding(editor)
+            && self.warned != Some(id)
+        {
+            self.warned = Some(id);
+            self.say();
+            self.effect = Some(Effect::Stay);
+            return;
+        }
+        let backup = editor.backup();
+        let Some(mut document) = self.document.take() else {
+            return;
+        };
+        self.closing = Some(Box::pin(async move {
+            let result = document.close(backup).await;
+            (document, result)
+        }));
+    }
+
+    /// Drain notifications before advancing speculative layout.
+    pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
+        self.now = now;
+        self.idle_at.take_if(|t| *t <= now);
+        if self.blink_at.is_some_and(|t| self.idle() || t <= now) {
+            self.lit = self.idle() || !self.lit;
+            self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
+            self.panel.blink(self.lit && self.front);
+        }
+        if self.effect.is_some() {
+            return self.effect.take();
+        }
+        self.scroll_edge();
+        if let Some(closing) = &mut self.closing {
+            let Poll::Ready((document, result)) = closing.as_mut().poll(cx) else {
+                return None;
+            };
+            self.closing = None;
+            if result.is_ok() {
+                self.stopped = true;
+                self.client.shutdown();
+                return Some(Effect::Quit);
+            }
+            self.document = Some(document);
+            self.retry = true;
+            self.say();
+            return Some(Effect::Stay);
+        }
+        if self.stopped {
+            return None;
+        }
+        let document = self.document.as_mut().expect("live opening");
+        let mut changed = false;
+        if self.editor.is_none() {
+            match document.poll_start(cx) {
+                Poll::Pending => {
+                    if let Some(reason) = document.waiting() {
+                        self.panel.say(status::opening(reason));
+                    }
+                    return None;
+                }
+                Poll::Ready(Err(error)) => {
+                    self.stopped = true;
+                    self.panel.say(status::failed(&error));
+                    return None;
+                }
+                Poll::Ready(Ok(start)) => {
+                    let Ok(editor) = Editor::open(start, now) else {
+                        self.stopped = true;
+                        self.panel.say(status::INVALID.into());
+                        return None;
+                    };
+                    self.editor = Some(editor);
+                    changed = true;
+                }
+            }
+        }
+        let editor = self.editor.as_mut().unwrap();
+        if editor.next_call().is_some_and(|t| t <= now) {
+            editor.tick(now);
+            changed = true;
+        }
+        let (news, follow) = drain(
+            editor,
+            now,
+            self.leave_by.is_some(),
+            |requests, yield_now| {
+                self.failed |= !send(document, requests);
+                if yield_now {
+                    cx.waker().wake_by_ref();
+                    return None;
+                }
+                match document.poll_next(cx) {
+                    Poll::Ready(event) => event,
+                    Poll::Pending => None,
+                }
+            },
+        );
+        if changed || news {
+            let scroll = if follow {
+                commands::bring(editor).unwrap_or(Scroll::Keep)
+            } else {
+                Scroll::Keep
+            };
+            if editor.closed().is_some() {
+                self.release();
+            }
+            self.refresh(scroll, false);
+        } else if self.panel.due(now).is_some_and(|t| t <= now) {
+            self.refresh(Scroll::Keep, true);
+        }
+        self.try_close();
+        if self.closing.is_some() {
+            cx.waker().wake_by_ref();
+        }
+        self.effect.take()
+    }
+}
+
+fn outstanding(editor: &Editor) -> Option<deve_editor::EditId> {
+    editor
+        .pending()
+        .filter(|p| p.changes.is_none())
+        .map(|p| p.edit)
+        .last()
+}
+
+fn frame(editor: &mut Option<Editor>) -> Option<&deve_render::Document> {
+    Some(editor.as_mut()?.frame().ok()?.document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_editor::{Access, Changes, Names, Revision, Start, Text};
+    #[test]
+    fn send_resync_before_taking_the_next_event() {
+        let mut editor = Editor::open(
+            Start::new(Revision(0), Text::default(), Names::default()),
+            0,
+        )
+        .unwrap();
+        let mut turn = 0;
+        drain(&mut editor, 0, false, |requests, _| {
+            turn += 1;
+            match turn {
+                1 => Some(HostEvent::Changed {
+                    from: Revision(1),
+                    to: Revision(2),
+                    changes: Changes::identity(0),
+                    answer: None,
+                }),
+                2 => {
+                    assert!(matches!(requests.as_slice(), [Request::Resync { .. }]));
+                    Some(HostEvent::Access(Access::ReadWrite))
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(turn, 3);
+    }
+}

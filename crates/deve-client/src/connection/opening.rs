@@ -5,7 +5,7 @@ use crate::{
     backup::{Backup, Found},
     disk::Batch,
     identity::Ids,
-    shell::Port,
+    shell::{Port, Waiting},
 };
 use deve_editor::Kept;
 use deve_model::{RepoId, SignerKey, wire::*};
@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 #[derive(Default)]
-pub(super) struct Opening {
+pub(crate) struct Opening {
     roots: Option<Vec<Backup>>,
     lookup: Option<VecDeque<RequestStatus>>,
     answers: Vec<Found>,
@@ -31,6 +31,19 @@ impl Opening {
     /// True once it is safe to expose the first snapshot. Polling a
     /// disk fence never occupies the connection.
     pub fn ready(&mut self, port: &Port, repo: RepoId, store: &Bytes, key: SignerKey) -> bool {
+        let ready = self.prepare(port, repo, store, key);
+        let reason = if ready {
+            Waiting::Text
+        } else if self.lookup.as_ref().is_some_and(|calls| !calls.is_empty()) {
+            Waiting::Host("Settling".into())
+        } else {
+            Waiting::Disk
+        };
+        port.waiting(reason);
+        ready
+    }
+
+    fn prepare(&mut self, port: &Port, repo: RepoId, store: &Bytes, key: SignerKey) -> bool {
         if let Some(fence) = self.fence {
             return port.disk.status().durable >= fence;
         }
@@ -85,7 +98,7 @@ impl Opening {
         false
     }
 
-    pub async fn step<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(super) async fn step<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         socket: &mut Socket<S>,
     ) -> Round<Result<bool, ErrorCode>> {

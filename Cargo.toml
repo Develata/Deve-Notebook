@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor", "crates/deve-render", "crates/deve-client"]
+members = ["apps/deve-desktop", "crates/deve-shell", "crates/deve-local", "apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor", "crates/deve-render", "crates/deve-client"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -13,6 +13,22 @@ repository = "https://github.com/Develata/Deve-Notebook.git"
 publish = false
 
 [workspace.dependencies]
+# macOS desktop only. AppKit window, run loop, mapped system fonts and
+# two IOSurfaces per visible panel. No additional server memory.
+memmap2 = "=0.9.12"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSApplication", "NSAttributedString", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSViewController", "objc2-quartz-core", "objc2-core-foundation"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString", "CFURL", "CFRunLoop", "CFDate"] }
+# Serialize the sRGB Core Foundation property list required by IOSurface.
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGColorSpace"] }
+objc2-core-text = { version = "=0.3.2", default-features = false, features = ["std", "CTFont", "CTFontDescriptor", "CTFontManager", "objc2-core-graphics"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSDictionary", "NSEnumerator", "NSGeometry", "NSObject", "NSRange", "NSURL", "NSValue", "NSNotification", "NSError", "NSString", "objc2-core-foundation"] }
+objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["std", "IOSurfaceRef", "IOSurfaceTypes", "bitflags", "libc", "objc2-core-foundation"] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
+# Main-thread test harness for the hidden AppKit window.
+libtest-mimic = "=0.8.2"
+# Desktop only. On-demand tree of visible lines, no platform adapter.
+accesskit = "=0.25.2"
 # P6 Q8: transient CLI parser, without derive, color or suggestions.
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # P6 local IPC (Q7, O9). Tokio I/O, timers and channels use task and queue

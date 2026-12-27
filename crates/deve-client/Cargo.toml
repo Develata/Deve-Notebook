@@ -17,5 +17,9 @@ sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "time"] }
 
+[dev-dependencies]
+# Stop time while the disk worker and opening change places.
+tokio = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

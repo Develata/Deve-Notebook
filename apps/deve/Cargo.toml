@@ -20,6 +20,7 @@ owner = ["dep:age", "dep:bip39"]
 testkit = []
 
 [dependencies]
+deve-local = { path = "../../crates/deve-local" }
 deve-core.workspace = true
 deve-ledger = { workspace = true, features = ["store"] }
 deve-model.workspace = true
@@ -43,7 +44,17 @@ getrandom.workspace = true
 libc.workspace = true
 errno.workspace = true
 
+[[test]]
+name = "desktop_app"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+deve-desktop = { path = "../deve-desktop", features = ["testkit"] }
+
 [dev-dependencies]
+libtest-mimic.workspace = true
+deve-shell = { path = "../../crates/deve-shell" }
+deve-local = { path = "../../crates/deve-local", features = ["testkit"] }
 deve-client = { path = "../../crates/deve-client" }
 # Exercise a real editor against the socket host without linking it into the server.
 deve-editor = { path = "../../crates/deve-editor", default-features = false, features = ["layout"] }

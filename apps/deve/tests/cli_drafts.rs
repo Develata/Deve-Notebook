@@ -22,10 +22,10 @@ use deve_app::{
     drafts::Holds,
     journal::{Journal, Target, TargetKind, step::End},
     session::{Link, Place},
-    state::StateRoot,
     steps,
 };
 use deve_ledger::store::codec::RequestKey;
+use deve_local::state::StateRoot;
 use deve_model::{
     BranchId, Frontier, NodeId, NodeKind, OpId,
     json::Encode,

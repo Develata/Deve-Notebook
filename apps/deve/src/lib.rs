@@ -11,8 +11,6 @@ extern crate self as getrandom;
 use test_support::fixture_random as getrandom;
 
 #[cfg(unix)]
-mod acl;
-#[cfg(unix)]
 pub mod checkout;
 #[cfg(unix)]
 pub mod cli;
@@ -51,11 +49,9 @@ pub mod root_payload;
 pub mod root_signer;
 #[cfg(unix)]
 pub mod session;
-#[cfg(unix)]
-pub mod state;
 #[cfg(feature = "testkit")]
 pub mod steps;
 #[cfg(all(test, unix))]
 mod test_support;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "owner"))]
 mod unlock;

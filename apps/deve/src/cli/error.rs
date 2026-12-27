@@ -10,13 +10,14 @@ use super::{
 use crate::{
     checkout::CheckoutError,
     device::DeviceKeyError,
-    endpoint,
     journal::{
         EntryId,
         step::{Open, Unsendable},
     },
-    launch,
     session::{CallError, Heard, Refusal, Stopped, Worked},
+};
+use deve_local::{
+    endpoint, launch,
     state::{LookupError, StateError},
 };
 use deve_model::{
@@ -626,7 +627,7 @@ fn explained(code: Code) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launch::{FinalError, StartError, TimeoutReason};
+    use deve_local::launch::{FinalError, StartError, TimeoutReason};
     use deve_model::{
         json::{self, Incoming},
         testkit,

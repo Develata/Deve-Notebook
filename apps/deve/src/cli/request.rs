@@ -16,8 +16,8 @@ use crate::{
         step::{self, Answer as Judged, Open, Role, Unsendable},
     },
     session::{Beside, Heard, Link, Stopped, Worked},
-    state::{StateError, StateRoot},
 };
+use deve_local::state::{StateError, StateRoot};
 use deve_model::wire::ReceiptState;
 use std::{ffi::CString, io::Write, time::Duration};
 

@@ -1,0 +1,28 @@
+[package]
+name = "deve-local"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+testkit = []
+
+[dependencies]
+deve-model.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+deve-protocol = { path = "../deve-protocol" }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+libc.workspace = true
+errno.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

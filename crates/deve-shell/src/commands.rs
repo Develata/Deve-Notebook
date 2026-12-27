@@ -1,0 +1,365 @@
+use super::*;
+use deve_editor::{CaretTo, InputError, VisualError};
+use deve_render::{Align, ListAction};
+
+/// System text actions. Movement's flag extends the selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    /// Move in the displayed layout.
+    Move(Motion, bool),
+    /// Move to a document edge.
+    Edge(Direction, bool),
+    /// Scroll by one viewport.
+    Page(Direction),
+    /// Copy the selected Markdown.
+    Copy,
+    /// Delete once copied.
+    Cut,
+    /// Request plain text.
+    Paste,
+    /// Select the source.
+    SelectAll,
+    /// Erase a source unit, entering displayed math first on Backspace.
+    Delete(Unit, Direction),
+    /// Structural or ordinary line break.
+    Enter,
+    /// Undo the last step.
+    Undo,
+    /// Redo the last undo.
+    Redo,
+}
+
+fn editing(e: &Editor, displayed: bool, preview: bool) -> Result<(), String> {
+    if e.may_change().is_err() {
+        Err(status::reading(e, false))
+    } else if !displayed {
+        Err(status::LONG.into())
+    } else if preview {
+        Err(status::PREVIEW.into())
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn session_explains_a_lock_even_without_a_picture() {
+    use deve_editor::{Access, Names, Revision, Start, Text};
+    let mut e = Editor::open(
+        Start::new(Revision(0), Text::default(), Names::default()),
+        0,
+    )
+    .unwrap();
+    e.take(0, HostEvent::Access(Access::ReadWrite));
+    assert_eq!(editing(&e, false, false).unwrap_err(), status::LONG);
+    for (event, code) in [
+        (
+            HostEvent::Access(Access::Paused("Offline".into())),
+            "Offline",
+        ),
+        (
+            HostEvent::Access(Access::ReadOnly("AuthorNotBound".into())),
+            "AuthorNotBound",
+        ),
+        (
+            HostEvent::Closed {
+                code: "StoreCorrupt".into(),
+            },
+            "StoreCorrupt",
+        ),
+    ] {
+        e.take(0, event);
+        assert!(editing(&e, false, false).unwrap_err().contains(code));
+    }
+    assert!(status::retry(&e).contains("Updates stopped (StoreCorrupt)"));
+}
+
+impl Shell {
+    /// Availability for both the menu and execution.
+    pub fn enabled(&self, c: Command) -> bool {
+        let Some(e) = &self.editor else { return false };
+        match c {
+            Command::Copy => !e.selection().is_empty(),
+            Command::Move(..) | Command::Edge(..) | Command::Page(_) | Command::SelectAll => true,
+            _ => {
+                self.gate().is_ok()
+                    && match c {
+                        Command::Cut => !e.selection().is_empty(),
+                        Command::Undo => e.can_undo(),
+                        Command::Redo => e.can_redo(),
+                        _ => true,
+                    }
+            }
+        }
+    }
+
+    fn gate(&self) -> Result<(), String> {
+        let Some(e) = &self.editor else {
+            return Err(status::CLOSING.into());
+        };
+        if self.closing.is_some() || self.leave_by.is_some() || self.stopped {
+            Err(status::CLOSING.into())
+        } else if self.retry {
+            Err(status::retry(e))
+        } else if self.failed {
+            Err(status::SEND.into())
+        } else if let Some(why) = &self.lost
+            && status::trashed(why)
+            && e.may_change().is_ok()
+        {
+            Err(status::lost(why))
+        } else if e.drafts().iter().any(|d| status::trashed(d.reason())) {
+            Err(status::reading(e, false))
+        } else {
+            editing(
+                e,
+                self.panel.selection.is_some(),
+                self.panel.in_right || self.panel.mode == Mode::Preview,
+            )
+        }
+    }
+
+    pub(super) fn say(&mut self) {
+        let Some(e) = &mut self.editor else { return };
+        if let Some(reason) = e.lost_undos().pop() {
+            self.lost = Some(reason);
+            if self.leave_by.take().is_some() {
+                self.effect = Some(Effect::Stay);
+            }
+        }
+        let gate = self.gate();
+        self.panel.writable = gate.is_ok();
+        let e = self.editor.as_ref().unwrap();
+        let message = if self.warned.is_some()
+            && self.warned == outstanding(e)
+            && self.leave_by.is_none()
+            && self.closing.is_none()
+        {
+            match gate {
+                Err(reason) => format!("{} {reason}", status::UNCONFIRMED),
+                Ok(()) => status::UNCONFIRMED.into(),
+            }
+        } else if let Err(reason) = gate {
+            reason
+        } else if let Some(reason) = &self.lost {
+            status::lost(reason)
+        } else if let Some(reason) = self.notice {
+            reason.into()
+        } else {
+            let unreadable = self
+                .document
+                .as_ref()
+                .is_some_and(|d| !d.unreadable_backups().is_empty());
+            status::reading(e, unreadable)
+        };
+        self.panel.say(message);
+    }
+
+    pub(super) fn flush(&mut self) {
+        if let (Some(e), Some(d)) = (&mut self.editor, &mut self.document) {
+            self.failed |= !send(d, e.requests());
+        }
+    }
+
+    pub(super) fn command(&mut self, c: Command) -> Result<Scroll, VisualError> {
+        use Command::*;
+        let now = self.now;
+        let Some(e) = &mut self.editor else {
+            return Ok(Scroll::Keep);
+        };
+        match c {
+            Copy | Cut | Paste => {
+                let id = Ticket(Default::default());
+                let sel = e.selection();
+                self.clipboard = Some((id.clone(), c, e.version(), sel));
+                self.effect = Some(if c == Paste {
+                    Effect::Read(id)
+                } else {
+                    let source = e
+                        .view()
+                        .chunks(sel.start()..sel.end())
+                        .map_err(InputError::from)?
+                        .collect();
+                    Effect::Write(id, source)
+                });
+                return Ok(Scroll::Keep);
+            }
+            Page(dir) => {
+                let h = self.panel.layers[0].frame.unwrap().height;
+                return Ok(Scroll::By(
+                    Delta::new(0., if dir == Direction::Back { -h } else { h }).unwrap(),
+                ));
+            }
+            Move(m, extend) => self
+                .panel
+                .visual(e, now, |e, v, s| e.move_visual(now, v, s, m, extend))?,
+            Edge(d, true) => e.extend(now, Unit::Document, d),
+            Edge(d, false) => e.go(now, Unit::Document, d),
+            SelectAll => e.select_all(now),
+            Delete(Unit::Cluster, Direction::Back) => self
+                .panel
+                .visual(e, now, |e, v, s| e.backspace_visual(now, v, s).map(drop))?,
+            Delete(unit, dir) => {
+                e.erase(now, unit, dir)?;
+            }
+            Enter => {
+                let plan = e.frame().ok().and_then(|f| {
+                    let at = f.selection.head.offset;
+                    if f.selection.anchor.offset != at {
+                        return None;
+                    }
+                    [ListAction::Exit, ListAction::Continue]
+                        .into_iter()
+                        .find_map(|action| {
+                            let plan = f.document.list_enter(at, action).ok()?;
+                            (!plan.edits(f.document).ok()?.is_empty()).then_some(plan)
+                        })
+                });
+                if let Some(plan) = plan {
+                    e.apply_plan(now, &plan, CaretTo::Behind)?;
+                } else {
+                    e.break_line(now)?;
+                }
+            }
+            Undo => {
+                e.undo(now)?;
+            }
+            Redo => {
+                e.redo(now)?;
+            }
+        }
+        bring(e)
+    }
+    pub(super) fn answer(
+        &mut self,
+        id: Ticket,
+        taken: bool,
+        text: Option<String>,
+    ) -> Result<Scroll, VisualError> {
+        if let Some((_, command, version, sel)) = self.clipboard.take_if(|c| c.0 == id)
+            && self.enabled(command)
+            && let Some(e) = &mut self.editor
+        {
+            match command {
+                Command::Cut if taken && e.version() == version && e.selection() == sel => {
+                    e.paste(self.now, "")?;
+                }
+                Command::Paste
+                    if let Some(text) = text
+                        && !text.is_empty() =>
+                {
+                    e.paste(self.now, &text)?;
+                }
+                _ => return Ok(Scroll::Keep),
+            }
+            return bring(e);
+        }
+        Ok(Scroll::Keep)
+    }
+    pub(super) fn insert(&mut self, text: &str) -> Result<Scroll, VisualError> {
+        if self.gate().is_err() || text.is_empty() {
+            return Ok(Scroll::Keep);
+        }
+        let e = self.editor.as_mut().unwrap();
+        e.insert(self.now, text)?;
+        bring(e)
+    }
+    pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
+        self.flush();
+        self.notice = None;
+        self.lost.take_if(|why| !status::trashed(why));
+        result.unwrap_or_else(|err| {
+            self.notice = Some(refusal(err));
+            Scroll::Keep
+        })
+    }
+}
+
+fn refusal(err: VisualError) -> &'static str {
+    match err {
+        VisualError::Input(InputError::Full) => status::FULL,
+        VisualError::Input(InputError::TooLarge) => status::LARGE,
+        _ => status::REFUSED,
+    }
+}
+
+#[test]
+fn full_queue_asks_the_writer_to_wait() {
+    assert!(refusal(InputError::Full.into()).contains("Wait"));
+}
+
+pub(super) fn bring(e: &mut Editor) -> Result<Scroll, VisualError> {
+    let f = e
+        .frame()
+        .map_err(|_| deve_render::QueryError::NoSuchPlace)?;
+    Ok(Scroll::To {
+        at: f.selection.head,
+        align: Align::Nearest,
+    })
+}
+
+// The editor retains pending edits and drafts independently of the
+// drained request list. Continue to hand off backups even on failure.
+pub(super) fn send(d: &mut Document, requests: Vec<Request>) -> bool {
+    let mut ok = true;
+    for r in requests {
+        ok &= d.send(r).is_ok();
+    }
+    ok
+}
+
+/// Actions addressed by a stable index in MENU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    /// Ask the application to terminate.
+    Quit,
+    /// Leave the current document.
+    Close,
+    /// Editing action.
+    Edit(Command),
+    /// Presentation choice.
+    View(Mode),
+    /// Switch between rendered and plain source.
+    Toggle,
+}
+/// Submenu, title, command key (uppercase adds Shift), action.
+pub type MenuItem = (&'static str, &'static str, &'static str, MenuAction);
+/// System menus in display order.
+pub const MENU: &[MenuItem] = &[
+    ("Deve", "Quit Deve", "q", MenuAction::Quit),
+    ("File", "Close", "w", MenuAction::Close),
+    ("Edit", "Undo", "z", MenuAction::Edit(Command::Undo)),
+    ("Edit", "Redo", "Z", MenuAction::Edit(Command::Redo)),
+    ("Edit", "Cut", "x", MenuAction::Edit(Command::Cut)),
+    ("Edit", "Copy", "c", MenuAction::Edit(Command::Copy)),
+    ("Edit", "Paste", "v", MenuAction::Edit(Command::Paste)),
+    (
+        "Edit",
+        "Select All",
+        "a",
+        MenuAction::Edit(Command::SelectAll),
+    ),
+    ("View", "Toggle Live / Source", "/", MenuAction::Toggle),
+    ("View", "Live", "", MenuAction::View(Mode::Live)),
+    ("View", "Source", "", MenuAction::View(Mode::Source)),
+    ("View", "Preview", "", MenuAction::View(Mode::Preview)),
+    ("View", "Split", "", MenuAction::View(Mode::Split)),
+];
+
+impl Shell {
+    /// Validation and action dispatch use the same availability.
+    pub fn menu(&self, index: usize) -> Option<Event> {
+        Some(match MENU.get(index)?.3 {
+            MenuAction::Quit | MenuAction::Close => Event::Close,
+            MenuAction::Edit(c) if self.enabled(c) => Event::Command(c),
+            MenuAction::View(mode) if self.editor.is_some() => Event::Mode(mode),
+            MenuAction::Toggle if self.editor.is_some() => {
+                Event::Mode(if self.panel.mode == Mode::Live {
+                    Mode::Source
+                } else {
+                    Mode::Live
+                })
+            }
+            _ => return None,
+        })
+    }
+}

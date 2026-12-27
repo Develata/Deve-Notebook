@@ -1,5 +1,6 @@
 //! The binary age wrapper for opaque root payloads (P4 §A.4).
 
+use crate::key_file::Publish;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -12,9 +13,10 @@ use deve_model::RepoId;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
-use crate::key_file::{Directory, LeftoverTemps, Refused, check_path, filename, parent_directory};
+use crate::key_file::LeftoverTemps;
 use crate::root_payload::{PayloadError, RootPayload};
 use crate::unlock::UnlockLock;
+use deve_local::key_file::{Directory, Refused, check_path, filename, parent_directory};
 
 /// An owned passphrase that age clears when dropped.
 pub use age::secrecy::SecretString as Passphrase;

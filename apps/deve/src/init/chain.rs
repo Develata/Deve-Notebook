@@ -5,8 +5,8 @@ use super::{
     InitError, RECORD_READ_LIMIT, existing,
     record::{First, Link, Record},
 };
-use crate::key_file::Directory;
 use deve_ledger::Descriptor;
+use deve_local::key_file::Directory;
 use deve_model::RepoId;
 use sha2::{Digest, Sha256};
 use std::{

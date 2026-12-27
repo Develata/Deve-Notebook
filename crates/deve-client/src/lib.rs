@@ -13,7 +13,7 @@ mod shell;
 mod submission;
 
 pub use connection::{Attempt, ConnectError};
-pub use shell::{Client, Document, Driver, client};
+pub use shell::{Client, Document, Driver, Waiting, client};
 
 use deve_model::{BranchId, DocId};
 pub use files::{FileError, Files, Record, Saved};

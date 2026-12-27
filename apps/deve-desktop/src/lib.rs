@@ -1,0 +1,83 @@
+//! Desktop application and main-thread test entry point.
+#![deny(unsafe_code)]
+
+#[cfg(target_os = "macos")]
+mod connector;
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::Application;
+
+use deve_model::NodeId;
+use std::{ffi::OsString, path::PathBuf};
+
+/// Locations supplied before starting the window system.
+pub struct Options {
+    /// CLI state root.
+    pub root: PathBuf,
+    /// The sibling CLI, never resolved via PATH.
+    pub program: PathBuf,
+    /// None for the account's normal runtime directory.
+    pub runtime: Option<PathBuf>,
+    /// Store as supplied by the reader.
+    pub store: PathBuf,
+    /// Main branch document ID.
+    pub doc: NodeId,
+}
+
+/// Parse just the two required arguments. Keep store paths as OS bytes.
+pub fn arguments(args: impl IntoIterator<Item = OsString>) -> Option<(PathBuf, NodeId)> {
+    let mut args = args.into_iter();
+    let mut store = None;
+    let mut doc = None;
+    for _ in 0..2 {
+        let flag = args.next()?;
+        let value = args.next()?;
+        if value.is_empty() || value.as_encoded_bytes().starts_with(b"--") {
+            return None;
+        }
+        match flag.to_str()? {
+            "--store" => store = Some(PathBuf::from(value)),
+            "--doc" => {
+                let text = value.to_str()?;
+                if text.len() != 64 || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return None;
+                }
+                let mut bytes = [0; 32];
+                for (i, b) in bytes.iter_mut().enumerate() {
+                    *b = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+                }
+                doc = Some(NodeId(bytes));
+            }
+            _ => return None,
+        }
+    }
+    if args.next().is_some() {
+        return None;
+    }
+    Some((store?, doc?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_an_id_and_store() {
+        let parse = |args: &[&str]| arguments(args.iter().map(OsString::from));
+        let id = "ab".repeat(32);
+        assert_eq!(
+            parse(&["--doc", &id, "--store", "notes"]),
+            Some(("notes".into(), NodeId([0xab; 32])))
+        );
+        assert!(parse(&["--store", "a", "--doc", &("+1".repeat(32))]).is_none());
+        for args in [
+            &["--store", "notes", "--doc", "name"][..],
+            &["--store", "a", "--store", "b"],
+            &["--doc", &id],
+            &["--store", "notes", "--doc", &id, "--extra"],
+        ] {
+            assert!(parse(args).is_none());
+        }
+    }
+}

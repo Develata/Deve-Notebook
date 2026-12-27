@@ -1,45 +1,18 @@
 //! Descriptor-relative Unix key-file publication.
 
+use deve_local::key_file::{Directory, Refused, check_final_name, check_private_file, status_ok};
 use std::ffi::{CStr, CString};
-use std::fs::{DirBuilder, File, Metadata, OpenOptions, Permissions, TryLockError};
+use std::fs::{File, Permissions, TryLockError};
 use std::io::{self, Seek};
-use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
-use std::ptr::NonNull;
+use std::os::{
+    fd::AsRawFd,
+    unix::fs::{MetadataExt, PermissionsExt},
+};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// How often a waiting process looks at a lock again. `flock` has no time limit of its own.
 const POLL: Duration = Duration::from_millis(20);
-
-/// What this module says itself, inside the `io::Error` that carries it.
-#[derive(Clone, Copy, Debug, thiserror::Error)]
-pub(crate) enum Refused {
-    /// A key path, or the source of a restore (P4 §A.3).
-    #[error("{0}")]
-    Path(&'static str),
-    /// The time was over before a lock was free, or before a file got its name.
-    #[error("the time ran out")]
-    Time,
-}
-
-impl Refused {
-    pub(crate) fn of(error: &io::Error) -> Option<Self> {
-        error.get_ref()?.downcast_ref().copied()
-    }
-}
-
-impl From<Refused> for io::Error {
-    fn from(refused: Refused) -> Self {
-        let kind = match refused {
-            Refused::Path(_) => io::ErrorKind::InvalidInput,
-            Refused::Time => io::ErrorKind::TimedOut,
-        };
-        Self::new(kind, refused)
-    }
-}
 
 /// Refuse to begin a step once the time is over.
 pub(crate) fn in_time(until: Option<Instant>) -> io::Result<()> {
@@ -74,104 +47,6 @@ pub(crate) fn wait_lock(file: &File, deadline: Instant) -> io::Result<bool> {
     }
 }
 
-pub(crate) fn uid() -> u32 {
-    // SAFETY: getuid takes no arguments and reads process state only.
-    #[allow(unsafe_code)]
-    unsafe {
-        libc::getuid()
-    }
-}
-
-pub(crate) fn parent_directory(path: &Path) -> &Path {
-    path.parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
-}
-
-/// The real path of the directory that holds `path`, and the name in it. A link at the
-/// name itself is not followed, also not for a trailing slash.
-pub(crate) fn placed(path: &Path) -> io::Result<PathBuf> {
-    let path: PathBuf = path.components().collect();
-    match path.file_name() {
-        Some(name) => Ok(parent_directory(&path).canonicalize()?.join(name)),
-        None => path.canonicalize(),
-    }
-}
-
-/// Make a directory's own name durable.
-pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
-    let parent = File::open(parent_directory(path))?;
-    parent.sync_all()?;
-    #[cfg(test)]
-    crate::test_support::synced(&parent, Some(Directory(parent.try_clone()?).names()?));
-    #[cfg(test)]
-    crate::test_support::checkpoint("parent-synced");
-    Ok(())
-}
-
-pub(crate) fn filename(path: &Path) -> io::Result<CString> {
-    let name = path
-        .file_name()
-        .ok_or(Refused::Path("expected a key filename"))?;
-    CString::new(name.as_bytes()).map_err(io::Error::other)
-}
-
-/// Whether a directory was made, or was there.
-fn made(result: io::Result<()>) -> io::Result<bool> {
-    match result {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
-}
-
-/// Refuse an open file that is not a regular one of this user alone, mode 0600.
-pub(crate) fn check_private_file(file: &File) -> io::Result<()> {
-    let metadata = file.metadata()?;
-    if !metadata.is_file()
-        || metadata.uid() != uid()
-        || metadata.mode() & 0o7777 != 0o600
-        || crate::acl::allows_others(file)?
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "expected a private regular file owned by the current UID",
-        ));
-    }
-    Ok(())
-}
-
-pub(crate) fn check_path(path: &Path) -> io::Result<()> {
-    // Inspect the spelling before path normalization or kernel resolution.
-    let bytes = path.as_os_str().as_bytes();
-    if bytes.ends_with(b"/") || bytes.ends_with(b"/.") {
-        return Err(Refused::Path("a key path must not end with '/' or '/.'").into());
-    }
-    if path
-        .components()
-        .any(|component| component == Component::ParentDir)
-    {
-        return Err(Refused::Path("a key path must not contain '..'").into());
-    }
-    Ok(())
-}
-
-fn check_final_name(name: &CStr) -> io::Result<()> {
-    let bytes = name.to_bytes();
-    if bytes.is_empty()
-        || bytes.starts_with(b".")
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"._-".contains(byte))
-    {
-        return Err(Refused::Path(
-            "expected a lowercase ASCII key filename using [a-z0-9._-] without a leading dot",
-        )
-        .into());
-    }
-    Ok(())
-}
-
 fn publication_stem(name: &CStr) -> Vec<u8> {
     [b".".as_slice(), name.to_bytes(), b"."].concat()
 }
@@ -194,172 +69,68 @@ pub(crate) enum LeftoverTemps {
     Preserve,
 }
 
-#[derive(Debug)]
-pub(crate) struct Directory(File);
-
-impl Directory {
-    pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        check_path(path)?;
-        Self::open_nofollow(path)
-    }
-
-    pub(crate) fn open_nofollow(path: &Path) -> io::Result<Self> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-            .open(path)
-            .map(Self)
-    }
-
-    /// A directory of the user's own, which a link may lead to.
-    pub(crate) fn open_followed(path: &Path) -> io::Result<Self> {
-        OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_DIRECTORY)
-            .open(path)
-            .map(Self)
-    }
-
-    pub(crate) fn child(&self, name: &CStr) -> io::Result<Self> {
-        self.open_at(name, libc::O_RDONLY | libc::O_DIRECTORY)
-            .map(Self)
-    }
-
-    pub(crate) fn file(&self) -> &File {
-        &self.0
-    }
-
-    /// The directory above. Looking takes no right to read it, which a user may lack.
-    fn above(&self) -> io::Result<Self> {
-        #[cfg(target_os = "linux")]
-        let look = libc::O_PATH | libc::O_DIRECTORY;
-        #[cfg(not(target_os = "linux"))]
-        let look = libc::O_SEARCH;
-        self.open_at(c"..", look).map(Self)
-    }
-
-    /// Whether it is one of `data`, or below one. Directories are compared by what they are,
-    /// not by name, so no link, mount or letter case hides one. The way up is from each open
-    /// directory to its own parent: nobody who moves one meanwhile leads it elsewhere.
-    pub(crate) fn inside(&self, data: &[&Path]) -> io::Result<bool> {
-        let which = |meta: Metadata| (meta.dev(), meta.ino());
-        let mut known = Vec::with_capacity(data.len());
-        for path in data {
-            match path.metadata() {
-                Ok(meta) => known.push(which(meta)),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        let mut here = self.again()?;
-        loop {
-            let this = which(here.0.metadata()?);
-            if known.contains(&this) {
-                return Ok(true);
-            }
-            let above = here.above()?;
-            // Only the top is its own parent.
-            if which(above.0.metadata()?) == this {
-                return Ok(false);
-            }
-            here = above;
-        }
-    }
-
+pub(crate) trait Publish {
     /// Make this directory's own name durable in the one above it, which is found from the
     /// open directory: a path can be `.`, or lead through links.
     #[cfg(feature = "owner")]
-    pub(crate) fn sync_name(&self) -> io::Result<()> {
-        let above = Self(self.open_at(c"..", libc::O_RDONLY | libc::O_DIRECTORY)?);
+    fn sync_name(&self) -> io::Result<()>;
+
+    #[cfg(feature = "owner")]
+    fn check_restore_source(
+        &self,
+        final_name: &CStr,
+        source_dir: &Self,
+        source_name: &CStr,
+    ) -> io::Result<()>;
+
+    /// Lock the file, making it if it is not there. It waits no longer than until then.
+    fn lock(&self, name: &CStr, until: Option<Instant>) -> io::Result<File>;
+
+    /// A writer supplied as `Err` refuses a missing final under the lock.
+    /// Restore preserves leftovers because its source may alias one.
+    fn publish<T, S, E: From<io::Error>>(
+        &self,
+        until: Option<Instant>,
+        final_name: &CStr,
+        leftovers: LeftoverTemps,
+        existing: impl FnOnce(File) -> Result<T, E>,
+        write: Result<impl FnOnce(&mut File) -> Result<S, E>, E>,
+        verify: impl FnOnce(&mut File, S) -> Result<T, E>,
+    ) -> Result<T, E>;
+
+    /// A new file `<stem><16 hex digits>.tmp`, mode 0600. It goes with the `Temp`.
+    fn create_temp(&self, stem: &[u8]) -> io::Result<(Temp<'_>, File)>;
+
+    fn clean_temps(&self, stem: &[u8]) -> io::Result<()>;
+
+    fn link(&self, source: &CStr, target: &CStr) -> io::Result<()>;
+
+    /// Replace `target` if it exists.
+    fn rename(&self, source: &CStr, target: &CStr) -> io::Result<()>;
+
+    fn unlink(&self, name: &CStr) -> io::Result<()>;
+}
+impl Publish for Directory {
+    /// Make this directory's own name durable in the one above it, which is found from the
+    /// open directory: a path can be `.`, or lead through links.
+    #[cfg(feature = "owner")]
+    fn sync_name(&self) -> io::Result<()> {
+        let above = self.child(c"..")?;
         #[cfg(feature = "testkit")]
         crate::steps::reached("directory-above");
         above.sync()
     }
 
-    /// The same open directory once more.
-    pub(crate) fn again(&self) -> io::Result<Self> {
-        self.0.try_clone().map(Self)
-    }
-
-    pub(crate) fn open_or_create_private(path: &Path) -> io::Result<Self> {
-        check_path(path)?;
-        let made = made(DirBuilder::new().mode(0o700).create(path))?;
-        Self::open_private(path)?.whole(made)
-    }
-
-    pub(crate) fn open_private(path: &Path) -> io::Result<Self> {
-        Self::open(path)?.private()
-    }
-
-    /// A private directory in this one. No path is looked up for it.
-    pub(crate) fn private_child(&self, name: &CStr) -> io::Result<Self> {
-        self.child(name)?.private()
-    }
-
-    /// The same, made if it is missing. It is durable once this directory is.
-    pub(crate) fn open_or_create_private_child(&self, name: &CStr) -> io::Result<Self> {
-        // SAFETY: the directory and NUL-terminated name are valid for the call.
-        #[allow(unsafe_code)]
-        let status = unsafe { libc::mkdirat(self.0.as_raw_fd(), name.as_ptr(), 0o700) };
-        let made = made(status_ok(status))?;
-        self.private_child(name)?.whole(made)
-    }
-
-    fn private(self) -> io::Result<Self> {
-        let metadata = self.0.metadata()?;
-        if metadata.uid() != uid()
-            || metadata.mode() & 0o077 != 0
-            || crate::acl::allows_others(&self.0)?
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "expected a private directory owned by the current UID",
-            ));
-        }
-        Ok(self)
-    }
-
-    /// Give one that was just made the rights that the umask took.
-    fn whole(self, made: bool) -> io::Result<Self> {
-        if made {
-            self.0.set_permissions(Permissions::from_mode(0o700))?;
-        }
-        Ok(self)
-    }
-
-    /// Make the names in it durable. Here, as wherever this crate writes "fsync", the call is
-    /// `File::sync_all`: `fcntl(F_FULLFSYNC)` on macOS, which also empties the drive's own
-    /// cache, and `fsync` on Linux (Rust 1.97, `std/src/sys/fs/unix.rs`).
-    pub(crate) fn sync(&self) -> io::Result<()> {
-        self.0.sync_all()?;
-        #[cfg(test)]
-        crate::test_support::synced(&self.0, Some(self.names()?));
-        #[cfg(test)]
-        crate::test_support::checkpoint("directory-synced");
-        Ok(())
-    }
-
-    pub(crate) fn open_input(&self, name: &CStr) -> io::Result<File> {
-        check_final_name(name)?;
-        self.open_read(name)
-    }
-
-    /// Open a basename, including a user-named restore source.
-    pub(crate) fn open_read(&self, name: &CStr) -> io::Result<File> {
-        // A FIFO must not block before the caller checks its type.
-        self.open_at(name, libc::O_RDONLY | libc::O_NONBLOCK)
-    }
-
     #[cfg(feature = "owner")]
-    pub(crate) fn check_restore_source(
+    fn check_restore_source(
         &self,
         final_name: &CStr,
         source_dir: &Self,
         source_name: &CStr,
     ) -> io::Result<()> {
         check_final_name(final_name)?;
-        let destination = self.0.metadata()?;
-        let source = source_dir.0.metadata()?;
+        let destination = self.file().metadata()?;
+        let source = source_dir.file().metadata()?;
         if (destination.dev(), destination.ino()) == (source.dev(), source.ino()) {
             return Err(Refused::Path(
                 "restore source is in the destination directory. Retry from a separate backup directory",
@@ -377,27 +148,8 @@ impl Directory {
         Ok(())
     }
 
-    pub(crate) fn open_at(&self, name: &CStr, flags: libc::c_int) -> io::Result<File> {
-        // SAFETY: the directory and NUL-terminated name are valid for the call.
-        // On success openat transfers ownership of a fresh descriptor.
-        #[allow(unsafe_code)]
-        unsafe {
-            let fd = libc::openat(
-                self.0.as_raw_fd(),
-                name.as_ptr(),
-                flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                libc::c_uint::from(0o600_u16),
-            );
-            if fd == -1 {
-                Err(io::Error::last_os_error())
-            } else {
-                Ok(File::from_raw_fd(fd))
-            }
-        }
-    }
-
     /// Lock the file, making it if it is not there. It waits no longer than until then.
-    pub(crate) fn lock(&self, name: &CStr, until: Option<Instant>) -> io::Result<File> {
+    fn lock(&self, name: &CStr, until: Option<Instant>) -> io::Result<File> {
         let flags = libc::O_RDWR | libc::O_NONBLOCK | libc::O_CREAT;
         let file = match self.open_at(name, flags | libc::O_EXCL) {
             Ok(file) => {
@@ -422,7 +174,7 @@ impl Directory {
 
     /// A writer supplied as `Err` refuses a missing final under the lock.
     /// Restore preserves leftovers because its source may alias one.
-    pub(crate) fn publish<T, S, E: From<io::Error>>(
+    fn publish<T, S, E: From<io::Error>>(
         &self,
         until: Option<Instant>,
         final_name: &CStr,
@@ -459,9 +211,10 @@ impl Directory {
         #[cfg(test)]
         crate::test_support::checkpoint("temp-created");
         let state = write(&mut file)?;
-        file.sync_all()?;
+        let result = file.sync_all();
         #[cfg(test)]
-        crate::test_support::synced(&file, None);
+        let result = crate::test_support::synced(&file, result, None);
+        result?;
         file.rewind()?;
         let result = verify(&mut file, state)?;
 
@@ -475,7 +228,7 @@ impl Directory {
     }
 
     /// A new file `<stem><16 hex digits>.tmp`, mode 0600. It goes with the `Temp`.
-    pub(crate) fn create_temp(&self, stem: &[u8]) -> io::Result<(Temp<'_>, File)> {
+    fn create_temp(&self, stem: &[u8]) -> io::Result<(Temp<'_>, File)> {
         loop {
             let mut suffix = [0; 8];
             getrandom::getrandom(&mut suffix).map_err(io::Error::other)?;
@@ -512,8 +265,8 @@ impl Directory {
         Ok(())
     }
 
-    pub(crate) fn link(&self, source: &CStr, target: &CStr) -> io::Result<()> {
-        let fd = self.0.as_raw_fd();
+    fn link(&self, source: &CStr, target: &CStr) -> io::Result<()> {
+        let fd = self.file().as_raw_fd();
         // SAFETY: both names are valid C strings and fd is the live directory.
         #[allow(unsafe_code)]
         let status = unsafe { libc::linkat(fd, source.as_ptr(), fd, target.as_ptr(), 0) };
@@ -521,102 +274,21 @@ impl Directory {
     }
 
     /// Replace `target` if it exists.
-    pub(crate) fn rename(&self, source: &CStr, target: &CStr) -> io::Result<()> {
-        let fd = self.0.as_raw_fd();
+    fn rename(&self, source: &CStr, target: &CStr) -> io::Result<()> {
+        let fd = self.file().as_raw_fd();
         // SAFETY: both names are valid C strings and fd is the live directory.
         #[allow(unsafe_code)]
         let status = unsafe { libc::renameat(fd, source.as_ptr(), fd, target.as_ptr()) };
         status_ok(status)
     }
 
-    /// Every name in the directory but `.` and `..`, in no order.
-    pub(crate) fn names(&self) -> io::Result<Vec<CString>> {
-        let mut names = Vec::new();
-        self.find_map::<()>(|name| {
-            names.push(name.to_owned());
-            None
-        })?;
-        Ok(names)
-    }
-
-    /// Stop at the first match. Hold only the current directory entry.
-    pub(crate) fn find_map<T>(
-        &self,
-        mut visit: impl FnMut(&CStr) -> Option<T>,
-    ) -> io::Result<Option<T>> {
-        let mut stream = DirStream::open(self)?;
-        while let Some(name) = stream.next()? {
-            if name != c"."
-                && name != c".."
-                && let Some(found) = visit(name)
-            {
-                return Ok(Some(found));
-            }
-        }
-        Ok(None)
-    }
-
-    pub(crate) fn unlink(&self, name: &CStr) -> io::Result<()> {
+    fn unlink(&self, name: &CStr) -> io::Result<()> {
         // SAFETY: name is a valid C string and fd is the live directory.
         #[allow(unsafe_code)]
-        let status = unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) };
+        let status = unsafe { libc::unlinkat(self.file().as_raw_fd(), name.as_ptr(), 0) };
         status_ok(status)
     }
 }
-
-pub(crate) fn status_ok(status: libc::c_int) -> io::Result<()> {
-    if status == -1 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-struct DirStream(NonNull<libc::DIR>);
-
-impl DirStream {
-    fn open(directory: &Directory) -> io::Result<Self> {
-        // Open a new file description so each scan has its own read position.
-        let fd = directory.open_at(c".", libc::O_RDONLY | libc::O_DIRECTORY)?;
-        // SAFETY: fd is live. fdopendir takes ownership only on success.
-        #[allow(unsafe_code)]
-        let stream = unsafe { libc::fdopendir(fd.as_raw_fd()) };
-        let stream = NonNull::new(stream).ok_or_else(io::Error::last_os_error)?;
-        let _ = fd.into_raw_fd();
-        Ok(Self(stream))
-    }
-
-    fn next(&mut self) -> io::Result<Option<&CStr>> {
-        errno::set_errno(errno::Errno(0));
-        // SAFETY: the stream is open for exclusive iteration. A non-null
-        // result holds a NUL-terminated d_name valid until the next read.
-        #[allow(unsafe_code)]
-        unsafe {
-            let entry = libc::readdir(self.0.as_ptr());
-            if entry.is_null() {
-                return match errno::errno().0 {
-                    0 => Ok(None),
-                    error => Err(io::Error::from_raw_os_error(error)),
-                };
-            }
-            // POSIX may return a variable-length record. Avoid forming a
-            // reference to the full d_name array in libc's Rust definition.
-            let name = std::ptr::addr_of!((*entry).d_name).cast::<libc::c_char>();
-            Ok(Some(CStr::from_ptr(name)))
-        }
-    }
-}
-
-impl Drop for DirStream {
-    fn drop(&mut self) {
-        // SAFETY: this stream owns the fd transferred to fdopendir.
-        #[allow(unsafe_code)]
-        unsafe {
-            libc::closedir(self.0.as_ptr());
-        }
-    }
-}
-
 #[derive(Debug)]
 pub(crate) struct Temp<'a> {
     directory: &'a Directory,
@@ -651,7 +323,7 @@ mod tests {
     use std::fs;
     use std::io::Write;
     use std::os::unix::process::ExitStatusExt;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn create_device_in_worker() -> bool {
         let Some((scratch, slot)) = worker() else {
@@ -784,26 +456,6 @@ mod tests {
         assert_eq!(temp.metadata().unwrap().len(), 0);
         assert!(temp_names(&device).is_empty());
         assert!(!device.join("device.key").exists());
-    }
-
-    #[test]
-    fn each_scan_of_a_directory_sees_its_entries() {
-        let scratch = tempfile::tempdir().unwrap();
-        fs::write(scratch.path().join("key"), []).unwrap();
-        let directory = Directory::open(scratch.path()).unwrap();
-        let scan = || {
-            let mut stream = DirStream::open(&directory).unwrap();
-            let mut entries = Vec::new();
-            while let Some(name) = stream.next().unwrap() {
-                entries.push(name.to_owned());
-            }
-            entries.sort_unstable();
-            entries
-        };
-
-        let first = scan();
-        assert!(first.iter().any(|name| name.as_c_str() == c"key"));
-        assert_eq!(scan(), first);
     }
 
     #[test]
