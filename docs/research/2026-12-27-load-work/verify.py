@@ -12,6 +12,7 @@ from math import log
 import histories as H
 import literal as L
 import model as M
+import moves
 from literal import Broken, need
 
 SAME = ("visits", "entries", "retreats", "advances", "fast", "rebuilds", "replayed", "clears",
@@ -353,7 +354,7 @@ def controls():
     rng = random.Random(7)
     A, B = [(1, 1, 0), (0, 1, 1)], [(0, 1, 0), (1, 0, 0), (1, 1, 1)]
     zero = [(0, 0, 1), (1, 0, 0)], [(1, 0, 0), (0, 1, 0)]
-    ev = L.plain(H.nested(4))
+    ev, turn = L.plain(H.nested(4)), L.plain(moves.simple())
 
     def many(f):
         for _ in range(200):
@@ -379,6 +380,10 @@ def controls():
          lambda: candidates(redone()), lambda: candidates(redone(), "every undo counts")),
         ("the sweep takes the effect version for the prepare version", "sweep: text version",
          lambda: swept_text(ev, True), lambda: swept_text(ev, True, "effect version")),
+        ("a move shifts before it shows and hides", "sequence: shift of an undone op",
+         lambda: moves.bits_only(turn, {}), lambda: moves.bits_only(turn, {}, "shift, show, hide")),
+        ("a move hides before it shifts", "sequence: flip of an absent op",
+         lambda: moves.bits_only(turn, {}), lambda: moves.bits_only(turn, {}, "show, hide, shift")),
         ("cover sizes are added over parents", "summed parents: cover size",
          lambda: summed(L.plain(H.line(5, 3, False))), lambda: summed(diamond())),
         ("the closed form leaves out the rebuilds", "closed form: text V",

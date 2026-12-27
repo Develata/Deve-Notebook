@@ -280,7 +280,8 @@ Three changes, each proved apart.
    version and do not drop the walker until the load ends. Replay was at most `2n` by then and grows by `n` at most,
    so shifts are of order `n²` [P, C]. I expect no ordinary load to get there [J].
 2. **Sweep in place of the cascade.** When a move shifts a control, or a control arrives, find the undone ops of the
-   wanted version by §4.1 and flip the difference.
+   wanted version by §4.1. Then *show* what is undone now and not there, *shift* the ops, and *hide* what is undone
+   there and not now, in this order.
 3. **Only when it pays.** Run today's cascades with one meter over the *whole load*. Each event first adds to an
    allowance the price of the sweeps it would take: one if its move shifts a control, two if it is a control, each at
    Theorem 9's bound for the graph so far. A cascade pays one unit per entry and per link. When a unit would go over
@@ -289,7 +290,18 @@ Three changes, each proved apart.
 **Theorem 10 [P, C].** With one walker from the empty version and change 2, a text load takes at most
 `2n·((n+E)·⌈s/64⌉ + g)` units, `2n²` flips and `n²/2` shifts. With change 1 in its place all keep their order.
 
-*Proof.* Each event wants at most two versions, the prepare and the effect one, at Theorem 9's price and at most `n`
+*Proof.* First the order. Let the walker stand at the version `P` and be wanted at `W`, both closed under parents,
+with undone sets `U_P ⊆ P` and `U_W ⊆ W`. The walker cannot shift an undone op, retreat a character that a live delete
+still hides, or flip an op that is absent. (1) Show `U_P∖U_W`: these are in `P`. The undone ops are now `U_P ∩ U_W ⊆
+P∩W`. (2) Retreat `P∖W` from the newest back, advance `W∖P` from the oldest on. None of these is in `P∩W`, so none is
+undone. A delete that hides a character `c` has `c` in its past. When `c` retreats, such a delete is not in `W`, else
+`c` would be, so it has retreated already. When `c` advances, it is not in `P`, else `c` would be, and it is not back
+yet. (3) Hide `U_W∖U_P`: these are in `W`, and present. Now ops and bits are those of `W`. Each shown, hidden or
+shifted delete changes the count of its own exact targets, which are present, so the counts are right too.
+
+A primary moves to the version of its parents and then finds its position. A control needs no position, so the walker
+goes straight to its past with the control itself, in one sweep. The effect version holds every op that has arrived,
+so there only steps (1) and (3) occur. So each event wants at most two versions, at Theorem 9's price and at most `n`
 flips each. Before event `i` the walker shifts at most `i` events. Change 1 adds at most `3n` replayed events, each
 with one version and at most `n` shifts. ∎
 
@@ -309,6 +321,10 @@ A meter for each cascade alone fails: `k` sibling undos of `k` ops, their join, 
 each cascade and order `k³` in all, where sweeps need order `k²` [C, control]. So does reading the bits off the counts
 after a stop [C, control]. The suite stops 1,800 loads at random units, also inside a cascade [C]. At the end of the
 load Theorem 12 gives the counts back, once for all events and once for the prepare version.
+
+Both wrong orders fail on `x`, its undo, and an unrelated root: shifting first retreats the undone `x`, and hiding
+before the shift, on the way back, hides an `x` that is absent [C, controls]. The suite checks every op, bit and count
+of both versions after every event, on 150 histories with deletes and reverts.
 
 For few keys and `E = O(n)` Theorem 10 is quadratic, which Theorem 7 says is right up to `n^(o(1))`. On the family of
 §2.3 the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. At `k = 32`, `b = 4`: 42,691,968 links
