@@ -7,7 +7,6 @@ check to fail, and runs the sound version again.
 import random
 from collections import Counter
 from dataclasses import replace
-from itertools import product
 from math import log
 
 import histories as H
@@ -154,91 +153,167 @@ def diamond():
 
 # ----------------------------------------------- reductions of lower bounds
 
+def prepared(A, B):
+    """Drops coordinates that no vector of B has. None if a vector of A is
+    then zero: it is orthogonal to all of B, and the answer is yes."""
+    used = [i for i in range(len(B[0])) if any(w[i] for w in B)]
+    A, B = ([tuple(v[i] for i in used) for v in side] for side in (A, B))
+    return (A, B) if all(map(any, A)) else None
+
+
+def met(v, B):
+    return sum(any(p and q for p, q in zip(v, w)) for w in B)
+
+
+def join(h, nodes):
+    """At most two parents with the same past, by unrelated ops of this list."""
+    while len(nodes) > 2:
+        nodes = [h.put(parents=nodes[i:i+2]) for i in range(0, len(nodes), 2)]
+    return nodes
+
+
 def ov_covers(A, B, defect=None):
     """One undo per vector of A covers the primaries of the vectors it meets."""
+    want = any(met(v, B) < len(B) for v in A)
+    ready = (A, B) if defect == "unused coordinate" else prepared(A, B)
+    if ready is None:
+        need(want, "OV: a zero vector")
+        return
+    A, B = ready
     h = H.History()
     b = [h.put(key=0) for _ in B]
-    coord = [h.put(parents=[b[j] for j, v in enumerate(B) if v[i]]) for i in range(len(A[0]))]
+    coord = [h.put(parents=join(h, [b[j] for j, w in enumerate(B) if w[i]])) for i in range(len(A[0]))]
     if defect == "lost coordinate":
         coord[0] = h.put()
-    us = [h.put("U", [coord[i] for i, bit in enumerate(v) if bit], 0) for v in A]
+    us = [h.put("U", join(h, [coord[i] for i, bit in enumerate(v) if bit]), 0) for v in A]
     ev = L.plain(h)
+    need(all(len(e[2]) <= 2 for e in ev), "OV: fan-in two")
     covers, _, times = L.definition(ev)
+    need(all(covers[u] for u in us), "OV: empty cover")
     t = L.Tree(ev)
-    for v, u in zip(A, us):
-        met = sum(any(p and q for p, q in zip(v, w)) for w in B)
-        form = t.kept[u]
-        need((len(form[1]) if form[0] == "list" else form[2]) == met, "OV: cover size")
-    for w, o in zip(B, b):
-        need(t.times[o] == sum(any(p and q for p, q in zip(v, w)) for v in A), "OV: undone count")
+    size = {u: len(t.kept[u][1]) if t.kept[u][0] == "list" else t.kept[u][2] for u in us}
+    need([size[u] for u in us] == [met(v, B) for v in A], "OV: cover size")
+    need([t.times[o] for o in b] == [met(w, A) for w in B], "OV: undone count")
+    need(want == (min(size.values()) < len(B)), "OV: the answer")
+
+
+def ov_events(A, B, piece=3, defect=None):
+    """A text without undo: rows (kind, parents, pos, len) and the ops of A.
+
+    Fan-in is two, no insert is longer than `piece`. A join inserts one
+    character at the front and deletes it. Whoever has the delete in its past
+    has the insert too, so the visible length never changes. N characters of
+    padding do, since every vector meets another one after `prepared`.
+    """
+    rows, N = [], len(B)
+
+    def add(kind, parents, pos, size=1):
+        rows.append((kind, sorted(parents), pos, size))
+        return len(rows) - 1
+
+    def join_text(nodes):
+        while len(nodes) > 2:
+            pairs = [nodes[i:i+2] for i in range(0, len(nodes), 2)]
+            nodes = [add("D", [add("I", p, 0)], 0) if len(p) > 1 else p[0] for p in pairs]
+        return nodes
+
+    length, pad, tip = N - (defect == "short padding"), [], []
+    while len(pad) < length:
+        size = min(piece, length - len(pad))
+        tip = [add("I", tip, len(pad), size)]
+        pad += [(tip[0], i) for i in range(size)]
+    b = [add("I", tip, 0) for _ in B]
+    coord = []
+    for i in range(len(A[0])):
+        ones = [b[j] for j, w in enumerate(B) if w[i]]
+        coord.append(add("I", join_text(ones), len(ones) + length))
+    a = [add("I", join_text([coord[i] for i, bit in enumerate(v) if bit]), N) for v in A]
+    return rows, pad, b, a
+
+
+def ov_read(visible, pad, b, a):
+    """The counts, off one scan of the final visible characters (op, offset)."""
+    index, first, got, left = {c: i for i, c in enumerate(pad)}, set(b), {}, None
+    vectors = set(a)
+    for char in visible:
+        if char[0] not in vectors:
+            left = char
+        elif left in index:
+            got[char[0]] = len(b) - 1 - index[left]
+        else:
+            need(left is not None and left[0] in first, "OV: final text")
+            got[char[0]] = len(b)
+    return [got[v] for v in a]
 
 
 def ov_text(A, B, rng, defect=None):
-    """No undo at all. Read the counts off the neighbours in the final text.
-
-    Any protocol that leaves a character between the two its author saw will
-    do, so the slot between them is drawn at random.
-    """
-    N, line, past = len(B), [], {}
-
-    def add(name, parents, pos, size=1):
-        past[name] = set(parents).union(*(past[p] for p in parents))
-        shown = [i for i, c in enumerate(line) if c[0] in past[name]]
+    """Any protocol that leaves a character between the two its author saw will
+    do, so the slot between them is drawn at random."""
+    ready = prepared(A, B)
+    if ready is None:
+        return
+    A, B = ready
+    rows, pad, b, a = ov_events(A, B, defect=defect)
+    ones = sum(map(sum, A + B))
+    need(len(rows) <= 2*ones + 3*len(B) + len(A[0]) and all(len(r[1]) <= 2 for r in rows),
+         "OV: linear size, fan-in two")
+    line, past, dead = [], [], {}
+    for name, (kind, parents, pos, size) in enumerate(rows):
+        seen = set(parents).union(*(past[p] for p in parents))
+        past.append(seen)
+        shown = [i for i, c in enumerate(line) if c[0] in seen and dead.get(c) not in seen]
+        if kind == "D":
+            dead[line[shown[pos]]] = name
+            continue
+        need(pos <= len(shown), "OV: position")
         lo = shown[pos-1] + 1 if pos else 0
         hi = shown[pos] if pos < len(shown) else len(line)
         at = rng.randint(lo, hi)
         line[at:at] = [(name, i) for i in range(size)]
-        return name
-
-    pad = add("pad", (), 0, N if defect == "short padding" else N+1)
-    b = [add(("b", j), [pad], 0) for j in range(N)]
-    coord = []
-    for i in range(len(A[0])):
-        ones = [b[j] for j, v in enumerate(B) if v[i]]
-        coord.append(add(("c", i), ones or [pad], len(ones)+N+(defect != "short padding")))
-    for j, v in enumerate(A):
-        add(("a", j), [coord[i] for i, bit in enumerate(v) if bit], N)
-    for j, v in enumerate(A):
-        at = line.index((("a", j), 0))
-        while line[at][0][0] == "a":
-            at -= 1
-        met = sum(any(p and q for p, q in zip(v, w)) for w in B)
-        want = ("pad", N-met-1) if met < N else None
-        need(line[at] == want if want else line[at][0][0] == "b", "OV: final text")
+    got = ov_read([c for c in line if c not in dead], pad, b, a)
+    need(got == [met(v, B) for v in A], "OV: final text")
 
 
-def triangles(size, rng):
-    """One key per edge (a, c). Its first primary is undone iff a triangle has it."""
-    pick = lambda: {(i, j) for i in range(size) for j in range(size) if rng.random() < 0.4}
-    ab, bc, ac = pick(), pick(), sorted(pick())
+def triangles(size, rng, defect=None):
+    """One key per edge (a, c). Its first primary is undone iff a triangle has it.
+
+    The graph is any graph on `size` vertices. Each edge counts in both
+    directions between the copies A, B and C of the vertices.
+    """
+    edges = {(i, j) for i in range(size) for j in range(i) if rng.random() < 0.5}
+    near = {v: sorted({x for e in edges if v in e for x in e} - {v}) for v in range(size)}
+    both = sorted((v, x) for v in near for x in near[v])
     h = H.History()
-    first = {e: h.put(key=k) for k, e in enumerate(ac)}
-    dummy = {e: h.put(key=k) for k, e in enumerate(ac)}
-    c = [h.put(parents=[first[e] for e in ac if e[1] == j]) for j in range(size)]
-    b = [h.put(parents=[c[j] for i, j in sorted(bc) if i == v]) for v in range(size)]
-    a = [h.put(parents=[b[j] for i, j in sorted(ab) if i == v]) for v in range(size)]
-    for k, e in enumerate(ac):
-        h.put("U", [a[e[0]], dummy[e]], k)
+    first = {e: h.put(key=k) for k, e in enumerate(both)}
+    dummy = {e: h.put(key=k) for k, e in enumerate(both)}
+    if defect != "isolated vertex":
+        near = {v: x for v, x in near.items() if x}
+    c = {v: h.put(parents=join(h, [first[x, v] for x in near[v]])) for v in near}
+    b = {v: h.put(parents=join(h, [c[x] for x in near[v]])) for v in near}
+    a = {v: h.put(parents=join(h, [b[x] for x in near[v]])) for v in near}
+    for k, (v, x) in enumerate(both):
+        h.put("U", [a[v], dummy[v, x]], k)
     ev = L.plain(h)
+    need(len(ev) <= 9*len(both) and all(len(e[2]) <= 2 for e in ev), "triangle: linear size")
     undone = L.sweep(ev, range(len(ev)))[1]
-    for i, j in ac:
-        need((first[i, j] in undone) == any((i, v) in ab and (v, j) in bc for v in range(size)),
-             "triangle: undone primary")
-        need(dummy[i, j] in undone, "triangle: dummy primary")
+    for v, x in both:
+        need((first[v, x] in undone) == any(x in near[y] for y in near[v]), "triangle: undone primary")
+        need(dummy[v, x] in undone, "triangle: dummy primary")
 
 
 def reductions():
     rng = random.Random(5)
     for _ in range(300):
         d, N = 4, rng.randrange(2, 12)
-        vector = lambda: rng.choice(list(product((0, 1), repeat=d))[1:])
-        A = [vector() for _ in range(N)]
-        B = [vector() for _ in range(N)]
+        vector = lambda: tuple(int(rng.random() < 0.5) for _ in range(d))
+        A, B = ([vector() for _ in range(N)] for _ in "AB")
         ov_text(A, B, rng)
-        # Each coordinate occurs in B, so that every undo covers something.
-        ov_covers(A, B + [(1,)*d])
-        triangles(rng.randrange(2, 6), rng)
-    print("reductions: 300 random instances each of OV covers, OV text, triangles")
+        ov_covers(A, B)
+        triangles(rng.randrange(3, 8), rng)
+    # A coordinate that B lacks says nothing about the answer.
+    for A in ([(1, 0, 0), (1, 1, 0)], [(1, 0, 0), (0, 1, 0)]):
+        ov_covers(A, [(1, 0, 0), (1, 1, 0)])
+    print("reductions: 300 random instances each of OV covers, OV text, triangles, fan-in two")
 
 
 # ------------------------------------------------------- limits at admission
@@ -377,7 +452,8 @@ class CountsYesOnly(L.Tree):
 def controls():
     rng = random.Random(7)
     A, B = [(1, 1, 0), (0, 1, 1)], [(0, 1, 0), (1, 0, 0), (1, 1, 1)]
-    zero = [(0, 0, 1), (1, 0, 0)], [(1, 0, 0), (0, 1, 0)]
+    zero = [(0, 1), (1, 0)], [(1, 0), (1, 0), (0, 1)]
+    lacking = [(0, 0, 1)], [(1, 0, 0), (1, 1, 0)]
     ev, turn = L.plain(H.nested(4)), L.plain(moves.simple())
 
     def many(f):
@@ -429,6 +505,10 @@ def controls():
          lambda: budget(False), lambda: budget(True)),
         ("a list of IDs fixed in advance is called symmetric", "limit: a fixed list treats siblings alike",
          lambda: allowlist(False), lambda: allowlist(True)),
+        ("a coordinate that B lacks settles the answer", "OV: empty cover",
+         lambda: ov_covers(*lacking), lambda: ov_covers(*lacking, "unused coordinate")),
+        ("an isolated vertex keeps its copies", "triangle: linear size",
+         lambda: many(lambda: triangles(3, rng)), lambda: many(lambda: triangles(3, rng, "isolated vertex"))),
         ("the formula without rounds keeps the reads of the rounds", "closed form: text V, no rounds",
          lambda: plain_form(2, 0), lambda: plain_form(2, 8)),
     ]

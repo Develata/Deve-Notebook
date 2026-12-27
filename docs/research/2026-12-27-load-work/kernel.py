@@ -10,12 +10,12 @@ of the checkout:
 import random
 import re
 import subprocess
-from collections import Counter
 from pathlib import Path
 
 import histories as H
 import literal as L
-from verify import cases, no_undo
+from moves import deletes
+from verify import cases, met, no_undo, ov_events, ov_read, prepared
 
 PROBE = Path(__file__).resolve().parents[3] / "target/release/probe"
 TEXT = ("questions", "visits", "entries", "retreats", "advances", "fast", "walked",
@@ -77,7 +77,7 @@ def shifts():
         print(f"no undo, k={k}: events {4*k+2}, shifts {s['retreats']+s['advances']}")
 
 
-def deletes():
+def memory():
     """m one-character inserts at the front of a line, then m sibling deletes of all."""
     for outside in (1, 0):
         jobs = []
@@ -90,50 +90,50 @@ def deletes():
             print(f"{len(ev)} events, unrelated root {bool(outside)}: heap {s['heap']} bytes")
 
 
+def crossings():
+    """m sibling deletes of m inserts, their join, then m turns to a lone root.
+
+    A crossing shifts every delete, and `count_targets` of walker.rs visits each
+    of its m ranges. The shifts are measured, the visits are m for each.
+    """
+    sizes, jobs, mine = [(8, 0), (16, 0), (32, 0), (64, 0), (8, 8), (16, 16), (32, 32)], [], []
+    for m, rounds in sizes:
+        ev, _ = deletes(m, m, rounds=rounds)
+        jobs.append(("text", None, [(*row[:6], m if row[1] == "D" else 1) for row in rows(ev)]))
+        mine.append(L.Text(ev).n)
+    for (m, rounds), s, n in zip(sizes, run(jobs)[0], mine):
+        for name in ("retreats", "advances", "rebuilds", "replayed", "clears"):
+            assert s[name] == n[name], (m, name)
+        print(f"deletes crossed, m={m}, {rounds} rounds: {s['retreats']+s['advances']} shifts, "
+              f"{n['deletes_moved']} of deletes, heap {s['heap']} bytes")
+
+
 def vectors():
     """The reduction of verify.ov_text through the kernel, 400 instances."""
     rng, jobs, wants = random.Random(5), [], []
     while len(jobs) < 400:
-        d, n = 4, rng.randrange(2, 7)
-        A, B = ([[int(rng.random() < .55) for _ in range(d)] for _ in range(n)] for _ in "ab")
-        ev = []
-
-        def add(parents, pos, size=1):
-            name = FIRST + len(ev)
-            ev.append((name, "I", sorted(parents), name, (), pos, size))
-            return name
-
-        pad = add([], 0, n+1)
-        b = [add([pad], 0) for _ in B]
-        coord = []
-        for i in range(d):
-            ones = [b[j] for j, v in enumerate(B) if v[i]]
-            coord.append(add(ones or [pad], len(ones)+n+1))
-        want = {}
-        for v in A:
-            met = sum(any(p and q for p, q in zip(v, w)) for w in B)
-            name = add([coord[i] for i in range(d) if v[i]] or [pad], n)
-            want[name] = (pad, n-met-1) if met < n else None
-        jobs.append(("textref", None, ev))
-        wants.append((want, b))
-    read = Counter()
-    for (want, b), doc in zip(wants, run(jobs)[1]):
-        left = None
-        for char in doc:
-            op, offset = re.search(r"op:([0-9a-f]+), offset: (\d+)", char).groups()
-            here = int(op, 16), int(offset)
-            if here[0] in want:
-                expected = want[here[0]]
-                assert left == expected if expected else left[0] in b
-                read["counts"] += 1
-            else:
-                left = here
-    print(read["counts"], "reachability counts read off", len(jobs), "final texts")
+        d, n = 4, rng.randrange(2, 9)
+        ready = prepared(*([tuple(int(rng.random() < .55) for _ in range(d)) for _ in range(n)]
+                           for _ in "ab"))
+        if ready is None:
+            continue
+        ev, *where = ov_events(*ready)
+        ids = lambda names: [FIRST + p for p in names]
+        jobs.append(("textref", None, [(FIRST+v, kind, ids(parents), FIRST+v, (), pos, size)
+                                       for v, (kind, parents, pos, size) in enumerate(ev)]))
+        wants.append((where, [met(v, ready[1]) for v in ready[0]]))
+    read = 0
+    for (where, want), doc in zip(wants, run(jobs)[1]):
+        chars = (re.search(r"op:([0-9a-f]+), offset: (\d+)", char).groups() for char in doc)
+        assert ov_read([(int(op, 16) - FIRST, int(at)) for op, at in chars], *where) == want
+        read += len(want)
+    print(read, "reachability counts read off", len(jobs), "final texts, fan-in two")
 
 
 if __name__ == "__main__":
     counters()
     shifts()
-    deletes()
+    memory()
+    crossings()
     vectors()
     print("OK")
