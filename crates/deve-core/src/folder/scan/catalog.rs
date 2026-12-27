@@ -82,6 +82,7 @@ impl Catalog {
         binding: &Bound<'_, impl Files>,
         writer: &impl Writer,
         now: Option<u64>,
+        report: &mut Report,
     ) -> Result<bool> {
         for (node, names) in &self.old {
             if self.rows.contains_key(node) {
@@ -91,6 +92,10 @@ impl Catalog {
                 let item = publish::Displaced::read(writer, binding.id, name)?;
                 match item.inspect(binding.fs, binding.row.can_ask, now) {
                     Ok(publish::Inspection::Retire(_) | publish::Inspection::Waiting { .. }) => {}
+                    Ok(publish::Inspection::Changed(sample)) if cfg!(target_os = "macos") => {
+                        report.old_save = Some((name, sample));
+                        return Ok(true);
+                    }
                     Err(e @ Error::Store(_)) => return Err(e),
                     _ => return Ok(true),
                 }

@@ -55,6 +55,9 @@ pub(super) struct Report {
     // An invalid line is a warning. Failure to read the rules
     // leaves only publication at previously bound paths.
     pub ignore: Option<Error>,
+    // Looking for the last unanswered edit can change ctime. Pass
+    // that one observation on to intake instead of probing twice.
+    pub old_save: Option<(Token, publish::Sample)>,
     pub problems: BTreeMap<NodeId, Code>,
     pub system: BTreeMap<NodeId, i32>,
     pub blocked: BTreeMap<PathBuf, Code>,
@@ -244,7 +247,7 @@ impl<F: Files> Bound<'_, F> {
             || unrecorded
             || retiring
             || (self.row.answer != Answer::None
-                && catalog.awaiting_answer(self, writer, options.now)?)
+                && catalog.awaiting_answer(self, writer, options.now, &mut report)?)
         {
             self.row.answer
         } else {

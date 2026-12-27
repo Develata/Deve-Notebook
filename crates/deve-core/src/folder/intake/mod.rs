@@ -29,7 +29,7 @@ pub(super) use versions::text;
 const CORRUPT: Error = Error::Code(Code::FolderCorrupt);
 pub(super) const MAX_FILE: usize = 16 * 1024 * 1024;
 pub(super) const QUIET: Duration = Duration::from_secs(2);
-const LONG: Duration = Duration::from_secs(60);
+pub(super) const LONG: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -223,7 +223,13 @@ impl<F: Files> Bound<'_, F> {
         if saved.quiet < QUIET {
             return Ok(Taken::Wait(QUIET - saved.quiet));
         }
-        if saved.quiet < LONG && self.row.can_ask && self.fs.open_elsewhere(path).unwrap_or(false) {
+        // A private old file was already checked by the kernel.
+        // Do not give a public path another name, even momentarily.
+        #[cfg(target_os = "macos")]
+        let ask = saved.old.is_none();
+        #[cfg(target_os = "linux")]
+        let ask = self.row.can_ask;
+        if saved.quiet < LONG && ask && self.fs.open_elsewhere(path).unwrap_or(false) {
             return Ok(Taken::Wait(LONG - saved.quiet));
         }
         if saved.seen.size > MAX_FILE as u64 {

@@ -160,6 +160,8 @@ fn other_users_may_hold_a_writer() {
 fn public_files_cannot_be_unlinked() {
     let dir = tempfile::tempdir().unwrap();
     let disk = Disk::open(dir.path()).unwrap();
+    #[cfg(target_os = "macos")]
+    disk.mkdir(p(".deve"), 0o700).unwrap();
     for name in [
         "page.md",
         "notes.txt",
@@ -171,6 +173,12 @@ fn public_files_cannot_be_unlinked() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"outside").unwrap();
         assert!(disk.remove(p(name), false).is_err(), "{name}");
+        #[cfg(target_os = "macos")]
+        {
+            assert!(disk.remove_idle(p(name)).is_err(), "{name}");
+            assert!(disk.link(p(name), p(".deve/probe")).is_err(), "{name}");
+            assert!(!dir.path().join(".deve/probe").exists());
+        }
         assert_eq!(fs::read(path).unwrap(), b"outside");
     }
 }

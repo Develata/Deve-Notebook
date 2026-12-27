@@ -47,6 +47,10 @@ pub(in crate::folder) struct Faults {
     pub fail: Cell<Option<usize>>,
     pub stop: Cell<Option<usize>>,
     pending: RefCell<Vec<(BTreeSet<PathBuf>, Undo)>>,
+    #[cfg(target_os = "macos")]
+    aliases: RefCell<std::collections::BTreeMap<PathBuf, PathBuf>>,
+    #[cfg(target_os = "macos")]
+    pub link_error: Cell<Option<i32>>,
     loose: RefCell<Vec<FileId>>,
 }
 
@@ -60,6 +64,8 @@ enum Undo {
         source: FileId,
         other: Option<FileId>,
     },
+    #[cfg(target_os = "macos")]
+    Unlink(PathBuf, PathBuf, FileId),
     Remove(PathBuf, FileId, Option<Copy>),
 }
 
@@ -97,6 +103,10 @@ impl Faults {
             fail: Cell::new(None),
             stop: Cell::new(None),
             pending: Default::default(),
+            #[cfg(target_os = "macos")]
+            aliases: Default::default(),
+            #[cfg(target_os = "macos")]
+            link_error: Default::default(),
             loose: Default::default(),
         }
     }
@@ -167,6 +177,26 @@ impl Faults {
         self.pending.borrow_mut().push((dirs, action));
     }
 
+    fn unlink(
+        &self,
+        p: &Path,
+        dir: bool,
+        remove: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let id = self.disk.stat(p)?.id;
+        #[cfg(target_os = "macos")]
+        if let Some(first) = self.aliases.borrow().get(p)
+            && self.disk.stat(first).is_ok_and(|s| s.id == id)
+        {
+            remove()?;
+            self.undo(&[p], Undo::Unlink(first.clone(), p.to_owned(), id));
+            return Ok(());
+        }
+        let saved = if dir { None } else { Some(self.copy(p)?) };
+        remove()?;
+        self.undo(&[p], Undo::Remove(p.to_owned(), id, saved));
+        Ok(())
+    }
     fn copy(&self, path: &Path) -> io::Result<Copy> {
         let (s, b) = self.disk.read(path, 16 * 1024 * 1024 + 1)?;
         Ok(Copy(s, b))
@@ -227,6 +257,22 @@ impl Faults {
                     self.disk.rename(&to, &from, back).unwrap();
                     if let Some(saved) = saved {
                         restored.push(saved.put(&self.disk, &to))
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                Undo::Unlink(first, second, id) => {
+                    // Restoring bytes into another inode would turn
+                    // an interrupted check into two unrelated files.
+                    if self
+                        .disk
+                        .stat(&first)
+                        .is_ok_and(|s| s.id == resolve(id, &restored))
+                        && self
+                            .disk
+                            .stat(&second)
+                            .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+                    {
+                        self.disk.link(&first, &second).unwrap();
                     }
                 }
                 Undo::Remove(p, id, saved) => {
@@ -396,13 +442,40 @@ impl Files for Faults {
             Ok(())
         })
     }
+    #[cfg(target_os = "macos")]
+    fn link(&self, source: &Path, to: &Path) -> io::Result<()> {
+        self.call("link", to, || {
+            if let Some(errno) = self.link_error.get() {
+                return Err(io::Error::from_raw_os_error(errno));
+            }
+            self.disk.link(source, to)?;
+            let id = self.disk.stat(source)?.id;
+            self.aliases
+                .borrow_mut()
+                .insert(to.to_owned(), source.to_owned());
+            self.undo(&[to], Undo::Create(to.to_owned(), false, id));
+            Ok(())
+        })
+    }
+    #[cfg(target_os = "macos")]
+    fn remove_idle(&self, p: &Path) -> io::Result<()> {
+        self.call("remove idle", p, || {
+            if p.ends_with("question") {
+                if self.cannot_ask {
+                    return Err(io::Error::from_raw_os_error(libc::EINVAL));
+                }
+                if self.misses_mapping && self.mapped.take() {
+                    return self.unlink(p, false, || self.disk.remove(p, false));
+                }
+            } else if p.starts_with(".deve/new") && self.opened.get() == Some(true) {
+                return Err(io::Error::from_raw_os_error(libc::EBUSY));
+            }
+            self.unlink(p, false, || self.disk.remove_idle(p))
+        })
+    }
     fn remove(&self, p: &Path, dir: bool) -> io::Result<()> {
         self.call("remove", p, || {
-            let saved = if dir { None } else { Some(self.copy(p)?) };
-            let id = self.disk.stat(p)?.id;
-            self.disk.remove(p, dir)?;
-            self.undo(&[p], Undo::Remove(p.to_owned(), id, saved));
-            Ok(())
+            self.unlink(p, dir, || self.disk.remove(p, dir))
         })
     }
     fn hold(&self, p: &Path, how: Hold) -> io::Result<Self::Guard> {

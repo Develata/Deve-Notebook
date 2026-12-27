@@ -92,6 +92,120 @@ impl Drop for Mapping {
     }
 }
 
+// Keep a real descriptor in the parent while the other process
+// goes through the kernel's two unlink decisions.
+#[cfg(target_os = "macos")]
+#[test]
+fn folder_busy_at_both_unlinks() {
+    use std::os::unix::fs::MetadataExt;
+    for (step, kill) in [
+        ("OldLinked", true),
+        ("OldLinked", false),
+        ("OldUnlink", false),
+    ] {
+        let f = prepared();
+        let mut child = Child::start(&f, "fast");
+        scan(&f);
+        let how = if kill { "stop" } else { "resume" };
+        fs::write(f.base.path().join(step), how).unwrap();
+        edit(&f, "/a.md", 10, 0, "app\n");
+        child.hear(step);
+        let paths = private_files(&f);
+        assert_eq!(paths.len(), 1);
+        let path = &paths[0];
+        let dir = notes(&f).join(".deve/new");
+        let linked = dir.join(format!(
+            "held-{}",
+            path.file_name().unwrap().to_str().unwrap()
+        ));
+        let new_name = step == "OldLinked";
+        let meta = fs::metadata(path).unwrap();
+        assert_eq!(meta.nlink(), if new_name { 2 } else { 1 });
+        if new_name {
+            assert_eq!(fs::metadata(&linked).unwrap().ino(), meta.ino());
+        }
+        let mut fd = fs::OpenOptions::new().write(true).open(path).unwrap();
+        if step == "OldUnlink" {
+            // The old contents have passed their final stat. Keep
+            // this writer open until the worker has acted on it.
+            fd.write_all(b"B").unwrap();
+            fd.sync_all().unwrap();
+        }
+        if kill {
+            drop(child);
+            child = Child::start(&f, "fast");
+        } else {
+            child.release();
+        }
+        scan(&f);
+        assert!(path.exists(), "{step} / kill={kill}");
+        assert!(!linked.exists());
+        assert_eq!(fs::metadata(path).unwrap().nlink(), 1);
+        if new_name {
+            both(&f, "a.md", "begin\nend\napp\n");
+            fd.write_all(b"B").unwrap();
+            fd.sync_all().unwrap();
+        }
+        drop(fd);
+        scan(&f);
+        both(&f, "a.md", "Begin\nend\napp\n");
+        assert!(private_files(&f).is_empty());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+        authors(&f, "/a.md", 2, 1);
+        drop(child);
+        let host = root(&f);
+        scan(&f);
+        both(&f, "a.md", "Begin\nend\napp\n");
+        authors(&f, "/a.md", 2, 1);
+        stop(host);
+        super::restarts::recorded(&f, &[("a.md", "Begin\nend\napp\n", None)]);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_open_old_save_is_taken_after_sixty_quiet_seconds() {
+    let f = prepared();
+    let child = Child::start(&f, "fast");
+    scan(&f);
+    let mut fd = fs::OpenOptions::new()
+        .write(true)
+        .open(notes(&f).join("a.md"))
+        .unwrap();
+    edit(&f, "/a.md", 10, 0, "app\n");
+    scan(&f);
+    drop(child);
+    let old = private_files(&f).pop().unwrap();
+    fd.write_all(b"B").unwrap();
+    fd.sync_all().unwrap();
+    let mut child = Child::start(&f, "miss");
+    child.hear("scan 0");
+    for n in [2_000, 59_999] {
+        child.tick(n);
+        child.hear(&format!("scan {n}"));
+        assert_eq!(text(&f, "/a.md"), "begin\nend\napp\n");
+        assert_eq!(fs::read(&old).unwrap(), b"Begin\nend\n");
+    }
+    child.tick(60_000);
+    child.hear("time 60000");
+    let ask = request(&f, true);
+    child.hear("scan 60000");
+    assert_eq!(text(&f, "/a.md"), "Begin\nend\napp\n");
+    assert!(old.exists());
+    drop(fd);
+    child.tick(92_000);
+    complete(ask);
+    scan(&f);
+    assert!(!old.exists());
+    both(&f, "a.md", "Begin\nend\napp\n");
+    drop(child);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", "Begin\nend\napp\n");
+    authors(&f, "/a.md", 2, 1);
+    stop(host);
+}
+
 #[test]
 fn folder_second_name() {
     let f = prepared();

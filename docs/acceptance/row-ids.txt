@@ -310,6 +310,7 @@ folder_attach_exfat required
 folder_attach_refused required
 folder_author required
 folder_blocked_document required
+folder_busy_at_both_unlinks required
 folder_bytes required
 folder_candidates required
 folder_cut_short required

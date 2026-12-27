@@ -93,7 +93,13 @@ pub(super) fn probe(files: &impl Files, admin: &Path, nonce: u128) -> Result<Cap
         .map_err(|e| unsupported(files, "sync", e))
         .and_then(|_| try_files(files, &dir));
     let mut cleanup = Ok(());
-    for name in ["one", "two", "moved"] {
+    for name in [
+        #[cfg(target_os = "macos")]
+        "question",
+        "one",
+        "two",
+        "moved",
+    ] {
         if let Err(e) = files.remove(&dir.join(name), false)
             && e.kind() != io::ErrorKind::NotFound
         {
@@ -152,13 +158,17 @@ fn try_files(files: &impl Files, dir: &Path) -> Result<Capabilities, Error> {
         ));
     }
     identity &= first.matches(f.id) && second.matches(s.id);
+    #[cfg(target_os = "macos")]
+    let ask = || super::files::ask(files, one, &dir.join("question"));
+    #[cfg(target_os = "linux")]
+    let ask = || files.open_elsewhere(one);
     let held = |how| -> io::Result<bool> {
         let _guard = files.hold(one, how)?;
-        files.open_elsewhere(one)
+        ask()
     };
     let descriptor = held(Hold::Descriptor);
     let mapping = held(Hold::Mapping);
-    let closed = files.open_elsewhere(one);
+    let closed = ask();
     let can_ask = matches!(
         (&descriptor, &mapping, &closed),
         (Ok(true), Ok(true), Ok(false))

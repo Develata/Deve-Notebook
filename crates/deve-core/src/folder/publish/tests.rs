@@ -234,13 +234,19 @@ fn finish_old(active: &Bound<'_, Faults>, writer: &mut Engine, now: u64) {
             if matches!(result, Inspection::Retire(_)) {
                 continue 'files;
             }
-            // With no open-file probe and the grace period over, only
-            // a busy unlink can leave a known file here for another scan.
+            // A busy question stops after verifying the bytes. A
+            // writer can also appear at the final unlink itself.
             assert_eq!(result, Inspection::Waiting { timed: false }, "{path:?}");
-            assert_eq!(
-                active.fs.calls.borrow().last(),
-                Some(&("remove", path.clone()))
-            );
+            {
+                let trace = active.fs.calls.borrow();
+                let (op, last) = trace.last().unwrap();
+                assert_eq!(last, &path);
+                if active.row.can_ask {
+                    assert!(matches!(*op, "fingerprint" | "remove idle"), "{trace:?}");
+                } else {
+                    assert_eq!(*op, "remove");
+                }
+            }
             assert_eq!(
                 Displaced::read(writer, active.id, file.name).unwrap().row,
                 file.row
@@ -296,7 +302,7 @@ fn an_open_file_can_delay_the_last_unlink_after_recovery() {
 
     let (_dir, mut writer, _) = fixture();
     for way in [Strategy::Exchange, Strategy::TwoRenames] {
-        let fs = files();
+        let fs = Faults::new();
         let mut active = initial(&fs, &mut writer, way);
         assert!(
             stage(&mut active, &mut writer)
@@ -308,7 +314,7 @@ fn an_open_file_can_delay_the_last_unlink_after_recovery() {
         let path = saved.path();
         let held = fs.disk.hold(&path, Hold::Descriptor).unwrap();
 
-        // Trace the real calls through the refused unlink, then replay
+        // Trace the real calls through the refused question, then replay
         // them with the descriptor released on the very next call.
         fs.calls.borrow_mut().clear();
         recover(&active, &mut writer).unwrap();
@@ -317,7 +323,16 @@ fn an_open_file_can_delay_the_last_unlink_after_recovery() {
             Inspection::Waiting { timed: false }
         );
         let calls = fs.calls.take();
-        assert_eq!(calls.last(), Some(&("remove", path.clone())));
+        assert!(
+            calls
+                .iter()
+                .any(|(op, p)| *op == "remove idle" && p.starts_with(NEW))
+        );
+        assert!(
+            !calls
+                .iter()
+                .any(|(op, p)| *op == "remove idle" && *p == path)
+        );
         assert_eq!(fs.disk.read(&path, 1024).unwrap().1, BEFORE.as_bytes());
         assert_eq!(old(&active, &writer).pop().unwrap().row, saved.row);
         fs.before_call
@@ -602,8 +617,17 @@ fn the_last_link_and_a_late_write_both_matter() {
     assert_eq!(text(&fs, &saved), late);
     let calls = fs.calls.borrow();
     let locate = |name| calls.iter().position(|(what, _)| *what == name).unwrap();
-    assert!(locate("stat") < locate("open"));
-    assert!(locate("open") < locate("fingerprint"));
+    #[cfg(target_os = "linux")]
+    {
+        assert!(locate("stat") < locate("open"));
+        assert!(locate("open") < locate("fingerprint"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        assert!(locate("stat") < locate("link"));
+        assert!(locate("link") < locate("remove idle"));
+        assert!(locate("remove idle") < locate("fingerprint"));
+    }
 }
 
 #[test]
@@ -673,4 +697,6 @@ fn history_keeps_256_visits_and_the_earliest_witness() {
     assert_eq!(history.visits.last().unwrap().version, version(260));
 }
 mod more;
+#[cfg(target_os = "macos")]
+mod question;
 mod retry;

@@ -13,6 +13,7 @@ struct Changed {
 }
 struct Seen {
     stat: Stat,
+    digest: Option<crate::folder::Digest>,
     at: u64,
     observed: bool,
 }
@@ -129,17 +130,33 @@ impl Pace {
         });
     }
 
-    pub fn quiet(&mut self, doc: NodeId, old: Option<Token>, stat: Stat, now: u64) -> Duration {
+    pub fn quiet(
+        &mut self,
+        doc: NodeId,
+        old: Option<Token>,
+        sample: impl Into<publish::Sample>,
+        now: u64,
+    ) -> Duration {
+        let sample = sample.into();
+        let stat = sample.seen;
+        let prior = Stat {
+            ctime: sample.before,
+            ..stat
+        };
         let seen = self.seen.entry((doc, old)).or_insert(Seen {
             stat,
+            digest: sample.digest,
             at: now,
             observed: true,
         });
         seen.observed = true;
-        if seen.stat != stat {
-            seen.stat = stat;
+        // Only the link changes made inside this observation are
+        // exempt. An intervening ctime change still breaks quiet.
+        if seen.stat != prior || seen.digest != sample.digest {
             seen.at = now;
         }
+        seen.stat = stat;
+        seen.digest = sample.digest;
         Duration::from_millis(now.saturating_sub(seen.at))
     }
 
@@ -149,6 +166,7 @@ impl Pace {
             (doc, None),
             Seen {
                 stat,
+                digest: None,
                 at: now,
                 observed: true,
             },
@@ -265,6 +283,38 @@ mod tests {
         clock.edit(id, 31_000);
         assert!(!clock.can_publish(id, 32_999));
         assert!(clock.can_publish(id, 33_000));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_the_hosts_own_change_of_ctime_is_exempt_from_quiet() {
+        use crate::folder::files::faults::Faults;
+        let fs = Faults::new();
+        let file = fs
+            .create(Path::new("page.md"), b"same", 0o600, None)
+            .unwrap();
+        let id = NodeId::from_u64(3);
+        let old = Some([4; 16]);
+        let mut pace = Pace::default();
+        let mut sample = publish::Sample {
+            digest: Some([5; 32]),
+            held: true,
+            ..file.into()
+        };
+        assert_eq!(pace.quiet(id, old, sample, 10), Duration::ZERO);
+        sample.seen.ctime.seconds += 1;
+        assert_eq!(pace.quiet(id, old, sample, 2010), Duration::from_secs(2));
+        sample.before = sample.seen.ctime;
+        sample.seen.ctime.seconds += 1;
+        assert_eq!(pace.quiet(id, old, sample, 60010), Duration::from_secs(60));
+        // A write inside the same HFS+ tick still changes the bytes.
+        sample.before = sample.seen.ctime;
+        sample.digest = Some([6; 32]);
+        assert_eq!(pace.quiet(id, old, sample, 61010), Duration::ZERO);
+        // A chmod outside the check also restarts the interval.
+        sample.before.seconds += 1;
+        sample.seen.ctime.seconds += 2;
+        assert_eq!(pace.quiet(id, old, sample, 63010), Duration::ZERO);
     }
 
     #[test]

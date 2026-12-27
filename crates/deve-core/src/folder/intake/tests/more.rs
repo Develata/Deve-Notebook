@@ -72,6 +72,20 @@ fn quiet_includes_an_open_writer_for_at_most_a_minute() {
         active.take_save(&mut e, store.path(), &save, Limits::default()).unwrap(),
         Taken::Wait(d) if d == Duration::from_secs(58)
     ));
+    #[cfg(target_os = "macos")]
+    {
+        let mut row = active.row.clone();
+        row.can_ask = false;
+        active.set(&mut e, row).unwrap();
+        fs.calls.take();
+        assert!(matches!(
+            active.take_save(&mut e, store.path(), &save, Limits::default()).unwrap(),
+            Taken::Wait(d) if d == Duration::from_secs(58)
+        ));
+        let trace = fs.calls.take();
+        assert!(trace.contains(&("open", Path::new(PATH).to_owned())));
+        assert!(!trace.iter().any(|(op, _)| *op == "link"));
+    }
     save.quiet = LONG;
     assert!(matches!(
         active

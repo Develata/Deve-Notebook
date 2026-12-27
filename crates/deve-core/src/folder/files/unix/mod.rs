@@ -168,6 +168,28 @@ impl Disk {
         Ok(parent)
     }
 
+    fn private_parent(&self, path: &Path, dir: bool) -> io::Result<(File, CString)> {
+        let mut components = path.components();
+        let Some(Component::Normal(first)) = components.next() else {
+            return Err(invalid());
+        };
+        let temporary = first.as_bytes().strip_prefix(b".deve-").is_some_and(|hex| {
+            hex.len() == 32
+                && hex
+                    .iter()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
+        if first != ".deve" && !temporary || components.next().is_none() && !(temporary && dir) {
+            return Err(invalid());
+        }
+        self.parent(path)
+    }
+    fn unlink(&self, path: &Path, flags: i32) -> io::Result<()> {
+        let (parent, name) = self.private_parent(path, flags == libc::AT_REMOVEDIR)?;
+        // SAFETY: parent and the single name are live through the call.
+        check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) })
+    }
+
     fn parent(&self, path: &Path) -> io::Result<(File, CString)> {
         let name = path.file_name().ok_or_else(invalid)?;
         Ok((
@@ -420,34 +442,31 @@ impl Files for Disk {
     }
 
     fn remove(&self, path: &Path, dir: bool) -> io::Result<()> {
-        let mut components = path.components();
-        let Some(Component::Normal(first)) = components.next() else {
-            return Err(invalid());
-        };
-        let temporary = first.as_bytes().strip_prefix(b".deve-").is_some_and(|hex| {
-            hex.len() == 32
-                && hex
-                    .iter()
-                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-        });
-        if first != ".deve" && !temporary || components.next().is_none() && !(temporary && dir) {
-            return Err(invalid());
-        }
-        let (parent, name) = self.parent(path)?;
-        let flags = if dir { libc::AT_REMOVEDIR } else { 0 };
-        // Darwin's process walk can miss a descriptor when another
-        // one closes. Ask the kernel again, atomically with unlink.
-        #[cfg(target_os = "macos")]
-        let flags = if !dir && path.starts_with(".deve/old") {
-            const AT_NODELETEBUSY: libc::c_int = 0x4000;
-            AT_NODELETEBUSY
-        } else {
-            flags
-        };
-        // SAFETY: parent and the single name are live through the call.
-        check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) })
+        self.unlink(path, if dir { libc::AT_REMOVEDIR } else { 0 })
     }
-
+    #[cfg(target_os = "macos")]
+    fn remove_idle(&self, path: &Path) -> io::Result<()> {
+        // Older kernels return EINVAL. Probe with actual open files
+        // during attach before relying on this flag for retirement.
+        const AT_NODELETEBUSY: libc::c_int = 0x4000;
+        self.unlink(path, AT_NODELETEBUSY)
+    }
+    #[cfg(target_os = "macos")]
+    fn link(&self, source: &Path, to: &Path) -> io::Result<()> {
+        let (a, first) = self.private_parent(source, false)?;
+        let (b, second) = self.private_parent(to, false)?;
+        // SAFETY: both parents and single names are live. Flags zero
+        // requests neither replacement nor following a symlink.
+        check(unsafe {
+            libc::linkat(
+                a.as_raw_fd(),
+                first.as_ptr(),
+                b.as_raw_fd(),
+                second.as_ptr(),
+                0,
+            )
+        })
+    }
     fn hold(&self, path: &Path, how: Hold) -> io::Result<Self::Guard> {
         held::hold(self, path, how)
     }

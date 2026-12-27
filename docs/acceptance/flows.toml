@@ -8275,6 +8275,21 @@ lane = "linux+macos"
 tests = [{ binary = "deve::cli_folder", test = "product::held::folder_open_file" }]
 
 [[flows]]
+id = "folder_busy_at_both_unlinks"
+outcome = "A late save survives either busy unlink and a restart on macOS. The temporary name goes first. The old file stays until close."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#How an old file goes"
+quote = "Where macOS knows the flag, this deletion has it too."
+covers = ["folder.scan", "doc.text"]
+state = "required"
+lane = "macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::held::folder_busy_at_both_unlinks" },
+    { binary = "deve::cli_folder", test = "product::held::an_open_old_save_is_taken_after_sixty_quiet_seconds" },
+]
+
+[[flows]]
 id = "folder_old_files"
 outcome = "Unknown private files survive while grace periods, the 21-file limit, the old-file budget and the store reserve can delay publishing without blocking edits."
 surface = "cli"

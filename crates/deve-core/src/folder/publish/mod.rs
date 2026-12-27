@@ -2,7 +2,7 @@
 //! from old/, after the host has made the departure from new/ durable.
 mod old;
 mod swap;
-pub(super) use old::{Displaced, Inspection};
+pub(super) use old::{Displaced, Inspection, Sample};
 pub(super) use swap::move_out;
 pub(super) mod restart;
 use super::{

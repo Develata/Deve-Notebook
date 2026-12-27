@@ -101,7 +101,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                 continue;
             }
             for &name in names {
-                if let Err(e) = self.displaced(node, name) {
+                if let Err(e) = self.displaced(node, name, report.old_save) {
                     self.problem(&mut report, node, e)?;
                     break;
                 }
@@ -130,7 +130,7 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                     || info.pause.is_some()
                     || info.answer != Answer::None
                 {
-                    self.intake(node, None, path.clone(), seen)?;
+                    self.intake(node, None, path.clone(), seen.into())?;
                 }
                 Ok(())
             })();
@@ -252,13 +252,22 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         Ok(())
     }
 
-    fn displaced(&mut self, node: NodeId, name: Token) -> Result<()> {
+    fn displaced(
+        &mut self,
+        node: NodeId,
+        name: Token,
+        old_save: Option<(Token, publish::Sample)>,
+    ) -> Result<()> {
         #[cfg(feature = "testkit")]
         crate::folder::probe::at("OldFile")?;
         let item = Displaced::read(self.writer, self.bound.id, name)?;
-        match item.retire(self.bound, self.writer, self.time.wall)? {
-            Inspection::Changed(seen) => {
-                self.intake(node, Some(name), item.path(), seen)?;
+        let result = match old_save {
+            Some((key, sample)) if key == name => Inspection::Changed(sample),
+            _ => item.retire(self.bound, self.writer, self.time.wall)?,
+        };
+        match result {
+            Inspection::Changed(sample) => {
+                self.intake(node, Some(name), item.path(), sample)?;
                 self.plan.pace.wait(self.time.now.saturating_add(1_000));
             }
             Inspection::Waiting { timed } => {
@@ -283,9 +292,10 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
         node: NodeId,
         old: Option<Token>,
         path: PathBuf,
-        seen: Stat,
+        sample: publish::Sample,
     ) -> Result<()> {
-        let quiet = self.plan.pace.quiet(node, old, seen, self.time.now);
+        let quiet = self.plan.pace.quiet(node, old, sample, self.time.now);
+        let seen = sample.seen;
         let saved = Saved {
             looked: self.time.wall,
             node,
@@ -294,10 +304,14 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             seen,
             quiet,
         };
-        match self
-            .bound
-            .observe(self.writer, self.store, &saved, Limits::default())?
-        {
+        let limit = crate::folder::intake::LONG;
+        let result = if sample.held && quiet < limit {
+            Taken::Wait(limit - quiet)
+        } else {
+            self.bound
+                .observe(self.writer, self.store, &saved, Limits::default())?
+        };
+        match result {
             Taken::Wait(d) => {
                 self.plan.waiting.insert(node, self.time.wall);
                 self.plan

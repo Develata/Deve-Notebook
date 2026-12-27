@@ -69,8 +69,48 @@ pub(super) trait Files {
     /// Only an empty directory, never a document or a link.
     fn remove_empty(&self, path: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path, dir: bool) -> io::Result<()>;
+    #[cfg(target_os = "macos")]
+    fn link(&self, source: &Path, to: &Path) -> io::Result<()>;
+    #[cfg(target_os = "macos")]
+    fn remove_idle(&self, path: &Path) -> io::Result<()>;
     fn hold(&self, path: &Path, how: Hold) -> io::Result<Self::Guard>;
     fn open_elsewhere(&self, path: &Path) -> io::Result<bool>;
+}
+
+/// The attachment trial establishes which unlink the volume accepts.
+/// Never downgrade a refusal during an actual deletion.
+pub(super) fn remove_old(fs: &impl Files, path: &Path, can_ask: bool) -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    if can_ask {
+        #[cfg(feature = "testkit")]
+        super::probe::at("OldUnlink")?;
+        return fs.remove_idle(path);
+    }
+    #[cfg(target_os = "linux")]
+    let _ = can_ask;
+    fs.remove(path, false)
+}
+
+/// Only a temporary name can be sacrificed to ask before the read.
+/// EBUSY counts as a positive answer only after that link is gone.
+#[cfg(target_os = "macos")]
+pub(super) fn ask(fs: &impl Files, path: &Path, second: &Path) -> io::Result<bool> {
+    fs.link(path, second)?;
+    #[cfg(feature = "testkit")]
+    if path.starts_with(".deve/old") {
+        super::probe::at("OldLinked")?;
+    }
+    match fs.remove_idle(second) {
+        Ok(()) => Ok(false),
+        Err(e) => {
+            fs.remove(second, false)?;
+            if e.raw_os_error() == Some(libc::EBUSY) {
+                Ok(true)
+            } else {
+                Err(e)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -159,6 +159,22 @@ pub(in crate::folder) fn tidy(binding: &Bound<'_, impl Files>, writer: &impl Wri
     for name in binding.fs.list(dir)? {
         let bytes = name.as_encoded_bytes();
         let path = dir.join(&name);
+        #[cfg(target_os = "macos")]
+        if let Some(token) = bytes.strip_prefix(b"held-").and_then(binding::token) {
+            // Neither a prefix nor an inode by itself proves that
+            // we made this link. The durable name must survive it.
+            if writer
+                .reader()
+                .folder(|rows| Ok(rows.get::<Old>((binding.id, token))?.is_some()))?
+                && let Some(original) = stat(binding.fs, &private(OLD, token))?
+                && original.kind == Kind::File
+                && original.links > 1
+                && stat(binding.fs, &path)? == Some(original)
+            {
+                binding.fs.remove(&path, false)?;
+            }
+            continue;
+        }
         if let Some(token) = binding::token(bytes) {
             if !keep.contains(&token) && stat(binding.fs, &path)?.is_some_and(single) {
                 binding.fs.remove(&path, false)?;
@@ -201,16 +217,37 @@ fn tidy_probe(fs: &impl Files, dir: &Path, spelling: bool) -> Result<()> {
     if !stat(fs, dir)?.is_some_and(|s| s.kind == Kind::Directory && s.ours) {
         return Ok(());
     }
-    let names = fs.list(dir)?;
+    let mut names = fs.list(dir)?;
+    let question = if cfg!(target_os = "macos")
+        && !spelling
+        && let Some(i) = names.iter().position(|n| n == "question")
+    {
+        let Some(s) = stat(fs, &dir.join(names.swap_remove(i)))? else {
+            return Ok(());
+        };
+        if s.kind != Kind::File || !s.ours || s.links != 2 {
+            return Ok(());
+        }
+        Some(s)
+    } else {
+        None
+    };
     let limit = if spelling { 1 } else { 2 };
     if names.len() > limit {
         return Ok(());
     }
+    let mut matched = false;
     for name in &names {
         let path = dir.join(name);
-        let Some(entry) = stat(fs, &path)?.filter(|&s| single(s)) else {
+        let Some(entry) = stat(fs, &path)? else {
             return Ok(());
         };
+        if !single(entry) {
+            if matched || question != Some(entry) {
+                return Ok(());
+            }
+            matched = true;
+        }
         if spelling {
             if entry.size != 0 {
                 return Ok(());
@@ -221,6 +258,12 @@ fn tidy_probe(fs: &impl Files, dir: &Path, spelling: bool) -> Result<()> {
         {
             return Ok(());
         }
+    }
+    if question.is_some() {
+        if !matched {
+            return Ok(());
+        }
+        fs.remove(&dir.join("question"), false)?;
     }
     for name in names {
         fs.remove(&dir.join(name), false)?;

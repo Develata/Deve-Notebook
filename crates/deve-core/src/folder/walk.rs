@@ -217,13 +217,13 @@ fn pass(
     }
     restart::tidy(active, e)?;
     for item in old_rows(e, active.id) {
-        if let Inspection::Changed(seen) = item.retire(active, e, Some(now))? {
+        if let Inspection::Changed(sample) = item.retire(active, e, Some(now))? {
             let saved = Saved {
                 looked: Some(now),
                 node: d,
                 old: Some(item.name),
                 path: item.path(),
-                seen,
+                seen: sample.seen,
                 quiet: Duration::from_secs(60),
             };
             let got = active.take_save(e, store, &saved, Limits::default())?;

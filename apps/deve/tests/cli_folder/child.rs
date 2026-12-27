@@ -27,6 +27,7 @@ struct Tools {
     base: PathBuf,
     mode: String,
     now: Arc<AtomicU64>,
+    release: Arc<std::sync::Mutex<mpsc::Receiver<()>>>,
 }
 
 fn send(text: &str) {
@@ -46,6 +47,7 @@ impl Hooks for Tools {
 
     fn folder_start(&self) {
         let base = self.base.clone();
+        let release = self.release.clone();
         let lifetime = (self.mode == "lifetime").then(|| {
             send("worker started");
             Lifetime
@@ -92,6 +94,10 @@ impl Hooks for Tools {
                     return Err(io::Error::from_raw_os_error(libc::EIO));
                 }
                 send(step);
+                if how == "resume" {
+                    release.lock().unwrap().recv_timeout(WAIT).unwrap();
+                    return Ok(());
+                }
                 // The parent kills a stopped child. The bound also
                 // applies if its pipe still has another owner.
                 thread::park_timeout(Duration::from_secs(45));
@@ -132,6 +138,7 @@ fn instrumented_folder_host() {
     let mode = env::var("DEVE_TEST_FOLDER_MODE").unwrap();
     let now = Arc::new(AtomicU64::new(0));
     let clock = now.clone();
+    let (resume, release) = mpsc::sync_channel(1);
     thread::spawn(move || {
         for value in io::stdin()
             .lock()
@@ -139,6 +146,10 @@ fn instrumented_folder_host() {
             .map_while(Result::ok)
             .take(10_000)
         {
+            if value == "release" {
+                resume.send(()).unwrap();
+                continue;
+            }
             if value == "barrier" {
                 send("flushed");
                 continue;
@@ -188,6 +199,7 @@ fn instrumented_folder_host() {
         base,
         mode,
         now: now.clone(),
+        release: Arc::new(std::sync::Mutex::new(release)),
     });
     env.clock = Box::new(move || has_wall.then(|| wall + now.load(Ordering::Acquire)));
     if let Err(error) = host::run(cfg, env) {
@@ -286,6 +298,10 @@ impl Child {
         self.hear("flushed");
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn release(&mut self) {
+        writeln!(self.process.child().stdin.as_mut().unwrap(), "release").unwrap();
+    }
     pub(super) fn tick(&mut self, now: u64) {
         writeln!(self.process.child().stdin.as_mut().unwrap(), "{now}").unwrap();
     }

@@ -89,6 +89,7 @@ impl Run<'_> {
         self.bound.verify(writer)?;
         let (path, expected) = self.bound.unowned(writer, key)?;
         let fs = self.bound.fs;
+        #[cfg(target_os = "linux")]
         if self.bound.row.can_ask && fs.open_elsewhere(&path).unwrap_or(false) {
             return Err(CHANGED);
         }
@@ -96,7 +97,11 @@ impl Run<'_> {
         if value.hash != expected || seen.links != 1 || fs.stat(&path)? != seen {
             return Err(CHANGED);
         }
-        fs.remove(&path, false)?;
+        match crate::folder::files::remove_old(fs, &path, self.bound.row.can_ask) {
+            #[cfg(target_os = "macos")]
+            Err(e) if e.raw_os_error() == Some(libc::EBUSY) => return Err(CHANGED),
+            result => result?,
+        }
         fs.sync(Path::new(publish::OLD), true)?;
         Ok(())
     }

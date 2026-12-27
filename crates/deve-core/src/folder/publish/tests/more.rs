@@ -594,7 +594,7 @@ fn a_busy_file_is_not_removed_on_hfs_plus() {
         disk.create(&path, b"held", 0o600, None).unwrap();
         for how in [Hold::Descriptor, Hold::Mapping] {
             let held = disk.hold(&path, how).unwrap();
-            let result = disk.remove(&path, false);
+            let result = disk.remove_idle(&path);
             assert_eq!(
                 result.unwrap_err().raw_os_error(),
                 Some(libc::EBUSY),
@@ -603,7 +603,7 @@ fn a_busy_file_is_not_removed_on_hfs_plus() {
             assert_eq!(text(disk, &path), "held");
             drop(held);
         }
-        disk.remove(&path, false).unwrap();
+        disk.remove_idle(&path).unwrap();
     });
 }
 
