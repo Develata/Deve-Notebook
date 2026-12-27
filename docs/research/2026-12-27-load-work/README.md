@@ -95,8 +95,7 @@ at most `U` stored covers.
     L ≤ (c+g)·Σ P_i,     V ≤ E·Σ i·P_i ≈ n⁴E/8.
 
 The proofs are in [today.md](today.md). With `n + E ≤ σ`, `n⁴E ≤ (256/3125)·σ⁵`. The three orders of delivery used in
-the suite change `L` in 97 of 102 histories and `Q` in 93 [C]: today's work is a function of the graph **and** the
-order.
+the suite change `L` in 97 of 102 histories and `Q` in 93 [C]: today's work depends on the order too.
 
 ### 2.3 The family that reaches it
 
@@ -204,8 +203,7 @@ end of the load. What a damaged store would no longer show is in Q1.
 
 Take the rules that (1) decide each op when its dependencies are decided, from what has been seen, without chance or
 clock; (2) never change a verdict; (3) admit the same set in every order that delivers dependencies first; and (4)
-treat alike two ops that differ only in their ID and own intent. [limits.md](limits.md) has the exact wording and the
-proof.
+treat alike two ops that differ only in their ID and own intent. Exact wording and proof: [limits.md](limits.md).
 
 **Theorem 11 [P, C].** For a rule with 1 to 3 the verdict on an op depends on the op and its ledger past alone. If it
 also has 4, then of any number of ops that differ only in ID and own intent it admits all or none.
