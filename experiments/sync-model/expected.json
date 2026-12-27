@@ -1,0 +1,78 @@
+{
+  "2": [
+    13,
+    28,
+    16253
+  ],
+  "5": [
+    10,
+    83,
+    12199
+  ],
+  "ledger": {
+    "common": [
+      "60ae65669adf69cac73e2b59e3bc9230c5c2da64f6dc51b95e96ca231478f67e",
+      "978ba57a1dd07380ceed222116e47541eb75b83bb1c74173c6cb9bab06cc429d"
+    ],
+    "covers": {
+      "978ba57a1dd07380ceed222116e47541eb75b83bb1c74173c6cb9bab06cc429d": [
+        "347f2c6422af22ef383de5e54fb876bc7e9cfb1d2855d553a2561f74ec3c5c65",
+        "9fca2c8ec1eb3de9f3dd94e822f53458bb87a35bc5cbbd843722c43eddbe12ef",
+        "aa298dfaa5e9554d02b2d9f04b139701d9421112266c24715335e7f6d0b634f2"
+      ],
+      "repo": [
+        "099e63150d76da30ac83f0b0321609ab8c2a3b9f789681fc1e52c5ec4786f679",
+        "35d3e317a070a5691d62767f76ffab0808783295ca2bc9bfa67eb3c4c2c8ce04",
+        "42f1e9b29143a74828819bb870acecb5c10b21df0312bb33b530d02e8ec12864",
+        "e2601ae344780fcb11e79662025cde9d2ee463433f196d343aaaa3820ff46601"
+      ],
+      "tree": [
+        "978ba57a1dd07380ceed222116e47541eb75b83bb1c74173c6cb9bab06cc429d"
+      ]
+    },
+    "pages": [
+      [
+        true,
+        [
+          "35d3e317a070a5691d62767f76ffab0808783295ca2bc9bfa67eb3c4c2c8ce04",
+          "099e63150d76da30ac83f0b0321609ab8c2a3b9f789681fc1e52c5ec4786f679"
+        ]
+      ],
+      [
+        false,
+        [
+          "0aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4"
+        ]
+      ],
+      [
+        true,
+        [
+          "347f2c6422af22ef383de5e54fb876bc7e9cfb1d2855d553a2561f74ec3c5c65"
+        ]
+      ],
+      [
+        false,
+        [
+          "9fca2c8ec1eb3de9f3dd94e822f53458bb87a35bc5cbbd843722c43eddbe12ef"
+        ]
+      ],
+      [
+        true,
+        [
+          "42f1e9b29143a74828819bb870acecb5c10b21df0312bb33b530d02e8ec12864",
+          "e2601ae344780fcb11e79662025cde9d2ee463433f196d343aaaa3820ff46601"
+        ]
+      ]
+    ],
+    "residual": [
+      "35d3e317a070a5691d62767f76ffab0808783295ca2bc9bfa67eb3c4c2c8ce04",
+      "099e63150d76da30ac83f0b0321609ab8c2a3b9f789681fc1e52c5ec4786f679",
+      "0aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4",
+      "347f2c6422af22ef383de5e54fb876bc7e9cfb1d2855d553a2561f74ec3c5c65",
+      "9fca2c8ec1eb3de9f3dd94e822f53458bb87a35bc5cbbd843722c43eddbe12ef",
+      "aa298dfaa5e9554d02b2d9f04b139701d9421112266c24715335e7f6d0b634f2",
+      "42f1e9b29143a74828819bb870acecb5c10b21df0312bb33b530d02e8ec12864",
+      "e2601ae344780fcb11e79662025cde9d2ee463433f196d343aaaa3820ff46601"
+    ]
+  }
+}

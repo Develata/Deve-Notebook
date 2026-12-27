@@ -68,6 +68,8 @@ whole (D153), with this answer and the four given there.
 
 ## Status and evidence
 
+Sections 1–6 run in process in `deve-core::sync` over `deve-ledger` committed reads.
+
 **Signed by D153.** The code may start on a branch of its own (D149).
 Keep the signed rules, gates, formats and interfaces of the other phases
 unchanged. Acceptance follows Phases 2, 3 and 4.
