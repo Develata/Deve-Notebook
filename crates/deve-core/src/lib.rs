@@ -22,6 +22,7 @@ mod stream;
 #[cfg(test)]
 #[path = "../../deve-ledger/tests/support/mod.rs"]
 mod support;
+pub mod sync;
 mod version;
 mod wide;
 
