@@ -93,6 +93,7 @@ pub struct Shell {
     closing: Option<Closing>,
     leave_by: Option<u64>,
     warned: Option<deve_editor::EditId>,
+    lost: Option<deve_editor::Reason>,
     clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
     effect: Option<Effect>,
     editor: Option<Editor>,
@@ -115,19 +116,24 @@ fn drain(
     now: u64,
     leaving: bool,
     mut exchange: impl FnMut(Vec<Request>, bool) -> Option<HostEvent>,
-) -> bool {
+) -> (bool, bool) {
     let mut changed = false;
+    let mut follow = false;
     for n in 0..=256 {
         // At the first pause finish its handoff, even if the next event
         // would immediately restore access.
         let done = n == 256 || (leaving && editor.may_change().is_err());
         let Some(event) = exchange(editor.requests(), done) else {
-            return changed;
+            return (changed, follow);
         };
-        editor.take(now, event);
+        // Only an answer that explicitly places the caret overrides the
+        // selection carried along by changes from the host.
+        let before = editor.selection();
+        let change = editor.take(now, event);
+        follow |= before.carried(&change, editor.view()) != editor.selection();
         changed = true;
     }
-    changed
+    (changed, follow)
 }
 
 impl Shell {
@@ -147,6 +153,7 @@ impl Shell {
             closing: None,
             leave_by: None,
             warned: None,
+            lost: None,
             clipboard: None,
             effect: None,
             stopped: false,
@@ -436,7 +443,7 @@ impl Shell {
             editor.tick(now);
             changed = true;
         }
-        changed |= drain(
+        let (news, follow) = drain(
             editor,
             now,
             self.leave_by.is_some(),
@@ -452,11 +459,16 @@ impl Shell {
                 }
             },
         );
-        if changed {
+        if changed || news {
+            let scroll = if follow {
+                commands::bring(editor).unwrap_or(Scroll::Keep)
+            } else {
+                Scroll::Keep
+            };
             if editor.closed().is_some() {
                 self.release();
             }
-            self.refresh(Scroll::Keep, false);
+            self.refresh(scroll, false);
         } else if self.panel.due(now).is_some_and(|t| t <= now) {
             self.refresh(Scroll::Keep, true);
         }

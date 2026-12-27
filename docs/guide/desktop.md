@@ -26,7 +26,7 @@
 
 单击定位，按住 Shift 单击扩选，双击选词，三击选行。按住拖出上下边缘可滚动。用方向键移动，配合 Shift 扩选，⌥←/→ 按词移动，⌘←/→ 到显示行首尾，⌘↑/↓ 到文档首尾，Page Up 和 Page Down 翻屏。回车换行，支持的列表项会续写，空项退出列表。按退格或向前删除键删除选区或相邻字符。
 
-⌘A 全选，⌘C 复制，⌘X 剪切，⌘V 粘贴纯文本。直接输入或粘贴时，无法配对的 UTF-16 码元会显示为 �。复制的是 Markdown 源码，包含选中的格式标记。没有选区时剪贴板保持原样。剪切要等系统接收文本后才删除，期间正文或选区发生变化就保留原文。⌘Z 撤销，⇧⌘Z 重做。撤销和重做要等本机服务确认后才显示。
+⌘A 全选，⌘C 复制，⌘X 剪切，⌘V 粘贴纯文本。直接输入或粘贴时，无法配对的 UTF-16 码元会显示为 �。复制的是 Markdown 源码，包含选中的格式标记。没有选区时剪贴板保持原样。剪切要等系统接收文本后才删除，期间正文或选区发生变化就保留原文。⌘Z 撤销，⇧⌘Z 重做。撤销和重做要等本机服务确认后才显示，光标随确认结果移动时会滚动到可见位置。
 
 ## 保存和退出
 
@@ -50,12 +50,14 @@
 | Loading the document… | 已连接，正在等文档正文。 |
 | Saved | 本机服务已确认全部修改。 |
 | Saving… | 还有修改待确认，包括删除和撤销。 |
-| Not saved. A draft is waiting for backup. | 有未保存的草稿，尚不能确认本地写入结果。 |
+| Not saved. Local draft (代码). | 文字已离开正文，仍在本地草稿中，尚不能确认写盘结果。若显示 MovedToTrash，文档已移入废纸篓，窗口停止接收修改，请恢复文档后重开。 |
+| Undo or redo not confirmed (代码). | 撤销或重做未得到确认，请核对正文。若显示 MovedToTrash，请恢复文档后重开。 |
 | Not saved. A copy is kept on this device. | 之前留下的副本在本机，正文中可能没有这段文字。 |
 | Not saved. Copy your changes or close to keep a local backup. | 修改无法正常提交。请先复制，再关闭以保存本地副本。 |
 | Preview is read only. | 当前焦点在预览中，请切回编辑区。 |
 | Text too large. Nothing inserted. | 单次输入过大，整次未插入。请分段粘贴。 |
-| Command refused. Nothing changed. | 本次操作无法执行，请检查选区和保存状态。 |
+| Too much pending text. Wait for saving, then try again. | 有太多待确认的文字，请等保存完成后重试。 |
+| Command refused. Nothing changed. | 本次操作未执行，请核对当前正文和选区后重试。 |
 | Read only. No author is assigned to this device (AuthorNotBound). | 仓库没有为此设备指定作者。 |
 | Read only (代码). | host 只允许读取，括号内是原因。 |
 | Connection paused (代码). Retrying… | 连接暂停，将自动重试，最长间隔十秒。 |

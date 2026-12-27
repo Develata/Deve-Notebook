@@ -176,6 +176,12 @@ fn unreadable_backup_does_not_hide_a_lost_connection() {
         std::fs::write(&path, b"unknown format").unwrap();
         let (mut shell, task) = window(&f, doc);
         until(&mut shell, |_, msg| msg.contains("could not be read")).await;
+        shell.handle(0, Event::Insert("z".into()));
+        assert_eq!(read(&mut shell).1, "Saving…");
+        shell.handle(0, Event::Front(false));
+        until(&mut shell, |_, msg| msg.contains("could not be read")).await;
+        shell.handle(0, Event::Insert("x".repeat((1 << 20) + 1)));
+        assert!(read(&mut shell).1.contains("too large"));
         drop(host);
         until(&mut shell, |_, msg| msg.contains("Offline")).await;
         close(&mut shell, task).await;
@@ -446,6 +452,92 @@ fn writing_saves_deletions_and_undo_only_on_receipt() {
         close(&mut s, task).await;
     })
 }
+#[test]
+fn writing_to_trash_reports_the_draft_or_lost_undo() {
+    use deve_model::{
+        IntentId,
+        request::{Command, CommandBase},
+        wire::Call,
+    };
+    run(async {
+        for undo in [false, true] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, "tail").await;
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            if undo {
+                s.handle(0, Event::Insert("word".into()));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+            }
+            let trash = Command::TreeDelete {
+                node: node(doc),
+                base: CommandBase {
+                    branch: BranchId::MAIN,
+                    base: [doc].into(),
+                    intent: IntentId([3; 16]),
+                },
+            };
+            let call = Call::Command(common::host::command(&f, 3, trash));
+            common::reads::committed(author.call(&call).await.unwrap());
+            if undo {
+                s.handle(0, Event::Command(Undo));
+            } else {
+                s.handle(0, Event::Insert("draft".into()));
+                s.handle(0, Event::Front(false));
+            }
+            until(&mut s, |_, m| m != "Saving…").await;
+            let (text, msg) = read(&mut s);
+            assert!(msg.contains("MovedToTrash"), "{msg}");
+            if undo {
+                assert!(msg.contains("Undo"), "{msg}");
+                assert_eq!(text, "wordtail");
+            } else {
+                assert!(msg.contains("Not saved") && msg.contains("draft"), "{msg}");
+                assert_eq!(text, "tail");
+            }
+            assert!(!s.enabled(Paste));
+            s.handle(0, Event::Insert("more".into()));
+            assert_eq!(read(&mut s).0, text);
+            close(&mut s, task).await;
+            drop(s);
+            if !undo {
+                let saved = Files::open(f.base.path().join("client"))
+                    .unwrap()
+                    .saved(f.repo, at(doc))
+                    .unwrap();
+                assert_eq!(saved.texts[0].words[0].come, "draft");
+            }
+        }
+    })
+}
+
+#[test]
+fn writing_follows_confirmed_undo_and_redo() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, long_text()).await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Insert("word".into()));
+        s.handle(0, Event::Front(false));
+        until(&mut s, |_, m| m == "Saved").await;
+        for command in [Undo, Redo] {
+            s.handle(0, Event::Command(Edge(Forward, false)));
+            assert!(s.offset().unwrap().0 > 0.);
+            s.handle(0, Event::Command(command));
+            until(&mut s, |_, m| m == "Saved").await;
+            assert!(s.caret().is_some());
+            assert_eq!(s.offset().unwrap().0, 0.);
+        }
+        close(&mut s, task).await;
+    })
+}
+
 #[test]
 fn writing_brings_caret_but_remote_insert_keeps_its_line() {
     run(async {

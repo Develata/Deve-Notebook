@@ -68,9 +68,31 @@ pub fn failed(error: &ClientError) -> String {
 pub const PREVIEW: &str = "Preview is read only.";
 pub const SEND: &str = "Not saved. Copy your changes or close to keep a local backup.";
 pub const LARGE: &str = "Text too large. Nothing inserted.";
+pub const FULL: &str = "Too much pending text. Wait for saving, then try again.";
 pub const REFUSED: &str = "Command refused. Nothing changed.";
 
-pub fn reading(editor: &Editor) -> String {
+fn reason(why: &Reason) -> &str {
+    match why {
+        Reason::Refused(code)
+        | Reason::Unknown(code)
+        | Reason::ReadOnly(code)
+        | Reason::Closed(code) => code.as_str(),
+        Reason::NothingLeft => "nothing left to change",
+        Reason::GivenUp => "cancelled",
+        Reason::NoSnapshot | Reason::BadSnapshot(_) => "could not refresh",
+        _ => "unknown reason",
+    }
+}
+
+pub fn trashed(why: &Reason) -> bool {
+    matches!(why, Reason::Refused(code) if code.as_str() == "BaseConflict:MovedToTrash")
+}
+
+pub fn lost(why: &Reason) -> String {
+    format!("Undo or redo not confirmed ({}).", reason(why))
+}
+
+pub fn reading(editor: &Editor, unreadable: bool) -> String {
     if let Some(reason) = editor.closed() {
         return match reason {
             Reason::Closed(code) => stopped(code.as_str()),
@@ -78,13 +100,14 @@ pub fn reading(editor: &Editor) -> String {
         };
     }
     match editor.access() {
-        Access::ReadWrite if !editor.drafts().is_empty() => {
-            "Not saved. A draft is waiting for backup.".into()
+        Access::ReadWrite if let Some(draft) = editor.drafts().last() => {
+            format!("Not saved. Local draft ({}).", reason(draft.reason()))
         }
         Access::ReadWrite if !editor.earlier().is_empty() => {
             "Not saved. A copy is kept on this device.".into()
         }
         Access::ReadWrite if editor.pending().next().is_some() => "Saving…".into(),
+        Access::ReadWrite if unreadable => BACKUP.into(),
         Access::ReadWrite => "Saved".into(),
         Access::ReadOnly(c) if c.as_str() == "AuthorNotBound" => {
             "Read only. No author is assigned to this device (AuthorNotBound).".into()

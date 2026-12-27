@@ -31,7 +31,7 @@ pub enum Command {
 
 fn editing(e: &Editor, displayed: bool, preview: bool) -> Result<(), String> {
     if e.may_change().is_err() {
-        Err(status::reading(e))
+        Err(status::reading(e, false))
     } else if !displayed {
         Err(status::LONG.into())
     } else if preview {
@@ -102,6 +102,13 @@ impl Shell {
             Err(status::retry(e))
         } else if self.failed {
             Err(status::SEND.into())
+        } else if let Some(why) = &self.lost
+            && status::trashed(why)
+            && e.may_change().is_ok()
+        {
+            Err(status::lost(why))
+        } else if e.drafts().iter().any(|d| status::trashed(d.reason())) {
+            Err(status::reading(e, false))
         } else {
             editing(
                 e,
@@ -112,34 +119,37 @@ impl Shell {
     }
 
     pub(super) fn say(&mut self) {
-        let Some(e) = &self.editor else { return };
+        let Some(e) = &mut self.editor else { return };
+        if let Some(reason) = e.lost_undos().pop() {
+            self.lost = Some(reason);
+            if self.leave_by.take().is_some() {
+                self.effect = Some(Effect::Stay);
+            }
+        }
         let gate = self.gate();
         self.panel.writable = gate.is_ok();
-        let message = if let Err(reason) = gate {
-            reason
-        } else if self
-            .document
-            .as_ref()
-            .is_some_and(|d| !d.unreadable_backups().is_empty())
-        {
-            status::BACKUP.into()
-        } else if let Some(reason) = self.notice {
-            reason.into()
-        } else {
-            status::reading(e)
-        };
+        let e = self.editor.as_ref().unwrap();
         let message = if self.warned.is_some()
             && self.warned == outstanding(e)
             && self.leave_by.is_none()
             && self.closing.is_none()
         {
-            if let Err(reason) = self.gate() {
-                format!("{} {reason}", status::UNCONFIRMED)
-            } else {
-                status::UNCONFIRMED.into()
+            match gate {
+                Err(reason) => format!("{} {reason}", status::UNCONFIRMED),
+                Ok(()) => status::UNCONFIRMED.into(),
             }
+        } else if let Err(reason) = gate {
+            reason
+        } else if let Some(reason) = &self.lost {
+            status::lost(reason)
+        } else if let Some(reason) = self.notice {
+            reason.into()
         } else {
-            message
+            let unreadable = self
+                .document
+                .as_ref()
+                .is_some_and(|d| !d.unreadable_backups().is_empty());
+            status::reading(e, unreadable)
         };
         self.panel.say(message);
     }
@@ -256,17 +266,28 @@ impl Shell {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
+        self.lost.take_if(|why| !status::trashed(why));
         result.unwrap_or_else(|err| {
-            self.notice = Some(match err {
-                VisualError::Input(InputError::TooLarge) => status::LARGE,
-                _ => status::REFUSED,
-            });
+            self.notice = Some(refusal(err));
             Scroll::Keep
         })
     }
 }
 
-fn bring(e: &mut Editor) -> Result<Scroll, VisualError> {
+fn refusal(err: VisualError) -> &'static str {
+    match err {
+        VisualError::Input(InputError::Full) => status::FULL,
+        VisualError::Input(InputError::TooLarge) => status::LARGE,
+        _ => status::REFUSED,
+    }
+}
+
+#[test]
+fn full_queue_asks_the_writer_to_wait() {
+    assert!(refusal(InputError::Full.into()).contains("Wait"));
+}
+
+pub(super) fn bring(e: &mut Editor) -> Result<Scroll, VisualError> {
     let f = e
         .frame()
         .map_err(|_| deve_render::QueryError::NoSuchPlace)?;
