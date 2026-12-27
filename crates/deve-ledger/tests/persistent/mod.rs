@@ -160,6 +160,76 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
         got
     }
 
+    pub fn peer(
+        &mut self,
+        frames: &[&[u8]],
+        cap: deve_ledger::store::Pending,
+        limit: usize,
+    ) -> usize {
+        use deve_ledger::store::{DeliverySliceLimits, PeerFrame};
+        self.ensure_store();
+        let before = self.commit_input();
+        let inputs = frames
+            .iter()
+            .map(|wire| PeerFrame {
+                wire,
+                received: None,
+            })
+            .collect::<Vec<_>>();
+        let result = self
+            .store
+            .as_mut()
+            .unwrap()
+            .deliver_peer_slice(
+                &inputs,
+                cap,
+                DeliverySliceLimits {
+                    frames: limit,
+                    ..Default::default()
+                },
+                NO_TIME,
+            )
+            .unwrap();
+        assert!((1..=limit.min(frames.len())).contains(&result.consumed));
+        assert_eq!(result.slots.len(), result.consumed);
+        for (&frame, slot) in frames.iter().zip(result.slots) {
+            let mut trial = self.reference.clone();
+            let outcome = trial.deliver(frame);
+            let waiting = trial
+                .ops()
+                .filter(|(_, state)| *state != State::Admitted)
+                .map(|(id, _)| trial.kept_body(&id).unwrap().len() + 68)
+                .collect::<Vec<_>>();
+            let over =
+                waiting.len() as u64 > cap.rows || waiting.iter().sum::<usize>() as u64 > cap.bytes;
+            if matches!(outcome,Response::New(s) if s!=State::Admitted) && over {
+                assert_eq!(slot, None);
+            } else {
+                assert_eq!(slot, Some(outcome));
+                self.reference = trial;
+                if let Ok(parsed) = deve_ledger::parse_frame(frame)
+                    && let Ok(decoded) = deve_ledger::decode_body_with_rules1_grammar(parsed.body)
+                {
+                    self.branches.insert(decoded.op.branch);
+                }
+            }
+        }
+        let ids = &self.admissions()[before.0..];
+        assert_eq!(result.commit.is_some(), !ids.is_empty());
+        assert_eq!(
+            result
+                .commit
+                .iter()
+                .flat_map(|c| c.admissions.iter().map(|a| a.id))
+                .collect::<Vec<_>>(),
+            ids.iter().map(|(_, id)| *id).collect::<Vec<_>>()
+        );
+        self.compare_derived();
+        self.check_step(before);
+        self.compare_derived();
+        result.consumed
+    }
+
     pub fn set_capacity_limit(&mut self, first_illegal: usize) {
         self.configured = Limits::uniform(first_illegal as u64);
         self.reference.set_capacity_limit(first_illegal);

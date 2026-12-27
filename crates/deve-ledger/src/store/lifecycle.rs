@@ -168,7 +168,7 @@ fn open_locked(
             Ok::<_, StoreError>((
                 super::reads::held_docs(&rows)?,
                 commits::retained_bytes(&rows)?,
-                super::pool::Pool::scan(&rows)?,
+                super::pool::Pool::scan(&rows, &versions, root_key)?,
             ))
         };
         #[cfg(feature = "store-metrics")]
@@ -187,6 +187,7 @@ fn open_locked(
         budget: options.delivery,
         retained_delivery_bytes,
         pool,
+        rights: None,
         entropy: options.entropy,
         tree,
         held,

@@ -463,6 +463,21 @@ fn crash_folder_ops_and_local_rows() {
 }
 
 #[test]
+fn crash_peer() {
+    check_case(
+        "peer",
+        &[
+            "apply.after",
+            "fixpoint.after",
+            "commit.before",
+            "commit.after",
+        ],
+        true,
+        &[],
+    );
+}
+
+#[test]
 fn crash_delivery() {
     check_case(
         "delivery",

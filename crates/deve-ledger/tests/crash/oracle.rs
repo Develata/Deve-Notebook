@@ -257,6 +257,10 @@ fn control(scenario: &Scenario, prefix: &[Content]) -> (Directory, Store, Model,
                 active = *new;
                 raised = true;
             }
+            (Work::Peer(frames), Input::Frames(0, 2)) => {
+                // rv1 waits for g1 at zero capacity. Only g1 and its wakes survive.
+                batch(&mut model, &mut store, &refs(&frames[1..]), *time);
+            }
             (Work::Batch(frames) | Work::Queued(frames), Input::Frames(start, end)) => {
                 assert!(
                     *end > *start && *end <= frames.len(),

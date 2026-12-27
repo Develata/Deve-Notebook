@@ -23,6 +23,7 @@ pub enum Work {
     CreateHeld,
     Create,
     Batch(Frames),
+    Peer(Frames),
     Folder(Vec<crate::support::Signed>),
     Queued(Frames),
     Request(RequestKey, Frames),
@@ -127,6 +128,30 @@ impl Scenario {
                     ));
                 }
                 Work::Folder(ops) => crate::folder::run(store.as_mut().unwrap(), ops, &clock),
+                Work::Peer(frames) => {
+                    use deve_ledger::store::{DeliverySliceLimits, PeerFrame, Pending};
+                    let inputs = frames
+                        .iter()
+                        .map(|wire| PeerFrame {
+                            wire,
+                            received: step.time,
+                        })
+                        .collect::<Vec<_>>();
+                    let report = store
+                        .as_mut()
+                        .unwrap()
+                        .deliver_peer_slice(
+                            &inputs,
+                            Pending::default(),
+                            DeliverySliceLimits {
+                                time: std::time::Duration::MAX,
+                                ..Default::default()
+                            },
+                            &clock,
+                        )
+                        .unwrap();
+                    assert!(matches!(report.slots.as_slice(), [None, Some(_)]));
+                }
                 Work::Batch(frames) => {
                     store
                         .as_mut()
@@ -288,6 +313,10 @@ pub fn scenario(name: &str, input: &str) -> Scenario {
             let first = world.get("t0").clone();
             let second = text_op(&world, "c0", insert(0, "next"), &[first.id], &[], 9802);
             steps.push(step(Work::Folder(vec![first, second]), timed));
+        }
+        "peer" => {
+            setup.push(write(&["c0", "m1", "t0", "tm"]));
+            steps.push(step(Work::Peer(wires(&world, &["rv1", "g1"])), timed));
         }
         "delivery" => {
             setup.push(write(&["c0", "m1", "t0", "tm"]));

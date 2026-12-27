@@ -1,5 +1,15 @@
 //! The S1 redb ledger (P2a). The store owns its replicas and scheduling;
 //! B5's stage decisions use the same rules as the in-memory ledger.
+//!
+//! Peer delivery counts every pending original, including held and rejected
+//! rows, without S1's value prefix. The caller supplies caps (provisionally
+//! 1,024 rows and 32 MiB). They constrain only new non-admissions. Even
+//! above either cap, admissions run to a fixpoint before the next slot.
+//! A withheld slot consumes writer budget and leaves no record, signature,
+//! hold or event. Reoffer it as new. Its index is present in [PeerSlice::slots]
+//! with value None. An unreached slot is outside [PeerSlice::consumed].
+//! The first recorded peer timestamp survives promotion. Local writers
+//! ignore these quotas and still update occupancy with their commits.
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 mod backend;
@@ -25,6 +35,8 @@ mod metrics;
 mod metrics_open;
 #[cfg(feature = "store-metrics")]
 mod metrics_rebuild;
+mod peer;
+pub use peer::{PeerFrame, PeerSlice};
 mod pool;
 #[cfg(feature = "testkit")]
 mod pre_d78;
@@ -454,6 +466,7 @@ pub struct Store {
     retained_delivery_bytes: u64,
     entropy: fn(&mut [u8]) -> io::Result<()>,
     pool: pool::Pool,
+    rights: Option<Box<dyn Fn() + Send + Sync>>,
     tree: MoveTree,
     held: BTreeSet<DocId>,
     stopped: Arc<stop::Stop>,
@@ -616,15 +629,33 @@ impl Store {
         limits: DeliverySliceLimits,
         clock: Clock<'_>,
     ) -> Result<DeliverySlice> {
+        let (responses, commit) = self.product_prefix(
+            frames,
+            limits,
+            clock,
+            |f| f.len(),
+            |engine, f| engine.deliver(f, clock),
+        )?;
+        Ok(DeliverySlice {
+            consumed: responses.len(),
+            responses,
+            commit,
+        })
+    }
+
+    fn product_prefix<F, T>(
+        &mut self,
+        frames: &[F],
+        limits: DeliverySliceLimits,
+        clock: Clock<'_>,
+        size: impl Fn(&F) -> usize,
+        mut deliver: impl FnMut(&mut engine::Engine<'_, '_>, &F) -> Result<T>,
+    ) -> Result<(Vec<T>, Option<CommitInfo>)> {
         self.active_write()?;
         if frames.is_empty() {
-            return Ok(DeliverySlice {
-                consumed: 0,
-                responses: Vec::new(),
-                commit: None,
-            });
+            return Ok((Vec::new(), None));
         }
-        let (responses, commit) = self.run_delivery_with(
+        let result = self.run_delivery_with(
             clock,
             #[cfg(feature = "testkit")]
             |responses| CrashContent::Frames {
@@ -638,17 +669,18 @@ impl Store {
             |engine| {
                 engine.capture_commit_info();
                 let start = Instant::now();
-                engine.deliver_bounded(frames, clock, limits.frames, limits.bytes, || {
-                    start.elapsed() >= limits.time
-                })
+                engine::bounded(
+                    frames,
+                    limits.frames,
+                    limits.bytes,
+                    || start.elapsed() >= limits.time,
+                    size,
+                    |f| deliver(engine, f),
+                )
             },
         )?;
         self.active()?;
-        Ok(DeliverySlice {
-            consumed: responses.len(),
-            responses,
-            commit,
-        })
+        Ok(result)
     }
 
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
