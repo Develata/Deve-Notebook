@@ -17,6 +17,8 @@ mod binding;
 mod files;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod intake;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod kept;
 mod names;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod publish;

@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3", "M4"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "M1", "M2", "M3", "M4", "M5"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -7845,6 +7845,90 @@ due = "M4"
 spec = "docs/work/3-names.md#Which files are documents"
 quote = "nothing is read and nothing is published."
 covers = ["Ignored","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_not_utf8_new"
+outcome = "Invalid bytes in a new file remain in place, status reports NotUtf8, and no document is created."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "When it is a text, it is a new document"
+covers = ["NotUtf8","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_not_utf8_tracked"
+outcome = "Invalid bytes pause only their document, including when an edit is pending. The host never writes over them."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "One transaction keeps the bytes and pauses the document. Nothing is published over them"
+covers = ["NotUtf8","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_not_utf8_resumes"
+outcome = "A valid replacement for a paused public file is taken once under the external author from the version it had."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "when `P` is a text of up to 16 MiB again: taken in once"
+covers = ["NotUtf8","folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_not_utf8_old_file"
+outcome = "Invalid displaced bytes require an explicit resume, with the public record unchanged by the old file."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "That ends the pause and does nothing else. What `P` holds is taken in after it"
+covers = ["NotUtf8","folder.resume"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_kept"
+outcome = "Each reported version can be exported unchanged, even from a copied store, until discarded."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "`deve folder kept export` writes one out byte for byte."
+covers = ["folder.kept","folder.status"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_pause_kill"
+outcome = "A pause and its bytes survive together. Restart after resume observes the live file and retains all kept bytes."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "**The pause is durable with the bytes,** in one transaction"
+covers = ["folder.resume","folder.kept"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_recovery_states"
+outcome = "After a swap, recovery distinguishes staged, prior, changed, invalid and missing content even with newer edits."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#After a crash or a failed call"
+quote = "What `P` holds then (the states that ADR 0022 §3 asks for), with or without a still newer edit"
+covers = ["folder.scan","folder.marks"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"

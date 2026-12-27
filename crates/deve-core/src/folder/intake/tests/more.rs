@@ -232,6 +232,27 @@ fn held_by_the_character_limit_keeps_the_saved_text_without_admitting_it() {
         "{got:?}"
     );
     assert_eq!(e.store.table_rows("ops").unwrap(), before);
+    let kept = active
+        .observe(&mut e, store.path(), &save, Limits::default())
+        .unwrap();
+    assert!(
+        matches!(kept, Taken::Paused(Code::CapacityExceeded)),
+        "{kept:?}"
+    );
+    let hash = Fingerprint::of(draft.as_bytes()).hash;
+    let copy = e
+        .reader()
+        .folder(|v| v.get::<store::folder::Kept>((doc(&w), hash)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(copy.0, draft.as_bytes());
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    let still = active
+        .observe(&mut e, store.path(), &save, Limits::default())
+        .unwrap();
+    assert!(matches!(still, Taken::Paused(Code::CapacityExceeded)));
+    assert_eq!(e.store.table_rows("ops").unwrap(), before);
     assert_eq!(main(&e, &w), "abc");
     e.store.test_audit_primary().unwrap();
 }

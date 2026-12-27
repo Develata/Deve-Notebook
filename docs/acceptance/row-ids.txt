@@ -271,6 +271,7 @@ folder_exact_old_text planned
 folder_halted planned
 folder_ignore planned
 folder_inside planned
+folder_kept planned
 folder_kill_after_confirm planned
 folder_kill_every_step planned
 folder_line_endings planned
@@ -278,12 +279,18 @@ folder_lost_candidacy planned
 folder_moved_by_ledger planned
 folder_names planned
 folder_names_random planned
+folder_not_utf8_new planned
+folder_not_utf8_old_file planned
+folder_not_utf8_resumes planned
+folder_not_utf8_tracked planned
 folder_old_files planned
 folder_one_host planned
 folder_open_file planned
 folder_other_folder planned
 folder_path_taken planned
+folder_pause_kill planned
 folder_records_isolated required
+folder_recovery_states planned
 folder_renamed_outside planned
 folder_restored_store planned
 folder_save_before_swap planned

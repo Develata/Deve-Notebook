@@ -61,6 +61,7 @@ impl From<base::Error> for Error {
 pub(super) enum Taken {
     Wait(Duration),
     Recorded,
+    Paused(Code),
     Edited,
     Asked(BranchId),
     Keep(Code, Option<Vec<u8>>),
@@ -252,6 +253,18 @@ impl<F: Files> Bound<'_, F> {
             }
         };
         if let Some(old) = &file.old {
+            // Another invalid version is kept by the byte path above.
+            // A later valid save must wait for the explicit resume, even
+            // if a writer still holds the same old descriptor.
+            if let Some(pause) = file
+                .before
+                .record
+                .as_ref()
+                .and_then(|r| r.doc.as_ref()?.pause)
+                .filter(|p| p.old)
+            {
+                return Ok(Taken::Paused(super::kept::reason(pause.code)));
+            }
             if old.row.expected == fingerprint || old.row.also == Some(fingerprint) {
                 return Ok(Taken::Recorded);
             }

@@ -10,6 +10,20 @@ impl<F: Files> incoming::Pass<'_, F> {
             self.plan.update(change, None, None);
             return Ok(false);
         };
+        if let Some(doc) = record.doc.as_mut() {
+            if let Some(pause) = doc.pause
+                && pause.old
+            {
+                // Only a missing public file ends its own pause. An
+                // old-file pause still needs a document-level answer.
+                self.report
+                    .problems
+                    .insert(id, crate::folder::kept::reason(pause.code));
+                self.plan.update(change, None, None);
+                return Ok(false);
+            }
+            doc.pause = None;
+        }
         let live = self.tree.live.contains(&id);
         let restore = self.folder.answer == Answer::Notebook;
         let recent = record
@@ -53,11 +67,6 @@ impl<F: Files> incoming::Pass<'_, F> {
         }
 
         self.report.missing.insert(id);
-        if let Some(doc) = record.doc.as_mut()
-            && doc.pause.as_ref().is_some_and(|p| !p.old)
-        {
-            doc.pause = None;
-        }
         let age = record
             .missing
             .zip(self.now)
