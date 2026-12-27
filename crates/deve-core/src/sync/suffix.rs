@@ -2,7 +2,7 @@ use super::*;
 
 /// One whole-row live batch. Its position is a proposed end, not evidence
 /// of recording. Every slot is exact, even an echo.
-pub struct Suffix {
+pub(super) struct Suffix {
     /// End of the final included row.
     pub position: DeliveryPosition,
     /// Supported admissions in delivery order.
@@ -14,7 +14,7 @@ pub struct Suffix {
 impl Cut {
     /// Read through at most the tip observed on entry. The caller must
     /// finish the previous plan before scanning from its checked end.
-    pub fn suffix(
+    pub(super) fn suffix(
         &self,
         source: &Reader,
         at: DeliveryPosition,

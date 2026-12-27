@@ -1,5 +1,6 @@
 //! Bloom changes mode only. Packing and filtering share one ordered pass.
 use super::*;
+pub(super) mod exchange;
 use sha2::{Digest, Sha256};
 
 struct Bloom<'a> {
@@ -73,7 +74,7 @@ impl Cut {
         )
     }
 
-    fn ordered<'a>(
+    pub(super) fn ordered<'a>(
         &'a self,
         receiver: &'a Cut,
         search: Search,

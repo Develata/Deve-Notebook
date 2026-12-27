@@ -168,3 +168,5 @@ fn eviction_and_store_failure_are_not_absence() {
         Err(Error::Store(StoreError::StoreStopped))
     ));
 }
+
+mod exchange;

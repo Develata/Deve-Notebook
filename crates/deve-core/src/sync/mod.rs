@@ -11,7 +11,7 @@ pub use plan::{Mode, Page, Plan};
 pub use search::Search;
 mod suffix;
 pub use cut::Cut;
-pub use suffix::Suffix;
+pub use plan::exchange::{Done, States};
 
 #[cfg(test)]
 mod tests;
