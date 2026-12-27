@@ -510,6 +510,7 @@ fn refuse(s: &mut Shell, w: &str) {
 }
 fn late(s: &mut Shell) {
     let before = read(s);
+    let count = s.refused().len();
     for c in [
         Call::Insert("late".into(), None),
         Call::Mark("late".into(), 0..0, None),
@@ -518,6 +519,7 @@ fn late(s: &mut Shell) {
         assert_eq!(ime(s, c), Answer::None);
     }
     assert_eq!(read(s), before);
+    assert_eq!(s.refused().len(), count);
 }
 #[test]
 fn composition_candidate_rect() {
@@ -546,6 +548,100 @@ fn composition_candidate_rect() {
         };
         assert_eq!(ime(&mut s, Call::At(end.x, end.y)), Answer::Index(5000));
         ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn discard_requires_a_visible_refusal() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "ni");
+        drop(a);
+        drop(host);
+        until(&mut s, |_, m| m.contains("paused")).await;
+        assert!(!s.enabled(DiscardRefused));
+        s.handle(0, Event::Command(DiscardRefused));
+        assert_eq!(ime(&mut s, Call::Marked), Answer::Range(0..2));
+        commit(&mut s, "你");
+        assert_eq!(s.refused().next(), Some("你"));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn discard_updates_backup() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "abc");
+        ime(&mut s, Call::Insert("甲".into(), Some(1..2)));
+        assert_eq!(read(&mut s).0, "body");
+        assert_eq!(s.refused().next(), Some("甲"));
+        refuse(&mut s, "乙");
+        assert!(s.lines().any(|l| l == "Not in the document (2)  甲"));
+        let backups = std::rc::Rc::new(std::cell::Cell::new(0));
+        let log = backups.clone();
+        s.observe_handoff(move |request| {
+            if let deve_editor::Request::Backup(kept) = request {
+                assert_eq!(kept.len(), 1);
+                assert!(!kept[0].perhaps && kept[0].edit.is_none());
+                assert_eq!(kept[0].words[0].come, "乙");
+                log.set(log.get() + 1);
+            }
+        });
+        s.handle(0, Event::Command(DiscardRefused));
+        assert_eq!(backups.get(), 1);
+        assert!(s.lines().any(|l| l == "Not in the document (1)  乙"));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn discard_during_leave() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "留");
+        s.handle(0, Event::Insert("z".into()));
+        s.handle(0, Event::Close);
+        assert_eq!(ime(&mut s, Call::Key), Answer::None);
+        assert!(!s.enabled(DiscardRefused));
+        s.handle(0, Event::Command(DiscardRefused));
+        assert_eq!(s.refused().next(), Some("留"));
+        assert_eq!(decision(&mut s, 1).await, Effect::Quit);
+        t.await.unwrap();
+    });
+}
+
+#[test]
+fn discard_after_backup_failure() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        let home = f.base.path().join("client");
+        common::mode(&home, 0o500);
+        refuse(&mut s, "你好");
+        until(&mut s, |_, m| m.contains("Retrying the local backup")).await;
+        assert!(!s.enabled(DiscardRefused));
+        common::mode(&home, 0o700);
         close(&mut s, t).await;
     });
 }
@@ -584,6 +680,7 @@ fn composition_focus_and_late_calls() {
         s.handle(0, Event::Press(layer.x + 1., layer.y + 1., 1, false));
         assert_eq!(read(&mut s).0, "body");
         ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        assert_eq!(read(&mut s).1, "Saved");
         ime(&mut s, Call::Key);
         assert_eq!(read(&mut s).1, "Saved");
         mark(&mut s, "甲");
@@ -750,6 +847,8 @@ fn refused_survives_close_and_disk_failure() {
         common::mode(&home, 0o500);
         s.handle(0, Event::Close);
         assert_eq!(decision(&mut s, 1).await, Effect::Stay);
+        assert!(read(&mut s).1.contains("close again"));
+        assert!(!s.enabled(DiscardRefused));
         assert!(matches!(clipboard(&mut s,CopyRefused),Some(Effect::Write(_,w)) if w=="你好"));
         common::mode(&home, 0o700);
         close(&mut s, t).await;

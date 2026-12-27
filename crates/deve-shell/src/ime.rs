@@ -70,10 +70,18 @@ impl Shell {
     }
     pub(super) fn composing(&self) -> bool {
         #[cfg(feature = "probe")]
-        if self.input.control.as_ref().is_some_and(|c| c.pending) {
+        if self
+            .input
+            .control
+            .as_ref()
+            .is_some_and(|c| c.field.marked().is_some())
+        {
             return true;
         }
-        self.input.composing.is_some()
+        self.input
+            .composing
+            .as_ref()
+            .is_some_and(|f| f.marked().is_some())
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {

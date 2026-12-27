@@ -88,6 +88,7 @@ impl Shell {
             Command::DiscardRefused => {
                 !self.input.refused.is_empty()
                     && !self.retry
+                    && !matches!(e.access(), deve_editor::Access::Paused(code) if code.as_str() == "ClientIo")
                     && self.document.is_some()
                     && self.leave_by.is_none()
             }

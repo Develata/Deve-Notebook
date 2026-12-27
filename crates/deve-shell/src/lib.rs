@@ -296,6 +296,13 @@ impl Shell {
     /// Apply input. Poll afterwards to perform pending client work.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.now = now;
+        // Ending input can itself create the first refusal. It was never
+        // offered for discard. Check again below in case the gate changed.
+        if matches!(event, Event::Command(Command::DiscardRefused))
+            && !self.enabled(Command::DiscardRefused)
+        {
+            return;
+        }
         #[cfg(feature = "probe")]
         if self.input.focus_field
             && matches!(
