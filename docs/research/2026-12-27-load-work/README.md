@@ -382,11 +382,13 @@ Neither touches `Q`, `V` or `L`. Neither lowers an exponent of §2.3.
 **Every clause holds for both** [P, from the code]. (a) is `e1b824c2a`: for `k` = 6, 12, 24 the live tree shifts
 `k²(k−1)/2` listers, as a load did before, and a load none [M]. (b) is `425364e6b`: for `k` = 4 to 32 the last
 `Revert` queues `k(k−1) + 4k` controls [M]. Before, it queued every entry of a `Revert`'s list. The test pins that
-number as `control_edges − 2k`, and the old queue put back gives it: 52 against 28 at `k = 4`. Random histories with
-branches, late ops and reverts of reverts agree with the definitional tree at three cuts and at the end, and with the
-reference text after every event [C]. Six controls were caught by these tests: a load that never orders the lists, one
-that files in place, a live tree that appends; the old queue, a repeat handled twice, a target queued only if it was
-effective.
+number as `control_edges − 2k`, and the old queue put back gives it: 52 against 28 at `k = 4`. A retreat of that
+`Revert`, which turns the lists on again, queues `2k` for `k² + 2k` entries [M]. Random histories with branches, late
+ops and reverts of reverts agree with the definitional tree at three cuts and at the end, and with the reference text
+after every event [C]. Six controls were caught by these tests: a load that never orders the lists, one that files in
+place, a live tree that appends; the old queue, a repeat handled twice, a target queued only if it was effective. A
+review of both changes by another model family found no blocker in them and three gaps in the tests, closed in a later
+commit: the count of shifts on a 32-bit target, the retreat just named, and a load that sorts after every append.
 
 ## 7. Evidence
 

@@ -330,8 +330,9 @@ impl<'a> TreeUpdate<'a> {
 thread_local! {
     /// How often a timestamp was looked up, for the bound of a search.
     static TIMESTAMPS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    /// How many listers made room for a new one in a `listed_by`.
-    static LISTERS_SHIFTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many listers made room for a new one in a `listed_by`. Saturates,
+    /// so that the count cannot fail an event, on a 32-bit target either.
+    static LISTERS_SHIFTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl MoveTree {
@@ -854,7 +855,11 @@ impl MoveTree {
                 Listing::Last => listed_by.len(),
             };
             #[cfg(test)]
-            LISTERS_SHIFTED.set(LISTERS_SHIFTED.get() + listed_by.len() - at);
+            LISTERS_SHIFTED.set(
+                LISTERS_SHIFTED
+                    .get()
+                    .saturating_add((listed_by.len() - at) as u64),
+            );
             listed_by.insert(at, event.id);
         }
         let targets = targets.to_vec();

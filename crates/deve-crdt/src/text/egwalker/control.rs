@@ -234,13 +234,15 @@ mod tests {
     }
 
     /// `k` undos of one insert, `k` reverts that each list all of them, and
-    /// one revert of all the reverts. The last one's two cascades read each
-    /// undo in `k` lists and queue it once: `2k` pushes each, not `k² + k`. Every
+    /// one revert of all the reverts. Its two cascades take the `k` lists off
+    /// the undos, and its retreat puts them on again. Each cascade reads every
+    /// undo in `k` lists and queues it once: `2k` pushes, not `k² + k`. Every
     /// list entry is still counted.
     #[test]
     fn each_target_is_queued_once() {
         for k in [4, 8, 16, 32] {
-            let mut text = EgWalkerText::new();
+            // This mode keeps its walker, so a move is the only extra work.
+            let mut text = EgWalkerText::without_optimizations();
             let mut id = 0;
             let mut apply = |parents: &[OpId], op: TextOp| {
                 id += 1;
@@ -257,11 +259,11 @@ mod tests {
                 let queued = QUEUED.get() - before.0;
                 (event.id, queued, text.stats().control_edges - before.1)
             };
-            let insert = TextOp::Insert {
-                pos: 0,
+            let insert = |pos| TextOp::Insert {
+                pos,
                 text: "x".to_owned(),
             };
-            let (first, ..) = apply(&[], insert);
+            let (first, ..) = apply(&[], insert(0));
             let target = IntentKey {
                 author: ActorId::from_u64(1),
                 intent: IntentId::from_u64(1),
@@ -280,6 +282,10 @@ mod tests {
             let advanced = k * (k - 1);
             assert_eq!(queued, advanced + 2 * 2 * k, "{k}");
             assert_eq!(entries, advanced + 2 * (k * k + k) + 2 * k, "{k}");
+            // An insert beside the last revert only retreats that one.
+            let (_, queued, entries) = apply(&reverts, insert(1));
+            assert_eq!(queued, 2 * k, "retreat, {k}");
+            assert_eq!(entries, k * k + 2 * k, "retreat, {k}");
             text.check_invariants().unwrap();
         }
     }
