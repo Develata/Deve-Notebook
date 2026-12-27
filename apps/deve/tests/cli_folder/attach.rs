@@ -17,6 +17,33 @@ pub(super) fn attach(f: &Fixture, dir: &Path) -> String {
 }
 
 #[test]
+fn first_scan_timeout_keeps_the_attachment_receipt() {
+    let f = with_editor();
+    let dir = notes(&f);
+    fs::create_dir(&dir).unwrap();
+    let host = super::child::Child::start(&f, "miss");
+    // Stop the worker after its attach reply and before the first scan.
+    fs::write(f.base.path().join("NameLimit"), "resume").unwrap();
+    let client = Running::spawn(ask(
+        &f,
+        &["folder", "attach"],
+        &[path(&dir), "--yes", "--deadline-ms", "5000", "--json"],
+    ));
+    host.hear("NameLimit");
+    let out = client.output(Instant::now() + WAIT);
+    let receipt: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(receipt["outcome"], "done", "{receipt}");
+    assert!(out.status.success());
+    assert_eq!(receipt["notices"]["first_scan"], "DeadlineExceeded");
+    let id = receipt["result"]["id"].as_str().unwrap();
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    assert!(status(&f).contains(id));
+    stop(host);
+}
+
+#[test]
 fn preview_counts_names_before_consent_and_leaves_both_sides_alone() {
     let f = with_editor();
     let dir = notes(&f);

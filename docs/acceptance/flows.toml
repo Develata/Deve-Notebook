@@ -8885,7 +8885,7 @@ tests = [
 
 [[flows]]
 id = "folder_attach_refused"
-outcome = "A refused attach leaves the folder alone and an interrupted first attach can be repeated."
+outcome = "A refused attach leaves the folder alone. An interrupted first attach can be repeated. A scan timeout preserves the completed attachment receipt."
 surface = "cli"
 due = "M1"
 spec = "docs/work/3-publish.md#The folder"
@@ -8896,6 +8896,7 @@ lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::attach::a_stranger_or_an_ordinary_deve_directory_is_never_adopted" },
     { binary = "deve::cli_folder", test = "product::attach::interrupted_initial_attachment_is_repeatable" },
+    { binary = "deve::cli_folder", test = "product::attach::first_scan_timeout_keeps_the_attachment_receipt" },
     { binary = "deve::cli_folder", test = "product::attach::the_second_handle_must_not_take_the_exclusive_lock" },
 ]
 

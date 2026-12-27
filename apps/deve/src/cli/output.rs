@@ -169,6 +169,7 @@ pub struct Output<'a> {
     table: Option<Json>,
     /// What the command found in the journal and leaves there.
     notices: Option<Notices>,
+    first_scan: Option<String>,
     /// Why an entry that is gone may be there again after a power loss.
     unsynced: Option<String>,
     /// Why a receipt could not be written.
@@ -196,6 +197,7 @@ impl<'a> Output<'a> {
             concluded: None,
             table: None,
             notices: None,
+            first_scan: None,
             unsynced: None,
             unwritten: None,
             out,
@@ -253,6 +255,10 @@ impl<'a> Output<'a> {
     /// What is said of the journal, however the command ends.
     pub(super) fn notices(&mut self, notices: Notices) {
         self.notices = Some(notices);
+    }
+
+    pub(super) fn first_scan_failed(&mut self, code: String) {
+        self.first_scan = Some(code);
     }
 
     /// A terminal receipt, in the only line that has it. It is written and flushed before
@@ -389,15 +395,26 @@ impl<'a> Output<'a> {
         last = last.put("error", &error);
         let hint = hint.flatten();
         let notices = self.notices.as_ref().map(Notices::object);
-        if notices.is_none() && hint.is_none() && self.unsynced.is_none() {
+        if notices.is_none()
+            && hint.is_none()
+            && self.unsynced.is_none()
+            && self.first_scan.is_none()
+        {
             return last;
         }
         let notices = notices.unwrap_or_else(Object::new).put("hint", &hint);
         let notices = notices.put("unsynced", &self.unsynced.as_deref());
+        let notices = notices.put("first_scan", &self.first_scan.as_deref());
         last.put("notices", &notices.value())
     }
 
     fn noticed(&mut self) -> io::Result<()> {
+        if let Some(code) = &self.first_scan {
+            writeln!(
+                self.err,
+                "deve: attached, first scan incomplete ({code}). Check deve folder status."
+            )?;
+        }
         let lines = self.notices.as_ref().map(Notices::lines);
         let unsynced = self.unsynced.as_ref().map(|why| format!("deve: {why}"));
         for said in lines.into_iter().flatten().chain(unsynced) {
