@@ -73,17 +73,25 @@ pub fn give(card: &PaperCard, to: &mut File, until: Option<Instant>) -> Result<P
 
 /// Show the card until its user has written it down, and offer to check the paper.
 pub fn show(card: &PaperCard, until: Option<Instant>) -> Result<Presented, Failure> {
+    may_show(until)?;
+    show_on(terminal(WHAT)?, card, until)
+}
+
+fn show_on(
+    mut terminal: Terminal,
+    card: &PaperCard,
+    until: Option<Instant>,
+) -> Result<Presented, Failure> {
     let root = card.decode()?;
     let descriptor = Descriptor {
         root_key: root.public_key(),
         nonce: root.nonce(),
     };
-    // Each time after the first follows an answer that came in time.
-    may_show(until)?;
-    let mut terminal = terminal(WHAT)?;
     let mut why = String::new();
     loop {
         terminal.show(CLEAR).map_err(not_shown)?;
+        // A terminal can take its time for that, and so can a check of the paper.
+        may_show(until)?;
         terminal.show(&text(card)).map_err(not_shown)?;
         let written = terminal.ask(
             &format!("{why}\nWrite it down on paper. Type yes once you have: "),
@@ -209,6 +217,34 @@ mod tests {
         assert_eq!(show(&card, over).err().unwrap().code, "DeadlineExceeded");
         assert!(give(&card, &mut to.reopen().unwrap(), None).is_ok());
         assert_ne!(to.as_file().metadata().unwrap().len(), 0);
+    }
+
+    /// The terminal takes nothing until the time is over, and the first thing it is given is
+    /// not the card.
+    #[test]
+    fn no_card_follows_a_screen_that_took_too_long() {
+        use std::{io::Read, os::fd::OwnedFd, os::unix::net::UnixStream, thread, time::Duration};
+        let card = PaperCard::encode(&RootPayload::from_seed(&[9; 32], [2; 16]));
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        let mut full = File::from(OwnedFd::from(theirs.try_clone().unwrap()));
+        theirs.set_nonblocking(true).unwrap();
+        for size in [4096, 1] {
+            while full.write(&vec![b'.'; size]).is_ok() {}
+        }
+        theirs.set_nonblocking(false).unwrap();
+        drop(full);
+        let until = Instant::now() + Duration::from_millis(300);
+        let screen = thread::spawn(move || {
+            thread::sleep(until.saturating_duration_since(Instant::now()));
+            let mut seen = Vec::new();
+            ours.read_to_end(&mut seen).unwrap();
+            String::from_utf8(seen).unwrap()
+        });
+        let terminal = Terminal::over(File::from(OwnedFd::from(theirs)));
+        let shown = show_on(terminal, &card, Some(until));
+        let seen = screen.join().unwrap();
+        assert_eq!(shown.err().unwrap().code, "DeadlineExceeded");
+        assert_eq!(seen.trim_start_matches('.'), CLEAR, "and no card");
     }
 
     /// A terminal that fails under the card leaves it unknown whether it was seen.

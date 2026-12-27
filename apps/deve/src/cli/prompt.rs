@@ -34,6 +34,12 @@ impl Terminal {
         }
     }
 
+    /// One that a test holds the other side of.
+    #[cfg(test)]
+    pub fn over(terminal: File) -> Self {
+        Self(terminal)
+    }
+
     /// Show this, which holds nothing that steers a terminal but what the caller means to.
     pub fn show(&mut self, text: &str) -> io::Result<()> {
         self.0.write_all(text.as_bytes())

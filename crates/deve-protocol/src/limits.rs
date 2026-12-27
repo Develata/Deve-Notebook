@@ -1,4 +1,4 @@
-//! Signed wire limits and provisional host sizing (P6 part 9).
+//! The signed wire limits (S2) and the host's shipped sizing (D137, from P6 part 9).
 use deve_model::wire::{Limits, MESSAGE_BYTES};
 
 const KIB: u64 = 1024;
@@ -35,25 +35,26 @@ pub struct HostLimits {
     pub calls: u32,
     /// Sum of original message lengths on one connection.
     pub call_bytes: u64,
-    /// Streams a connection may have open. Provisional until part 9.
+    /// Streams a connection may have open. Part 9 keeps this and the two windows
+    /// unless R2 forces less (`docs/work/2-p6-9.md`, section 4).
     pub subscriptions: u32,
-    /// The window a stream is granted at most. Provisional until part 9.
+    /// The window a stream is granted at most.
     pub window_max_bytes: u32,
-    /// Sum of the windows of a connection's streams. Provisional until part 9.
+    /// Sum of the windows of a connection's streams.
     pub window_total_bytes: u64,
     /// Pushes of one stream the host may build in one turn of its engine. Those
     /// of a run take one message at most together. Each commit's end registers
     /// a version, so one run takes less than a tenth of the host's 178 version
     /// slots; a round of full runs on 12 connections registers up to 192 and
-    /// can turn them all over. Provisional until part 9.
+    /// can turn them all over. Part 9 ran with 16. D137 names no value for it.
     pub run_pushes: u32,
-    /// Provisional codec read chunk, at most 16 KiB.
+    /// Codec read chunk, at most 16 KiB (D102).
     pub read_buffer_bytes: usize,
-    /// Provisional upgrade deadline on either end.
+    /// Upgrade deadline on either end (D137 (4)).
     pub handshake_ms: u32,
-    /// Provisional time from upgrade to hello.
+    /// Time from upgrade to hello (D137 (4)).
     pub hello_ms: u32,
-    /// Provisional send and flush deadline per message.
+    /// Send and flush deadline per message (D137 (4)).
     pub write_ms: u32,
     /// Last usable upload number (never wraps).
     pub last_upload: u32,
@@ -70,7 +71,7 @@ impl Default for HostLimits {
                 assemblies_bytes: 64 * MIB,
                 assembly_ms: 60_000,
                 window_min_bytes: MESSAGE_BYTES as u32,
-                // Provisional until part 9, as are the connection and call budgets.
+                // Part 9 keeps it: twice the largest request.
                 snapshot_bytes: 32 * MIB,
                 read_deadline_ms: 30_000,
             },

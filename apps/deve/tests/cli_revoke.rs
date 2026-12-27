@@ -13,7 +13,7 @@ use common::{
         LONG, PASS, commit, device, holding, id, initialize, killed_signing, ledger, live, owner,
         reject_request, rights, seal_root, signs, waiting, with_passphrase,
     },
-    relay::{Fate, Seen, behind, method},
+    relay::{Fate, Seen, answered, behind, method},
     writes::{Gate, Lossy, Told, files, inside, inside_to, tell, with_cli_within},
 };
 use deve_app::{
@@ -27,7 +27,10 @@ use deve_model::{
     IntentId, Op, OpId, Payload, RepoId, RevocationReason, SignerKey,
     code::Code,
     json::Encode,
-    wire::{Bytes, Receipt, ReceiptState, Rejection, WriteAnswer, WriteOutcome},
+    wire::{
+        Bytes, Error, InvalidParamsDetail, ParamRule, Receipt, ReceiptState, Rejection,
+        WriteAnswer, WriteOutcome,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -482,8 +485,9 @@ async fn two_runs(gate: fn(&mut Fixture) -> Gate, under_way: usize) {
     is_one_chain(&f, &grants, RevocationReason::Revoked);
 }
 
-/// A host that does not take even one revocation at this cut. Nothing was sent, so no action
-/// stays behind, and the next run has a cut of its own.
+/// A host that does not take even one revocation at this cut. Then there is no action: its cut
+/// is not even published, since with enough heads no run could ask for it again. One that was
+/// published for a host that took more is removed, and the next run has a cut of its own.
 #[test]
 fn a_first_batch_that_cannot_be_sent_ends_its_action() {
     with_cli_within(LONG, async {
@@ -497,12 +501,24 @@ fn a_first_batch_that_cannot_be_sent_ends_its_action() {
         let (key, target) = device(0x8f);
         let grants = granted(&f, key, 1..4);
         let host = f.start();
-        limits.limit_requests(39 + 200);
-        let told = revoke(&front, &target, &[]);
-        assert_eq!((told.exit, told.code()), (1, "RevocationTooLarge"));
-        assert!(told.settled.is_empty(), "{told:?}");
-        assert_eq!(files(&front, "journal"), [""; 0]);
-        assert_eq!(live(&f, key).await, grants);
+        let (words, args) = (["revoke", "device"], [&target[..], "--batch"]);
+        for published in [false, true] {
+            if published {
+                limits.limit_requests(LIMIT);
+                killed_signing(&front, &words, &args, "cut-synced").unwrap();
+                assert!(cut_file(&front).exists());
+            }
+            limits.limit_requests(39 + 200);
+            if !published {
+                let run = killed_signing(&front, &words, &args, "cut-linked");
+                assert_eq!(run, Err(1), "it ended by itself");
+            }
+            let told = revoke(&front, &target, &[]);
+            assert_eq!((told.exit, told.code()), (1, "RevocationTooLarge"));
+            assert!(told.settled.is_empty(), "{told:?}");
+            assert_eq!(files(&front, "journal"), [""; 0]);
+            assert_eq!(live(&f, key).await, grants);
+        }
         limits.limit_requests(LIMIT);
         // Another reason would not go with the cut that was given up.
         let told = revoke(&front, &target, &["--reason", "lease_expired"]);
@@ -598,9 +614,11 @@ struct Deaf {
     all: Arc<AtomicBool>,
     /// What is asked or sent of a request.
     requests: Arc<AtomicBool>,
-    /// It hears those again as soon as the grants are read, which comes after the look at the
-    /// journal.
+    /// It refuses those instead, and takes them again as soon as the grants are read, which
+    /// comes after the look at the journal.
     until_read: Arc<AtomicBool>,
+    /// How many of them had no answer.
+    lost: Arc<AtomicUsize>,
 }
 
 fn deaf() -> (Fixture, Fixture, Deaf) {
@@ -612,7 +630,17 @@ fn deaf() -> (Fixture, Fixture, Deaf) {
             match &method(text)[..] {
                 "hello" => Fate::Pass,
                 _ if is(&to.all) => Fate::Cut,
-                "request.status" | "entry.submit" if is(&to.requests) => Fate::Cut,
+                "request.status" | "entry.submit" if is(&to.requests) => {
+                    if is(&to.until_read) {
+                        let refused = InvalidParamsDetail {
+                            field: "digest".into(),
+                            rule: ParamRule::Type,
+                        };
+                        return answered(text, &Error::InvalidParams(refused));
+                    }
+                    to.lost.fetch_add(1, Ordering::SeqCst);
+                    Fate::Cut
+                }
                 "identity.grants" if is(&to.until_read) => {
                     to.requests.store(false, Ordering::SeqCst);
                     Fate::Pass
@@ -624,8 +652,8 @@ fn deaf() -> (Fixture, Fixture, Deaf) {
     (f, front, deaf)
 }
 
-/// The entry of a batch is there, and its status cannot be had. Nothing is signed for it
-/// again: the run sends the same bytes, and ends when nobody answers.
+/// The entry of a batch is there, and its status cannot be had. The run ends after three
+/// reconnections. Nothing is signed for it, and it gets no three more.
 #[test]
 fn a_batch_that_nobody_answers_for_is_not_signed_again() {
     with_cli_within(LONG, async {
@@ -638,13 +666,17 @@ fn a_batch_that_nobody_answers_for_is_not_signed_again() {
         assert_eq!((first.exit, first.code()), (3, "RequestUnanswered"));
         let request = first.last["request"].clone();
         let there = files(&front, "journal");
+        deaf.lost.store(0, Ordering::SeqCst);
         let again = revoke(&front, &target, &[]);
+        assert_eq!(deaf.lost.load(Ordering::SeqCst), 1 + 3);
         assert_eq!(
             (again.exit, again.code()),
             (3, "RequestUnanswered"),
             "{again:?}"
         );
         assert!(again.last.get("request").is_none(), "{again:?}");
+        let message = again.last["error"]["message"].as_str().unwrap();
+        assert!(message.contains("deve request resend"), "{message}");
         assert_eq!(batches(&again)[0], batches(&first)[0]);
         assert_eq!(files(&front, "journal"), there);
         assert_eq!(live(&f, key).await.len(), 5);
@@ -836,7 +868,7 @@ fn a_batch_that_the_host_rejects() {
     });
 }
 
-/// The status of a batch cannot be had when the journal is looked at, and then it is a
+/// The status of a batch is refused when the journal is looked at, and then it is a
 /// rejection. The batch before it has its receipt, so the end says that it committed.
 #[test]
 fn a_late_rejection_leaves_what_had_committed() {

@@ -3,7 +3,7 @@ app_uninitialized_store_refuses required
 apps_no_test_limit_callers required
 apps_without_test_limits required
 build_deve_no_defaults required
-build_light_client planned
+build_light_client required
 build_model_wasm planned
 build_workspace_store planned
 cli_adopted_ledger_lost required
@@ -397,7 +397,7 @@ ipc_create_children required
 ipc_creating_key_mismatch required
 ipc_damaged_page_stops_host required
 ipc_default_author_beside_editor required
-ipc_default_connections planned
+ipc_default_connections required
 ipc_delivery_budget_reset required
 ipc_digest_mismatch required
 ipc_drain_takes_no_call required

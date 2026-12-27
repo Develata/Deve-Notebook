@@ -243,6 +243,8 @@ pub struct Own<'r> {
     handled: Vec<EntryId>,
     /// Those whose result this command gave, of the ones it found.
     given: Vec<EntryId>,
+    /// Those that had their three reconnections, and what to say of each.
+    unanswered: Vec<(EntryId, End)>,
 }
 
 impl<'r> Own<'r> {
@@ -264,6 +266,7 @@ impl<'r> Own<'r> {
             waited: Duration::ZERO,
             handled: Vec::new(),
             given: Vec::new(),
+            unanswered: Vec::new(),
         })
     }
 
@@ -318,7 +321,8 @@ impl<'r> Own<'r> {
         self.ended(output, EntryId(key), &worked)
     }
 
-    /// The same for a request of this action that is in the journal already.
+    /// The same for a request of this action that is in the journal already. One that nobody
+    /// answered for when this command looked is not asked about again.
     #[cfg(feature = "owner")]
     pub async fn again(
         &mut self,
@@ -327,6 +331,9 @@ impl<'r> Own<'r> {
         id: EntryId,
     ) -> Result<Option<Failure>, End> {
         output.unsettled(true);
+        if let Some(at) = self.unanswered.iter().position(|(of, _)| *of == id) {
+            return Err(self.unanswered.swap_remove(at).1);
+        }
         let mut work = self.journal.work(id, Role::Same, self.patience());
         let worked = settle(link, output, &mut work, true, None).await;
         self.waited += work.waited();
@@ -381,6 +388,10 @@ impl<'r> Own<'r> {
             match worked.end {
                 step::End::Open(Open::NotGiven) => return Err(output.not_given()),
                 step::End::Open(open) => {
+                    if open == Open::Unanswered {
+                        let end = ended(output, id, &worked).err();
+                        self.unanswered.extend(end.map(|end| (id, end)));
+                    }
                     may_settle |= Failure::may_settle(open, &worked);
                     left.push((id, Failure::open(open, &worked).text));
                 }

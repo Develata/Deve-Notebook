@@ -3900,9 +3900,9 @@ due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "The shipped defaults are set in part 9 and signed there."
 covers = ["H14", "O10"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [{ binary = "deve::ipc_writes", test = "ipc_default_connections" }]
 
 # P6 — Exact protocol refusals and recovery
 
@@ -7205,7 +7205,8 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "evidence/{source_sha}/p8/build_workspace_store.json", fields = ["source_sha", "toolchain", "os", "command", "enabled_features", "exit_code", "verdict"] }
+inputs = ["Cargo.lock", "scripts/p8-evidence.py"]
+external = { artifact = "evidence/{source_sha}/p8/build_workspace_store.json", command = "python3 -I scripts/p8-evidence.py workspace-store", fields = ["source_sha", "toolchain", "os", "command", "enabled_features", "exit_code", "verdict"] }
 
 [[flows]]
 id = "build_light_client"
@@ -7216,10 +7217,17 @@ spec = "docs/work/2.md#P8 — Phase exit"
 quote = "a light-client build whose dependency tree has no `redb` (Q3), checked by its own Cargo invocation"
 covers = ["Q3", "light-client-build"]
 kind = "gate"
-state = "planned"
+state = "required"
 mode = "automated"
-lane = "external"
-external = { artifact = "evidence/{source_sha}/p8/build_light_client.json", fields = ["source_sha", "toolchain", "os", "command", "dependency_tree", "exit_code", "verdict"] }
+lane = "pr"
+packages = ["deve-protocol"]
+inputs = ["Cargo.lock"]
+external = { artifact = "evidence/{source_sha}/p8/build_light_client.json", command = '''
+set -o pipefail
+cargo build --locked -p deve-protocol &&
+cargo tree --locked -p deve-protocol -e normal --target all --prefix none |
+awk '{ print } NR == 1 && $1 == "deve-protocol" { root = 1 } $1 == "redb" { redb = 1 } END { exit !root || redb }'
+''', fields = ["source_sha", "toolchain", "os", "command", "dependency_tree", "exit_code", "verdict"] }
 
 [[flows]]
 id = "build_model_wasm"
@@ -7233,7 +7241,8 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "evidence/{source_sha}/p8/build_model_wasm.json", fields = ["source_sha", "toolchain", "os", "command", "target", "output", "exit_code", "verdict"] }
+inputs = ["Cargo.lock", "scripts/p8-evidence.py"]
+external = { artifact = "evidence/{source_sha}/p8/build_model_wasm.json", command = "python3 -I scripts/p8-evidence.py model-wasm", fields = ["source_sha", "toolchain", "os", "command", "target", "output", "exit_code", "verdict"] }
 
 [[flows]]
 id = "phase2_legacy_mapping"
@@ -7247,7 +7256,8 @@ kind = "gate"
 state = "planned"
 mode = "automated"
 lane = "external"
-external = { artifact = "evidence/{source_sha}/p8/phase2_legacy_mapping.json", fields = ["source_sha", "toolchain", "os", "legacy_baseline", "dispositions", "disposition_evidence", "verdict"] }
+inputs = ["docs/work/2-p8.md", "scripts/p8-evidence.py"]
+external = { artifact = "evidence/{source_sha}/p8/phase2_legacy_mapping.json", command = "python3 -I scripts/p8-evidence.py legacy-mapping", fields = ["source_sha", "toolchain", "os", "command", "legacy_baseline", "dispositions", "disposition_evidence", "verdict"] }
 
 [[flows]]
 id = "phase2_work_item_evidence"
