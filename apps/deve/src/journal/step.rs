@@ -190,6 +190,11 @@ impl State {
         }
     }
 
+    /// Who works on it.
+    pub fn role(self) -> Role {
+        self.role
+    }
+
     /// The step to do now.
     pub fn step(self) -> Step {
         self.step
@@ -332,10 +337,6 @@ impl After {
 
 #[cfg(test)]
 impl State {
-    pub(super) fn role(self) -> Role {
-        self.role
-    }
-
     /// Fewer reconnections, so that the exhaustive tests have fewer states.
     pub(super) fn with_reconnections(self, reconnections: u8) -> Self {
         Self {

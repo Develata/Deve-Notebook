@@ -177,9 +177,12 @@ pub struct DeviceRevocation {
 pub struct DevicePlan {
     /// A single frozen request, absent when the cut had no live grants.
     pub entry: Option<Entry>,
+    /// The governance heads of the cut.
+    pub heads: Frontier,
+    /// The live grants of the device at the cut, in ID order.
+    pub grants: Vec<OpId>,
     repo: RepoId,
     device: SignerKey,
-    grants: Vec<OpId>,
 }
 impl DevicePlan {
     /// Read a fresh tip and list live grants issued outside the original cut.
@@ -187,14 +190,17 @@ impl DevicePlan {
         if store.repo() != self.repo {
             return Err(EntryError::RepositoryMismatch);
         }
-        Ok(store
-            .cut(&Cut::Tip, Grants::Key(self.device))?
-            .grants
-            .into_iter()
-            .filter(|g| g.revocations.is_empty() && self.grants.binary_search(&g.id).is_err())
-            .map(|g| g.id)
-            .collect())
+        let mut live = live(store, self.device)?;
+        live.retain(|grant| self.grants.binary_search(grant).is_err());
+        Ok(live)
     }
+}
+
+/// The live grants of a device at a fresh tip.
+pub fn live(store: &impl IdentityStore, device: SignerKey) -> Result<Vec<OpId>, EntryError> {
+    let grants = store.cut(&Cut::Tip, Grants::Key(device))?.grants;
+    let live = grants.into_iter().filter(|g| g.revocations.is_empty());
+    Ok(live.map(|g| g.id).collect())
 }
 
 /// Build the whole chain or refuse. An empty plan needs no submission.
@@ -248,9 +254,10 @@ pub(crate) fn atomic(
     };
     Ok(DevicePlan {
         entry,
+        heads: facts.heads,
+        grants: ids,
         repo: store.repo(),
         device: action.device,
-        grants: ids,
     })
 }
 

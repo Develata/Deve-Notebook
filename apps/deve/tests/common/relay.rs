@@ -11,7 +11,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread,
     time::Instant,
@@ -40,9 +40,30 @@ pub fn method(text: &str) -> String {
 
 /// The messages of every client so far.
 #[derive(Clone, Default)]
-pub struct Seen(Arc<Mutex<Vec<String>>>);
+pub struct Seen(Arc<Mutex<Vec<String>>>, Arc<AtomicU32>);
+
+/// How many bytes the product's host takes in one request, as its `hello` has it.
+const REQUEST_BYTES: &[u8] = b"\"request_bytes\":16777216";
 
 impl Seen {
+    /// From now on, the host says to each new client that it takes only so many bytes in
+    /// one request. No host can be started with less than one message.
+    pub fn limit_requests(&self, bytes: u32) {
+        self.1.store(bytes, Ordering::SeqCst);
+    }
+
+    fn limited(&self, answer: &mut [u8]) {
+        let limit = self.1.load(Ordering::SeqCst);
+        let at = answer
+            .windows(REQUEST_BYTES.len())
+            .position(|there| there == REQUEST_BYTES);
+        if let (Some(at), 1..) = (at, limit) {
+            // As long as it was, so that the frame around it stays whole.
+            let place = &mut answer[at..at + REQUEST_BYTES.len()];
+            place.copy_from_slice(format!("\"request_bytes\":{limit:>8}").as_bytes());
+        }
+    }
+
     pub fn methods(&self) -> Vec<String> {
         let seen = self.0.lock().unwrap();
         seen.iter().map(|text| method(text)).collect()
@@ -80,6 +101,7 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
             // Set before the host gets the message, so whatever it says next is the answer.
             let lost = Arc::new(AtomicBool::new(false));
             let losing = lost.clone();
+            let limits = messages.clone();
             thread::spawn(move || {
                 let (mut from, mut to) = back;
                 let mut bytes = [0; 1 << 14];
@@ -89,6 +111,7 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
                         end = Shutdown::Both;
                         break;
                     }
+                    limits.limited(&mut bytes[..n]);
                     if to.write_all(&bytes[..n]).is_err() {
                         break;
                     }

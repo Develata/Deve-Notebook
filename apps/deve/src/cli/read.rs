@@ -50,7 +50,9 @@ pub async fn answer(
             author,
             intent,
         } => {
-            let filter = wire::HistoryFilter { author, intent };
+            // The wire leaves the member out when there is nothing to filter by.
+            let given = author.is_some() || intent.is_some();
+            let filter = given.then_some(wire::HistoryFilter { author, intent });
             history(client, output, &cut, &node, filter).await
         }
         Ask::AnchorList(cut, name) => anchor_list(client, output, &cut, name.as_deref()).await,
@@ -531,7 +533,7 @@ async fn history(
     output: &mut Output<'_>,
     cut: &Cut,
     node: &Node,
-    filter: wire::HistoryFilter,
+    filter: Option<wire::HistoryFilter>,
 ) -> Answer {
     let (branch, start) = place(client, cut).await?;
     let (doc, start) = document(client, branch, start, node).await?;
@@ -540,7 +542,7 @@ async fn history(
             branch,
             at,
             doc,
-            filter: Some(filter.clone()),
+            filter: filter.clone(),
             page,
         })
     };

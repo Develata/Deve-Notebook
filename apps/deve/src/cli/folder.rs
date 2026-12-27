@@ -98,7 +98,7 @@ pub(super) async fn forget(
         if names.incomplete {
             message.push_str(" The list may be incomplete.")
         }
-        if write::confirmed(message.clone(), found.until).await? == Some(true) {
+        if write::confirmed(vec![message.clone()], found.until).await? == Some(true) {
             request = Call::FolderForget(FolderForget { id, yes: true });
             response = client.call(&request).await.map_err(CallError::from)?;
         } else {
@@ -321,7 +321,9 @@ async fn consent(out: &mut Output<'_>, found: &Found, yes: bool) -> Result<(), E
         .collect::<Vec<_>>()
         .join(", ");
     let prompt = format!("Open requests {names}. Continue without settling them?");
-    if !yes && (out.is_json() || write::confirmed(prompt.clone(), found.until).await? != Some(true))
+    if !yes
+        && (out.is_json()
+            || write::confirmed(vec![prompt.clone()], found.until).await? != Some(true))
     {
         return Err(Failure::needs_confirmation(&prompt).into());
     }

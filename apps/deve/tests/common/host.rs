@@ -45,7 +45,7 @@ pub fn run(test: impl Future<Output = ()>) {
     run_within(super::DEADLINE, test);
 }
 
-/// `run` for a heavy case, which names its own limit and is `#[ignore]`d.
+/// `run` for a case that names its own limit.
 pub fn run_within(limit: Duration, test: impl Future<Output = ()>) {
     const CHILD: &str = "deve-ipc-test";
     if env::args_os().next().as_deref() == Some(CHILD.as_ref()) {

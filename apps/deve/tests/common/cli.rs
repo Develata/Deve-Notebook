@@ -1,6 +1,6 @@
 //! What the CLI's own suites share: its command lines, what it says, and what it leaves.
 
-use super::{Fixture, Running, WAIT, deve, private};
+use super::{DEADLINE, Fixture, Running, WAIT, deve, private};
 use deve_app::state;
 use serde_json::Value;
 use std::{
@@ -50,7 +50,7 @@ pub fn configure(f: &Fixture, store: &Path, pin: &[u8]) -> PathBuf {
 }
 
 pub fn output(command: Command) -> Output {
-    Running::spawn(command).output(Instant::now() + WAIT)
+    Running::spawn(command).output(Instant::now() + DEADLINE)
 }
 
 /// The exit code and both streams.
