@@ -37,8 +37,9 @@ fn agent(f: &Fixture) {
 mod recovery;
 #[cfg(feature = "owner")]
 use common::{
-    cli::ask,
+    cli::{ask, done},
     owner::{id, root_path, seal_root, tells, with_passphrase},
+    writes::tell,
 };
 
 #[cfg(feature = "owner")]
@@ -90,10 +91,13 @@ fn bot(f: &Fixture, lease: &str) -> String {
     )
 }
 
-struct Mcp(Child, BufReader<ChildStdout>);
+struct Mcp(Child, BufReader<ChildStdout>, bool);
 
 impl Mcp {
     fn open(f: &Fixture) -> Self {
+        Self::start(f, false)
+    }
+    fn start(f: &Fixture, modern: bool) -> Self {
         let mut child = f
             .command(&["mcp", "--agent", "bot"])
             .stdin(Stdio::piped())
@@ -101,19 +105,34 @@ impl Mcp {
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();
-        let mut m = Self(child, BufReader::new(stdout));
+        let mut m = Self(child, BufReader::new(stdout), modern);
+        if modern {
+            m.send(json!({"jsonrpc":"2.0","id":"discover","method":"server/discover"}));
+            let answer = m.receive();
+            assert_eq!(answer["result"]["supportedVersions"][0], "2026-07-28");
+            return m;
+        }
         m.send(json!({"jsonrpc":"2.0","id":"init","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}));
         assert_eq!(m.receive()["result"]["protocolVersion"], "2025-11-25");
         m.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         m
     }
-    fn send(&mut self, value: Value) {
+    fn send(&mut self, mut value: Value) {
+        if self.2 && value["method"] != "server/discover" {
+            value["params"]["_meta"] =
+                json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28"});
+        }
         writeln!(self.0.stdin.as_mut().unwrap(), "{value}").unwrap();
     }
     fn receive(&mut self) -> Value {
         let mut s = String::new();
         self.1.read_line(&mut s).unwrap();
-        serde_json::from_str(&s).unwrap()
+        let answer: Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(answer["jsonrpc"], "2.0");
+        if self.2 {
+            assert_eq!(answer["result"]["resultType"], "complete");
+        }
+        answer
     }
     fn ask(&mut self, id: u32, tool: &str, args: Value) {
         self.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":tool,"arguments":args}}));
@@ -142,6 +161,7 @@ impl Drop for Mcp {
         let status = self.0.wait().unwrap();
         if !std::thread::panicking() {
             assert!(status.success());
+            assert!(self.1.fill_buf().unwrap().is_empty());
         }
     }
 }
@@ -357,73 +377,91 @@ fn replay(m: &mut Mcp, tool: &str, args: Value) -> Value {
     first
 }
 
+#[cfg(feature = "owner")]
 #[test]
 fn mcp_all_writes_replay_at_the_original_cut() {
-    deve();
-    run(async {
-        let f = Fixture::initialized();
-        agent(&f);
-        let host = f.start();
-        grant(&f, &host, 6, 0).await;
-        let mut m = Mcp::open(&f);
-        let root = m.call("list", json!({}));
-        let new = create(&root["version"], "/note");
-        let doc = replay(&mut m, "create", new.clone());
-        let write = json!({"id":doc["id"],"version":doc["version"],"text":"\u{feff}a文\r\n🙂"});
-        let written = replay(&mut m, "write", write);
-        let edit = json!({"path":"/note","version":written["version"],"edits":[{"old":"🙂","new":"!"},{"old":"a文","new":"xyz"}]});
-        let edited = replay(&mut m, "edit", edit.clone());
-        assert_eq!(
-            m.call("read", json!({"path":"/note"}))["text"],
-            "\u{feff}xyz\r\n!"
-        );
-        let same = replay(
-            &mut m,
-            "write",
-            json!({"path":"/note","text":"\u{feff}xyz\r\n!","version":edited["version"]}),
-        );
-        assert_eq!(same["already_achieved"], true);
-        let undo = replay(
-            &mut m,
-            "undo",
-            json!({"version":edited["version"],"intent":edited["intent"]}),
-        );
-        assert!(undo["visible_changed"].is_array());
-        assert_eq!(m.call("edit", edit), edited);
-        assert_eq!(
-            m.call("read", json!({"id":doc["id"]}))["text"],
-            "\u{feff}a文\r\n🙂"
-        );
-        let dir = replay(
-            &mut m,
-            "create",
-            json!({"parent":deve_app::session::spelled(&NodeId::ROOT),"name":"d","kind":"directory","version":undo["version"]}),
-        );
-        let moved = replay(
-            &mut m,
-            "move",
-            json!({"id":doc["id"],"version":dir["version"],"to_path":"/d"}),
-        );
-        let named = replay(
-            &mut m,
-            "move",
-            json!({"path":"/d/note","version":moved["version"],"name":"next"}),
-        );
-        let trash = json!({"path":"/d/next","version":named["version"]});
-        let deleted = replay(&mut m, "delete", trash.clone());
-        assert_eq!(
-            m.call("list", json!({"id":dir["id"]}))["children"],
-            json!([])
-        );
-        drop((m, host));
-        let _host = f.start();
-        let mut m = Mcp::open(&f);
-        assert_eq!(m.call("create", new), doc);
-        assert_eq!(m.call("delete", trash), deleted);
-        assert_eq!(m.call("list", json!({"path":"/d"}))["children"], json!([]));
+    common::writes::with_cli_within(common::owner::LONG, async {
+        for modern in [false, true] {
+            let f = Fixture::initialized();
+            agent(&f);
+            let host = f.start();
+            bot(&f, "7776000");
+            let mut m = Mcp::start(&f, modern);
+            m.send(json!({"jsonrpc":"2.0","id":"tools","method":"tools/list","params":{}}));
+            let listed = m.receive();
+            let mut names: Vec<_> = listed["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(
+                names,
+                [
+                    "create", "delete", "edit", "list", "move", "read", "undo", "write"
+                ]
+            );
+            let root = m.call("list", json!({}));
+            let new = create(&root["version"], "/note");
+            let doc = replay(&mut m, "create", new.clone());
+            let write = json!({"id":doc["id"],"version":doc["version"],"text":"\u{feff}a文\r\n🙂"});
+            let written = replay(&mut m, "write", write);
+            let edit = json!({"path":"/note","version":written["version"],"edits":[{"old":"🙂","new":"!"},{"old":"a文","new":"xyz"}]});
+            let edited = replay(&mut m, "edit", edit.clone());
+            assert_eq!(
+                m.call("read", json!({"path":"/note"}))["text"],
+                "\u{feff}xyz\r\n!"
+            );
+            let same = replay(
+                &mut m,
+                "write",
+                json!({"path":"/note","text":"\u{feff}xyz\r\n!","version":edited["version"]}),
+            );
+            assert_eq!(same["already_achieved"], true);
+            let undo = replay(
+                &mut m,
+                "undo",
+                json!({"version":edited["version"],"intent":edited["intent"]}),
+            );
+            assert!(undo["visible_changed"].is_array());
+            assert_eq!(m.call("edit", edit), edited);
+            assert_eq!(
+                m.call("read", json!({"id":doc["id"]}))["text"],
+                "\u{feff}a文\r\n🙂"
+            );
+            let dir = replay(
+                &mut m,
+                "create",
+                json!({"parent":deve_app::session::spelled(&NodeId::ROOT),"name":"d","kind":"directory","version":undo["version"]}),
+            );
+            let moved = replay(
+                &mut m,
+                "move",
+                json!({"id":doc["id"],"version":dir["version"],"to_path":"/d"}),
+            );
+            let named = replay(
+                &mut m,
+                "move",
+                json!({"path":"/d/note","version":moved["version"],"name":"next"}),
+            );
+            let trash = json!({"path":"/d/next","version":named["version"]});
+            let deleted = replay(&mut m, "delete", trash.clone());
+            assert_eq!(
+                m.call("list", json!({"id":dir["id"]}))["children"],
+                json!([])
+            );
+            drop((m, host));
+            let _host = f.start();
+            let mut m = Mcp::open(&f);
+            assert_eq!(m.call("create", new), doc);
+            assert_eq!(m.call("delete", trash), deleted);
+            assert_eq!(m.call("list", json!({"path":"/d"}))["children"], json!([]));
+        }
     });
 }
 
+#[cfg(feature = "owner")]
 #[test]
 fn mcp_refusals_and_conflict_snippets() {
     deve();
@@ -431,12 +469,14 @@ fn mcp_refusals_and_conflict_snippets() {
         let f = Fixture::initialized();
         agent(&f);
         let host = f.start();
-        grant(&f, &host, 6, 0).await;
+        bot(&f, "7776000");
         let mut m = Mcp::open(&f);
         let doc = m.call("create", create(&json!("heads:"), "/note"));
-        assert_eq!(
-            m.call("create", create(&doc["version"], "/note"))["code"],
-            "NameExists"
+        let exists = m.call("create", create(&doc["version"], "/note"));
+        same_code(
+            &exists,
+            "NameExists",
+            tell(&f, &["doc", "create"], &["--path", "/note"]),
         );
         let base = "文".repeat(240);
         let original = m.call(
@@ -466,6 +506,26 @@ fn mcp_refusals_and_conflict_snippets() {
         let args =
             json!({"path":"/note","version":old["version"],"edits":[{"old":base,"new":"mine"}]});
         let conflict = m.call("edit", args.clone());
+        let cli_edit = |base: &str| {
+            tell(
+                &f,
+                &["doc", "edit"],
+                &[
+                    "--id",
+                    doc["id"].as_str().unwrap(),
+                    "--base",
+                    base,
+                    "--splices",
+                    file.to_str().unwrap(),
+                ],
+            )
+        };
+        std::fs::write(&file, r#"[{"pos":0,"len":240,"text":"mine"}]"#).unwrap();
+        same_code(
+            &conflict,
+            "BaseConflict:RunBroken",
+            cli_edit(old["version"].as_str().unwrap()),
+        );
         assert_eq!(conflict["code"], "BaseConflict:RunBroken", "{conflict}");
         assert_eq!(conflict["hunks"][0]["reason"], "RunBroken");
         assert_eq!(conflict["hunks"][0]["range"], json!([0, 240]));
@@ -473,37 +533,90 @@ fn mcp_refusals_and_conflict_snippets() {
         let after = m.call("read", json!({"path":"/note"}));
         assert_eq!(after["text"], "person");
         assert_eq!(after["version"], conflict["version"]);
-        replay(
+        let redo = replay(
             &mut m,
             "edit",
             json!({"path":"/note","version":after["version"],"edits":[{"old":"person","new":"redo"}]}),
         );
         assert_eq!(m.call("edit", args), conflict);
         let unknown = format!("heads:{}", "ff".repeat(32));
-        assert_eq!(
-            m.call(
-                "write",
-                json!({"id":doc["id"],"version":unknown,"text":"unsafe"})
-            )["code"],
-            "UnknownBase"
+        let missing = m.call(
+            "write",
+            json!({"id":doc["id"],"version":unknown,"text":"unsafe"}),
         );
+        same_code(&missing, "UnknownBase", cli_edit(&unknown));
+        drop((m, host));
+        let _host = f.start();
+        let mut m = Mcp::open(&f);
+        assert_eq!(m.call("read", json!({"path":"/note"}))["text"], "redo");
+        let history = done(ask(&f, &["history"], &["--path", "/note"]));
+        for receipt in [original, redo.clone()] {
+            assert!(
+                history.contains(&format!(
+                    "author {} intent {}",
+                    "06".repeat(32),
+                    receipt["intent"].as_str().unwrap()
+                )),
+                "{history}"
+            );
+        }
+        assert!(
+            history.contains(&format!(
+                "author {} intent ",
+                id(common::host::grant::AUTHOR)
+            )),
+            "{history}"
+        );
+        commits(
+            &f,
+            &["undo"],
+            &[
+                redo["intent"].as_str().unwrap(),
+                "--author",
+                &"06".repeat(32),
+            ],
+        );
+        assert_eq!(m.call("read", json!({"path":"/note"}))["text"], "person");
     });
 }
 
+#[cfg(feature = "owner")]
+fn same_code(answer: &Value, expected: &str, cli: common::writes::Told) {
+    assert_eq!(cli.exit, 1, "{cli:?}");
+    assert_eq!(cli.code(), expected, "{cli:?}");
+    assert_eq!(answer["code"], cli.code(), "{answer}");
+}
+
+#[cfg(feature = "owner")]
 #[test]
 fn mcp_renew_after_signing_refusal() {
     deve();
     run(async {
-        let f = Fixture::initialized();
+        let mut f = Fixture::initialized();
         agent(&f);
-        let host = f.start_with(|_, env| env.clock = Box::new(|| Some(1_000)));
+        let future = || Some(4_000_000_000_000);
+        let host = f.start_with(|_, env| env.clock = Box::new(future));
         let mut m = Mcp::open(&f);
         let new = create(&json!("heads:"), "/one");
         assert_eq!(m.call("create", new.clone())["code"], "AuthorNotBound");
-        grant(&f, &host, 6, 1).await;
+        bot(&f, "1");
         let refused = m.call("create", new.clone());
         assert_eq!(refused["code"], "SigningRefused:LeaseExpired", "{refused}");
-        grant(&f, &host, 7, 0).await;
+        drop((m, host));
+        // The CLI now uses the same expired key as its host device.
+        let original = f.device.clone();
+        f.device = original.join("agents/bot");
+        let host = f.start_with(|_, env| env.clock = Box::new(future));
+        same_code(
+            &refused,
+            "SigningRefused:LeaseExpired",
+            tell(&f, &["doc", "create"], &["--path", "/one"]),
+        );
+        drop(host);
+        f.device = original;
+        let _host = f.start();
+        bot(&f, "7776000");
+        let mut m = Mcp::open(&f);
         let done = replay(&mut m, "create", new);
         assert_ne!(done["request_id"], refused["request_id"]);
         assert_eq!(
@@ -620,18 +733,19 @@ fn mcp_multipart_when_one_message_cannot_hold_the_command() {
     });
 }
 
+#[cfg(feature = "owner")]
 #[test]
 fn mcp_65_heads_read_write_and_restart() {
     deve();
     run(async {
         let f = Fixture::initialized();
         agent(&f);
-        let host = f.start();
-        grant(&f, &host, 6, 0).await;
-        let mut peer = host.client().await.0;
+        let _host = f.start();
+        bot(&f, "7776000");
+        let mut peer = _host.client().await.0;
         let doc = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "wide", &[]).await;
         let typed = splice(&f, &mut peer, 4, node(doc), doc, (0, 0), "x").await;
-        drop((peer, host));
+        drop((peer, _host));
         let store = f.open();
         let op = store.test_read().unwrap().op(&typed).unwrap().unwrap();
         store.close().unwrap();
@@ -818,14 +932,15 @@ fn mcp_clock_and_signer_errors_keep_the_first_id() {
     });
 }
 
+#[cfg(feature = "owner")]
 #[test]
 fn mcp_large_requests_are_not_split() {
     deve();
     run(async {
         let f = Fixture::initialized();
         agent(&f);
-        let host = f.start();
-        grant(&f, &host, 6, 0).await;
+        let _host = f.start();
+        bot(&f, "7776000");
         let mut m = Mcp::open(&f);
         let doc = m.call("create", create(&json!("heads:"), "/large"));
         let over = m.call(
@@ -846,7 +961,27 @@ fn mcp_large_requests_are_not_split() {
             "edit",
             json!({"id":doc["id"],"version":wrote["version"],"edits":edits}),
         );
-        assert_eq!(over["code"], "TooManyChanges", "{over}");
+        let file = f.base.path().join("changes");
+        let splices: Vec<_> = (0..5001)
+            .map(|i| json!({"pos":i*2,"len":1,"text":"x"}))
+            .collect();
+        std::fs::write(&file, serde_json::to_vec(&splices).unwrap()).unwrap();
+        same_code(
+            &over,
+            "TooManyChanges",
+            tell(
+                &f,
+                &["doc", "edit"],
+                &[
+                    "--path",
+                    "/large",
+                    "--base",
+                    "tip",
+                    "--splices",
+                    file.to_str().unwrap(),
+                ],
+            ),
+        );
         assert_eq!(
             m.call("read", json!({"path":"/large","limit":64}))["text"],
             words.join(".")
@@ -904,5 +1039,62 @@ fn mcp_unknown_store_outcomes_recheck_the_same_request() {
                 .count(),
             7
         );
+    });
+}
+
+#[cfg(feature = "owner")]
+#[test]
+fn three_mib_while_the_owner_edits() {
+    common::writes::with_cli_within(common::owner::LONG, async {
+        let f = Fixture::initialized();
+        let _host = f.start();
+        agent(&f);
+        commits(&f, &["doc", "create"], &["--path", "/pages"]);
+        let body = "文".repeat(1 << 20);
+        let file = f.base.path().join("insert");
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&json!([{"pos":0,"len":0,"text":body}])).unwrap(),
+        )
+        .unwrap();
+        let args = [
+            "--path",
+            "/pages",
+            "--base",
+            "tip",
+            "--splices",
+            file.to_str().unwrap(),
+        ];
+        commits(&f, &["doc", "edit"], &args);
+        let mut m = Mcp::open(&f);
+        let mut query = json!({"path":"/pages","limit":64});
+        let mut version = Value::Null;
+        let mut text = String::new();
+        for i in 0..49 {
+            let page = m.call("read", query.clone());
+            if i == 0 {
+                version = page["version"].clone();
+            }
+            assert_eq!(page["version"], version);
+            let part = page["text"].as_str().unwrap();
+            assert!(part.len() <= 65536);
+            text.push_str(part);
+            if i == 0 || i == 24 {
+                std::fs::write(
+                    &file,
+                    serde_json::to_vec(&json!([{"pos":999999-i,"len":1,"text":"x"}])).unwrap(),
+                )
+                .unwrap();
+                commits(&f, &["doc", "edit"], &args);
+            }
+            if i == 48 {
+                assert!(page.get("cursor").is_none());
+            } else {
+                assert!(page["cursor"].is_string());
+                query["cursor"] = page["cursor"].clone();
+            }
+        }
+        assert!(text == body);
+        assert_ne!(m.call("read", json!({"path":"/pages"}))["version"], version);
     });
 }
