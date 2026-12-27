@@ -301,6 +301,10 @@ fails or is cancelled before retirement, it wakes the last poller to
 register again. Successful retirement needs no wake. With backups disabled, before start or
 after retirement, pass an empty list. Other input then returns `Order`.
 `Client::shutdown` ends socket work and announces `Closed(ClientShutdown)`.
+From shutdown, `send` rejects every non-backup request with `Order`.
+When the host ends first, a submit before the shell takes `Closed` can
+still succeed locally so that abandon matches it. No new command leaves
+that ended window. After taking `Closed`, submit returns `Order`.
 A window still accepts backups until close or drop. Close each window
 before awaiting the driver at shutdown, since it drains their workers.
 A failed final write leaves the window available for retry. Without a host, `Files::saved` marks every text and
@@ -308,6 +312,17 @@ reports unreadable files. The shell lists and disposes of rejected
 records separately.
 
 ### Readings that affect recovery
+
+- Once the final text is durable, close waits for the worker to release
+  the file but succeeds even if a later digest rewrite fails. The editor
+  lists the in-flight edit before the unsent queue. Sent drafts behind
+  it already carry their warning. Without a digest, a stored receipt
+  normally gives `RequestConflict` and a pending send gives the first
+  `unknown`. Both are marked. A conflict can also give the next unsent
+  text a warning as the first unknown. The shell test forces a full
+  disk on the rewrite and restores both cases from the surviving file.
+  Before the fix these marks survived but close returned `StorageFull`
+  after retirement.
 
 - An edit waiting for its **first** reservation has sent nothing.
   Abandon or close can withdraw it. After admission even a closed

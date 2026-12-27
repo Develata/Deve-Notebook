@@ -499,7 +499,13 @@ impl Document {
     }
 
     /// Hand over one request in editor order, without waiting for the
-    /// disk or socket. Backups continue after a terminal host event.
+    /// disk or socket. After [Client::shutdown] only enabled backups are
+    /// accepted. Other requests return [ClientError::Order].
+    ///
+    /// If the host ended but the shell has not taken `Closed` yet, a valid
+    /// submit can still return `Ok`. It is tracked for abandon but cannot
+    /// leave. After taking `Closed`, submit returns [ClientError::Order].
+    /// Enabled backups continue until retirement in either case.
     pub fn send(&mut self, request: Request) -> Result<(), ClientError> {
         if self.retired
             || self.point.is_none()
@@ -578,7 +584,8 @@ impl Document {
 
     /// Flush the last text, release its file and return the window slot.
     /// Pass an empty list when backups are disabled or before start.
-    /// If a write fails, keep the editor open and retry after fixing the disk.
+    /// If the final text fails to reach disk, keep the editor open and retry
+    /// after repair. A later digest rewrite is optional for recovery.
     pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
         // Only close may wait on ready now. On error or cancellation
         // the shell must poll again, even if close consumed its wake.
@@ -612,10 +619,14 @@ impl Document {
         loop {
             let status = self.port.disk.status();
             if status.stopped {
-                return match status.failed {
-                    None => Ok(()),
-                    Some(kind) => Err(FileError::Io(kind.into()).into()),
-                };
+                // After the close fence only a digest can change. A failed
+                // takeover before start has no durable generation at all.
+                if status.durable == 0
+                    && let Some(kind) = status.failed
+                {
+                    return Err(FileError::Io(kind.into()).into());
+                }
+                return Ok(());
             }
             self.port.ready.notified().await;
         }
