@@ -753,7 +753,14 @@ directions can hold a place at each receiver. Sending streams from
 the frozen plan one part at a time without acquiring a local receive
 place. Serve output and credit even when waiting for a reverse grant.
 
-**Candidate fairness argument.** Once queued, at most three other
+Before Open, step 3 of [Who may sync](5-sync-authority.md) can need up
+to 4 MiB for grants and revocations. Above 64 KiB it takes one ticket
+in the same FIFO and waits at the front until both places are free.
+Each op is checked as it comes, so only what the root signed can hold
+them. Large transfers wait meanwhile. The allowance stays as it is.
+
+**Candidate fairness argument.** Leave out such an exchange,
+which comes at most once per connection. Once queued, at most three other
 waiters are ahead. New arrivals and returning holders cannot pass.
 Every release serves the front or finds it gone. Thus the fourth
 release at latest serves a continuing waiter. This assumes a live

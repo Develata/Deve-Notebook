@@ -17,7 +17,7 @@
 
 Both sign purpose, `RepoId`, keys, roles, challenges and **the channel:** the server's origin (HTTPS through the user's own proxy), or 32 bytes that TLS 1.3 derives for one direct connection ([RFC 9266](https://www.rfc-editor.org/rfc/rfc9266), question 2).
 
-**2. Its own live grants,** all of them, first the dialler's: at most 64 KiB, those that end last first. The listener shows its own only to a key that it **trusts.** That is a member, or one with a grant that would be live, but still waits for its past or was just shown, signed by the root.
+**2. Its own live grants,** all of them, first the dialler's: at most 64 KiB, those that end last first. (A device with more can still be refused, if the other end lacks the rest.) The listener shows its own only to a key that it **trusts.** That is a member, or one with a grant that would be live, but still waits for its past or was just shown, signed by the root.
 
 **3. What the root signed.** Each end offers grants and revocations, waiting ones too: a hash of the sorted IDs, then the IDs. The other asks for those it lacks.
 
@@ -67,11 +67,11 @@ The new device shows its key, a server by `deve join` (to be built), the only wa
 
 ## What §7 has to provide
 
-1. **Places and memory for steps 1 to 3:** four places of 64 KiB, and one buffer of 4 MiB, which one exchange at a time uses (provisional numbers).
+1. **Places and memory for steps 1 to 3:** four places of 64 KiB (provisional). What step 3 collects stays in that place. Above 64 KiB it takes both receive places of §7, which are 4 MiB together, one exchange at a time.
 2. **Its own place after step 4,** else `Busy`. An older connection of the same key is retired first, and its place passes on when its last slice is through. If both dial at once, the smaller key's stays.
 3. **The cut after step 4,** with `Hello` and the watch before it, as now.
 
-It gets a **binding** (SHA-256 of the signed message), **yes or no before each use,** under one lock with the publication of a revocation, and **a notice** when the answer becomes no.
+It gets a **binding** (SHA-256 of the signed message), **yes or no before each use** (a revocation that waits is in no index today, so this needs one), under one lock with the publication of a revocation, and **a notice** when the answer becomes no.
 
 ## Questions for the owner
 
