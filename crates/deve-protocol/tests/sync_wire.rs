@@ -424,9 +424,79 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     assert_eq!(admission.available_payload(), initial);
 }
 
+// Both writes start before either flush. A peer which serializes reading
+// behind its flush will exhaust both socket buffers on the full parts.
+#[cfg(unix)]
+async fn duplex_window() {
+    use std::task::Poll;
+    use tokio::net::UnixStream;
+
+    async fn both(s: &mut Socket<UnixStream>) -> Push {
+        let mut got = None;
+        poll_fn(|cx| {
+            if got.is_none()
+                && let Poll::Ready(p) = s.poll_read(cx)
+            {
+                got = Some(p.unwrap());
+            }
+            std::task::ready!(s.poll_flush(cx)).unwrap();
+            got.take().map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
+    }
+    let (a, b) = UnixStream::pair().unwrap();
+    let [mut a, mut b] = sockets(a, b).await;
+    let mut left = [lane(Dialler), lane(Acceptor)];
+    let mut right = [lane(Dialler), lane(Acceptor)];
+    let admission = Admission::new(HostLimits::default()).unwrap();
+    let permit = admission.reserve().unwrap();
+    let mut stage = [None, None];
+    for ((by, x), (_, y)) in course(Dialler, WINDOW, true, true, false, 0)
+        .into_iter()
+        .zip(course(Acceptor, WINDOW, true, true, false, 0))
+    {
+        let (i, j) = if by == Dialler { (0, 1) } else { (1, 0) };
+        let (p, q) = if i == 0 { (x, y) } else { (y, x) };
+        assert!(left[i].send(&Dialler, &p).unwrap());
+        assert!(right[j].send(&Acceptor, &q).unwrap());
+        a.start(&p).unwrap();
+        b.start(&q).unwrap();
+        let (q, p) = join(both(&mut a), both(&mut b)).await;
+        for (l, by, p, k) in [
+            (&mut left[j], Acceptor, q, j),
+            (&mut right[i], Dialler, p, i),
+        ] {
+            l.receive(&by, &p).unwrap();
+            if let Push::Data { body, .. } = p {
+                match body {
+                    Page { .. } => stage[k] = Some(Assembly::new(l, &permit, 0).unwrap()),
+                    Part { .. } => stage[k].as_mut().unwrap().stage(&body, 1).unwrap(),
+                    _ => (),
+                }
+            }
+        }
+        let p = left[j].credit(&Dialler).unwrap();
+        let q = right[i].credit(&Acceptor).unwrap();
+        left[j].send(&Dialler, &p).unwrap();
+        right[i].send(&Acceptor, &q).unwrap();
+        a.start(&p).unwrap();
+        b.start(&q).unwrap();
+        let (q, p) = join(both(&mut a), both(&mut b)).await;
+        left[i].receive(&Acceptor, &q).unwrap();
+        right[j].receive(&Dialler, &p).unwrap();
+    }
+    assert!(left.iter().chain(&right).all(Lane::between_units));
+    for buf in stage {
+        buf.unwrap()
+            .finish(|frame| Ok(OpId([frame[0]; 32])))
+            .unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn sync_credit() {
+    run(duplex_window());
     replies_and_credit();
     run(async {
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
