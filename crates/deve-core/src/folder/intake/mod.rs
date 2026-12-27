@@ -293,6 +293,11 @@ impl<F: Files> Bound<'_, F> {
         #[cfg(feature = "testkit")]
         let limits = if crate::folder::probe::at("Ops").is_err() {
             Limits { ops: 0, ..limits }
+        } else if crate::folder::probe::at("Body").is_err() {
+            Limits {
+                body: 150,
+                ..limits
+            }
         } else {
             limits
         };

@@ -335,3 +335,11 @@ Only the test's final convergence check changes. Keep every numbered call and tr
 The ordinary test client always builds the default product. Test a separate server and attach client built with `--no-default-features` and check that their dependency tree omits the root libraries. At a terminal this client must give the grant command without asking for a root file or touching the directory. After a restart, supply the root file to the owner product and pass it exactly the printed grant arguments. The server client can then attach. Check the text, external author and binding again after a cold start.
 
 Omitting tree rights in the advice failed this test and the default client's non-interactive case. After restoring and comparing the source, all eleven attachment tests passed. An earlier Phase 2 binary at `c1ebd8ef8` also repeated the detached-store check successfully. Both Clippys and the no-default-features check passed.
+
+### Limits through the product
+
+Bind the CLI rows to the product tests, including the platform-specific volume trials separately. The long randomized names comparison remains planned until its release run. The product now exercises an unrepresentable base by reducing only the test host's body size to 150 bytes. This is the normal builder refusal with a small base. A history with 32,000 heads was not constructed.
+
+Use the real limits for a 16 MiB plus one byte file and 65 consecutive invalid versions. Even an explicit restore must leave the uncopied bytes in place across restart. Check the pending app edit after the large file is replaced. For the 65th version discard the first, export the newly retained bytes and require a fresh restore decision. Check the export again after restart.
+
+The new base case first failed without the injected bound. Raising the retention count, reporting invalid UTF-8 for the oversized file and removing the body limit failed all three cases. Restored the sources exactly. All five product limit tests and 18 core retention tests passed.

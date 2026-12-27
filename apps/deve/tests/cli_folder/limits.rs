@@ -61,6 +61,119 @@ fn folder_too_many_changes() {
 }
 
 #[test]
+fn a_base_too_wide_for_an_op_preserves_the_whole_save() {
+    run_limit("Body", "BaseNotRepresentable", "a\nb\n", "a\r\nb\r\n");
+}
+
+#[test]
+fn an_oversize_file_prevents_even_a_requested_replacement() {
+    use deve_ledger::store::folder::Fingerprint;
+    let f = prepared();
+    let host = Child::start(&f, "fast");
+    scan(&f);
+    let id = resolve(&f, "/a.md");
+    let file = notes(&f).join("a.md");
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let bytes = || Fingerprint::stream(fs::File::open(&file).unwrap()).unwrap();
+    let saved = bytes();
+    let check = || {
+        let state = status(&f);
+        assert!(
+            state
+                .lines()
+                .any(|s| s.contains(&id) && s.contains("FileTooLarge")),
+            "{state}"
+        );
+        assert_eq!(bytes(), saved);
+        assert!(copies(&f).is_empty());
+        assert!(command(&f, "candidates").is_empty());
+    };
+    scan(&f);
+    check();
+    edit(&f, "/a.md", 10, 0, "app\n");
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    scan(&f);
+    check();
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    check();
+    assert_eq!(text(&f, "/a.md"), "begin\nend\napp\n");
+    fs::write(file, "new\nbegin\nend\n").unwrap();
+    scan(&f);
+    both(&f, "a.md", "new\nbegin\nend\napp\n");
+    authors(&f, "/a.md", 2, 1);
+    assert!(!status(&f).contains("FileTooLarge"));
+    stop(host);
+}
+
+#[test]
+fn the_sixty_fifth_copy_waits_for_a_free_slot_before_restore() {
+    let f = prepared();
+    let host = Child::start(&f, "fast");
+    scan(&f);
+    let id = resolve(&f, "/a.md");
+    let file = notes(&f).join("a.md");
+    fs::write(&file, [0xff, 1]).unwrap();
+    scan(&f);
+    let first = copies(&f).pop().unwrap();
+    for n in 2..=64 {
+        fs::write(&file, [0xff, n]).unwrap();
+        scan(&f);
+    }
+    let full = copies(&f);
+    assert_eq!(full.len(), 64);
+    assert!(status(&f).contains("NotUtf8"));
+    let last = [0xff, 65];
+    fs::write(&file, last).unwrap();
+    scan(&f);
+    let check = || {
+        let state = status(&f);
+        assert!(
+            state
+                .lines()
+                .any(|s| s.contains(&id) && s.contains("KeptFull")),
+            "{state}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), last);
+        assert_eq!(copies(&f), full);
+        authors(&f, "/a.md", 1, 0);
+    };
+    check();
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    scan(&f);
+    check();
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    check();
+    done(ask(&f, &["folder", "kept", "discard"], &[&first]));
+    scan(&f);
+    let after = copies(&f);
+    assert_eq!(after.len(), 64);
+    assert!(!after.contains(&first));
+    let added = after.iter().find(|k| !full.contains(k)).unwrap();
+    assert_eq!(export(&f, added, "sixty-five"), last);
+    assert!(status(&f).contains("NotUtf8"));
+    assert_eq!(fs::read(&file).unwrap(), last);
+    done(ask(&f, &["folder", "restore"], &[&id]));
+    scan(&f);
+    both(&f, "a.md", "begin\nend\n");
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", "begin\nend\n");
+    assert_eq!(copies(&f), after);
+    assert_eq!(export(&f, added, "after-restart"), last);
+    stop(host);
+}
+
+#[test]
 fn low_space_defers_names_text_and_stage_without_stopping_the_app() {
     let f = prepared();
     let host = Child::start(&f, "fast");
