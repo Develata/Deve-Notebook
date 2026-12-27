@@ -774,7 +774,7 @@ Nothing here is decided, and nothing above depends on it. The interface to input
 - the one commit that ADR 0024 lets an open composition make after the connection is lost. Its place is in the text at the start of the composition, so that text may have to be kept until it ends;
 - whether a composition closes the open batch when it starts, or joins it when it commits.
 
-**What is left room for.** [`may_change()`](#one-gate) is the answer for what begins. The commit of an open composition gets a call of its own, which goes by the composition: once, at its place, also under `Paused`, but not under `ReadOnly` or `Closed`, where its text becomes a draft. Until that call exists, a text that a shell composes in a field of its own comes in through `insert`, and a pause refuses it like any other. So the field has to keep its text until the pause ends.
+**What is left room for.** [`may_change()`](#one-gate) is the answer for what begins. The commit of an open composition gets a call of its own, which goes by the composition: once, at its place, also under `Paused`, but not under `ReadOnly` or `Closed`, where its text becomes a draft. Until that call exists, a text that a shell composes in a field of its own comes in through `insert`, and a pause refuses it like any other. What becomes of that text in a pause, and when the document is left in one, is for the item 6b to say. It may not be lost.
 
 ## Layout commands (E3)
 
