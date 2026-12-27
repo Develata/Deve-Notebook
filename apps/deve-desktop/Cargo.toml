@@ -1,0 +1,30 @@
+[package]
+name = "deve-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+deve-shell = { path = "../../crates/deve-shell" }
+deve-client = { path = "../../crates/deve-client" }
+deve-model.workspace = true
+deve-local = { path = "../../crates/deve-local" }
+deve-protocol = { path = "../../crates/deve-protocol" }
+tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+memmap2.workspace = true
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-core-text.workspace = true
+objc2-foundation.workspace = true
+objc2-io-surface.workspace = true
+objc2-quartz-core.workspace = true
+
+[lints]
+workspace = true

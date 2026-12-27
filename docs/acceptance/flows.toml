@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "6a-render", "6a-editor", "6a-client"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -8477,3 +8477,393 @@ tests = [
   { binary = "deve::mcp", test = "pinned_pages_across_edits" },
   { binary = "deve::mcp", test = "three_mib_while_the_owner_edits" },
 ]
+
+[[flows]]
+id = "desktop_dependency_boundary"
+outcome = "The dependencies of deve-shell, on all targets, name no objc2, winit, deve-core, deve-ledger, deve-crdt or redb."
+surface = "external"
+due = "6b-1"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The dependencies of `deve-shell`, on all targets, name no `objc2`, `winit`, `deve-core`, `deve-ledger`, `deve-crdt` or `redb`."
+covers = ["desktop_dependency_boundary"]
+state = "required"
+mode = "automated"
+lane = "pr"
+inputs = ["Cargo.lock"]
+external = { artifact = "evidence/{source_sha}/6b-1/desktop_dependency_boundary.json", command = '''
+set -o pipefail
+cargo tree --locked -p deve-shell -e normal --target all --prefix none |
+awk '{ print } NR == 1 && $1 == "deve-shell" { root = 1 } $1 ~ /^(objc2|winit|deve-core|deve-ledger|deve-crdt|redb)$/ { blocked = 1 } END { exit !root || blocked }'
+''', fields = ["source_sha", "toolchain", "os", "command", "exit_code", "verdict", "dependency_tree"] }
+
+[[flows]]
+id = "desktop_open_document"
+outcome = "The application starts the deve program if no host runs, joins a host that the CLI started, and shows the document."
+surface = "desktop"
+due = "6b-1"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The application starts the `deve` program if no host runs, joins a host that the CLI started, and shows the document."
+covers = ["desktop_open_document"]
+state = "required"
+lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_open_document" }]
+
+[[flows]]
+id = "desktop_opening"
+outcome = "An opening says what it waits for and can be cancelled, and a host that cannot start is not tried without end."
+surface = "desktop"
+due = "6b-1"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "An opening says what it waits for and can be cancelled, and a host that cannot start is not tried without end."
+covers = ["desktop_opening"]
+state = "required"
+lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_opening" }]
+
+[[flows]]
+id = "desktop_idle"
+outcome = "Ten seconds after the last input, with no work left, the application has no timer and uses no processor time."
+surface = "desktop"
+due = "6b-1"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Ten seconds after the last input, with no work left, the application has no timer and uses no processor time."
+covers = ["desktop_idle"]
+state = "required"
+lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_idle" }]
+
+[[flows]]
+id = "desktop_last_frame"
+outcome = "The last change is drawn, also if both surfaces were busy or a preview was put off."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The last change is drawn, also if both surfaces were busy or a preview was put off."
+covers = ["desktop_last_frame"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_typing"
+outcome = "Typed and undone text reaches the host, and a change by another client appears while the caret keeps its place."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Typed and undone text reaches the host, and a change by another client appears while the caret keeps its place."
+covers = ["desktop_typing"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_clipboard"
+outcome = "Copy gives the Markdown source, cut removes the text only once the clipboard has it, and paste inserts plain text."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Copy gives the Markdown source, cut removes the text only once the clipboard has it, and paste inserts plain text."
+covers = ["desktop_clipboard"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_modes"
+outcome = "Live, source and split edit one text, and a preview changes nothing."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Live, source and split edit one text, and a preview changes nothing."
+covers = ["desktop_modes"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_read_only"
+outcome = "Without an author, in a preview or while paused, no key, paste, cut, undo, menu item or input method changes the text, and the window says why."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Without an author, in a preview or while paused, no key, paste, cut, undo, menu item or input method changes the text, and the window says why."
+covers = ["desktop_read_only"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_saved"
+outcome = "The window says \"saved\" only when the host has settled every edit, a deletion included."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The window says \"saved\" only when the host has settled every edit, a deletion included."
+covers = ["desktop_saved"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_leave"
+outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. If the disk refuses, the document stays open and says so."
+surface = "desktop"
+due = "6b-2"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. If the disk refuses, the document stays open and says so."
+covers = ["desktop_leave"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_text_client_trace"
+outcome = "Replaying a recorded trace of an input method in a field gives the text and the answers of the trace."
+surface = "desktop"
+due = "6b-3"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Replaying a recorded trace of an input method in a field gives the text and the answers of the trace."
+covers = ["desktop_text_client_trace"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_tree"
+outcome = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
+surface = "desktop"
+due = "6b-4"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
+covers = ["desktop_tree"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_tree_resend"
+outcome = "A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end."
+surface = "desktop"
+due = "6b-4"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end."
+covers = ["desktop_tree_resend"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_tabs"
+outcome = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others."
+surface = "desktop"
+due = "6b-4"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others."
+covers = ["desktop_tabs"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_outline"
+outcome = "The outline has every heading, shows the current one, and a choice moves the text there."
+surface = "desktop"
+due = "6b-5"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The outline has every heading, shows the current one, and a choice moves the text there."
+covers = ["desktop_outline"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_commands"
+outcome = "Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work."
+surface = "desktop"
+due = "6b-5"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work."
+covers = ["desktop_commands"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_theme"
+outcome = "A change of the system's appearance redraws every panel and changes no text."
+surface = "desktop"
+due = "6b-5"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A change of the system's appearance redraws every panel and changes no text."
+covers = ["desktop_theme"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_link"
+outcome = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret."
+surface = "desktop"
+due = "6b-5"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret."
+covers = ["desktop_link"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_composition_trace"
+outcome = "Replaying a recorded trace in live mode shows the composition in the text, and only its commit reaches the host."
+surface = "desktop"
+due = "6b-6"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Replaying a recorded trace in live mode shows the composition in the text, and only its commit reaches the host."
+covers = ["desktop_composition_trace"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_composition_bound"
+outcome = "A composition ends once, in the document and at the place where it began, after changes by others, a change of tab or a late call."
+surface = "desktop"
+due = "6b-6"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A composition ends once, in the document and at the place where it began, after changes by others, a change of tab or a late call."
+covers = ["desktop_composition_bound"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_vm_pinyin"
+outcome = "Pinyin composes inside the text in live mode, and its candidate window stands at the caret."
+surface = "external"
+due = "6b-6"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Pinyin composes inside the text in live mode, and its candidate window stands at the caret."
+covers = ["desktop_vm_pinyin"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_connection"
+outcome = "While the host is away the text stays readable and says so, and what was typed arrives after it is back."
+surface = "desktop"
+due = "6b-7"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "While the host is away the text stays readable and says so, and what was typed arrives after it is back."
+covers = ["desktop_connection"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_drafts"
+outcome = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document."
+surface = "desktop"
+due = "6b-7"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document."
+covers = ["desktop_drafts"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_layout"
+outcome = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
+surface = "desktop"
+due = "6b-7"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
+covers = ["desktop_layout"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_one_process"
+outcome = "A second process on the same state directory says that Deve is running and ends with code 1."
+surface = "desktop"
+due = "6b-7"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A second process on the same state directory says that Deve is running and ends with code 1."
+covers = ["desktop_one_process"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_version"
+outcome = "A host of another protocol version gives a message that says what to do, and no text is lost."
+surface = "desktop"
+due = "6b-7"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A host of another protocol version gives a message that says what to do, and no text is lost."
+covers = ["desktop_version"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_remote_image"
+outcome = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over http and https, and a redirect to another host waits for another click."
+surface = "desktop"
+due = "6b-8"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click."
+covers = ["desktop_remote_image"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_drop"
+outcome = "A folder dropped on the window opens as a repository, and anything else is refused before the drop."
+surface = "desktop"
+due = "6b-8"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "A folder dropped on the window opens as a repository, and anything else is refused before the drop."
+covers = ["desktop_drop"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_accessibility"
+outcome = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
+surface = "desktop"
+due = "6b-8"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
+covers = ["desktop_accessibility"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_vm_window"
+outcome = "In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front."
+surface = "external"
+due = "6b-8"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front."
+covers = ["desktop_vm_window"]
+state = "planned"
+mode = "automated"
+lane = "macos"
+
+[[flows]]
+id = "desktop_latency"
+outcome = "p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages."
+surface = "external"
+due = "6a-gate"
+spec = "docs/work/6b-platform.md#Rows"
+quote = "p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages."
+covers = ["desktop_latency"]
+state = "planned"
+mode = "automated"
+lane = "macos"

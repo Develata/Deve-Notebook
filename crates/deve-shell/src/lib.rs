@@ -113,6 +113,20 @@ impl Shell {
     pub fn accessibility(&mut self) -> TreeUpdate {
         self.panel.tree(frame(&mut self.editor))
     }
+    /// Text on screen for platform font fallback.
+    pub fn lines(&mut self) -> impl Iterator<Item = &str> {
+        self.panel.lines(frame(&mut self.editor))
+    }
+    /// Rebuild with additional font faces while holding the current line.
+    pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
+        self.panel.set_fonts(fonts)?;
+        self.refresh(Scroll::Keep, false);
+        Ok(())
+    }
+    /// Number of displayed body glyphs.
+    pub fn glyphs(&mut self) -> usize {
+        self.panel.glyphs(frame(&mut self.editor))
+    }
     /// The full visible height, with width including any row padding.
     pub fn draw(&mut self, pixels: &mut [u8], width: u32) -> Result<(), raster::Error> {
         self.panel.draw(frame(&mut self.editor), pixels, width)

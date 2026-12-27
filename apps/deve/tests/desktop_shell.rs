@@ -154,6 +154,32 @@ fn live_changes_reconnect_read_only_and_idle() {
     });
 }
 
+#[test]
+fn a_remote_edit_does_not_reset_a_scrolled_view() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let text = TEXT.get_or_init(|| (0..80).map(|i| format!("line {i:02}\n\n")).collect());
+        let (doc, last) = make_doc(&f, &mut author, text).await;
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |_, msg| msg == "Read only").await;
+        shell.handle(0, Event::Scroll(0., 680.));
+        let visible = read(&mut shell).0;
+        let mut lines = visible.lines();
+        let top = lines.next().unwrap();
+        assert_ne!(top, "line 00");
+        let next = lines.find(|line| !line.is_empty()).unwrap();
+        assert!(!top.is_empty());
+        let pos = text.find(next).unwrap() as u32;
+        splice(&f, &mut author, 3, node(doc), last, (pos, 0), "updated ").await;
+        until(&mut shell, |text, _| text.contains("updated")).await;
+        assert_eq!(read(&mut shell).0.lines().next(), Some(top));
+        close(&mut shell, task).await;
+    });
+}
+
 fn long_text() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| "line of text here!\n\n".repeat(5000))

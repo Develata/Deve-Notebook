@@ -247,26 +247,57 @@ impl Panel {
         status.set_label(self.status.text());
         let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
         if let (Some(doc), Some(page)) = (doc, &self.body) {
-            for line in page.layout(doc).lines() {
-                let mut run = Node::new(Role::TextRun);
-                run.set_value(line.text);
-                run.set_character_lengths(
-                    line.text
-                        .chars()
-                        .map(|c| c.len_utf8() as u8)
-                        .collect::<Vec<_>>(),
-                );
-                let r = line.rect;
-                let px = |v: f32| f64::from(v * self.scale);
-                run.set_bounds(accesskit::Rect::new(
-                    px(r.x),
-                    px(TOP + r.y),
-                    px(r.x + r.width),
-                    px(TOP + r.y + r.height),
-                ));
-                let id = NodeId(nodes.len() as u64 + 1);
-                area.push_child(id);
-                nodes.push((id, run));
+            let layout = page.layout(doc);
+            for line in layout.lines() {
+                let mut append = |text: &str, source: Option<&str>| {
+                    let mut run = Node::new(Role::TextRun);
+                    run.set_value(text);
+                    if let Some(tex) = source {
+                        run.set_label(tex);
+                    }
+                    run.set_character_lengths(
+                        text.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>(),
+                    );
+                    let r = line.rect;
+                    let px = |v: f32| f64::from(v * self.scale);
+                    run.set_bounds(accesskit::Rect::new(
+                        px(r.x),
+                        px(TOP + r.y),
+                        px(r.x + r.width),
+                        px(TOP + r.y + r.height),
+                    ));
+                    let id = NodeId(nodes.len() as u64 + 1);
+                    area.push_child(id);
+                    nodes.push((id, run));
+                };
+                // A typed object character, a task and an image are not
+                // formulas. Ask the renderer for the source at each object.
+                let mut start = 0;
+                if line.text.contains('\u{fffc}')
+                    && let Ok(passage) = layout.passage(Pos {
+                        offset: line.range.start,
+                        affinity: Affinity::After,
+                    })
+                {
+                    for (i, ch) in line.text.match_indices('\u{fffc}') {
+                        let offset = passage.at + i;
+                        let [at, _] = passage.places(offset..offset + ch.len());
+                        if let Ok(Some(Object {
+                            kind: ObjectKind::Formula,
+                            range,
+                        })) = layout.beside(at, Affinity::After)
+                        {
+                            if start < i {
+                                append(&line.text[start..i], None);
+                            }
+                            append(ch, doc.text().get(range));
+                            start = i + ch.len();
+                        }
+                    }
+                }
+                if start == 0 || start < line.text.len() {
+                    append(&line.text[start..], None);
+                }
             }
         }
         nodes.push((NodeId(1), area));
@@ -276,6 +307,31 @@ impl Panel {
             tree_id: TreeId::ROOT,
             focus: NodeId(1),
         }
+    }
+
+    pub fn lines<'a>(&'a self, doc: Option<&'a Document>) -> impl Iterator<Item = &'a str> {
+        doc.zip(self.body.as_ref())
+            .into_iter()
+            .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
+    }
+
+    pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
+        self.resources = Resources::new(fonts, Limits::default())?;
+        (self.status, self.bar) = label(
+            self.status.text().to_owned(),
+            self.size.width(),
+            &mut self.resources,
+        );
+        Ok(())
+    }
+
+    pub fn glyphs(&self, doc: Option<&Document>) -> usize {
+        let mut list = DisplayList::default();
+        if let (Some(doc), Some(page)) = (doc, &self.body) {
+            page.layout(doc).paint(&mut list);
+        }
+        // Missing characters are drawn as rectangles, not glyphs.
+        list.glyphs().len()
     }
 
     pub fn draw(
@@ -335,6 +391,19 @@ mod tests {
             Resources::new(vec![], Limits::default()).unwrap(),
             "Read only".into(),
         )
+    }
+
+    #[test]
+    fn a_formula_run_names_its_source() {
+        let mut p = panel();
+        let doc = Document::new("Here is $x^2$.".into(), TextRevision(1)).unwrap();
+        p.refresh(Some(&doc), 0, Scroll::Keep, false);
+        assert!(
+            p.tree(Some(&doc))
+                .nodes
+                .iter()
+                .any(|(_, node)| node.role() == Role::TextRun && node.label() == Some("$x^2$"))
+        );
     }
 
     #[test]
