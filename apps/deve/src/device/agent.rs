@@ -59,6 +59,11 @@ fn key_in(agents: &Directory, name: &Name) -> Result<DeviceKey, DeviceKeyError> 
     DeviceKey::open_in(&checked(agents.private_child(&name.0))?)
 }
 
+/// The client's proof uses the same checked directories as the host lookup.
+pub(crate) fn open(device: &Path, name: &Name) -> Result<DeviceKey, DeviceKeyError> {
+    key_in(&agents(device)?, name)
+}
+
 /// The wire proves a public key, never a local name. Open candidates one
 /// by one at bind and at the writer's cut. A missing or unreadable key
 /// conveys no authority. An unrelated bad entry cannot mask a good one.

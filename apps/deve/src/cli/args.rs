@@ -22,6 +22,8 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 /// One command with its arguments.
 pub enum Command {
+    /// Serve one MCP client over stdio.
+    Mcp(Box<Common>, agent::Name, BranchId),
     /// Create a named key on this device, without a store.
     AgentCreate {
         name: agent::Name,
@@ -191,6 +193,16 @@ fn words(tree: &Clap, args: &[OsString]) -> String {
 
 fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Failure> {
     Ok(match matches.subcommand().expect("required") {
+        ("mcp", args) => Command::Mcp(
+            Box::new(common(args, store)?),
+            args.get_one::<agent::Name>("agent")
+                .expect("required")
+                .clone(),
+            args.get_one("branch-id")
+                .copied()
+                .map(BranchId)
+                .unwrap_or(BranchId::MAIN),
+        ),
         ("agent", args) => {
             let args = args.subcommand_matches("create").expect("required");
             Command::AgentCreate {
@@ -332,7 +344,7 @@ fn scope(args: &ArgMatches) -> Result<Scope, PathError> {
 }
 
 /// `tip`, `heads:ID,ID,…`, `anchor:ID` or `ref:HEX32`.
-fn version(text: &str) -> Result<Version, &'static str> {
+pub(super) fn version(text: &str) -> Result<Version, &'static str> {
     const FORMS: &str = "expected tip, heads:ID,ID,…, anchor:ID or ref:HEX, with 64 hexadecimal digits for each ID and 32 for a ref";
     if text == "tip" {
         return Ok(Version::Tip);
@@ -497,7 +509,7 @@ fn with_scope(command: Clap) -> Clap {
 }
 
 /// Exactly the digits of `N` bytes.
-fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(super) fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits = text.as_bytes();
     if digits.len() != 2 * N {
         return None;
@@ -546,6 +558,17 @@ fn tree() -> Clap {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
+        .subcommand(
+            at_host("mcp")
+                .about("Serve notebook tools to one MCP client over stdio")
+                .arg(
+                    Arg::new("agent")
+                        .long("agent")
+                        .required(true)
+                        .value_parser(agent::Name::parse),
+                )
+                .arg(digits16("branch-id")),
+        )
         .subcommand(
             group("agent", "Agent keys on this device").subcommand(
                 Clap::new("create")

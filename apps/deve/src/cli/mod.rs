@@ -6,6 +6,7 @@ mod detail;
 mod entry;
 mod error;
 mod host;
+mod mcp;
 mod output;
 pub mod path;
 pub mod prompt;
@@ -96,6 +97,23 @@ pub fn run(mut env: Env) -> u8 {
 fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
     let form = (invocation.json, invocation.words, began);
     match invocation.command {
+        Command::Mcp(common, name, branch) => {
+            let limit = common
+                .deadline
+                .unwrap_or(Duration::from_secs(30))
+                .min(CENTURY);
+            let place = find(*common, env.state_dir, env.exe, env.uid, began);
+            let result = place.map_err(|e| e.text).and_then(|found| {
+                mcp::serve(found.place, name, branch, limit).map_err(|e| e.to_string())
+            });
+            match result {
+                Ok(()) => Outcome::Done,
+                Err(message) => {
+                    let _ = writeln!(env.err, "{message}");
+                    Outcome::Refused
+                }
+            }
+        }
         Command::AgentCreate {
             name,
             state_dir,
