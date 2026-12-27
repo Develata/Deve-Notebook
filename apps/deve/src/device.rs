@@ -121,11 +121,12 @@ impl DeviceKey {
     ) -> Result<Self, DeviceKeyError> {
         let parent = parent_directory(directory);
         let directory = Directory::open_or_create_private(directory).map_err(directory_error)?;
-        Self::publish(&directory, || File::open(parent)?.sync_all())
+        Self::publish(&directory, until, || File::open(parent)?.sync_all())
     }
 
     fn publish(
         directory: &Directory,
+        until: Option<Instant>,
         persist_parent: impl FnOnce() -> io::Result<()>,
     ) -> Result<Self, DeviceKeyError> {
         directory

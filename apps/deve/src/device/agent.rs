@@ -47,7 +47,7 @@ fn folder(parent: &Directory, name: &CStr) -> Result<Directory, DeviceKeyError> 
 pub(crate) fn create(device: &Directory, name: &Name) -> Result<SignerKey, DeviceKeyError> {
     let agents = folder(device, c"agents")?;
     let keys = folder(&agents, &name.0)?;
-    Ok(DeviceKey::publish(&keys, || Ok(()))?.public_key())
+    Ok(DeviceKey::publish(&keys, None, || Ok(()))?.public_key())
 }
 
 fn agents(device: &Path) -> Result<Directory, DeviceKeyError> {
