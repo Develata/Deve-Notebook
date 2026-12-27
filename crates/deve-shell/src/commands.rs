@@ -11,6 +11,12 @@ pub enum Command {
     Edge(Direction, bool),
     /// Scroll by one viewport.
     Page(Direction),
+    /// Copy the selected Markdown.
+    Copy,
+    /// Delete once copied.
+    Cut,
+    /// Request plain text.
+    Paste,
     /// Select the source.
     SelectAll,
     /// Erase a source unit, entering displayed math first on Backspace.
@@ -28,10 +34,12 @@ impl Shell {
     pub fn enabled(&self, c: Command) -> bool {
         let Some(e) = &self.editor else { return false };
         match c {
+            Command::Copy => !e.selection().is_empty(),
             Command::Move(..) | Command::Edge(..) | Command::Page(_) | Command::SelectAll => true,
             _ => {
                 self.writable()
                     && match c {
+                        Command::Cut => !e.selection().is_empty(),
                         Command::Undo => e.can_undo(),
                         Command::Redo => e.can_redo(),
                         _ => true,
@@ -43,6 +51,8 @@ impl Shell {
     fn writable(&self) -> bool {
         !self.stopped
             && !self.failed
+            && !self.retry
+            && self.leave_by.is_none()
             && self.closing.is_none()
             && !self.panel.in_right
             && self.panel.mode != Mode::Preview
@@ -53,9 +63,9 @@ impl Shell {
     pub(super) fn say(&mut self) {
         let Some(e) = &self.editor else { return };
         self.panel.writable = self.writable();
-        let message = if self.closing.is_some() {
+        let message = if self.closing.is_some() || self.leave_by.is_some() {
             status::CLOSING.into()
-        } else if self.stopped {
+        } else if self.retry {
             status::RETRY.into()
         } else if self.failed {
             status::SEND.into()
@@ -92,6 +102,22 @@ impl Shell {
             return Ok(Scroll::Keep);
         };
         match c {
+            Copy | Cut | Paste => {
+                let id = Ticket(Default::default());
+                let sel = e.selection();
+                self.clipboard = Some((id.clone(), c, e.version(), sel));
+                self.effect = Some(if c == Paste {
+                    Effect::Read(id)
+                } else {
+                    let source = e
+                        .view()
+                        .chunks(sel.start()..sel.end())
+                        .map_err(InputError::from)?
+                        .collect();
+                    Effect::Write(id, source)
+                });
+                return Ok(Scroll::Keep);
+            }
             Page(dir) => {
                 let h = self.panel.layers[0].frame.unwrap().height;
                 return Ok(Scroll::By(
@@ -137,6 +163,32 @@ impl Shell {
             }
         }
         bring(e)
+    }
+    pub(super) fn answer(
+        &mut self,
+        id: Ticket,
+        taken: bool,
+        text: Option<String>,
+    ) -> Result<Scroll, VisualError> {
+        if let Some((_, command, version, sel)) = self.clipboard.take_if(|c| c.0 == id)
+            && self.enabled(command)
+            && let Some(e) = &mut self.editor
+        {
+            match command {
+                Command::Cut if taken && e.version() == version && e.selection() == sel => {
+                    e.paste(self.now, "")?;
+                }
+                Command::Paste
+                    if let Some(text) = text
+                        && !text.is_empty() =>
+                {
+                    e.paste(self.now, &text)?;
+                }
+                _ => return Ok(Scroll::Keep),
+            }
+            return bring(e);
+        }
+        Ok(Scroll::Keep)
     }
     pub(super) fn insert(&mut self, text: &str) -> Result<Scroll, VisualError> {
         if !self.writable() || text.is_empty() {

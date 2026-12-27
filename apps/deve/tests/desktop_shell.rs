@@ -361,10 +361,13 @@ fn refused(s: &mut Shell, reason: &str) {
         Event::Command(Delete(Unit::Cluster, Back)),
         Event::Command(Delete(Unit::Word, Forward)),
         Event::Command(Enter),
+        Event::Command(Cut),
+        Event::Command(Paste),
         Event::Command(Undo),
         Event::Command(Redo),
     ] {
         s.handle(0, event);
+        assert!(s.poll(0, &mut Context::from_waker(Waker::noop())).is_none());
         let (t, msg) = read(s);
         assert_eq!(t, original);
         assert!(msg.contains(reason), "{msg}");
@@ -546,5 +549,303 @@ fn pointer_preview_focus_and_edge_timer() {
         }
         assert_eq!(s.next_wake(), Some(10032));
         close(&mut s, task).await;
+    })
+}
+fn clipboard(s: &mut Shell, c: deve_shell::Command) -> Option<Effect> {
+    s.handle(0, Event::Command(c));
+    s.poll(0, &mut Context::from_waker(Waker::noop()))
+}
+
+#[test]
+fn clipboard_waits_for_the_same_selection_and_version() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "**body**").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(clipboard(&mut s, Copy), None);
+        s.handle(0, Event::Mode(Mode::Preview));
+        s.handle(0, Event::Command(SelectAll));
+        let Some(Effect::Write(id, text)) = clipboard(&mut s, Copy) else {
+            panic!()
+        };
+        assert_eq!(text, "**body**");
+        s.handle(0, Event::Taken(id, true));
+        s.handle(0, Event::Mode(Mode::Source));
+        for i in 0..4 {
+            s.handle(0, Event::Command(SelectAll));
+            let Some(Effect::Write(id, text)) = clipboard(&mut s, Cut) else {
+                panic!()
+            };
+            assert_eq!(read(&mut s).0, text);
+            if i == 1 {
+                s.handle(0, Event::Command(Edge(Back, false)));
+            }
+            if i == 2 {
+                splice(&f, &mut author, 3, node(doc), last, (8, 0), "!").await;
+                until(&mut s, |t, _| t.ends_with('!')).await;
+            }
+            s.handle(0, Event::Taken(id, i != 0));
+            assert_eq!(read(&mut s).0.is_empty(), i == 3);
+        }
+        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        s.handle(0, Event::Pasted(id, Some("plain".into())));
+        assert_eq!(read(&mut s).0, "plain");
+        until(&mut s, |_, m| m == "Saved").await;
+        close(&mut s, task).await;
+    })
+}
+
+async fn decision(s: &mut Shell, now: u64) -> Effect {
+    let mut n = 0;
+    tokio::time::timeout(
+        common::WAIT,
+        poll_fn(|cx| {
+            n += 1;
+            assert!(n < 512);
+            s.poll(now, cx).map_or(Poll::Pending, Poll::Ready)
+        }),
+    )
+    .await
+    .unwrap()
+}
+
+#[test]
+fn leave_drains_following_batch_and_takes_final_backup() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "").await;
+        for count in 1..=2 {
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            for _ in 1..count {
+                s.handle(0, Event::Insert("a".into()));
+                s.handle(0, Event::Front(false));
+            }
+            s.handle(0, Event::Insert("b".into()));
+            s.handle(0, Event::Close);
+            s.handle(1, Event::Insert("wrong".into()));
+            assert_eq!(decision(&mut s, 1).await, Effect::Quit);
+            task.await.unwrap();
+            drop(s);
+            let saved = Files::open(f.base.path().join("client"))
+                .unwrap()
+                .saved(f.repo, at(doc))
+                .unwrap();
+            assert!(saved.texts.is_empty());
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            assert_eq!(read(&mut s).0, if count == 1 { "b" } else { "abb" });
+            close(&mut s, task).await;
+        }
+    })
+}
+
+#[test]
+fn leave_deadline_and_pause_keep_the_letter() {
+    use common::relay::*;
+    run(async {
+        for cut in [false, true] {
+            let mut f = Fixture::initialized();
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let notify = arrived.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.edit" {
+                    notify.notify_one();
+                    if cut { Fate::Cut } else { Fate::Hold }
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, "body").await;
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+                panic!()
+            };
+            s.handle(0, Event::Insert("z".into()));
+            s.handle(100, Event::Close);
+            arrived.notified().await;
+            s.handle(101, Event::Close);
+            s.handle(102, Event::Pasted(id, Some("wrong".into())));
+            assert_eq!(read(&mut s).0, "zbody");
+            if !cut {
+                assert_eq!(s.poll(1099, &mut Context::from_waker(Waker::noop())), None);
+                assert_eq!(s.next_wake(), Some(1100));
+            }
+            assert_eq!(
+                decision(&mut s, if cut { 103 } else { 1100 }).await,
+                Effect::Quit
+            );
+            task.await.unwrap();
+            drop(s);
+            let home = front.base.path().join("client");
+            let saved = Files::open(&home).unwrap().saved(f.repo, at(doc)).unwrap();
+            assert_eq!(saved.texts[0].words[0].come, "z");
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m.contains("Not saved")).await;
+            assert_eq!(read(&mut s).0, "body");
+            close(&mut s, task).await;
+        }
+    })
+}
+#[test]
+fn leave_disk_refusal_preserves_copy_and_retry() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        let home = f.base.path().join("client");
+        s.handle(0, Event::Insert("x".into()));
+        common::mode(&home, 0o500);
+        s.handle(0, Event::Close);
+        assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
+        assert!(read(&mut s).1.contains("close again"));
+        s.handle(1000, Event::Insert("wrong".into()));
+        s.handle(1000, Event::Command(SelectAll));
+        s.handle(1000, Event::Command(Copy));
+        assert!(
+            matches!(s.poll(1000,&mut Context::from_waker(Waker::noop())),Some(Effect::Write(_,t)) if t=="xbody")
+        );
+        common::mode(&home, 0o700);
+        s.handle(1001, Event::Close);
+        assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+        task.await.unwrap();
+    })
+}
+#[test]
+fn accepted_letters_survive_random_closes() {
+    use common::relay::*;
+    use std::sync::atomic::AtomicBool;
+    run(async {
+        let mut seed = 0x6b02_2695_u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        for round in 0..8 {
+            let mut f = Fixture::initialized();
+            let slow = Arc::new(AtomicBool::new(false));
+            let hold = slow.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.edit" && hold.load(Ordering::SeqCst) {
+                    Fate::Hold
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut other, _) = host.client().await;
+            let (doc, last) = make_doc(&f, &mut other, "").await;
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            splice(&f, &mut other, 2, node(doc), last, (0, 0), "R").await;
+            until(&mut s, |t, _| t == "R").await;
+            drop(other);
+            let _host = if round % 3 == 0 {
+                drop(host);
+                until(&mut s, |_, m| m.contains("paused")).await;
+                let host = f.start();
+                until(&mut s, |_, m| m == "Saved").await;
+                host
+            } else {
+                host
+            };
+            let mut expected = String::from("R");
+            for i in 0..(3 + next() % 8) {
+                let mode =
+                    [Mode::Live, Mode::Source, Mode::Split, Mode::Preview][next() as usize % 4];
+                s.handle(0, Event::Mode(mode));
+                s.handle(0, Event::Command(Edge(Forward, false)));
+                let ch = char::from_u32(0x410 + i).unwrap();
+                let before = expected.clone();
+                let action = next() % 4;
+                if action == 0 && expected.len() > 1 {
+                    s.handle(0, Event::Command(Delete(Unit::Cluster, Back)));
+                    if mode != Mode::Preview {
+                        expected.pop();
+                    }
+                } else {
+                    if action == 1 && mode != Mode::Preview {
+                        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+                            panic!()
+                        };
+                        s.handle(0, Event::Pasted(id, Some(ch.to_string())));
+                    } else {
+                        s.handle(0, Event::Insert(ch.to_string()));
+                    }
+                    if mode != Mode::Preview {
+                        expected.push(ch);
+                    }
+                }
+                assert_eq!(read(&mut s).0, expected);
+                s.handle(0, Event::Mode(Mode::Source));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+                if action == 2 && before != expected {
+                    s.handle(0, Event::Command(Undo));
+                    until(&mut s, |_, m| m == "Saved").await;
+                    expected = before;
+                    assert_eq!(read(&mut s).0, expected);
+                }
+            }
+            let delayed = next() % 2 == 0;
+            slow.store(delayed, Ordering::SeqCst);
+            s.handle(0, Event::Command(Edge(Forward, false)));
+            for i in 0..1 + next() % 5 {
+                let ch = char::from_u32(0x4e00 + i).unwrap();
+                s.handle(0, Event::Insert(ch.to_string()));
+                expected.push(ch);
+                if next() % 2 == 0 {
+                    s.handle(0, Event::Front(false));
+                }
+            }
+            assert_eq!(read(&mut s).0, expected);
+            s.handle(0, Event::Close);
+            assert_eq!(
+                decision(&mut s, if delayed { 1000 } else { 1 }).await,
+                Effect::Quit
+            );
+            task.await.unwrap();
+            drop(s);
+            slow.store(false, Ordering::SeqCst);
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved" || m.contains("Not saved")).await;
+            let actual = read(&mut s).0;
+            close(&mut s, task).await;
+            drop(s);
+            let saved = Files::open(front.base.path().join("client"))
+                .unwrap()
+                .saved(f.repo, at(doc))
+                .unwrap();
+            if !delayed {
+                assert_eq!(expected, actual);
+                assert!(saved.texts.is_empty());
+            }
+            for ch in expected.chars() {
+                let kept = saved
+                    .texts
+                    .iter()
+                    .find(|k| k.words.iter().any(|w| w.come.contains(ch)));
+                assert!(
+                    actual.contains(ch) || kept.is_some(),
+                    "round {round}, missing {ch}"
+                );
+                if actual.contains(ch) {
+                    assert!(kept.is_none_or(|k| k.perhaps));
+                }
+            }
+        }
     })
 }

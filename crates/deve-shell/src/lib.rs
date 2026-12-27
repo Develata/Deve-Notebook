@@ -38,6 +38,10 @@ pub enum Event {
     Insert(String),
     /// Keyboard or menu action.
     Command(Command),
+    /// Result of publishing Markdown.
+    Taken(Ticket, bool),
+    /// Plain text, if any, from the clipboard.
+    Pasted(Ticket, Option<String>),
     /// Window gained or lost key status.
     Front(bool),
     /// The next scheduled call.
@@ -46,9 +50,23 @@ pub enum Event {
     Close,
 }
 
-/// A decision after polling the close.
+/// One clipboard request for one opening. Equality is by identity.
+#[derive(Debug, Clone)]
+pub struct Ticket(std::sync::Arc<()>);
+impl PartialEq for Ticket {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for Ticket {}
+
+/// Platform work after input or client news.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// Publish text then return Taken.
+    Write(Ticket, String),
+    /// Read text then return Pasted.
+    Read(Ticket),
     /// The disk has released this window.
     Quit,
     /// Cancel termination and let the user retry.
@@ -73,10 +91,14 @@ pub struct Shell {
     client: Client,
     document: Option<Document>,
     closing: Option<Closing>,
+    leave_by: Option<u64>,
+    clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
+    effect: Option<Effect>,
     editor: Option<Editor>,
     panel: Panel,
     stopped: bool,
     failed: bool,
+    retry: bool,
     notice: Option<&'static str>,
     edge: Option<(u64, f32, f32)>,
     front: bool,
@@ -118,8 +140,12 @@ impl Shell {
             panel,
             editor: None,
             closing: None,
+            leave_by: None,
+            clipboard: None,
+            effect: None,
             stopped: false,
             failed: false,
+            retry: false,
             notice: None,
             edge: None,
             front: false,
@@ -180,6 +206,7 @@ impl Shell {
         [
             self.idle_at,
             self.panel.due(self.now),
+            self.leave_by,
             self.blink_at,
             self.edge.map(|e| e.0),
             self.editor.as_ref().and_then(Editor::next_call),
@@ -250,6 +277,14 @@ impl Shell {
                 let result = self.command(c);
                 self.finish(result)
             }
+            Event::Taken(id, ok) => {
+                let result = self.answer(id, ok, None);
+                self.finish(result)
+            }
+            Event::Pasted(id, text) => {
+                let result = self.answer(id, false, text);
+                self.finish(result)
+            }
             Event::Insert(text) => {
                 self.release();
                 let result = self.insert(&text);
@@ -269,21 +304,19 @@ impl Shell {
             Event::Wake => return,
             Event::Close => {
                 self.release();
-                let Some(mut document) = self.document.take() else {
+                if self.leave_by.is_some() || self.document.is_none() {
                     return;
-                };
-                let backup = if let Some(editor) = &mut self.editor {
-                    editor.end_step(now);
-                    self.failed |= !send(&mut document, editor.requests());
-                    editor.backup()
-                } else {
-                    vec![]
-                };
-                self.closing = Some(Box::pin(async move {
-                    let result = document.close(backup).await;
-                    (document, result)
-                }));
+                }
+                self.leave_by = Some(now.saturating_add(1000));
+                self.clipboard = None;
+                self.effect = None;
+                if let Some(e) = &mut self.editor {
+                    e.end_step(now);
+                }
+                self.flush();
+                self.panel.writable = false;
                 self.panel.say(status::CLOSING.into());
+                self.try_close();
                 return;
             }
         };
@@ -291,6 +324,28 @@ impl Shell {
         self.blink_at = self.front.then(|| now.saturating_add(500));
         self.idle_at = Some(now.saturating_add(10_000));
         self.refresh(scroll, false);
+    }
+
+    fn try_close(&mut self) {
+        let Some(end) = self.leave_by else { return };
+        if self.now < end
+            && !self.failed
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.may_change().is_ok() && e.pending().next().is_some())
+        {
+            return;
+        }
+        self.leave_by = None;
+        let Some(mut document) = self.document.take() else {
+            return;
+        };
+        let backup = self.editor.as_ref().map(Editor::backup).unwrap_or_default();
+        self.closing = Some(Box::pin(async move {
+            let result = document.close(backup).await;
+            (document, result)
+        }));
     }
 
     /// Drain notifications before advancing speculative layout.
@@ -302,25 +357,27 @@ impl Shell {
             self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
             self.panel.blink(self.lit && self.front);
         }
+        if self.effect.is_some() {
+            return self.effect.take();
+        }
         self.scroll_edge();
         if let Some(closing) = &mut self.closing {
             let Poll::Ready((document, result)) = closing.as_mut().poll(cx) else {
                 return None;
             };
             self.closing = None;
-            self.stopped = true;
             if result.is_ok() {
+                self.stopped = true;
                 self.client.shutdown();
                 return Some(Effect::Quit);
             }
             self.document = Some(document);
+            self.retry = true;
+            self.stopped = self.editor.is_none();
             self.panel.say(status::RETRY.into());
             return Some(Effect::Stay);
         }
         if self.stopped {
-            if self.editor.is_some() {
-                self.panel.say(status::RETRY.into());
-            }
             return None;
         }
         let document = self.document.as_mut().expect("live opening");
@@ -367,6 +424,10 @@ impl Shell {
             self.refresh(Scroll::Keep, false);
         } else if self.panel.due(now).is_some_and(|t| t <= now) {
             self.refresh(Scroll::Keep, true);
+        }
+        self.try_close();
+        if self.closing.is_some() {
+            cx.waker().wake_by_ref();
         }
         None
     }
