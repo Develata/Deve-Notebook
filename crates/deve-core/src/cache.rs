@@ -21,11 +21,11 @@ type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
 
 /// The commits of a followed view, with no page of a stream of it in between,
-/// at which its mark ends. Provisional.
+/// at which its mark ends. Part 9 ran with it. D137 names no value for it.
 const MARK_COMMITS: u16 = 256;
 
-/// The marks held at most: one for each stream the candidate limits let be open
-/// at once, 12 connections (D103) of 8 subscriptions. A stream with credit pages
+/// The marks held at most: one for each stream the shipped limits let be open
+/// at once, 12 connections (D137) of 8 subscriptions. A stream with credit pages
 /// after every commit, so at the cap the mark followed longest ago is a closed
 /// stream's or one that waits for credit. Losing a mark costs a replay.
 const MOST_MARKS: usize = 12 * 8;
