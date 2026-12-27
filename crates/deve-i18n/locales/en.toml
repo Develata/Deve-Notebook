@@ -60,7 +60,7 @@
 "command.source" = "Source"
 "command.preview" = "Preview"
 "command.split" = "Split"
-"command.move" = "Move Caret"
+"command.move_caret" = "Move Caret"
 "command.edge" = "Move to Start or End of Document"
 "command.page" = "Scroll by Page"
 "command.delete" = "Delete Text"

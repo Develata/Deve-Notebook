@@ -60,7 +60,7 @@
 "command.source" = "源码"
 "command.preview" = "预览"
 "command.split" = "分屏"
-"command.move" = "移动光标"
+"command.move_caret" = "移动光标"
 "command.edge" = "移到文档开头或末尾"
 "command.page" = "翻页"
 "command.delete" = "删除文字"
