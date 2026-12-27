@@ -28,7 +28,7 @@ pub enum FileError {
     /// Another process owns this directory.
     #[error("ClientLocked")]
     Locked,
-    /// A damaged or unrecognised backup. The file is left in place.
+    /// A backup could not be read. Retry the opening after repair.
     #[error("BackupUnreadable: {0}")]
     Unreadable(PathBuf),
     /// The disk did not take the operation.
@@ -198,42 +198,51 @@ impl Files {
     /// Disk I/O for the shell's recovery screen. Text from another store
     /// at this address is included, with the same warning as all the rest.
     pub fn saved(&self, repo: RepoId, at: Address) -> Result<Saved, FileError> {
-        let files = self.read(repo, at, &BTreeSet::new())?;
+        self.saved_with(repo, at, |path| fs::read(path))
+    }
+
+    fn saved_with(
+        &self,
+        repo: RepoId,
+        at: Address,
+        load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    ) -> Result<Saved, FileError> {
+        let files = self.read_with(repo, at, None, load)?;
         Ok(Saved {
             texts: files.roots.into_iter().flat_map(Backup::offline).collect(),
             unreadable: files.unreadable,
         })
     }
 
-    fn read(&self, repo: RepoId, at: Address, active: &BTreeSet<FileId>) -> io::Result<Inventory> {
-        self.read_with(repo, at, active, |path| fs::read(path))
-    }
-
     fn read_with(
         &self,
         repo: RepoId,
         at: Address,
-        active: &BTreeSet<FileId>,
+        claiming: Option<&BTreeSet<FileId>>,
         mut load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
-    ) -> io::Result<Inventory> {
+    ) -> Result<Inventory, FileError> {
         // A writer may have replaced an entire generation between
         // listing and reading. Never mix that partial list into a retry.
         for _ in 0..4 {
-            match self.scan(repo, at, active, &mut load) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound && self.path().is_dir() => continue,
+            match self.scan(repo, at, claiming, &mut load) {
+                Err(FileError::Io(e))
+                    if e.kind() == io::ErrorKind::NotFound && self.path().is_dir() =>
+                {
+                    continue;
+                }
                 result => return result,
             }
         }
-        Err(io::ErrorKind::WouldBlock.into())
+        Err(io::Error::from(io::ErrorKind::WouldBlock).into())
     }
 
     fn scan(
         &self,
         repo: RepoId,
         at: Address,
-        active: &BTreeSet<FileId>,
+        claiming: Option<&BTreeSet<FileId>>,
         load: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
-    ) -> io::Result<Inventory> {
+    ) -> Result<Inventory, FileError> {
         let prefix = prefix(repo, at);
         let mut valid = BTreeMap::new();
         let mut unreadable = Vec::new();
@@ -250,19 +259,31 @@ impl Files {
                 unreadable.push(entry.path());
                 continue;
             };
-            if active.contains(&file) {
+            if claiming.is_some_and(|active| active.contains(&file)) {
                 continue;
             }
             let path = entry.path();
-            if !entry.file_type()?.is_file() {
-                unreadable.push(path);
-                continue;
-            }
-            match load(&path).and_then(|bytes| Backup::decode(&bytes)) {
+            // A transient read failure can hide either end of a takeover.
+            // Only a reader that leaves the entire chain alone may skip it.
+            let bytes = match entry.file_type().and_then(|kind| {
+                if kind.is_file() {
+                    load(&path).map(Some)
+                } else {
+                    Ok(None)
+                }
+            }) {
+                Ok(Some(bytes)) => bytes,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e.into()),
+                Err(_) if claiming.is_some() => return Err(FileError::Unreadable(path)),
+                _ => {
+                    unreadable.push(path);
+                    continue;
+                }
+            };
+            match Backup::decode(&bytes) {
                 Ok(b) if b.repo == repo && b.address == at && !b.takes.contains(&file) => {
                     valid.insert(file, b);
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
                 _ => unreadable.push(path),
             }
         }
@@ -278,8 +299,17 @@ impl Files {
         repo: RepoId,
         at: Address,
     ) -> Result<(Window, Vec<Backup>), FileError> {
+        self.claim_with(repo, at, |path| fs::read(path))
+    }
+
+    fn claim_with(
+        &self,
+        repo: RepoId,
+        at: Address,
+        load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    ) -> Result<(Window, Vec<Backup>), FileError> {
         let mut active = self.0.active.lock().unwrap();
-        let mut files = self.read(repo, at, &active)?;
+        let mut files = self.read_with(repo, at, Some(&active), load)?;
         if !files.unreadable.is_empty() {
             // An unreadable successor may have submitted even a draft
             // which had no request ID in an older generation.
