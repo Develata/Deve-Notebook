@@ -27,7 +27,9 @@ fn edit(n: u8) -> Command<'static> {
     }
 }
 
-fn cases() -> [(Command<'static>, Code, usize); 5] {
+fn cases() -> [(Command<'static>, Code, usize); 11] {
+    let node = NodeId([8; 32]);
+    let dst = NodeId([9; 32]);
     [
         (edit(1), Code::TooManyChanges, 8),
         (
@@ -50,6 +52,58 @@ fn cases() -> [(Command<'static>, Code, usize); 5] {
         ),
         (edit(4), Code::BaseConflictRunBroken, 2 * PAGE as usize + 3),
         (edit(5), Code::RequestConflict, 0),
+        (
+            Command::DocCreate {
+                base: base(6),
+                parent: dst,
+                name: "doc",
+            },
+            Code::NameExists,
+            0,
+        ),
+        (
+            Command::DirCreate {
+                base: base(7),
+                parent: dst,
+                name: "dir",
+            },
+            Code::NameExists,
+            0,
+        ),
+        (
+            Command::TreeMove {
+                base: base(8),
+                node,
+                dst,
+            },
+            Code::NameExists,
+            0,
+        ),
+        (
+            Command::TreeRestore {
+                base: base(9),
+                node,
+                dst,
+            },
+            Code::NameExists,
+            0,
+        ),
+        (
+            Command::TreeDelete {
+                base: base(10),
+                node,
+            },
+            Code::RequestConflict,
+            0,
+        ),
+        (
+            Command::RedoOps {
+                base: base(11),
+                targets: [OpId([11; 32])].into(),
+            },
+            Code::RequestConflict,
+            0,
+        ),
     ]
 }
 
@@ -68,9 +122,9 @@ fn published(
     let mut r = code.detail_tag().map(|tag| Receipt {
         state: ReceiptState::Rejected(Rejection {
             code,
-            failing: (n == 1).then_some(FailingOp {
+            failing: matches!(n, 1 | 6).then_some(FailingOp {
                 index: 3,
-                op: Some(OpId([11; 32])),
+                op: (n == 1).then_some(OpId([11; 32])),
             }),
         }),
         detail_tag: tag,
@@ -92,7 +146,7 @@ fn published(
 }
 
 #[test]
-fn reads_the_existing_edit_undo_tree_paged_and_conflict_files() {
+fn reads_all_client_methods_and_optional_failure_ids() {
     let tmp = Scratch::new();
     let files = Files::open(&tmp.0).unwrap();
     for (i, (command, code, length)) in cases().into_iter().enumerate() {
@@ -109,8 +163,12 @@ fn reads_the_existing_edit_undo_tree_paged_and_conflict_files() {
             kept.node,
             match method {
                 CommandMethod::DocEdit => Some(NodeId([7; 32])),
-                CommandMethod::TreeRename => Some(NodeId([8; 32])),
-                CommandMethod::UndoIntent => None,
+                CommandMethod::DocCreate | CommandMethod::DirCreate => Some(NodeId([9; 32])),
+                CommandMethod::TreeRename
+                | CommandMethod::TreeMove
+                | CommandMethod::TreeRestore
+                | CommandMethod::TreeDelete => Some(NodeId([8; 32])),
+                CommandMethod::UndoIntent | CommandMethod::RedoOps => None,
                 _ => unreachable!(),
             }
         );
@@ -187,4 +245,41 @@ fn every_reopen_checks_the_checksum_filename_version_and_request() {
     bad.clone_from_slice(body);
     bad.extend([0]);
     assert!(decode(&bad).is_err(), "trailing bytes");
+}
+
+#[test]
+fn a_valid_digest_cannot_raise_the_request_limit() {
+    fn encoded(text: &str) -> Vec<u8> {
+        let command = Command::DocEdit {
+            base: base(1),
+            doc: NodeId([7; 32]),
+            merge: false,
+            input: EditInput::Splices(vec![Splice {
+                pos: 0,
+                len: 0,
+                text,
+            }]),
+        };
+        RequestV1::command(RepoId([1; 32]), ActorId([4; 32]), command)
+            .unwrap()
+            .encode()
+    }
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let limit = crate::submission::limit();
+    let header = encoded("").len();
+    for len in [limit, limit + 1] {
+        let bytes = encoded(&"x".repeat(len - header));
+        assert_eq!(bytes.len(), len);
+        RequestV1::decode_command(&bytes).unwrap();
+        let digest = deve_model::request::request_digest(&bytes);
+        files.record(KEY, ID, digest, &bytes, None).unwrap();
+        let [record] = files.rejected().unwrap().try_into().unwrap();
+        if len == limit {
+            assert_eq!(record.read().unwrap().request, bytes);
+        } else {
+            assert!(matches!(record.read(), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+        }
+        files.dispose(&record).unwrap();
+    }
 }
