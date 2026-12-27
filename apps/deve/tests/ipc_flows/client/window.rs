@@ -133,6 +133,7 @@ impl Shell {
         let mut window = Window {
             port,
             editor,
+            backups,
             now: 0,
         };
         window.flush();
@@ -149,6 +150,7 @@ pub struct Window {
     pub port: Document,
     pub editor: Editor,
     pub now: u64,
+    backups: bool,
 }
 
 impl Window {
@@ -225,7 +227,12 @@ impl Window {
 
     pub async fn close(mut self) {
         self.flush();
-        self.port.close(self.editor.backup()).await.unwrap();
+        let texts = if self.backups {
+            self.editor.backup()
+        } else {
+            Vec::new()
+        };
+        self.port.close(texts).await.unwrap();
     }
 }
 

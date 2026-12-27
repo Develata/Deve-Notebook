@@ -75,13 +75,24 @@ impl Lane {
         if let Some(i) = self.writes.iter().position(|w| w.ready(*upload)) {
             // Earlier requests that were given up can be blocked, or
             // waiting for a retry. They must not hold a later edit back.
-            if let Some(result) = self.writes[i].turn(socket, &d.records, upload).await? {
-                let work = self.writes.remove(i).unwrap().item.work;
-                let edit = work.edit;
-                d.hub.orders.lock().unwrap().settle(work);
-                if let Some(doc) = &mut self.live {
-                    doc.settled(edit, result);
+            let edit = self.writes[i].item.work.edit;
+            let result = match self.writes[i].turn(socket, d, upload).await {
+                Ok(None) => return Ok(true),
+                Ok(Some(result)) => {
+                    let work = self.writes.remove(i).unwrap().item.work;
+                    d.hub.orders.lock().unwrap().settle(work);
+                    result
                 }
+                Err(Lost::Contradiction) => {
+                    if *upload == Some(self.writes[i].item.work.ticket.id) {
+                        *upload = None;
+                    }
+                    self.writes[i].invalidate()
+                }
+                Err(lost) => return Err(lost),
+            };
+            if let Some(doc) = &mut self.live {
+                doc.settled(edit, result);
             }
             return Ok(true);
         }
@@ -96,7 +107,7 @@ impl Lane {
 }
 
 #[derive(Default)]
-pub(super) struct Deck {
+pub(crate) struct Deck {
     lanes: VecDeque<Lane>,
     upload: Option<RequestId>,
     pub up: Option<Instant>,
@@ -162,6 +173,23 @@ impl Deck {
                 }
             }
         }
+        // Nothing below the fence could ever have reached the socket.
+        // A stopped worker can no longer advance it. Wake any waiter
+        // that missed the allowance earlier in this same collection.
+        for lane in self.lanes.iter_mut().filter(|l| l.live.is_none()) {
+            // Each lane has one worker and fences in submission order.
+            let Some(last) = lane.writes.back() else {
+                continue;
+            };
+            let status = last.item.disk.status();
+            if !status.stopped {
+                continue;
+            }
+            while let Some(lost) = lane.writes.pop_back_if(|w| status.durable < w.item.fence) {
+                hub.orders.lock().unwrap().settle(lost.item.work);
+                hub.wake.notify_one();
+            }
+        }
         self.lanes
             .retain(|l| l.live.is_some() || l.retired.is_some() || !l.writes.is_empty());
         self.lanes.iter().any(Lane::busy)
@@ -210,7 +238,7 @@ impl Deck {
         doc.receive(event, limits)
     }
 
-    pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         d: &Driver,
         mut socket: Socket<S>,

@@ -12,7 +12,8 @@ use deve_model::{RepoId, SignerKey, wire::Bytes};
 pub(crate) use records::Records;
 use std::{
     io,
-    sync::{Arc, Condvar, Mutex},
+    path::PathBuf,
+    sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
 };
 use tokio::sync::OwnedSemaphorePermit;
@@ -75,6 +76,7 @@ pub(crate) struct Status {
     pub requested: u64,
     pub durable: u64,
     pub failed: Option<io::ErrorKind>,
+    pub attempted: u64,
     pub stopped: bool,
 }
 
@@ -88,6 +90,7 @@ struct State {
 
 #[derive(Default)]
 pub(crate) struct Disk {
+    pub unreadable: OnceLock<Vec<PathBuf>>,
     state: Mutex<State>,
     ready: Condvar,
 }
@@ -101,8 +104,9 @@ impl Disk {
         changed: impl Fn() + Send + 'static,
     ) -> io::Result<Arc<Self>> {
         Self::start(
-            move || {
+            move |disk| {
                 let (mut window, roots) = files.claim(repo, address)?;
+                let _ = disk.unreadable.set(std::mem::take(&mut window.unreadable));
                 Ok((roots, move |file: &Backup| window.save(file)))
             },
             changed,
@@ -111,7 +115,7 @@ impl Disk {
     }
 
     fn start<W>(
-        open: impl FnOnce() -> Result<(Vec<Backup>, W), FileError> + Send + 'static,
+        open: impl FnOnce(&Self) -> Result<(Vec<Backup>, W), FileError> + Send + 'static,
         changed: impl Fn() + Send + 'static,
         place: OwnedSemaphorePermit,
     ) -> io::Result<Arc<Self>>
@@ -123,7 +127,7 @@ impl Disk {
         thread::Builder::new()
             .name("deve-backup".into())
             .spawn(move || {
-                match open() {
+                match open(&worker) {
                     Ok((roots, write)) => {
                         worker.state.lock().unwrap().opening = Some(Ok(roots));
                         changed();
@@ -199,6 +203,7 @@ impl Disk {
             if s.latest.is_none() {
                 s.latest = Some(batch);
             }
+            s.status.attempted = n;
             s.status.failed = result.err().map(|e| e.kind());
             let retry = s.status.failed.is_some();
             if !retry {

@@ -16,13 +16,15 @@ use events::Queue;
 use std::{
     collections::BTreeSet,
     io,
+    pin::Pin,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+    task::{Context, Poll},
 };
 use tokio::{
-    sync::{Notify, Semaphore},
+    sync::{Notify, Semaphore, futures::OwnedNotified},
     time::{Duration, Instant},
 };
 
@@ -168,6 +170,7 @@ impl Client {
             access: None,
             committed: None,
             awaiting_snapshot: false,
+            waiter: None,
             retired: false,
             ended: false,
         })
@@ -181,14 +184,11 @@ impl Client {
         self.0.wake.notify_one();
     }
 
-    /// End the application after closing its editors. Await the driver
-    /// to drain the disk workers. This is allowed to cancel a socket call.
+    /// End socket work. Windows still accept backups. Close or drop them
+    /// before awaiting the driver, which drains their workers on shutdown.
     pub fn shutdown(&self) {
         self.0.shutdown.store(true, Ordering::Release);
         self.0.end("ClientShutdown".into());
-        for port in self.0.live() {
-            port.disk.stop();
-        }
         self.0.interrupt.notify_one();
         self.0.wake.notify_one();
     }
@@ -344,11 +344,18 @@ pub struct Document {
     access: Option<Access>,
     committed: Option<EditId>,
     awaiting_snapshot: bool,
+    waiter: Option<Pin<Box<OwnedNotified>>>,
     retired: bool,
     ended: bool,
 }
 
 impl Document {
+    /// After start, show these files to the user. Their contents could
+    /// not be recovered. All inherited texts then carry a warning.
+    pub fn unreadable_backups(&self) -> &[std::path::PathBuf] {
+        self.port.disk.unreadable.get().map_or(&[], Vec::as_slice)
+    }
+
     /// Wait for the first complete snapshot and durable takeover. A
     /// failed opening leaves the files available through [Files::saved].
     pub async fn start(&mut self) -> Result<Start, ClientError> {
@@ -429,15 +436,37 @@ impl Document {
         Some(HostEvent::Closed { code })
     }
 
+    /// Poll without borrowing the document between calls. Pending keeps
+    /// only the latest waker. A wake can also mean disk or access state
+    /// changed, so poll again even when try_next found no queued message.
+    pub fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Option<HostEvent>> {
+        if self.point.is_none() || self.retired || self.ended {
+            return Poll::Ready(None);
+        }
+        // One wake can be in the waiter and one more in Notify.
+        // Consume both and arm again. Yield under continuous churn.
+        for _ in 0..3 {
+            if let Some(event) = self.try_next() {
+                return Poll::Ready(Some(event));
+            }
+            // Notify keeps a permit for arrivals between try_next and
+            // registration. Reuse one pinned waiter across notifications.
+            let ready = &self.port.ready;
+            let waiter = self
+                .waiter
+                .get_or_insert_with(|| Box::pin(ready.clone().notified_owned()));
+            if waiter.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            waiter.as_mut().set(ready.clone().notified_owned());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+
     /// Wait for the next event after start. None after the terminal event.
     pub async fn next(&mut self) -> Option<HostEvent> {
-        while self.point.is_some() && !self.retired && !self.ended {
-            if let Some(e) = self.try_next() {
-                return Some(e);
-            }
-            self.port.ready.notified().await;
-        }
-        None
+        std::future::poll_fn(|cx| self.poll_next(cx)).await
     }
 
     fn backup(&mut self, texts: Vec<Kept>) -> Result<u64, ClientError> {
@@ -461,7 +490,10 @@ impl Document {
     /// Hand over one request in editor order, without waiting for the
     /// disk or socket. Backups continue after a terminal host event.
     pub fn send(&mut self, request: Request) -> Result<(), ClientError> {
-        if self.retired || self.point.is_none() || self.hub.ending() {
+        if self.retired
+            || self.point.is_none()
+            || (self.hub.ending() && !matches!(request, Request::Backup(_)))
+        {
             return Err(ClientError::Order);
         }
         match request {
@@ -510,7 +542,7 @@ impl Document {
                 let admitted = self.hub.orders.lock().unwrap().admit(item);
                 match admitted {
                     Err(code) => self.port.update(|m| m.waiting = Some(code.name().into())),
-                    Ok(false) => {}
+                    Ok(false) => self.port.ready.notify_one(),
                     Ok(true) => self.port.admitted(edit),
                 }
             }
@@ -520,6 +552,7 @@ impl Document {
                 }
                 self.hub.orders.lock().unwrap().withdraw(self.port.id);
                 self.port.track(None);
+                self.port.ready.notify_one();
             }
             Request::Resync { edit } => {
                 self.awaiting_snapshot = true;
@@ -533,17 +566,26 @@ impl Document {
     }
 
     /// Flush the last text, release its file and return the window slot.
+    /// Pass an empty list when backups are disabled or before start.
     /// If a write fails, keep the editor open and retry after fixing the disk.
     pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
+        // Close now consumes these same disk notifications.
+        self.waiter = None;
+        let writable = self.point.is_some() && self.port.backups && !self.retired;
+        if !writable && !texts.is_empty() {
+            return Err(ClientError::Order);
+        }
         if !self.retired {
-            if self.point.is_some() && self.port.backups && !self.hub.ending() {
+            if writable {
                 let fence = self.backup(texts)?;
                 loop {
                     let status = self.port.disk.status();
                     if status.durable >= fence {
                         break;
                     }
-                    if let Some(kind) = status.failed {
+                    if status.attempted >= fence
+                        && let Some(kind) = status.failed
+                    {
                         return Err(FileError::Io(kind.into()).into());
                     }
                     if status.stopped {

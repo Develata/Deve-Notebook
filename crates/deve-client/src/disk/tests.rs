@@ -40,7 +40,7 @@ fn four_writes_one_held_and_only_the_newest_waiting() {
         let entered = entered.clone();
         let home = home.clone();
         let disk = Disk::start(
-            move || {
+            move |_| {
                 let b = example();
                 let (mut window, roots) = home.claim(b.repo, b.address)?;
                 Ok((roots, move |b: &Backup| {
@@ -110,7 +110,7 @@ fn a_digest_added_during_a_write_goes_to_disk_without_another_backup() {
     let (release, held) = mpsc::channel();
     let (writing, seen) = mpsc::channel();
     let disk = Disk::start(
-        move || {
+        move |_| {
             Ok((vec![], move |b: &Backup| {
                 writing.send(b.clone()).unwrap();
                 take(&held);
@@ -156,7 +156,7 @@ fn a_failed_write_cannot_release_a_submit_and_retries_by_itself() {
     let (release, wait) = mpsc::channel();
     let mut fail = true;
     let disk = Disk::start(
-        move || {
+        move |_| {
             Ok((vec![], move |b: &Backup| {
                 assert_eq!(b.entries[0].text.edit, Some(EditId(9)));
                 if std::mem::take(&mut fail) {
@@ -262,12 +262,15 @@ fn both_an_unreadable_opening_and_a_failed_final_write_reach_the_shell() {
     })
     .unwrap();
     take(&rx);
-    assert!(matches!(disk.opening(),Some(Err(FileError::Unreadable(p))) if p==path));
+    assert!(disk.opening().unwrap().unwrap().is_empty());
+    assert_eq!(disk.unreadable.get().unwrap(), &[path]);
+    disk.stop();
+    take(&rx);
     assert!(disk.status().stopped);
     let (done, rx) = mpsc::channel();
     let (release, wait) = mpsc::channel();
     let disk = Disk::start(
-        move || {
+        move |_| {
             Ok((vec![], move |_: &Backup| {
                 take(&wait);
                 Err(io::ErrorKind::StorageFull.into())

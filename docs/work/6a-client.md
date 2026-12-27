@@ -1,6 +1,6 @@
 # Phase 6a: `deve-client`, one client's connection to a host
 
-- **Status:** contract, third version, after two reviews by Codex ([what they changed](#reviews-of-2026-12-26)). It is the baseline for the code, and there is none yet. The owner decided O1 to O4 of the [open points](#open-points) and three more changes of `6a-editor.md` (D143).
+- **Status:** contract, third version, after two reviews by Codex ([what they changed](#reviews-of-2026-12-26)). The implementation record below includes the follow-up review fixes. The owner decided O1 to O4 of the [open points](#open-points) and three more changes of `6a-editor.md` (D143).
 - **Phase:** 6a. Decided by D141 and D143; the reason for the crate is in `6a.md`. This is the shared client crate of [ADR 0024](../adr/0024-remote-client-mode.md), decision 2. Its first module is `E5` of [`6a-editor.md`](6a-editor.md).
 - **Not repeated here:** what an answer of the host means for an edit, how an edit finds its own commit, names, resets and the marks after a crash are in [`6a-editor.md`, "Deve's adapter"](6a-editor.md#deves-adapter). The retry rules are [S2](2-s2.md) §1.7, the recovery order is [P6](2-p6.md#failures-part-8), the messages are the [wire document](2-p6-wire.md). This file says who does it, in which state, and at what cost. It covers host-signed mode only (D126 (9)): the client holds no key.
 
@@ -77,6 +77,7 @@ These are one case for the client: it holds bytes without a receipt and does not
 `waiting` is no row here: it is an answer about signed entries, and a command never waits (S2 §1.5).
 
 - **The price of another key:** an undo or redo without an answer leaves no text behind. If the old host never did it, it is lost, and the user presses again.
+- **A decoded contradiction** in a correlated receipt, its pages or the inclusion or history proof ends that edit with `Unknown(ClientProtocol)`. The editor keeps the marked draft. During recovery a contradictory status leaves the text marked. If a contradiction prevents settlement, keep the bytes charged under S2 until the key changes or the client exits, without replay or further status calls. The shared driver opts into `isolate_edit_errors`. Ordinary protocol sessions stay strict. Undecodable replies and wrong call IDs still end the connection.
 - **An error without a record** (`6a-editor.md`, the table of answers): `Paused` with the code, and the same bytes again with the pauses of Waiting, unless they would fail again.
 - **A document has one edit in flight,** but it can have more open requests, since giving an edit up does not settle it. They are sent in order, but one that was given up holds no later one back.
 - **The size of a request is computed before it is queued.** One over S2's 16 MiB is not sent. It is `RequestTooLarge` here, as it would be from the host: `Paused` with the code until the user gives it up (`6a-editor.md`, the table of answers). A single character can meet this, since a base of 524,288 heads takes the 16 MiB by itself.
@@ -103,17 +104,19 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 **The backup file,** one per document: version, repository, store, branch, document, the host's key, the IDs of the files it took over, then every `Kept` in order with its mark, `RequestId` and digest, and a SHA-256 over all of it. It is replaced as a whole: temporary file, fsync, rename, fsync of the directory. An empty backup removes the file.
 
-- **At opening** a document takes over every file of its kind that no living one has. One registry in the process gives them out, one opening at a time. A file that another intact file names is ignored, but it is taken over too.
-  1. The new file names every file found, the ignored ones, and every name in their lists. It is on the disk before anything goes.
-  2. The files found are unlinked, and the directory is fsynced.
+- **At opening** a document takes over every intact file of its kind that no living one has. One registry in the process gives them out, one opening at a time. A file that another intact file names is ignored, but it is taken over too.
+  1. The new file names the intact files taken over, including those ignored, and the ancestry named by their intact roots. It never adopts a list from a rejected ownership cycle. It is on the disk before anything goes.
+  2. Only the covered intact files are unlinked, and the directory is fsynced.
   3. Only then may the new file drop the names, or go when it is empty.
 
   So a crash at any point, and one after it, offers nothing twice.
 - **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed. The marks are set for each file found by itself, before the texts are put together. A text without a mark is surely not in the document only if the ledger was not restored since the text was first sent (`6a-editor.md`, "The marks after a crash").
-- **A damaged file, or one of a newer version,** stays where it is and is reported. No text is ever dropped in silence.
+- **A damaged file, or one of a newer version,** stays where it is. The document opens and the shell reports the paths from `Document::unreadable_backups` after start. A file with contradictory ownership is also left in place. An unreadable successor may have replaced an older file or submitted a draft. Mark every inherited text at that opening as possibly in the document, even without a request ID. Keep the marks in the takeover file. A file gone between listing and reading restarts the inventory from scratch. Four interrupted scans return `WouldBlock`.
 - **Without a host,** or when the document cannot be opened, the shell can still list the texts of the files, all marked.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
+
+**A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown stops waiting for a pending record, with no `Refused` promised. The worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work.
 
 **What 6a shows of durability.** The directory is created when first needed, and its parent is fsynced before a file in it is relied on. The steps of taking over and replacing are one function. A model test runs it with a kill at each step and with the loss of any subset of what was not fsynced. On Linux and macOS a process is also killed at each step. Windows (replacing, flushing a directory), Android (the lock) and iOS are open until their shells.
 
@@ -286,9 +289,17 @@ Under `crates/deve-client/src` the files divide the work as follows.
 The shell passes `Files::open`'s handle to `client`, runs `Driver::run`
 with its connector and calls `Client::open` per window. It gives
 `Document::start`'s result to the editor and sends **all** the editor's
-requests before taking another event. At close it hands over the current
-backup and waits for the disk. Call `Client::shutdown` and await the
-driver at exit. Without a host, `Files::saved` marks every text and
+requests before taking another event. A single-threaded shell can
+call `Document::poll_next` and still send after `Pending`. The latest
+waker replaces the previous one. After a wake, drain events and poll
+again to arm the next wake. `next` uses that same poll, and all three
+calls consume one queue in `try_next` order. At close it hands over the current
+backup and waits for the disk. With backups disabled, before start or
+after retirement, pass an empty list. Other input then returns `Order`.
+`Client::shutdown` ends socket work and announces `Closed(ClientShutdown)`.
+A window still accepts backups until close or drop. Close each window
+before awaiting the driver at shutdown, since it drains their workers.
+A failed final write leaves the window available for retry. Without a host, `Files::saved` marks every text and
 reports unreadable files. The shell lists and disposes of rejected
 records separately.
 
@@ -296,7 +307,11 @@ records separately.
 
 - An edit waiting for its **first** reservation has sent nothing.
   Abandon or close can withdraw it. After admission even a closed
-  window pays until settlement. A permanently held request can keep
+  window pays until settlement. The exception is a worker stopped
+  below the submit's fence. That request could never have been sent,
+  so collection releases its bytes and the lane. Close tests failure
+  against its own fence, including when an older write is still in flight.
+  A permanently held request can keep
   its space without keeping an idle socket. On a change of key an
   open conflict must reach disk even for a departed window.
 - A first damage report counts even beside a connection. During
@@ -324,6 +339,13 @@ records separately.
   disposal in that window. No new typing is backed up in this mode.
   Rejected records remain compulsory. An unmarked recovery continues
   to assume the ledger was never rolled back since first send.
+
+### Review regressions
+
+- In `shell/tests.rs`, close on a missing directory fails without retirement. Repair and retry once. In `client_peer/backup.rs`, type before the timer, shut down and accept the last backup. Reopen the directory with a new client on success and after repair. Persistent failure leaves the text in the editor. A dropped window below its fence releases both its lane and its byte charge.
+- `files/tests.rs` injects failed file and directory syncs, repeated disappearances, a future format and an interrupted takeover beside an ownership cycle. The old paths survived after excluding rejected ancestry. Removing either sync or retiring before the close fence failed its control.
+- `client_peer/records.rs`, `delivery.rs` and the protocol client tests distinguish contradictory receipts, short detail pages and incorrect proof versions from undecodable socket input. `connection/write.rs` holds a real worker and injects the deadline signal. Both windows pause and shutdown cancels the wait. This does not simulate a kernel hang or a power cut.
+- The shell tests count wakes for all six event variants and replace the waker between polls. A burst can leave one notification in the waiter and one in the mailbox. Re-arming after only two polls caused an extra wake in the control.
 
 ### Execution and controls
 

@@ -1,6 +1,6 @@
 //! Resolve each source in isolation. A loss invalidates a partial list
 //! of answers, never an already durable takeover.
-use super::socket::{Round, Socket};
+use super::socket::{Lost, Round, Socket};
 use crate::{
     backup::{Backup, Found},
     disk::Batch,
@@ -95,14 +95,15 @@ impl Opening {
         let Some(q) = calls.front() else {
             return Ok(Ok(false));
         };
-        match socket.call(&Call::RequestStatus(q.clone())).await? {
-            Ok(Reply::RequestStatus(s)) => {
-                calls.pop_front();
-                self.answers.push(s.outcome.into());
-                Ok(Ok(true))
-            }
-            Err(code) => Ok(Err(code)),
-            _ => Err(Failure::Protocol.into()),
-        }
+        let found = match socket.call(&Call::RequestStatus(q.clone())).await {
+            Ok(Ok(Reply::RequestStatus(s))) => s.outcome.into(),
+            Err(Lost::Contradiction) => Found::Conflict,
+            Ok(Err(code)) => return Ok(Err(code)),
+            Err(lost) => return Err(lost),
+            _ => return Err(Failure::Protocol.into()),
+        };
+        calls.pop_front();
+        self.answers.push(found);
+        Ok(Ok(true))
     }
 }

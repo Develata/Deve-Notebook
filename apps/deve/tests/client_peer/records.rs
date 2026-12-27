@@ -52,6 +52,73 @@ fn published(test: &Test, q: &RequestStatus) -> Vec<u8> {
 }
 
 #[test]
+fn contradictory_answers_keep_the_text_and_the_other_window() {
+    run(async {
+        let mut test = Test::new();
+        let (mut other, mut p) = test.started().await;
+        let mut d = test.client.open(DOC, true).unwrap();
+        p.snapshot().await;
+        let mut editor = deve_editor::Editor::open(d.start().await.unwrap(), 0).unwrap();
+        p.applied().await;
+        editor.insert(0, "keep me").unwrap();
+        editor.end_step(0);
+        for request in editor.requests() {
+            d.send(request).unwrap();
+        }
+        let (t, mut q) = p.command().await;
+        q.digest[0] ^= 1;
+        p.answer(t, Ok(&reply(&q, 0)));
+        let event = d.next().await.unwrap();
+        assert!(matches!(event, HostEvent::Unknown { .. }), "{event:?}");
+        editor.take(1, event);
+        for request in editor.requests() {
+            d.send(request).unwrap();
+        }
+        let texts = editor.backup();
+        assert!(texts[0].perhaps);
+        assert_eq!(texts[0].words[0].come, "keep me");
+        d.close(texts).await.unwrap();
+        assert_eq!(
+            test.files.saved(REPO, DOC).unwrap().texts[0].words[0].come,
+            "keep me"
+        );
+        submit(&mut other, 1, "other");
+        let (t, q) = p.command().await;
+        assert!(test.files.rejected().unwrap().is_empty());
+        p.answer(t, Ok(&reply(&q, 0)));
+        refused(&mut other).await;
+        other.close(vec![]).await.unwrap();
+        test.quiet();
+        test.finish().await;
+    });
+}
+
+#[test]
+fn contradictory_detail_page_is_not_a_disk_failure() {
+    run(async {
+        let mut test = Test::new();
+        let (mut d, mut p) = test.started().await;
+        submit(&mut d, 1, "text");
+        let (t, q) = p.command().await;
+        p.answer(t, Ok(&reply(&q, 65540)));
+        let Job::Detail(t, _) = p.next().await else {
+            panic!()
+        };
+        p.answer(
+            t,
+            Ok(&Reply::RequestDetail(RequestDetailResult {
+                content: DetailPage::Detail(Bytes(vec![7; 2])),
+            })),
+        );
+        assert!(matches!(d.next().await, Some(HostEvent::Unknown { .. })));
+        assert!(test.files.rejected().unwrap().is_empty());
+        assert!(!p.task.is_finished());
+        d.close(vec![]).await.unwrap();
+        test.finish().await;
+    });
+}
+
+#[test]
 fn a_changed_receipt_restarts_with_status_and_leaves_no_mixed_record() {
     run(async {
         let mut test = Test::new();

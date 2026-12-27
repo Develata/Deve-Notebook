@@ -16,7 +16,8 @@ use deve_model::{
     wire::{Bytes, ErrorCode},
 };
 use deve_protocol::client::Client;
-use schedule::{Deck, pause};
+pub(crate) use schedule::Deck;
+use schedule::pause;
 use socket::{Lost, Socket, wait, watch};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -89,6 +90,13 @@ impl Driver {
                     match outcome {
                         Ok(()) => continue,
                         Err(Lost::Stop) => break,
+                        Err(Lost::RecordStopped) => {
+                            // The record thread still owns its files. Joining
+                            // it here would undo cancellation of a hung write.
+                            hub.drained().await;
+                            return;
+                        }
+                        Err(Lost::Contradiction) => unreachable!("handled by the requesting edit"),
                         Err(Lost::Drop) => ("Reconnecting".into(), SLOW, true),
                         Err(Lost::Connection {
                             code,

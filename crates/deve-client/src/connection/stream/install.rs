@@ -1,6 +1,7 @@
 //! Do not ask the protocol for another event between taking an end
 //! and acknowledging or discarding it. Pages are ordinary socket turns.
 use super::*;
+use crate::connection::Lost;
 use crate::delivery::Delivery;
 use deve_protocol::client::{Heads, Installable};
 
@@ -65,23 +66,33 @@ impl Stream {
                 return Ok(true);
             };
             if let Some(call) = p.call(self.port.address, &point, at) {
-                match socket.call(&call).await? {
-                    Ok(Reply::ViewInclusion(r)) => p.inclusion(&point, r)?,
-                    Ok(Reply::HistoryList(r)) => p.history(&point, r)?,
-                    Err(
+                let failure = match socket.call(&call).await {
+                    Ok(Ok(Reply::ViewInclusion(r))) => {
+                        p.inclusion(&point, r).err().map(|_| "ClientProtocol")
+                    }
+                    Ok(Ok(Reply::HistoryList(r))) => {
+                        p.history(&point, r).err().map(|_| "ClientProtocol")
+                    }
+                    Err(Lost::Contradiction) => Some("ClientProtocol"),
+                    Err(lost) => return Err(lost),
+                    Ok(Err(
                         code @ (ErrorCode::FrontierRefExpired
                         | ErrorCode::PageCursorInvalidFrontierUnknown
                         | ErrorCode::ResourceExhaustedVersions
                         | ErrorCode::UnknownBase),
-                    ) => self.snapshot(Some(code)),
-                    Err(code) => {
-                        self.terminal = Some(HostEvent::Unknown {
-                            edit: p.edit,
-                            code: code.name().into(),
-                        });
-                        self.proof = None;
+                    )) => {
+                        self.snapshot(Some(code));
+                        return Ok(true);
                     }
+                    Ok(Err(code)) => Some(code.name()),
                     _ => return Err(Failure::Protocol.into()),
+                };
+                if let Some(code) = failure {
+                    self.terminal = Some(HostEvent::Unknown {
+                        edit: p.edit,
+                        code: code.into(),
+                    });
+                    self.proof = None;
                 }
                 return Ok(true);
             }

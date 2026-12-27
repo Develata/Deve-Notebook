@@ -114,13 +114,13 @@ fn unreadable_backups_survive_and_do_not_hide_the_others() {
     let saved = files.saved(b.repo, b.address).unwrap();
     assert_eq!(words(&saved.texts), ["intact"]);
     assert_eq!(saved.unreadable.len(), 2);
-    assert!(matches!(
-        files.claim(b.repo, b.address),
-        Err(FileError::Unreadable(_))
-    ));
+    let (mut window, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots.len(), 1);
+    assert!(roots[0].entries[0].text.perhaps);
+    window.save(&joined(roots)).unwrap();
     assert_eq!(fs::read(&newer).unwrap(), bytes);
     assert_eq!(fs::read(&bad).unwrap(), b"partial");
-    assert!(original.exists());
+    assert!(!original.exists());
 }
 
 #[test]
@@ -163,11 +163,92 @@ fn contradictory_ownership_never_silently_discards_words() {
     let saved = files.saved(target.repo, target.address).unwrap();
     assert_eq!(words(&saved.texts), ["c"]);
     assert_eq!(saved.unreadable.len(), 2);
-    assert!(matches!(
-        files.claim(target.repo, target.address),
-        Err(FileError::Unreadable(_))
-    ));
+    let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
+    let result = window.save_using(
+        &joined(roots),
+        |_| (),
+        File::sync_all,
+        |_| Err(io::ErrorKind::StorageFull.into()),
+    );
+    assert!(result.is_err());
+    drop(window);
+    let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
+    window.save(&joined(roots)).unwrap();
     assert!(a.exists() && b.exists());
+}
+
+#[test]
+fn disappearing_file_restarts_the_whole_inventory() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let old = write(&files, 1, "old", &[]);
+    let mut misses = 0;
+    let result = files
+        .read_with(b.repo, b.address, &BTreeSet::new(), |path| {
+            if path == old {
+                misses += 1;
+                if misses == 2 {
+                    write(&files, 2, "new", &[1]);
+                    fs::remove_file(&old)?;
+                }
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            fs::read(path)
+        })
+        .unwrap();
+    assert_eq!(misses, 2);
+    assert!(result.unreadable.is_empty());
+    assert_eq!(
+        words(&joined(result.roots).offline().collect::<Vec<_>>()),
+        ["new"]
+    );
+    let mut calls = 0;
+    let result = files.read_with(b.repo, b.address, &BTreeSet::new(), |_| {
+        calls += 1;
+        assert!(calls <= 4);
+        Err(io::ErrorKind::NotFound.into())
+    });
+    assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+}
+
+#[test]
+fn publication_requires_file_then_directory_sync() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let old = write(&files, 1, "old", &[]);
+    let (mut window, _) = files.claim(b.repo, b.address).unwrap();
+    let new = window.path(window.id);
+    for fail_file in [true, false] {
+        let result = window.save_using(
+            &b,
+            |_| (),
+            |file| {
+                assert!(!new.exists());
+                assert!(file.metadata()?.len() > 0);
+                if fail_file {
+                    return Err(io::ErrorKind::StorageFull.into());
+                }
+                file.sync_all()
+            },
+            |home| {
+                assert_eq!(home, files.path());
+                assert!(new.exists());
+                Err(io::ErrorKind::ReadOnlyFilesystem.into())
+            },
+        );
+        assert_eq!(
+            result.unwrap_err().kind(),
+            if fail_file {
+                io::ErrorKind::StorageFull
+            } else {
+                io::ErrorKind::ReadOnlyFilesystem
+            }
+        );
+        assert!(old.exists());
+        assert_eq!(new.exists(), !fail_file);
+    }
 }
 
 #[test]

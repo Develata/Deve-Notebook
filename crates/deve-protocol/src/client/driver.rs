@@ -66,6 +66,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
             text: None,
         })
     }
+    /// Isolate an inconsistent receipt, detail or inclusion/history
+    /// proof as [Failure::Contradiction]. The default is to disconnect.
+    /// Decoding and correlation failures always close the connection.
+    pub fn isolate_edit_errors(&mut self) {
+        self.session.isolate_edits = true;
+    }
+
     /// Observe round trips even while the driver is mutably borrowed.
     pub fn call_clock(&mut self) -> CallClock {
         self.clock.get_or_insert_default().clone()
@@ -121,11 +128,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Client<S> {
         while self.session.staged(&text)? {
             text = socket.message().await?;
         }
-        let response = self.session.reply(self.text.insert(text))?;
+        let response = self.session.reply(self.text.insert(text));
         if !self.session.closed() {
             self.socket = Some(socket);
         }
-        Ok(response)
+        response
     }
 
     /// The next snapshot, commit or reset. Credit for staged parts is returned
