@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "6a-render", "6a-editor", "6a-client"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "5-1", "5-2", "5-3", "5-4", "5-5", "5-6", "5-7", "5-8", "6a-render", "6a-editor", "6a-client"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -8477,3 +8477,349 @@ tests = [
   { binary = "deve::mcp", test = "pinned_pages_across_edits" },
   { binary = "deve::mcp", test = "three_mib_while_the_owner_edits" },
 ]
+
+# Phase 5 — peer sync and the deployed service
+
+[[flows]]
+id = "sync_wire"
+outcome = "Only a matched sync upgrade accepts bounded, ordered peer pushes, and the local profile rejects them."
+surface = "ws"
+due = "5-2"
+spec = "docs/work/5.md#Wire and progress"
+quote = "Reject escapes, extra and duplicate fields."
+covers = ["A5", "deve.sync.v1"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_credit"
+outcome = "Both senders complete full pages under encoded byte and count limits with mid-page credit, and duplicate credit frees nothing."
+surface = "ws"
+due = "5-2"
+spec = "docs/work/5.md#After Open"
+quote = "Credit through a staged message immediately, also mid-page."
+covers = ["A5", "Credit"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_rotation"
+outcome = "A local edit becoming runnable during peer service waits behind at most that sync visit before its turn among local jobs."
+surface = "ipc"
+due = "5-4"
+spec = "docs/work/5.md#What changes in Phase 2"
+quote = "A continuously runnable local front with reply room sees at most one sync visit including one in progress"
+covers = ["A5", "writer-rotation"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_session"
+outcome = "A gap keeps later units incomplete while both lanes follow, and once space and dependencies are available fresh comparison repairs the gap without another edit."
+surface = "ws"
+due = "5-4"
+spec = "docs/work/5.md#After Open"
+quote = "Any deferral forces Incomplete through all later Ends on that lane."
+covers = ["A5", "Deferred", "Incomplete"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_scratch"
+outcome = "An exhausted scratch share stops that comparison, and after a kill the next host reclaims abandoned files before serving without losing committed originals."
+surface = "ws"
+due = "5-4"
+spec = "docs/work/5.md#Memory and disk"
+quote = "Each follower gets Z/6, no borrowing."
+covers = ["A1", "A5", "scratch"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_start"
+outcome = "Starting the service beside a CLI host identifies the occupant and remedy while the first host stays writable."
+surface = "cli"
+due = "5-5"
+spec = "docs/work/5.md#Service and checks"
+quote = "After a CLI start, `serve` reports the occupant and how to stop it"
+covers = ["serve", "host-start"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_tls"
+outcome = "Two TLS endpoints verify the same channel-bound proof and a proof replayed on a fresh connection never reaches Hello."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5-sync-authority.md#How a session starts"
+quote = "32 bytes that TLS 1.3 derives for one direct connection"
+covers = ["A5", "tls-exporter"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_join"
+outcome = "A restarted join uses the original key, invitation and store and reports success only after recording the whole host cut without a gap."
+surface = "cli"
+due = "5-5"
+spec = "docs/work/5.md#Where two readings matter"
+quote = "Keep the key, invitation and store."
+covers = ["A1", "A5", "join"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_grants"
+outcome = "A grant exchange limits disclosure by trust, preserves revocations across interrupted batches and opens only after both membership checks."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5.md#Before Open"
+quote = "Share all grants and revocations, including waiting ones, with trusted keys."
+covers = ["A5", "MAIN", "grant-exchange"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_withdraw"
+outcome = "Expiry or publication of the last grant’s revocation stops both lanes even without an admission, leaving only work already handed off able to finish."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5.md#What changes in Phase 2"
+quote = "Publish authority changes even then, before waking streams or replying."
+covers = ["A5", "revocation"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_load"
+outcome = "When the engine cannot approve a cold load or its wake-ups the peer sees Limit, earlier commits survive and the interrupted unit advances no position."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5.md#Service and checks"
+quote = "On refusal or no answer, abort Limit, keep earlier commits, acknowledge no missing slot and advance no position for the unit."
+covers = ["A5", "D114", "D137"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_places"
+outcome = "Six followers share two receiving places in FIFO order with bounded proof borrowing and the seventh displaces only the longest idle follower or sees Busy."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5.md#After Open"
+quote = "For a seventh retire the longest idle,"
+covers = ["A5", "Busy", "Queued", "Ready"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_hint"
+outcome = "False positives are repaired in causal order with fresh salt on retry and exact fallback on summary overflow."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5-sync.md#Future acceptance"
+quote = "Force §4's minimal false positive and an all-positive page."
+covers = ["A5", "Hint"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "sync_upgrade"
+outcome = "After upgrade and reopen, every peer is compared again, resolving the parked regression and finding newly supported ancestors and isolated originals even after a negative peer."
+surface = "ws"
+due = "5-5"
+spec = "docs/work/5-sync.md#Future acceptance"
+quote = "Reopen parked gaps, contact every peer and exercise all three B5 cases in §5."
+covers = ["A5", "spike5", "rules-upgrade"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_enrol"
+outcome = "An enrolment session cannot write and owner approval issues at most one matching grant even after a crash, pausing when the issuance record is uncertain."
+surface = "ws"
+due = "5-6"
+spec = "docs/work/5.md#Service and checks"
+quote = "owner-only serialized issuance and uncertain restore."
+covers = ["enrolment", "ADR0024"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_api"
+outcome = "A client following a fixed snapshot through concurrent changes sees no missing event and gets the correct inclusion answer for each op."
+surface = "ws"
+due = "5-6"
+spec = "docs/work/5.md#Service and checks"
+quote = "gapless subscriptions and per-op inclusion."
+covers = ["ADR0024", "view.inclusion", "stream.open"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_settlement"
+outcome = "Only the named service settles a frozen entry and a delivery-only retry after revocation returns its terminal receipt without a second effect or read access."
+surface = "ws"
+due = "5-6"
+spec = "docs/work/5.md#Service and checks"
+quote = "Enforce one settling origin, frozen delivery-only after revocation,"
+covers = ["A1", "ADR0024", "delivery-only"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_mcp"
+outcome = "An HTTP MCP client can act within the authorized scope and a token used outside it produces no write."
+surface = "mcp"
+due = "5-6"
+spec = "docs/work/5.md#Service and checks"
+quote = "Test real HTTP MCP authorization and excess scope"
+covers = ["http-mcp", "scope"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_codes"
+outcome = "Under matching permissions the same command failure has the same code over CLI, IPC, MCP and WebSocket."
+surface = "ws"
+due = "5-6"
+spec = "docs/work/5.md#Service and checks"
+quote = "CLI/IPC/MCP/WS parity"
+covers = ["A4"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_backup"
+outcome = "An off-volume backup restored into an empty directory retains the promised history and pending material and returns the original receipt on retry without applying the request again."
+surface = "external"
+due = "5-7"
+spec = "docs/work/5.md#Service and checks"
+quote = "Restore IDs, signed history, anchors, adoption receipts, candidates and retained non-UTF-8 versions."
+covers = ["A1", "backup"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/serve_backup.json", fields = ["source_sha", "toolchain", "os", "verdict", "restore", "receipt", "inventory", "controls"] }
+
+[[flows]]
+id = "serve_export"
+outcome = "A reader without the program can reconstruct all ordered operations, retained signatures, states and structure from the exported JSON Lines."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Service and checks"
+quote = "Stream G4 as ordered JSON Lines from a fixed host cut"
+covers = ["G4", "STORE-014", "cli_export_inspect.c"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "serve_health"
+outcome = "The deployed health endpoint reports aggregate counts without names or paths."
+surface = "external"
+due = "5-7"
+spec = "docs/work/5.md#Service and checks"
+quote = "Expose health counts without names or paths."
+covers = ["STORAGE-FEAT-07a", "health"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/serve_health.json", fields = ["source_sha", "toolchain", "os", "verdict", "counts", "disclosure_check"] }
+
+[[flows]]
+id = "serve_proxy"
+outcome = "From outside the deployment an HTTPS proxy allows authorized requests and origin-bound sync while refusing unauthorized access and excess MCP scope."
+surface = "external"
+due = "5-7"
+spec = "docs/work/5.md#Service and checks"
+quote = "Verify authorized and refused HTTPS through an outside proxy, including sync binding."
+covers = ["https", "proxy", "http-mcp"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/serve_proxy.json", fields = ["source_sha", "toolchain", "os", "verdict", "topology", "authorized", "refused", "origin", "scope"] }
+
+[[flows]]
+id = "sync_resume"
+outcome = "After interruptions and recovery a fresh comparison repairs missing hashes from one source above both thresholds without certifying any deferred gap."
+surface = "ws"
+due = "5-8"
+spec = "docs/work/5-sync.md#Future acceptance"
+quote = "One real source above both 16,384 ops and 16 MiB."
+covers = ["A1", "A5", "spike5"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/sync_resume.json", fields = ["source_sha", "toolchain", "os", "verdict", "topology", "operations", "bytes", "interruptions", "reopened_records", "missing_hashes", "controls"] }
+
+[[flows]]
+id = "sync_agreement"
+outcome = "Peers converge on admissions, ledger heads and original authors after competing and reordered copies on both a static LAN and a relay-only network."
+surface = "ws"
+due = "5-8"
+spec = "docs/work/5-sync.md#Future acceptance"
+quote = "Static LAN and relay-only deployments, competing and reordered copies."
+covers = ["A5", "spike5"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/sync_agreement.json", fields = ["source_sha", "toolchain", "os", "verdict", "topologies", "admissions", "heads", "authors", "controls"] }
+
+[[flows]]
+id = "sync_adoption"
+outcome = "Across real peers each step of partial adoption, merge and cross-device undo preserves the expected text, authors and approvers."
+surface = "ws"
+due = "5-8"
+spec = "docs/work/5-sync.md#Future acceptance"
+quote = "Partial adoption and cross-device undo over real sync."
+covers = ["A5", "spike4", "D96"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/sync_adoption.json", fields = ["source_sha", "toolchain", "os", "verdict", "steps", "text", "authors", "approvers", "controls"] }
+
+[[flows]]
+id = "serve_budget"
+outcome = "The full server completes the no-swap workload within the container and run A limits with cold start, long opens and catch-up latency and peak memory recorded."
+surface = "external"
+due = "5-8"
+spec = "docs/work/5.md#Service and checks"
+quote = "Run A VmHWM ≤400,000,000 bytes through final reads."
+covers = ["A6", "R2", "D104"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/serve_budget.json", fields = ["source_sha", "toolchain", "os", "verdict", "binary_identity", "inputs_sha256", "seed", "workload", "container", "cold_start", "long_open", "p50", "p99", "peak_rss", "vmhwm", "final_reads"] }
+
+[[flows]]
+id = "serve_import"
+outcome = "During large imports the full server answers within 16 ms at p95 from planned keystrokes."
+surface = "external"
+due = "5-8"
+spec = "docs/work/5.md#Service and checks"
+quote = "R3 separately needs planned keystroke to answer p95 ≤16 ms during large imports"
+covers = ["A6", "R3", "D137"]
+state = "planned"
+mode = "automated"
+lane = "external"
+external = { artifact = "evidence/{source_sha}/phase5/serve_import.json", fields = ["source_sha", "toolchain", "os", "verdict", "binary_identity", "inputs_sha256", "seed", "workload", "container", "p95_ms", "peak_rss", "controls"] }
