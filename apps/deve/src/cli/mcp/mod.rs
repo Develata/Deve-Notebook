@@ -209,17 +209,16 @@ pub(super) fn serve(
     };
     let (input, queue) = rpc::channel();
     // Keep draining stdin, including cancellations, while the host works.
-    let worker = std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(server.run(queue))
-    });
-    let result = input.read(io::stdin().lock());
-    worker
+    // A broken stdout must end this process even if the peer keeps stdin
+    // open. Join the reader only after it has closed the channel.
+    let reader = std::thread::spawn(move || input.read(io::stdin().lock()));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(server.run(queue))?;
+    reader
         .join()
-        .map_err(|_| io::Error::other("MCP worker stopped"))??;
-    result
+        .map_err(|_| io::Error::other("MCP reader stopped"))?
 }
 
 async fn receive<C, J>(

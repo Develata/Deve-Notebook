@@ -74,9 +74,8 @@ impl<'a> Request<'a> {
         let RequestForm::Command(command) = &self.actual.form else {
             unreachable!()
         };
-        if client.author() != Some(command.author()) {
-            return Err(Fault::new("AuthorNotBound"));
-        }
+        // The host checks a recorded request before judging the current
+        // author. A revocation must not hide an earlier commit on replay.
         let call = Call::Command(wire::CommandCall {
             creating_key: self.key,
             request_id: id,
@@ -116,6 +115,30 @@ impl Attempt {
         Fault(
             json!({"code":"unsettled","request_id":hex(&self.id),"message":"Repeat the identical call under the same key and author."}),
         )
+    }
+
+    fn interrupted(&self, failure: Fault) -> Fault {
+        if !self.sent {
+            return failure;
+        }
+        if failure.code() == "StoreCorrupt" {
+            let mut stop = failure;
+            stop.0["request_id"] = json!(hex(&self.id));
+            stop.0["unsettled"] = json!(true);
+            stop.0["message"] = json!(
+                "Write outcome unknown. Stop and tell the owner. Check the store and its backup."
+            );
+            return stop;
+        }
+        let mut open = self.unsettled();
+        open.0["cause"] = json!(failure.code());
+        if let Some(message) = failure.0.get("message") {
+            open.0["message"] = json!(format!(
+                "Write outcome unknown. {}",
+                message.as_str().unwrap_or_default()
+            ));
+        }
+        open
     }
 
     async fn run(
@@ -221,6 +244,7 @@ pub(super) async fn write(
         id: request.id(0),
     };
     for retry in retries..=3 {
+        let recovering = attempt.sent;
         let failure = match timeout_at(until, attempt.run(server, &request, until)).await {
             Ok(Ok(answer)) => return Ok(answer),
             Ok(Err(e)) => e,
@@ -236,10 +260,14 @@ pub(super) async fn write(
             | "HostStartTimeout"
             | "PageCursorInvalid:ReceiptChanged" => {
                 if corrupt {
-                    return Err(Fault::new("StoreCorrupt"));
+                    return Err(attempt.interrupted(Fault::new("StoreCorrupt")));
                 }
             }
             "ClockUnavailable" => return Err(attempt.unsettled()),
+            "StoreCorrupt" => return Err(attempt.interrupted(failure)),
+            _ if recovering && failure.0.get("request_id").is_none() => {
+                return Err(attempt.interrupted(failure));
+            }
             _ => return Err(failure),
         }
         server.host.client = None;
@@ -321,12 +349,23 @@ async fn outcome(
                             conflict.doc,
                             &conflict.base.into_iter().collect(),
                         )
-                        .await?;
-                    let mut snippets = Vec::with_capacity(hunks.len());
-                    let mut chars = text.chars();
+                        .await
+                        .ok();
+                    // Bound both the JSON tree and its second, text encoding.
+                    const MAX_HUNKS: usize = 2048;
+                    let mut snippets = Vec::with_capacity(hunks.len().min(MAX_HUNKS));
+                    if hunks.len() > MAX_HUNKS {
+                        result["total_hunks"] = json!(hunks.len());
+                    }
+                    let mut chars = text.as_deref().unwrap_or_default().chars();
                     let mut pos = 0;
-                    for hunk in hunks {
+                    for hunk in hunks.into_iter().take(MAX_HUNKS) {
                         let range = hunk.range;
+                        let mut item = json!({"reason":super::super::detail::reason(range.reason),"range":[range.lo,range.hi]});
+                        let Some(text) = &text else {
+                            snippets.push(item);
+                            continue;
+                        };
                         if range.lo < pos {
                             chars = text.chars();
                             pos = 0;
@@ -339,7 +378,8 @@ async fn outcome(
                             .clone()
                             .take((range.hi - range.lo).min(200) as usize)
                             .collect();
-                        snippets.push(json!({"reason":super::super::detail::reason(range.reason),"range":[range.lo,range.hi],"text":snippet}));
+                        item["text"] = json!(snippet);
+                        snippets.push(item);
                     }
                     result["hunks"] = Value::Array(snippets);
                 }
@@ -355,9 +395,10 @@ async fn outcome(
         None => (),
         Some(NextBase::Version(v)) => {
             // A receipt stays a commit even if the adapter cannot retain its next base.
-            match cache.name(&session::heads(client, &v).await?) {
-                Ok(name) => result["version"] = json!(name),
-                Err(_) => result["unavailable"] = json!({"count":v.count}),
+            let heads = session::heads(client, &v).await.ok();
+            match heads.and_then(|heads| cache.name(&heads).ok()) {
+                Some(name) => result["version"] = json!(name),
+                None => result["unavailable"] = json!({"count":v.count}),
             }
         }
     }

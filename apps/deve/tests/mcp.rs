@@ -32,6 +32,64 @@ fn agent(f: &Fixture) {
     );
 }
 
+#[cfg(feature = "owner")]
+#[path = "mcp/recovery.rs"]
+mod recovery;
+#[cfg(feature = "owner")]
+use common::{
+    cli::ask,
+    owner::{id, root_path, seal_root, tells, with_passphrase},
+};
+
+#[cfg(feature = "owner")]
+fn signed_cli(f: &Fixture, words: &[&str], args: &[&str]) -> Value {
+    if !root_path(f).exists() {
+        seal_root(f);
+    }
+    let mut command = ask(f, words, args);
+    command.arg("--root").arg(root_path(f));
+    with_passphrase(&mut command);
+    let told = tells(command);
+    assert_eq!(told.exit, 0, "{told:?}");
+    told.last["result"].clone()
+}
+
+#[cfg(feature = "owner")]
+fn rights(f: &Fixture, key: &str, author: &str, lease: &str) -> String {
+    signed_cli(
+        f,
+        &["grant"],
+        &[
+            "--device",
+            key,
+            "--author",
+            author,
+            "--caps",
+            "text,tree,undo_own",
+            "--proposals",
+            "none",
+            "--lease",
+            lease,
+            "--label",
+            "bot",
+        ],
+    )["op"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+#[cfg(feature = "owner")]
+fn bot(f: &Fixture, lease: &str) -> String {
+    let key = DeviceKey::open(&f.device.join("agents/bot")).unwrap();
+    rights(
+        f,
+        &id(key.public_key()),
+        &format!("{}:agent:bot", "06".repeat(32)),
+        lease,
+    )
+}
+
 struct Mcp(Child, BufReader<ChildStdout>);
 
 impl Mcp {
@@ -188,6 +246,8 @@ fn pinned_pages_across_edits() {
                 "InvalidParams"
             );
         }
+        let past = m.call("read", json!({"id":child["id"],"line":99}));
+        assert!(past["message"].as_str().unwrap().contains("line"));
         let current = m.call("read", json!({"id":child["id"],"line":2}));
         assert!(current["text"].as_str().unwrap().starts_with('z'));
         assert_eq!(
@@ -624,7 +684,7 @@ fn mcp_recovers_large_conflict_detail() {
         grant(&f, &host, 6, 0).await;
         let mut peer = host.client().await.0;
         let doc = make(&f, &mut peer, 3, NodeKind::Doc, NodeId::ROOT, "cuts", &[]).await;
-        let words: Vec<String> = (0..1400).map(|i| format!("w{i:04}")).collect();
+        let words: Vec<String> = (0..2100).map(|i| format!("w{i:04}")).collect();
         let full = words.join(" ");
         let length = full.len() as u32;
         let old = splice(&f, &mut peer, 4, node(doc), doc, (0, 0), full.leak()).await;
@@ -635,13 +695,15 @@ fn mcp_recovers_large_conflict_detail() {
         assert_eq!(result["code"], "BaseConflict:RunBroken");
         let hunks = result["hunks"].as_array().unwrap();
         // Preserve even a zero-width hunk with the reason given by the host.
-        assert!(hunks.len() >= words.len());
+        assert_eq!(hunks.len(), 2048);
+        assert!(result["total_hunks"].as_u64().unwrap() >= words.len() as u64);
         let runs: Vec<_> = hunks
             .iter()
             .filter(|h| h["text"] != "")
             .map(|h| h["text"].as_str().unwrap())
             .collect();
-        assert_eq!(runs, words);
+        assert_eq!(runs, words[..runs.len()]);
+        assert!(runs.len() >= 2047);
         assert!(hunks.iter().all(|h| h["reason"] == "RunBroken"));
         assert!(
             hunks
@@ -822,6 +884,8 @@ fn mcp_unknown_store_outcomes_recheck_the_same_request() {
         assert_eq!(a["code"], "unsettled", "{a}");
         let stop = m.call("create", args.clone());
         assert_eq!(stop["code"], "StoreCorrupt");
+        assert_eq!(stop["unsettled"], true);
+        assert_eq!(stop["request_id"], a["request_id"]);
         assert!(stop["message"].as_str().unwrap().contains("backup"));
         let done = m.call("create", args);
         assert!(done["id"].is_string(), "{done}");

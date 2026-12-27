@@ -231,7 +231,7 @@ impl Cache {
                     .match_indices('\n')
                     .nth(line - 2)
                     .map(|(i, _)| i + 1)
-                    .ok_or_else(Fault::invalid)?,
+                    .ok_or_else(||Fault(json!({"code":"InvalidParams","message":"line is past the end of the note."})))?,
             };
             let rest = text.get(from..).ok_or_else(bad_cursor)?;
             let page = page(rest, limit * 1024);

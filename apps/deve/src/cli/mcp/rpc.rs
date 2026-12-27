@@ -109,7 +109,8 @@ impl Job {
                     json!({"structuredContent":value,"content":[{"type":"text","text":value.to_string()}],"isError":failed}),
                 )
             }
-            _ => Err("Unknown tool or invalid arguments"),
+            Some(Err(e)) => Err(e.to_string()),
+            None => Err("Unknown tool or invalid arguments".to_owned()),
         };
         let mut pending = self.pending.lock().unwrap();
         if let Some(i) = pending.ids.iter().position(|id| Arc::ptr_eq(id, &self.id)) {
@@ -117,7 +118,7 @@ impl Job {
             drop(pending);
             match result {
                 Ok(value) => reply(&self.id, value, self.modern)?,
-                Err(message) => error(&self.id, -32602, message)?,
+                Err(message) => error(&self.id, -32602, &message)?,
             }
         }
         Ok(())
