@@ -32,6 +32,10 @@ struct Buffer {
 pub(super) struct Review(Option<Buffer>);
 
 impl Review {
+    pub(super) fn reader(&self) -> Option<u64> {
+        self.0.as_ref().map(|b| b.conn)
+    }
+
     fn block(
         &mut self,
         conn: u64,

@@ -65,6 +65,11 @@ pub(super) enum Job {
     Folder(u64, Ticket, super::folder::Request),
     Projection(deve_core::folder::Job),
     FolderReply(u64, Ticket, Box<super::folder::Answer>),
+    FolderIdle {
+        writer: Box<deve_core::folder::Connection>,
+        resume: mpsc::Sender<deve_core::folder::Connection>,
+        reader: Option<u64>,
+    },
     FolderFailed(StoreError),
     RequestStatus(u64, Ticket, RequestStatus),
     RequestDetail(u64, Ticket, RequestDetail),
@@ -617,6 +622,26 @@ impl Writer {
                     client.send(answer(ticket, result.as_ref().as_ref()), &*self.hooks);
                 }
             }
+            Job::FolderIdle {
+                writer,
+                resume,
+                reader,
+            } => {
+                // Only this queue can submit another call. Returning the
+                // connection here closes the race between a new call and
+                // an unbound worker deciding it has no work left.
+                if !self.closing && self.failure.is_none() {
+                    let reading = self
+                        .ring
+                        .iter()
+                        .any(|c| Some(c.conn) == reader && !c.closed);
+                    if self.pending.is_empty() && !reading {
+                        self.link = None;
+                    } else {
+                        let _ = resume.send(*writer);
+                    }
+                }
+            }
             Job::FolderFailed(error) => {
                 if !self.closing && self.failure.is_none() {
                     self.fail(error);
@@ -625,7 +650,8 @@ impl Writer {
             }
             Job::ReplyFree(id) => self.client(id).busy = false,
             Job::Closed(id) => {
-                self.pending.remove(&id);
+                // A queued attach still owns its place until its reply,
+                // even if it no longer has a client to answer.
                 let c = self.client(id);
                 c.closed = true;
                 c.busy = false;

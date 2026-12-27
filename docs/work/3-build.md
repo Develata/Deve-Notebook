@@ -269,3 +269,9 @@ The ordinary test `folder::walk::every_outside_save_has_a_file_or_a_verified_ver
 The release test `folder::walk::folder_save_walk` prints the seed and strategy for 5,120 seeds under both strategies. It is ignored here. These walks check the preservation of outside saves. A separate question about a mark for an app passage in a combined publish awaits a rule.
 
 To reproduce the `old` control, in `Displaced::inspect` prevent both the length mismatch and the fingerprint mismatch from selecting `Changed`. Run `cargo test --locked -p deve-core --lib -- folder::walk::every_outside_save_has_a_file_or_a_verified_version --exact`. On this Mac seed 19 with exchange first reported a lost outside save at step 16. Failing the last quiet pass also failed the test. Both edits were removed and the restored sources compared. All ten ordinary walks passed.
+
+### No idle folder thread after detach
+
+A preview that ends without consent and a one-off review of a detached store need a worker only for that call. A detach ends the ongoing run. The worker hands its single engine connection back to the engine queue. The queue alone can submit a new command. It returns the connection only for a pending request or an unfinished block sequence whose reader is still connected. A disconnected caller cannot cancel a request already sent to the folder. Neither the command nor this handoff makes the engine wait.
+
+Two product tests timed out waiting for the thread to exit, then failed again separately. They now observe the thread actually starting and ending, a new attach, reading all three blocks of an export, disconnect after one block, and the bytes after restart. Ending the thread between blocks caused a second start and failed the IPC barrier. The control was restored byte for byte. Twelve product tests of the lifecycle and detached requests passed.

@@ -28,6 +28,34 @@ pub(super) struct Mailbox {
     pub engine: mpsc::Sender<Job>,
 }
 
+impl Mailbox {
+    // Hand back the single connection before retiring. Pending work
+    // (including unread blocks of a review) keeps this worker alive.
+    fn idle(
+        &self,
+        writer: Connection,
+        reader: Option<u64>,
+        stop: &AtomicBool,
+    ) -> Option<Connection> {
+        let (resume, decision) = mpsc::channel();
+        self.engine
+            .send(Job::FolderIdle {
+                writer: Box::new(writer),
+                resume,
+                reader,
+            })
+            .ok()?;
+        while !stop.load(Ordering::Acquire) {
+            match decision.recv_timeout(Duration::from_millis(100)) {
+                Ok(writer) => return Some(writer),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        None
+    }
+}
+
 pub(super) struct Worker {
     writer: Connection,
     store: PathBuf,
@@ -143,7 +171,7 @@ impl Worker {
         self.stop.load(Ordering::Acquire)
     }
 
-    pub fn run(&mut self) {
+    pub fn run(mut self) {
         let mut attach = None;
         while !self.stopped() {
             let open = match attach.take() {
@@ -161,17 +189,18 @@ impl Worker {
                     let fault = error.code();
                     self.update(Some(&error), false, false, None);
                     self.ready(Some(&super::describe(error)));
-                    // Detached: no scan clock and no retry of a missing
-                    // binding. A busy lock, in contrast, can be released.
-                    let received = if fault == Code::NoFolder {
-                        self.mailbox
-                            .rx
-                            .recv()
-                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
-                    } else {
-                        self.mailbox.rx.recv_timeout(Duration::from_secs(1))
-                    };
-                    match received {
+                    if fault == Code::NoFolder {
+                        let Some(writer) =
+                            self.mailbox
+                                .idle(self.writer, self.review.reader(), &self.stop)
+                        else {
+                            return;
+                        };
+                        self.writer = writer;
+                    }
+                    // A busy lock can be released. A reader partway
+                    // through a detached export can disconnect.
+                    match self.mailbox.rx.recv_timeout(Duration::from_secs(1)) {
                         Ok(task) => (task, Some(fault)),
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                         Err(mpsc::RecvTimeoutError::Timeout) => continue,

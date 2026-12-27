@@ -15,6 +15,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+// The per-thread callback owns this marker until its thread exits.
+struct Lifetime;
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        send("worker exited");
+    }
+}
+
 struct Tools {
     base: PathBuf,
     mode: String,
@@ -38,7 +46,12 @@ impl Hooks for Tools {
 
     fn folder_start(&self) {
         let base = self.base.clone();
+        let lifetime = (self.mode == "lifetime").then(|| {
+            send("worker started");
+            Lifetime
+        });
         deve_core::folder::probe::observe(move |step| {
+            let _ = &lifetime;
             if step == "BetweenLooks" && base.join("rename-now").exists() {
                 fs::rename(base.join("notes/a.md"), base.join("notes/renamed.md"))?;
                 fs::remove_file(base.join("rename-now"))?;
@@ -91,7 +104,7 @@ impl Hooks for Tools {
     fn folder_events(&self) -> io::Result<bool> {
         match self.mode.as_str() {
             "fail" => Err(io::Error::other("watch limit")),
-            "idle" | "miss" | "fast" | "noclock" => Ok(false),
+            "idle" | "miss" | "fast" | "noclock" | "lifetime" => Ok(false),
             _ => Ok(true),
         }
     }
@@ -254,6 +267,11 @@ impl Child {
 
     pub(super) fn terminate(self) {
         super::stop(self.process);
+    }
+
+    pub(super) fn expect_barrier(&mut self) {
+        writeln!(self.process.child().stdin.as_mut().unwrap(), "barrier").unwrap();
+        assert_eq!(self.said.recv_timeout(WAIT).unwrap(), "flushed");
     }
 
     pub(super) fn flush(&mut self) {

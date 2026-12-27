@@ -157,6 +157,41 @@ fn a_blocked_device_does_not_block_a_receipt_or_status() {
 }
 
 #[test]
+fn detached_workers_exit_after_a_preview_a_review_and_a_real_detach() {
+    let f = prepared();
+    let dir = notes(&f);
+    let host = Child::start(&f, "lifetime");
+    host.hear("worker started");
+    scan(&f);
+    command(&f, "detach");
+    host.hear("worker exited");
+    fs::write(dir.join("a.md"), "changed while away").unwrap();
+    failure(
+        &f,
+        &["folder", "attach"],
+        &[dir.to_str().unwrap()],
+        "NeedsConfirmation",
+    );
+    host.hear("worker started");
+    host.hear("worker exited");
+    assert_eq!(text(&f, "/a.md"), "begin\nend\n");
+    assert!(command(&f, "candidates").is_empty());
+    host.hear("worker started");
+    host.hear("worker exited");
+    super::attach::attach(&f, &dir);
+    host.hear("worker started");
+    both(&f, "a.md", "changed while away");
+    command(&f, "detach");
+    host.hear("worker exited");
+    host.terminate();
+    let host = root(&f);
+    failure(&f, &["folder", "status"], &[], "NoFolder");
+    assert_eq!(text(&f, "/a.md"), "changed while away");
+    authors(&f, "/a.md", 1, 1);
+    stop(host);
+}
+
+#[test]
 fn folder_host_stays() {
     let unbound = with_editor();
     let ordinary = Child::start(&unbound, "expire");

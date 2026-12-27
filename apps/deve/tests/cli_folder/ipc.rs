@@ -299,3 +299,64 @@ fn inclusive_search_budget_and_the_size_of_a_gap_on_the_product_wire() {
         }
     });
 }
+
+#[test]
+fn a_detached_export_releases_the_worker_after_the_last_block_or_disconnect() {
+    use deve_model::wire::{FOLDER_BYTES, FolderExport, FolderOffset};
+    common::host::run_within(std::time::Duration::from_secs(150), async {
+        let f = super::restarts::prepared();
+        let mut host = super::child::Child::start(&f, "lifetime");
+        host.hear("worker started");
+        scan(&f);
+        let original = vec![0xff; 2 * FOLDER_BYTES + 9];
+        fs::write(notes(&f).join("a.md"), &original).unwrap();
+        scan(&f);
+        let key = super::invalid::copies(&f).pop().unwrap();
+        command(&f, "detach");
+        host.hear("worker exited");
+        for interrupted in [true, false] {
+            let mut peer = connect(&f).await;
+            let Response::Result(Reply::FolderKept(page)) = peer
+                .call(&Call::FolderKept(FolderOffset { offset: 0 }))
+                .await
+                .unwrap()
+            else {
+                panic!("missing kept version")
+            };
+            let copy = page.copies[0].id.clone();
+            host.hear("worker started");
+            host.hear("worker exited");
+            let mut received = Vec::new();
+            for block in 0..3 {
+                let request = Call::FolderExport(FolderExport {
+                    copy: copy.clone(),
+                    offset: received.len() as u64,
+                });
+                let Response::Result(Reply::FolderExport(part)) =
+                    peer.call(&request).await.unwrap()
+                else {
+                    panic!("missing block {block}")
+                };
+                if block == 0 {
+                    host.hear("worker started");
+                }
+                received.extend_from_slice(&part.data.0);
+                assert_eq!(part.next, (block < 2).then_some(received.len() as u64));
+                if interrupted {
+                    break;
+                }
+            }
+            if !interrupted {
+                assert_eq!(received, original);
+            }
+            drop(peer);
+            // A block boundary alone must not have started a new worker.
+            host.hear("worker exited");
+            host.expect_barrier();
+        }
+        host.terminate();
+        let host = root(&f);
+        assert_eq!(super::invalid::export(&f, &key, "after-restart"), original);
+        stop(host);
+    });
+}
