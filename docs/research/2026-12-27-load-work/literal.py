@@ -381,6 +381,7 @@ class Text:
         self.n["advances"] += len(advance)
         w.prepare = list(to)
 
+        self.n["deletes_moved"] += sum(self.ev[i][1] == "D" for i in retreat + advance)
     def shift(self, w, i, forward):
         need(w.pc[i-w.base] == 0, "walker shift: moving op is not free")
         if self.ev[i][1] in "UR":

@@ -14,8 +14,9 @@ hypothesis it starts from is not.
 2. **Today's worst case** [P]. A text load follows up to order `n⁴E` stored parent links, and a family reaches that
    order with covers of 65 ops, for every `E` from `n` to `n²`. Measured by the size of the signed input this is
    degree 5. A tree load is at most quadratic in the input.
-3. **Undo is not the only cause** [M]. A text without any undo already costs order `n³` walker moves, and `m`
-   concurrent deletes of `m` separate characters can hold about `12.8 m²` bytes. A limit on undo misses both.
+3. **Undo is not the only cause** [P, M]. A text without any undo already costs order `n³` walker moves and, with
+   sibling deletes, order `n⁴` visits to ranges. `m` concurrent deletes of `m` separate characters can hold about
+   `12.8 m²` bytes. A limit on undo misses all three.
 4. **No load can be near linear in general** [P, conditional]. The final text alone needs `(n+E)^(2−o(1))` steps under
    the orthogonal vectors conjecture, without any undo. So the aim is a load near quadratic at worst, not a linear
    one.
@@ -153,6 +154,16 @@ of order `n³` on shifts is reached.
 *Proof.* As (iii), with a chain of `k` inserts on one side. Each alternation retreats or advances that chain. ∎
 Measured on the kernel: 18,281, 141,265, 1,110,945 and 8,812,353 shifts at 66, 130, 258 and 514 events.
 
+**Theorem 13 [P, C, M].** Let `ρ` be the number of character ranges stored for all deletes. Today a text visits order
+`n²ρ ≤ n⁴` of them, and a history of order `n` events and links, without undo, reaches that order.
+
+*Proof.* Each shift of a delete visits each of its ranges (`count_targets`), and one move shifts it once. There are order `n²` moves, since each event replays at most the ones before it once (Theorem 3), and order `n` ranges
+per delete. For the family take an unrelated root, `m` inserts at
+the front of the line, `m` sibling deletes of all of them, their join, then `m` turns between the join and the root. A
+record never spans two ops, so each delete has `m` ranges and each turn visits `m²` of them: order `m³`. Then `m`
+rounds as in §2.3 replay all turns: order `m⁴`. ∎ Counted: 9,648, 143,072 and 2,194,368 visits at `m` = 8, 16, 32. The
+kernel makes the same number of shifts [M].
+
 [Eg-walker §3.7](https://arxiv.org/html/2409.14252v1#S3.SS7) states `O(n² log n)` for one replay of the graph. It does
 not apply here: this kernel follows the arrival order and starts a new replay after each clear.
 
@@ -285,7 +296,13 @@ For few keys and `E = O(n)` this is quadratic, which Theorem 7 says is right up 
 the units fall from degree 5 to 2 for `w = 0` and from 6 to 3 for `w = k`. At `k = 32`, `b = 4`: 42,691,968 links
 today against 34,635 units, and 1,331,752,224 against 234,909 [C].
 
-The delete ranges of §2.4 are a separate matter. They stay at `m²` until sibling deletes share them.
+**What this leaves: the ranges of deletes.** Theorem 10 counts shifts, not the ranges that a shifted delete visits.
+With a kept walker those are at most order `nρ`, and the family of Theorem 13 still needs `m³`. If deletes with the
+same list of ranges share it, and a move changes each list once by the net number of its deletes that cross (after the
+retreats of deletes and before those of inserts, the other way round on the advance), the bound is order `n·ρ' + n²`,
+where `ρ'` counts the ranges of *distinct* lists. Then the family needs `m²`, in time and in memory. But if delete `i`
+has a parent of its own and removes characters `i` to `m`, all lists differ, `ρ' = m(m+1)/2`, and the work is cubic
+again [P, C: [`moves.py`](moves.py)]. So I know no quadratic bound for a text with deletes, shared or not.
 
 ### 4.3 The others
 
@@ -350,7 +367,17 @@ function of the graph alone. Exact `c` is a poor `f`, by Theorem 6. `n`, `E`, `g
 
 **A. No limit, a cheaper load that can pause.** §4, first the tree. The load runs in steps of one event and its links,
 holds one cut, and publishes nothing until done. Pausing without §4 does not work: in §2.3 the last single
-`apply_admitted` call alone follows order `k⁴` links at `w = 0` [P, by (i) to (iii) for one round].
+`apply_admitted` call alone follows order `k⁴` links at `w = 0` [P, by (i) to (iii) for one round]. What A bounds, by
+part:
+
+| Part | Time | Memory | Needs shared ranges (Q3)? |
+|---|---|---|---|
+| Tree | `(6n+E)·⌈U/64⌉ + n + 2g`, beside placement | order `n + E + g` | no, it has none |
+| Text, undo | order `n` times Theorem 9 | order `n + E + g` | no |
+| Text, deletes | order `nρ`, cubic at worst; `nρ' + n²` if shared | `ρ`, or `ρ'` if shared: quadratic at worst either way | yes, for siblings that delete the same text. It is not enough for all |
+
+A pause bounds how long one step holds the thread. It frees no memory. So A also needs a stop when a load passes its
+memory budget. That stop is local, says "not loaded here" and is no verdict on any op.
 
 **B. A limit on the stored graph.** Everything is admitted and synced. A target over `f(n, E, g, Σ M_K U_K)` is not
 materialized.
@@ -362,15 +389,17 @@ It is local, comes before anything is stored, and is no verdict on the op.
 | | A | B | C |
 |---|---|---|---|
 | **A start** | open returns, the tree loads in steps, twice as today or once if shared | fast, or the target is closed | as today for what was taken before |
-| **512 MB server, others' ops** | bounded steps; time up to quadratic; memory `O(n)`, except the delete ranges | bounded, and any member can close a document, or the one tree, for all and for good, since a graph only grows | bounded; which siblings get in depends on order; the sender keeps the rest |
+| **512 MB server, others' ops** | bounded steps; tree quadratic at worst, text cubic through deletes; memory linear but for the ranges, so it needs the stop, or C | bounded, and any member can close a document, or the one tree, for all and for good, since a graph only grows | bounded; which siblings get in depends on order; the sender keeps the rest |
 | **A user whose tree is over** | no such state: it loads, slowly | no paths, no moves, no writes; no op can shrink the graph; only raw export | own store loads; the server lags behind |
 | **Interrupted load** | pause keeps the words, the position and the walker in memory; a crash keeps the stored log and starts again | as today | as today |
 | **Meanwhile: read, write, export** | see Q2 | other targets as usual | reads as usual |
 | **Changes** | A3 and P2c wording | an owner decision on a new, permanent state | nothing signed |
 
-**Recommendation: A**, and C as `5-sync.md` already asks for it. The engine can answer C from Theorems 9 and 10: `n`,
-`E`, `g` and `s` give an upper bound at once. If the bound is over the budget, a trial load with a meter decides
-before anything irreversible. If that is over too, the answer is Limit. **Until A is built** the engine can only try:
+**Recommendation: A**, tree first, and C as `5-sync.md` already asks for it. For a tree the engine can answer C from
+`n`, `E`, `g` and `U` at once (Theorem 12). For a text Theorem 10 alone cannot certify an answer. The budget has to
+count the ranges visited, the peak memory of the walker, and the cold loads and wake-ups that the delivery sets off,
+as `5-sync.md` says. If a bound is over the budget, a trial load with a meter for these decides before anything
+irreversible. If that is over too, the answer is Limit. **Until A is built** the engine can only try:
 apply the delivery to a scratch replica, count the units of §1, and answer Limit at the budget. A refusal then costs
 up to the budget, again at each retry, and the memory of a second replica. The meter has to sit inside `propagate` and
 `rebuild`, since one call can take order `k⁴`. The static bound `n⁴E/8` would refuse ordinary histories. I advise
@@ -399,11 +428,22 @@ in a load (D121, 3), and a load would no longer notice a damaged index row that 
 amendments, one function in `TreeLoad`, no public change. (c) needs §4.2 as well and a spec of its own. Until the
 owner has decided, nothing of §4 is built.
 
-**Q2. Which least service must survive a load under way?** *Recommended:* what needs no replica, namely raw export and
-sending admitted frames to peers, plus reading documents by ID once their own text is loaded, marked "place not known
-yet". All that needs paths or a judgment waits, with progress shown: listing, moving, creating, every edit, and taking
-frames from others, which gets Limit and a retry as `5-sync.md` says. Today `open` loads the judging tree before it
-returns, so nothing is served.
+**Q2. Which least service must survive a load under way?** Today none: `open` loads the judging tree before it
+returns. *Options:* (a) none, with progress shown. (b) What needs no replica: raw export and sending admitted frames
+to peers. (c) Also reading a document by ID once its own text is loaded, marked "place not known yet". *Recommended:*
+(c). All that needs paths or a judgment waits: listing, moving, creating, every edit, and taking frames from others. A
+peer that sends gets Limit. As `5-sync.md` says, nothing is then acknowledged that is not recorded, and the peer asks
+again later, so a Limit is a "not now" and never a receipt. A damaged store still stops everything as it does today,
+exports by the rules for damaged stores excepted: a load that waits must not look like one that failed. The cost is a
+second state of the engine in every caller, and a reader who sees a text without its place.
+
+**Q3. May sibling deletes share their ranges in the walker?** Today each delete keeps its own: `m` deletes of the same
+`m` separate characters hold about `12.8 m²` bytes, and Theorem 13 is the time. No result, stored byte or signed text
+changes. Q3 is no condition for the tree half of A. For the text half it decides whether the plain case, many offline
+devices that all delete one text, is quadratic or cubic in time, and linear or quadratic in memory. It does not bound
+every history (§4.2). *Options:* (a) leave it, and rely on the memory stop. (b) Share equal lists. (c) One bit per
+delete and range, about a hundredth of the bytes, the same order. *Recommended:* (b) as a part of the text's work
+item, with the stop and C's meter beside it in any case, before a server loads others' texts.
 
 ## 6. The two code ideas
 
