@@ -11,63 +11,17 @@ pub const ZH: &str = "locales/zh-CN.toml";
 
 fn identifier(s: &str) -> bool {
     // Keep the Rust interface in ASCII snake case, including in translated files.
+    const RESERVED: &[&str] = &[
+        "_", "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn",
+        "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
+        "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
+        "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final",
+        "gen", "macro", "override", "priv", "try", "typeof", "unsized", "virtual", "yield",
+    ];
     s.starts_with(|c: char| c == '_' || c.is_ascii_lowercase())
         && s.bytes()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
-        && !matches!(
-            s,
-            "_" | "as"
-                | "break"
-                | "const"
-                | "continue"
-                | "crate"
-                | "else"
-                | "enum"
-                | "extern"
-                | "false"
-                | "fn"
-                | "for"
-                | "if"
-                | "impl"
-                | "in"
-                | "let"
-                | "loop"
-                | "match"
-                | "mod"
-                | "move"
-                | "mut"
-                | "pub"
-                | "ref"
-                | "return"
-                | "self"
-                | "static"
-                | "struct"
-                | "super"
-                | "trait"
-                | "true"
-                | "type"
-                | "unsafe"
-                | "use"
-                | "where"
-                | "while"
-                | "async"
-                | "await"
-                | "dyn"
-                | "abstract"
-                | "become"
-                | "box"
-                | "do"
-                | "final"
-                | "gen"
-                | "macro"
-                | "override"
-                | "priv"
-                | "try"
-                | "typeof"
-                | "unsized"
-                | "virtual"
-                | "yield"
-        )
+        && !RESERVED.contains(&s)
 }
 
 fn parameters(text: &str) -> Result<BTreeSet<&str>, String> {
@@ -210,7 +164,7 @@ impl Message<'_> {
 }
 
 fn function(out: &mut String, name: &str, key: &str, en: &Message<'_>, zh: &Message<'_>) {
-    writeln!(out, "/// Catalogue key \x60{key}\x60.").unwrap();
+    writeln!(out, "/// Catalogue key `{key}`.").unwrap();
     write!(out, "pub fn {name}(ctx: crate::Context").unwrap();
     for param in &en.params {
         let ty = if *param == "count" { "u64" } else { "&str" };
@@ -280,7 +234,7 @@ pub fn generate(source: &str, translation: &str) -> Result<String, String> {
             out.push_str("}\n");
         }
         for &part in &parts[common..] {
-            writeln!(out, "/// Messages for \x60{part}\x60.\npub mod {part} {{").unwrap();
+            writeln!(out, "/// Messages for `{part}`.\npub mod {part} {{").unwrap();
             modules.push(part);
         }
         function(&mut out, name, key, en, zh);

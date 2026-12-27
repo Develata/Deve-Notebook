@@ -2,7 +2,17 @@
 //!
 //! Callers choose the locale and platform and make control characters,
 //! including direction controls, visible in names **before** interpolation.
-//! Message functions insert the supplied text verbatim.
+//! Message functions insert the supplied text verbatim. Catalogue keys are
+//! quoted dotted paths. Each component becomes a Rust name, with hyphens
+//! mapped to underscores. Arguments follow the context in alphabetical order.
+//! Counts are `u64`, other values are `&str`.
+//!
+//! ```
+//! use deve_i18n::{Context, Locale, Platform, msg};
+//! let ctx = Context { locale: Locale::ZhCn, platform: Platform::Macos };
+//! assert_eq!(msg::tree::menu::open_new_tab(ctx), "在新标签页中打开");
+//! assert_eq!(msg::tree::trashed(ctx, "{count}"), "“{count}”已移入废纸篓。");
+//! ```
 
 #![forbid(unsafe_code)]
 
