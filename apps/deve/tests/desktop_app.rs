@@ -391,6 +391,38 @@ mod cases {
     }
 
     fn desktop_leave() {
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            let (mut f, p, doc, _) = page();
+            let hold = std::sync::Arc::new(AtomicBool::new(false));
+            let slow = hold.clone();
+            let (front, _) = common::relay::behind(&mut f, move |raw| {
+                if common::relay::method(raw) == "doc.edit" && slow.load(Ordering::SeqCst) {
+                    common::relay::Fate::Hold
+                } else {
+                    common::relay::Fate::Pass
+                }
+            });
+            cli(&f, &p);
+            let mut opts = options(&f, &p, doc);
+            opts.runtime = Some(front.run.clone());
+            let now = Rc::new(Cell::new(0));
+            let app = start(opts, &now);
+            app.insert("word", None);
+            app.front(false);
+            wait(&app, Role::Status, "Saved");
+            hold.store(true, Ordering::SeqCst);
+            menu(&app, Edit(Undo));
+            menu(&app, Quit);
+            now.set(1000);
+            app.tick();
+            assert!(status(&app).contains("Close again"));
+            assert!(!app.done());
+            menu(&app, Close);
+            now.set(2000);
+            app.tick();
+            until(&app, || app.done());
+        }
         for quit in [false, true] {
             let (f, p, doc, _) = page();
             let app = start(options(&f, &p, doc), &Rc::default());

@@ -92,6 +92,7 @@ pub struct Shell {
     document: Option<Document>,
     closing: Option<Closing>,
     leave_by: Option<u64>,
+    warned: Option<deve_editor::EditId>,
     clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
     effect: Option<Effect>,
     editor: Option<Editor>,
@@ -145,6 +146,7 @@ impl Shell {
             editor: None,
             closing: None,
             leave_by: None,
+            warned: None,
             clipboard: None,
             effect: None,
             stopped: false,
@@ -319,8 +321,8 @@ impl Shell {
                     e.end_step(now);
                 }
                 self.flush();
-                self.panel.writable = false;
-                self.panel.say(status::CLOSING.into());
+                // end_step can expire a gap and change the displayed text.
+                self.refresh(Scroll::Keep, false);
                 self.try_close();
                 return;
             }
@@ -343,10 +345,29 @@ impl Shell {
             return;
         }
         self.leave_by = None;
+        let Some(editor) = &self.editor else {
+            // Even if start succeeded and the editor refused its text, never
+            // replace an earlier backup with an empty one.
+            self.document.take();
+            self.stopped = true;
+            self.client.shutdown();
+            self.effect = Some(Effect::Quit);
+            return;
+        };
+        // Text backups cannot represent history commands. Require a second
+        // close for the same outstanding command, never replay it blindly.
+        if let Some(id) = outstanding(editor)
+            && self.warned != Some(id)
+        {
+            self.warned = Some(id);
+            self.say();
+            self.effect = Some(Effect::Stay);
+            return;
+        }
+        let backup = editor.backup();
         let Some(mut document) = self.document.take() else {
             return;
         };
-        let backup = self.editor.as_ref().map(Editor::backup).unwrap_or_default();
         self.closing = Some(Box::pin(async move {
             let result = document.close(backup).await;
             (document, result)
@@ -371,9 +392,7 @@ impl Shell {
                 return None;
             };
             self.closing = None;
-            // Before opening there is no new text. A failed takeover
-            // leaves earlier backups on disk and cannot be retried here.
-            if result.is_ok() || self.editor.is_none() {
+            if result.is_ok() {
                 self.stopped = true;
                 self.client.shutdown();
                 return Some(Effect::Quit);
@@ -445,8 +464,16 @@ impl Shell {
         if self.closing.is_some() {
             cx.waker().wake_by_ref();
         }
-        None
+        self.effect.take()
     }
+}
+
+fn outstanding(editor: &Editor) -> Option<deve_editor::EditId> {
+    editor
+        .pending()
+        .filter(|p| p.changes.is_none())
+        .map(|p| p.edit)
+        .last()
 }
 
 fn frame(editor: &mut Option<Editor>) -> Option<&deve_render::Document> {

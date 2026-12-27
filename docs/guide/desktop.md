@@ -32,6 +32,8 @@
 
 关闭和退出都会先停止接收修改。如果服务正常，最多等一秒确认最后的输入。连接暂停时直接写本地恢复副本。写完副本才退出，磁盘写入可能超过一秒。下次打开会核对已确认的内容，未确认的文字可能只在本地副本中。若关闭已打开的文档时保存失败，窗口保留且只读，仍会接收其他人的修改。可先选中、复制，再检查磁盘空间和权限，重新关闭。
 
+恢复副本只保存文字，不能重放撤销和重做。若关闭时仍有未确认的撤销或重做，窗口会保留并提示。可以等待确认，也可以再次关闭，之后请核对文档和历史记录。
+
 当前版本没有副本列表、放回草稿或放弃副本功能。看到 **Not saved** 时请保留恢复目录。现在只接收输入法直接提交的文字，组字过程不显示，指定替换范围的提交会被拒绝。中文组字、Tab、加粗和斜体命令、切换文档都还没有实现。
 
 ## 窗口底部的提示
@@ -65,6 +67,7 @@
 | Another version of Deve is running. Stop it or wait for it to exit. | 版本不兼容，等旧 host 退出后重开。 |
 | Could not read local backups. Check the disk. | 无法读副本，检查磁盘后重开。 |
 | Could not open this document. / This document is closed. / Cannot continue (代码). | 本次打开或阅读已结束。核对文档 ID、仓库和提示中的代码。 |
+| Undo or redo unconfirmed. Close again to leave without confirmation. | 撤销或重做尚未确认。再次关闭可能放弃这次操作。 |
 | Closing… | 正在完成本地保存和关闭。 |
 | Could not save the backup. Check the disk and close again. | 保存失败，窗口会保留。检查磁盘后再次关闭。 |
 | Text may be stale / Updates stopped … Backup failed. | 副本保存失败，正文可能已经过时或已停止更新。先复制需要的文字，检查磁盘后再次关闭。 |

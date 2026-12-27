@@ -128,6 +128,19 @@ impl Shell {
         } else {
             status::reading(e)
         };
+        let message = if self.warned.is_some()
+            && self.warned == outstanding(e)
+            && self.leave_by.is_none()
+            && self.closing.is_none()
+        {
+            if let Err(reason) = self.gate() {
+                format!("{} {reason}", status::UNCONFIRMED)
+            } else {
+                status::UNCONFIRMED.into()
+            }
+        } else {
+            message
+        };
         self.panel.say(message);
     }
 

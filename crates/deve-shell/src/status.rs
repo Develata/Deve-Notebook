@@ -2,6 +2,8 @@
 use deve_client::{ClientError, Waiting};
 use deve_editor::{Access, Editor, Reason};
 
+pub const UNCONFIRMED: &str =
+    "Undo or redo unconfirmed. Close again to leave without confirmation.";
 pub const CLOSING: &str = "Closing…";
 pub const INVALID: &str = "Could not open this document.";
 pub const LONG: &str = "This document is too long to display.";

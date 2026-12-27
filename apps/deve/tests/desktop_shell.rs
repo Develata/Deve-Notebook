@@ -689,6 +689,52 @@ fn leave_drains_following_batch_and_takes_final_backup() {
 }
 
 #[test]
+fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
+    use common::relay::*;
+    run(async {
+        for redo in [false, true] {
+            let mut f = Fixture::initialized();
+            let hold = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let slow = hold.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.edit" && slow.load(Ordering::SeqCst) {
+                    Fate::Hold
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut author, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut author, "body").await;
+            let (mut s, task) = window(&front, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Insert("word".into()));
+            s.handle(0, Event::Front(false));
+            until(&mut s, |_, m| m == "Saved").await;
+            if !redo {
+                s.handle(0, Event::Command(Delete(Unit::Word, Back)));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+                assert_eq!(read(&mut s).0, "body");
+            }
+            hold.store(true, Ordering::SeqCst);
+            s.handle(0, Event::Command(Undo));
+            if redo {
+                assert!(s.enabled(Redo));
+                s.handle(0, Event::Command(Redo));
+            }
+            assert_eq!(read(&mut s).1, "Saving…");
+            s.handle(0, Event::Close);
+            assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
+            assert!(read(&mut s).1.contains("Close again"));
+            s.handle(1001, Event::Close);
+            assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+            task.await.unwrap();
+        }
+    })
+}
+
+#[test]
 fn leave_deadline_and_pause_keep_the_letter() {
     use common::relay::*;
     run(async {
