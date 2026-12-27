@@ -296,7 +296,9 @@ call `Document::poll_next` and still send after `Pending`. The latest
 waker replaces the previous one. After a wake, drain events and poll
 again to arm the next wake. `next` uses that same poll, and all three
 calls consume one queue in `try_next` order. At close it hands over the current
-backup and waits for the disk. With backups disabled, before start or
+backup and waits for the disk. Close takes over the notification. If it
+fails or is cancelled before retirement, it wakes the last poller to
+register again. Successful retirement needs no wake. With backups disabled, before start or
 after retirement, pass an empty list. Other input then returns `Order`.
 `Client::shutdown` ends socket work and announces `Closed(ClientShutdown)`.
 A window still accepts backups until close or drop. Close each window
@@ -344,7 +346,7 @@ records separately.
 
 ### Review regressions
 
-- In `shell/tests.rs`, close on a missing directory fails without retirement. Repair and retry once. In `client_peer/backup.rs`, type before the timer, shut down and accept the last backup. Reopen the directory with a new client on success and after repair. Persistent failure leaves the text in the editor. A dropped window below its fence releases both its lane and its byte charge.
+- In `shell/tests.rs`, close on a missing directory fails without retirement. Repair and retry once. Both failure and cancellation gave zero wakes before the guard. Tests check the latest poller alone wakes, recovery restores write access and success is silent. In `client_peer/backup.rs`, type before the timer, shut down and accept the last backup. Reopen the directory with a new client on success and after repair. Persistent failure leaves the text in the editor. A dropped window below its fence releases both its lane and its byte charge.
 - `files/tests.rs` injects failed file and directory syncs, repeated disappearances, a future format and an interrupted takeover beside an ownership cycle. The old paths survived after excluding rejected ancestry. Removing either sync or retiring before the close fence failed its control. Denying a read of either file after publication and before unlink now blocks takeover only. Before the fix the claim succeeded.
 - `client_peer/records.rs`, `delivery.rs` and the protocol client tests distinguish contradictory receipts, short detail pages and incorrect proof versions from undecodable socket input. `connection/write.rs` holds a real worker and injects the deadline signal. Both windows pause and shutdown cancels the wait. This does not simulate a kernel hang or a power cut.
 - The shell tests count wakes for all six event variants and replace the waker between polls. A burst can leave one notification in the waiter and one in the mailbox. Re-arming after only two polls caused an extra wake in the control.

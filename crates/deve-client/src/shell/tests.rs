@@ -105,6 +105,8 @@ fn close_rejects_text_without_a_writable_window() {
     let (client, _driver) = setup(&tmp);
     for backups in [false, true] {
         let mut doc = begin(&client, backups);
+        let live = Arc::new(Wakes::default());
+        assert!(poll(&mut doc, &live).is_pending());
         if backups {
             complete(doc.close(vec![])).unwrap();
         }
@@ -113,6 +115,7 @@ fn close_rejects_text_without_a_writable_window() {
             complete(doc.close(vec![text])),
             Err(ClientError::Order)
         ));
+        assert_eq!(live.0.load(Ordering::Relaxed), u64::from(!backups));
         complete(doc.close(vec![])).unwrap();
     }
 }
@@ -196,6 +199,67 @@ fn changed() -> HostEvent {
         changes: Changes::identity(0),
         answer: None,
     }
+}
+
+#[test]
+fn failed_close_wakes_the_last_poller_and_retry_retires_quietly() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let stale = Arc::new(Wakes::default());
+    let live = Arc::new(Wakes::default());
+    assert!(poll(&mut doc, &stale).is_pending());
+    assert!(poll(&mut doc, &live).is_pending());
+    let held = Scratch::new();
+    std::fs::rename(&tmp.0, &held.0).unwrap();
+    let text = example().entries.remove(0).text;
+    assert!(matches!(
+        complete(doc.close(vec![text.clone()])),
+        Err(ClientError::Files(_))
+    ));
+    assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+    assert_eq!(live.0.swap(0, Ordering::Relaxed), 1);
+    assert!(matches!(
+        poll(&mut doc, &live),
+        Poll::Ready(Some(HostEvent::Access(Access::Paused(code)))) if code.as_str() == "ClientIo"
+    ));
+    std::fs::rename(&held.0, &tmp.0).unwrap();
+    doc.send(Request::Backup(vec![text.clone()])).unwrap();
+    assert!(matches!(
+        complete(doc.next()),
+        Some(HostEvent::Access(Access::ReadWrite))
+    ));
+    assert!(poll(&mut doc, &live).is_pending());
+    complete(doc.close(vec![text])).unwrap();
+    assert_eq!(live.0.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn cancelling_close_returns_the_wake_to_the_shell() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    let live = Arc::new(Wakes::default());
+    assert!(poll(&mut doc, &live).is_pending());
+    let (release, held) = mpsc::channel();
+    *doc.port.disk.before_write.lock().unwrap() = Some(Box::new(move |_| {
+        held.recv_timeout(Duration::from_secs(15))
+            .map_err(io::Error::other)
+    }));
+    {
+        let mut close = std::pin::pin!(doc.close(vec![]));
+        assert!(
+            close
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    release.send(()).unwrap();
+    assert_eq!(live.0.swap(0, Ordering::Relaxed), 1);
+    assert!(!doc.retired);
+    release.send(()).unwrap();
+    complete(doc.close(vec![])).unwrap();
 }
 
 #[test]

@@ -21,7 +21,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 use tokio::{
     sync::{Notify, Semaphore, futures::OwnedNotified},
@@ -344,9 +344,19 @@ pub struct Document {
     access: Option<Access>,
     committed: Option<EditId>,
     awaiting_snapshot: bool,
-    waiter: Option<Pin<Box<OwnedNotified>>>,
+    waiter: Option<(Pin<Box<OwnedNotified>>, Waker)>,
     retired: bool,
     ended: bool,
+}
+
+struct WakeOnDrop(Option<Waker>);
+
+impl Drop for WakeOnDrop {
+    fn drop(&mut self) {
+        if let Some(waker) = self.0.take() {
+            waker.wake();
+        }
+    }
 }
 
 impl Document {
@@ -452,9 +462,10 @@ impl Document {
             // Notify keeps a permit for arrivals between try_next and
             // registration. Reuse one pinned waiter across notifications.
             let ready = &self.port.ready;
-            let waiter = self
-                .waiter
-                .get_or_insert_with(|| Box::pin(ready.clone().notified_owned()));
+            let (waiter, shell) = self.waiter.get_or_insert_with(|| {
+                (Box::pin(ready.clone().notified_owned()), cx.waker().clone())
+            });
+            shell.clone_from(cx.waker());
             if waiter.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;
             }
@@ -569,8 +580,9 @@ impl Document {
     /// Pass an empty list when backups are disabled or before start.
     /// If a write fails, keep the editor open and retry after fixing the disk.
     pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
-        // Close now consumes these same disk notifications.
-        self.waiter = None;
+        // Only close may wait on ready now. On error or cancellation
+        // the shell must poll again, even if close consumed its wake.
+        let mut shell = WakeOnDrop(self.waiter.take().map(|(_, waker)| waker));
         let writable = self.point.is_some() && self.port.backups && !self.retired;
         if !writable && !texts.is_empty() {
             return Err(ClientError::Order);
@@ -596,6 +608,7 @@ impl Document {
             }
             self.retire();
         }
+        shell.0 = None;
         loop {
             let status = self.port.disk.status();
             if status.stopped {
