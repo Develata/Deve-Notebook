@@ -281,7 +281,16 @@ fn next_call_rebinds_but_never_under_a_replacement_key() {
         let _host = f.start();
         let mut m = Mcp::open(&f);
         assert_eq!(m.call("list", json!({}))["children"], json!([]));
-        bot(&f, "7776000");
+        // Calls go on during the grant. After ten idle seconds the adapter would drop its
+        // connection, and the call below would already bind again.
+        std::thread::scope(|s| {
+            let grant = s.spawn(|| bot(&f, "7776000"));
+            while !grant.is_finished() {
+                assert_eq!(m.call("list", json!({}))["children"], json!([]));
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            grant.join().unwrap();
+        });
         let args = create(&json!("heads:"), "/first");
         assert_eq!(m.call("create", args.clone())["code"], "AuthorNotBound");
         let made = m.call("create", args.clone());
