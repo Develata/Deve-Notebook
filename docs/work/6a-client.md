@@ -289,7 +289,11 @@ Under `crates/deve-client/src` the files divide the work as follows.
 The shell passes `Files::open`'s handle to `client`, runs `Driver::run`
 with its connector and calls `Client::open` per window. It gives
 `Document::start`'s result to the editor and sends **all** the editor's
-requests before taking another event. At close it hands over the current
+requests before taking another event. A single-threaded shell can
+call `Document::poll_next` and still send after `Pending`. The latest
+waker replaces the previous one. After a wake, drain events and poll
+again to arm the next wake. `next` uses that same poll, and all three
+calls consume one queue in `try_next` order. At close it hands over the current
 backup and waits for the disk. With backups disabled, before start or
 after retirement, pass an empty list. Other input then returns `Order`.
 `Client::shutdown` ends socket work and announces `Closed(ClientShutdown)`.

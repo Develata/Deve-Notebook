@@ -184,6 +184,117 @@ fn first_close_after_repair_reports_its_own_write() {
     }
 }
 
+#[derive(Default)]
+struct Wakes(AtomicU64);
+
+impl Wake for Wakes {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn poll(doc: &mut Document, count: &Arc<Wakes>) -> Poll<Option<HostEvent>> {
+    let waker = Waker::from(count.clone());
+    doc.poll_next(&mut Context::from_waker(&waker))
+}
+
+fn changed() -> HostEvent {
+    HostEvent::Changed {
+        from: Revision(0),
+        to: Revision(1),
+        changes: Changes::identity(0),
+        answer: None,
+    }
+}
+
+#[test]
+fn poll_next_replaces_the_waker_and_wakes_once_for_each_kind() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    opened(&doc);
+    let stale = Arc::new(Wakes::default());
+    let live = Arc::new(Wakes::default());
+    for event in [
+        HostEvent::Access(Access::ReadOnly("read".into())),
+        changed(),
+        HostEvent::Snapshot {
+            revision: Revision(2),
+            text: Text::default(),
+            names: Names::default(),
+            answer: None,
+        },
+        HostEvent::Refused {
+            edit: EditId(1),
+            code: "no".into(),
+            then: deve_editor::Then::Draft,
+        },
+        HostEvent::Unknown {
+            edit: EditId(2),
+            code: "lost".into(),
+        },
+        HostEvent::Closed {
+            code: "done".into(),
+        },
+    ] {
+        assert!(poll(&mut doc, &stale).is_pending());
+        assert!(poll(&mut doc, &live).is_pending());
+        let kind = std::mem::discriminant(&event);
+        match event {
+            HostEvent::Access(access) => doc.port.access(None, access),
+            HostEvent::Closed { code } => doc.port.end(code),
+            e => {
+                if let HostEvent::Refused { edit, .. } | HostEvent::Unknown { edit, .. } = &e {
+                    doc.port.track(Some(*edit));
+                    doc.port.inner.lock().unwrap().waiting = None;
+                }
+                doc.port.push(Message::new(e, None, 0));
+            }
+        }
+        assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+        assert_eq!(live.0.swap(0, Ordering::Relaxed), 1);
+        let Poll::Ready(Some(e)) = poll(&mut doc, &live) else {
+            panic!()
+        };
+        assert_eq!(std::mem::discriminant(&e), kind);
+    }
+    assert!(matches!(poll(&mut doc, &live), Poll::Ready(None)));
+    complete(doc.close(vec![])).unwrap();
+}
+
+#[test]
+fn poll_next_allows_send_and_shares_order_with_try_next() {
+    let tmp = Scratch::new();
+    let (client, _driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    opened(&doc);
+    let live = Arc::new(Wakes::default());
+    assert!(poll(&mut doc, &live).is_pending());
+    doc.send(edit(1)).unwrap();
+    assert!(poll(&mut doc, &live).is_pending());
+    live.0.store(0, Ordering::Relaxed);
+    doc.port.push(Message::new(changed(), None, 0));
+    doc.port.push(Message::new(
+        HostEvent::Unknown {
+            edit: EditId(1),
+            code: "lost".into(),
+        },
+        None,
+        0,
+    ));
+    doc.port.access(None, Access::Paused("pause".into()));
+    assert_eq!(live.0.load(Ordering::Relaxed), 1);
+    assert!(matches!(doc.try_next(), Some(HostEvent::Access(_))));
+    assert!(matches!(
+        poll(&mut doc, &live),
+        Poll::Ready(Some(HostEvent::Changed { .. }))
+    ));
+    assert!(matches!(doc.try_next(), Some(HostEvent::Unknown { .. })));
+    assert!(poll(&mut doc, &live).is_pending());
+    complete(doc.close(vec![])).unwrap();
+    assert!(matches!(poll(&mut doc, &live), Poll::Ready(None)));
+}
+
 fn edit(n: u64) -> Request {
     Request::Submit {
         edit: EditId(n),
