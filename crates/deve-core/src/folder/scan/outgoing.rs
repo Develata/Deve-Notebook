@@ -298,6 +298,13 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                     continue;
                 };
                 for &id in nodes {
+                    let kind = self.tree.nodes[&id].kind;
+                    if kind == NodeKind::Dir {
+                        pending.push(id);
+                    }
+                    if self.report.stopped(id) || self.report.missing.contains(&id) {
+                        continue;
+                    }
                     if self.report.stopped(parent) || self.report.missing.contains(&parent) {
                         let reason = self
                             .report
@@ -306,15 +313,9 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                             .copied()
                             .unwrap_or(Code::PathBlocked);
                         self.report.problems.insert(id, reason);
+                        continue;
                     }
-                    let kind = self.tree.nodes[&id].kind;
-                    if kind == NodeKind::Dir {
-                        pending.push(id);
-                    }
-                    if self.report.stopped(id)
-                        || self.report.missing.contains(&id)
-                        || self.catalog.opens.contains_key(&id)
-                    {
+                    if self.catalog.opens.contains_key(&id) {
                         continue;
                     }
                     match self.choose(id, taken.contains(&id)) {

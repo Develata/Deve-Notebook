@@ -391,3 +391,130 @@ fn two_folders_keep_separate_histories_and_first_publish_respects_occupied_paths
     assert_eq!(e.store.table_rows("ops").unwrap().len(), once);
     assert_eq!(tree(&e).live.len(), 6);
 }
+
+#[test]
+fn a_child_moved_into_a_missing_directory_brings_its_parent_back() {
+    for removed_first in [true, false] {
+        let (_dir, mut e, w) = fixture();
+        let fs = disk();
+        let root = fs.location().unwrap();
+        let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+        put(&fs, "left/sub/lost.md", "old");
+        put(&fs, "right/y.md", "y");
+        put(&fs, "right/z.md", "z");
+        names(&mut active, &mut e, NOW);
+        let [x, y, z] = ["lost.md", "y.md", "z.md"].map(|s| id(&e, s));
+        let [left, sub] = ["left", "sub"].map(|s| id(&e, s));
+        for node in [x, y, z] {
+            take(&mut active, &mut e, node);
+        }
+        if removed_first {
+            fs::rename(root.join("left"), root.join(".aside")).unwrap();
+            names(&mut active, &mut e, NOW + 1);
+        }
+        shift(&mut e, &w, y, sub, "y.md", 789);
+        if !removed_first {
+            fs::rename(root.join("left"), root.join(".aside")).unwrap();
+        }
+        names(&mut active, &mut e, NOW + 2);
+        drop(active);
+        let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+        app_insert(&mut e, &w, y, "after restart ");
+        for n in 1..=3 {
+            let now = NOW + n * 11_000;
+            let mut report = names(&mut active, &mut e, now);
+            let targets = active
+                .project_names(&mut e, &mut report, Some(now))
+                .unwrap();
+            assert!(!report.problems.contains_key(&y), "{:?}", report.problems);
+            for t in targets.into_iter().filter(|t| t.node == y) {
+                if fs::read(root.join(&t.path)).unwrap() != b"after restart y" {
+                    install(&mut active, &mut e, t, now);
+                }
+            }
+        }
+        assert_eq!(
+            fs::read(root.join("left/sub/y.md")).unwrap(),
+            b"after restart y"
+        );
+        assert!(!root.join("right/y.md").exists());
+        assert!(!root.join("left/sub/lost.md").exists());
+        assert_eq!(fs::read(root.join("right/z.md")).unwrap(), b"z");
+        assert_eq!(tree(&e).nodes[&y].at.parent, sub);
+        assert_eq!(tree(&e).nodes[&sub].at.parent, left);
+        assert!(!tree(&e).live.contains(&x));
+        assert_eq!(read(&e, x), "old");
+    }
+}
+
+#[test]
+fn removing_a_directory_outside_leaves_an_unshown_child_in_the_tree() {
+    let (_dir, mut e, w) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, "top/sub/shown.md", "first");
+    put(&fs, "b.md", "second");
+    names(&mut active, &mut e, NOW);
+    let [a, b, top, sub] = ["shown.md", "b.md", "top", "sub"].map(|s| id(&e, s));
+    take(&mut active, &mut e, a);
+    take(&mut active, &mut e, b);
+    shift(&mut e, &w, b, sub, ".hidden.md", 207);
+    let mut seen = scan(&mut active, &mut e, NOW + 1, 10).unwrap();
+    active
+        .project_names(&mut e, &mut seen, Some(NOW + 1))
+        .unwrap();
+    fs::rename(root.join("top"), root.join(".aside")).unwrap();
+    for n in 1..=3 {
+        let mut report = scan(&mut active, &mut e, NOW + n * 11_000, 10).unwrap();
+        active
+            .project_names(&mut e, &mut report, Some(NOW + n * 11_000))
+            .unwrap();
+        assert!(matches!(report.problems.get(&b), Some(Code::Ignored)));
+    }
+    drop(active);
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    let mut report = scan(&mut active, &mut e, NOW + 60_000, 10).unwrap();
+    active
+        .project_names(&mut e, &mut report, Some(NOW + 60_000))
+        .unwrap();
+    let cut = tree(&e);
+    assert!(cut.hidden.contains(&b));
+    assert!(cut.live.contains(&top) && cut.live.contains(&sub));
+    assert!(!cut.live.contains(&a));
+    assert!(!root.join("top").exists());
+    assert_eq!(cut.nodes[&b].at.parent, sub);
+    assert_eq!(read(&e, b), "second");
+    assert_eq!(fs::read(root.join("b.md")).unwrap(), b"second");
+}
+
+#[test]
+fn removing_the_directory_of_an_ignored_file_does_not_thaw_its_record() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let root = fs.location().unwrap();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, "top/shown.md", "shown");
+    put(&fs, "top/ignored.md", "ignored");
+    names(&mut active, &mut e, NOW);
+    let [shown, ignored, parent] = ["shown.md", "ignored.md", "top"].map(|s| id(&e, s));
+    for node in [shown, ignored] {
+        take(&mut active, &mut e, node);
+    }
+    let before = record(&active, &e, ignored);
+    put(&fs, ".deveignore", "top/ignored.md\n");
+    fs::rename(root.join("top"), root.join(".aside")).unwrap();
+    for n in [1, 11_000, 22_000] {
+        let mut report = scan(&mut active, &mut e, NOW + n, 10).unwrap();
+        active
+            .project_names(&mut e, &mut report, Some(NOW + n))
+            .unwrap();
+        assert_eq!(report.problems.get(&ignored), Some(&Code::Ignored));
+        assert_eq!(record(&active, &e, ignored), before);
+    }
+    let cut = tree(&e);
+    assert!(!cut.live.contains(&shown));
+    assert_eq!(cut.live, BTreeSet::from([parent, ignored]));
+    assert!(!root.join("top").exists());
+    assert_eq!(read(&e, ignored), "ignored");
+}

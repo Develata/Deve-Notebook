@@ -132,3 +132,90 @@ fn folder_deleted_unread() {
         }
     }
 }
+
+#[test]
+fn deleting_a_visible_subtree_keeps_its_hidden_child_and_accepts_an_incoming_move() {
+    let f = folder();
+    let host = root(&f);
+    commits(&f, &["dir", "create"], &["--path", "/top"]);
+    commits(&f, &["dir", "create"], &["--path", "/top/sub"]);
+    let parent = resolve(&f, "/top/sub");
+    let shown = create(&f, "/top/sub/shown.md");
+    let hidden = create(&f, "/other.md");
+    let moving = create(&f, "/new.md");
+    for path in ["/top/sub/shown.md", "/other.md", "/new.md"] {
+        edit(&f, path, 0, 0, path);
+    }
+    scan(&f);
+    commits(
+        &f,
+        &["tree", "rename"],
+        &["--id", &hidden, "--name", ".hidden.md"],
+    );
+    commits(
+        &f,
+        &["tree", "move"],
+        &["--id", &hidden, "--to-id", &parent],
+    );
+    scan(&f);
+    stop(host);
+    let root_path = notes(&f);
+    let away = f.base.path().join("offsite");
+    fs::rename(root_path.join("top"), &away).unwrap();
+    let mut worker = Child::start(&f, "miss");
+    worker.hear("scan 0");
+    worker.tick(11_000);
+    worker.hear("scan 11000");
+    assert_eq!(resolve(&f, "/top/sub/.hidden.md"), hidden);
+    let state = status(&f);
+    assert!(
+        !state.contains("pending") && !state.contains("PathBlocked"),
+        "{state}"
+    );
+    scan(&f);
+    assert_eq!(resolve(&f, "/top/sub"), parent);
+    assert!(!root_path.join("top").exists());
+    assert!(status(&f).contains("Ignored"));
+    assert_eq!(fs::read(root_path.join("other.md")).unwrap(), b"/other.md");
+    assert_eq!(
+        done(ask(&f, &["checkout"], &["--id", &shown])),
+        "/top/sub/shown.md"
+    );
+    failure(
+        &f,
+        &["tree", "resolve"],
+        &["--path", "/top/sub/shown.md"],
+        "PathNotFound",
+    );
+    drop(worker);
+    let host = root(&f);
+    commits(
+        &f,
+        &["tree", "move"],
+        &["--id", &moving, "--to-id", &parent],
+    );
+    edit(&f, "/top/sub/new.md", 7, 0, " again");
+    scan(&f);
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    assert_eq!(resolve(&f, "/top/sub/new.md"), moving);
+    both(&f, "top/sub/new.md", "/new.md again");
+    assert!(!root_path.join("new.md").exists());
+    assert!(!root_path.join("top/sub/shown.md").exists());
+    assert_eq!(text(&f, "/top/sub/.hidden.md"), "/other.md");
+    assert!(!root_path.join("top/sub/.hidden.md").exists());
+    assert_eq!(
+        fs::read(away.join("sub/shown.md")).unwrap(),
+        b"/top/sub/shown.md"
+    );
+    commits(
+        &f,
+        &["tree", "rename"],
+        &["--id", &hidden, "--name", "visible.md"],
+    );
+    scan(&f);
+    both(&f, "top/sub/visible.md", "/other.md");
+    assert!(!root_path.join("other.md").exists());
+    stop(host);
+}

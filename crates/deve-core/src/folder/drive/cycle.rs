@@ -124,7 +124,6 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             }
         }
         for &id in &report.missing {
-            self.plan.waiting.insert(id, self.time.wall);
             let remaining = files
                 .rows
                 .get(&id)
@@ -133,6 +132,17 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                 .map_or(10_000, |(at, wall)| {
                     10_000u64.saturating_sub(wall.saturating_sub(at))
                 });
+            // Once a directory's own interval has elapsed its live
+            // children decide. An ignored child can stay forever.
+            if remaining == 0
+                && files
+                    .rows
+                    .get(&id)
+                    .is_some_and(|row| row.kind == deve_model::NodeKind::Dir)
+            {
+                continue;
+            }
+            self.plan.waiting.insert(id, self.time.wall);
             self.plan
                 .pace
                 .wait(now.saturating_add(remaining.max(1_000)));

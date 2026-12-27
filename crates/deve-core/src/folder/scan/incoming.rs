@@ -325,17 +325,34 @@ impl<F: Files> Pass<'_, F> {
         // Decide children before a directory can be trashed.
         absent.sort_unstable_by(|a, b| b.cmp(a));
         let children = self.tree.children();
+        // Hidden nodes do not participate in projection. They still
+        // keep a missing parent alive, as do ignored visible nodes.
+        let hidden_parents: BTreeSet<_> = self
+            .tree
+            .hidden
+            .iter()
+            .map(|id| self.tree.nodes[id].at.parent)
+            .collect();
         for (_, r) in absent {
             let node = self.recs[r].node;
-            let empty = children
-                .get(&node)
-                .is_none_or(|ids| ids.iter().all(|id| !pending.contains(id)));
+            let empty = !hidden_parents.contains(&node)
+                && children
+                    .get(&node)
+                    .is_none_or(|ids| ids.iter().all(|id| !pending.contains(id)));
             // The walk visits missing nodes bottom up. A pending or
             // newly created child needs every absent parent on its way
             // back to disk. Recompute this after each interrupted pass.
             let needed = children.get(&node).is_some_and(|ids| {
-                ids.iter()
-                    .any(|id| self.report.fill.contains(id) || !self.catalog.rows.contains_key(id))
+                ids.iter().any(|id| {
+                    pending.contains(id)
+                        && !self.report.stopped(*id)
+                        && (self.report.fill.contains(id)
+                            || self
+                                .catalog
+                                .rows
+                                .get(id)
+                                .is_none_or(|row| row.at.parent != node))
+                })
             });
             match self.missing(node, empty, needed) {
                 Ok(true) => {
