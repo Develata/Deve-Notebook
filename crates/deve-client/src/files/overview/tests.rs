@@ -541,3 +541,102 @@ fn persistent_disappearance_never_becomes_an_unreadable_file() {
     assert!(page.changing);
     assert!(page.unreadable.is_empty());
 }
+
+#[test]
+fn the_last_slot_counts_good_and_bad_backups() {
+    for damaged in [false, true] {
+        let tmp = Scratch::new();
+        let files = Files::open(&tmp.0).unwrap();
+        let path = write(&files, 1, &example());
+        if damaged {
+            fs::write(path, b"partial").unwrap();
+        }
+        // Fill the first rows with individual directory read errors, so
+        // the backup needs exactly the last slot or the one beyond it.
+        for preceding in [LIMIT - 1, LIMIT] {
+            let list = || {
+                Ok(Names::collect(
+                    (0..preceding)
+                        .map(|_| Err(io::ErrorKind::PermissionDenied.into()))
+                        .chain(fs::read_dir(files.path())?),
+                ))
+            };
+            let page = files.recheck(list().unwrap(), list).unwrap();
+            assert_eq!(page.unreadable.len() + page.documents.len(), LIMIT);
+            assert_eq!(page.more, preceding == LIMIT);
+            assert_eq!(page.documents.len(), usize::from(!damaged && !page.more));
+            assert_eq!(
+                page.unreadable[0],
+                (files.path().to_owned(), io::ErrorKind::PermissionDenied)
+            );
+        }
+    }
+}
+
+#[test]
+fn commands_follow_sequence_before_file_name() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let repo = example().repo;
+    let store = files.claim_commands(repo).unwrap();
+    for (seq, id) in [(1, 9), (2, 8), (2, 7)] {
+        let (mut row, bytes) = commands::sample(
+            id,
+            repo,
+            TreeCommand::Delete {
+                node: NodeId([id; 32]),
+            },
+        );
+        row.seq = seq;
+        store.give(&row, &bytes).unwrap();
+    }
+    let rows = files.overview().unwrap().commands;
+    assert_eq!(rows, files.commands(repo).unwrap().entries);
+    assert_eq!(rows.iter().map(|r| r.id[0]).collect::<Vec<_>>(), [9, 7, 8]);
+}
+
+#[test]
+fn reads_leave_names_bytes_and_times_untouched() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    trio(&files, 1);
+    let private = files.path().join(format!(".client-{}.tmp", hex(&[7; 16])));
+    fs::write(private, b"half").unwrap();
+    let b = example();
+    let before = image(&files);
+    // Move the timestamps back even on a coarse clock. Directory mtime
+    // also exposes a file created and unlinked during a read.
+    let early = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    for path in before.keys() {
+        if !path.ends_with("client.lock") {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(early)
+                .unwrap();
+        }
+    }
+    #[cfg(unix)]
+    File::open(files.path())
+        .unwrap()
+        .set_modified(early)
+        .unwrap();
+    let times = || {
+        before
+            .keys()
+            .map(PathBuf::as_path)
+            .chain([files.path()])
+            .map(|path| path.symlink_metadata().unwrap().modified().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let timestamps = times();
+    let page = files.overview().unwrap();
+    assert!(page.unreadable.is_empty());
+    assert_eq!(page.rejected.len(), 1);
+    page.rejected[0].record.read().unwrap();
+    files.saved(b.repo, b.address).unwrap();
+    files.commands(b.repo).unwrap();
+    assert_eq!(image(&files), before);
+    assert_eq!(times(), timestamps);
+}
