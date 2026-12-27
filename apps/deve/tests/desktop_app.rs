@@ -243,8 +243,7 @@ mod cases {
     }
 
     fn made_input_traces() {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../deve-desktop/traces/made");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop_app/made");
         let mut traces = fs::read_dir(&root)
             .unwrap()
             .map(|e| e.unwrap().path())
