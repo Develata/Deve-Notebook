@@ -36,7 +36,7 @@ fn init_retry_adopts_the_root_published_before_a_pin() {
     if let Some((scratch, _)) = worker() {
         let root = scratch.join("root.age");
         let payload =
-            open_or_create_for_init(&root, None, None, passphrase(), UnlockOptions::Standard)
+            open_or_create_for_init(&root, None, None, passphrase(), UnlockOptions::STANDARD)
                 .unwrap();
         fs::write(scratch.join("pin"), payload.repo_id().0).unwrap();
         return;
@@ -56,7 +56,7 @@ fn init_retry_adopts_the_root_published_before_a_pin() {
     let mut retry = Process::spawn(test, scratch, "retry", "", "");
     retry.wait_success();
 
-    let bytes = root_file::open(&root, passphrase(), UnlockOptions::Standard).unwrap();
+    let bytes = root_file::open(&root, passphrase(), UnlockOptions::STANDARD).unwrap();
     let payload = RootPayload::decode(&bytes).unwrap();
     assert_eq!(fs::read(scratch.join("pin")).unwrap(), payload.repo_id().0);
     assert!(!scratch.join("retry.generating").exists());
@@ -72,7 +72,7 @@ fn pinned_init_refuses_another_repository_and_accepts_the_matching_identity() {
     let root = scratch.path().join("root.age");
     let pinned = RootPayload::decode(R1).unwrap().repo_id();
     let other = RootPayload::from_seed(&[2; 32], [5; 16]);
-    let options = UnlockOptions::Standard;
+    let options = UnlockOptions::STANDARD;
     assert_ne!(pinned, other.repo_id());
     root_file::seal_at::<4>(&root, &other.encode(), passphrase(), options).unwrap();
     let original = fs::read(&root).unwrap();
@@ -94,7 +94,7 @@ fn pinned_init_requires_restore_before_generating_or_publishing() {
     if let Some((scratch, _)) = worker() {
         let root = scratch.join("root.age");
         let pin = RootPayload::decode(R1).unwrap().repo_id();
-        let options = UnlockOptions::Standard;
+        let options = UnlockOptions::STANDARD;
         let result = open_or_create_for_init(&root, Some(pin), None, passphrase(), options);
         assert!(!root.exists(), "pinned init published a new identity");
         assert!(matches!(result, Err(InitRootError::IdentityNeedsRestore)));
@@ -130,7 +130,7 @@ fn descriptor_only_init_requires_restore_before_generating_or_publishing() {
             None,
             Some(descriptor),
             passphrase(),
-            UnlockOptions::Standard,
+            UnlockOptions::STANDARD,
         );
         assert!(
             !root.exists(),
@@ -154,7 +154,7 @@ fn descriptor_only_init_refuses_another_repository() {
     let root = scratch.path().join("root.age");
     let expected = RootPayload::decode(R1).unwrap();
     let other = RootPayload::from_seed(&[2; 32], [5; 16]);
-    let options = UnlockOptions::Standard;
+    let options = UnlockOptions::STANDARD;
     assert_ne!(expected.repo_id(), other.repo_id());
     root_file::seal_at::<4>(&root, &other.encode(), passphrase(), options).unwrap();
     let original = fs::read(&root).unwrap();
@@ -187,7 +187,7 @@ fn init_refuses_a_conflicting_pin_and_descriptor_before_opening_the_root() {
             Some(other.repo_id()),
             Some(descriptor(&expected)),
             passphrase(),
-            UnlockOptions::Standard,
+            UnlockOptions::STANDARD,
         ),
         Err(InitRootError::IdentityConflict(IdentityConflict))
     ));
@@ -202,7 +202,7 @@ fn init_treats_an_agreeing_pin_and_descriptor_as_a_pin() {
     let expected = RootPayload::decode(R1).unwrap();
     let pin = Some(expected.repo_id());
     let descriptor = Some(descriptor(&expected));
-    let options = UnlockOptions::Standard;
+    let options = UnlockOptions::STANDARD;
     root_file::seal_at::<4>(&root, R1, passphrase(), options).unwrap();
 
     let matched = open_or_create_for_init(&root, pin, descriptor, passphrase(), options).unwrap();
@@ -226,7 +226,7 @@ fn concurrent_inits_return_one_identity() {
             None,
             None,
             passphrase(),
-            UnlockOptions::Standard,
+            UnlockOptions::STANDARD,
         )
         .unwrap();
         fs::write(scratch.join(format!("{slot}.pin")), payload.repo_id().0).unwrap();
@@ -259,7 +259,7 @@ fn init_retry_with_wrong_passphrase_refuses_without_generating() {
             None,
             None,
             Passphrase::from("wrong"),
-            UnlockOptions::Standard,
+            UnlockOptions::STANDARD,
         );
         assert!(matches!(
             result,
@@ -272,7 +272,7 @@ fn init_retry_with_wrong_passphrase_refuses_without_generating() {
     let scratch = tempdir().unwrap();
     let scratch = scratch.path();
     let root = scratch.join("root.age");
-    root_file::seal_at::<4>(&root, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    root_file::seal_at::<4>(&root, R1, passphrase(), UnlockOptions::STANDARD).unwrap();
     let original = fs::read(&root).unwrap();
     let test = "root_file::acceptance::init_retry_with_wrong_passphrase_refuses_without_generating";
     let mut retry = Process::spawn(test, scratch, "retry", "", "");
@@ -287,10 +287,10 @@ fn init_refuses_an_authenticated_payload_with_a_wrong_repo_id() {
     let root = scratch.path().join("root.age");
     let mut malformed = R1.to_vec();
     *malformed.last_mut().unwrap() ^= 1;
-    root_file::seal_at::<4>(&root, &malformed, passphrase(), UnlockOptions::Standard).unwrap();
+    root_file::seal_at::<4>(&root, &malformed, passphrase(), UnlockOptions::STANDARD).unwrap();
     let original = fs::read(&root).unwrap();
     assert!(matches!(
-        open_or_create_for_init(&root, None, None, passphrase(), UnlockOptions::Standard),
+        open_or_create_for_init(&root, None, None, passphrase(), UnlockOptions::STANDARD),
         Err(InitRootError::Payload(PayloadError::RepoMismatch))
     ));
     assert_eq!(fs::read(&root).unwrap(), original);
@@ -314,8 +314,8 @@ fn go_age_logn18_requires_explicit_opt_in() {
         default_error,
         RootFileError::WorkFactorAboveCap { log_n: 18, cap: 17 }
     ));
-    assert!(default_error.to_string().contains("AllowLogN18"));
-    let plaintext = root_file::open(&root, passphrase(), UnlockOptions::AllowLogN18).unwrap();
+    assert!(default_error.to_string().contains("--allow-logn-18"));
+    let plaintext = root_file::open(&root, passphrase(), UnlockOptions::ALLOW_LOG_N_18).unwrap();
     assert!(plaintext.as_slice() == R1, "Go fixture plaintext mismatch");
 }
 
@@ -331,14 +331,14 @@ fn production_card_restore_writes_logn17_and_preserves_identity() {
             RepoId([0; 32]),
             &root,
             passphrase(),
-            UnlockOptions::Standard
+            UnlockOptions::STANDARD
         ),
         Err(RestoreError::Payload(PayloadError::PinMismatch))
     ));
     assert!(!root.exists());
     let leftover = scratch.path().join(".root.age.0123456789abcdef.tmp");
     fs::write(&leftover, b"left by an earlier publication").unwrap();
-    card.restore(pin, &root, passphrase(), UnlockOptions::Standard)
+    card.restore(pin, &root, passphrase(), UnlockOptions::STANDARD)
         .unwrap();
     assert_eq!(
         fs::read(&leftover).expect("card restore removed a pre-existing temporary file"),
@@ -394,7 +394,7 @@ fn file_and_card_restore_share_a_pin_and_check_existing_targets() {
     let mut wrong_nonce = PaperCard::encode(&payload);
     wrong_nonce.nonce.replace_range(..2, "01");
     let wrong_card = PaperCard::encode(&other);
-    let options = UnlockOptions::Standard;
+    let options = UnlockOptions::STANDARD;
     assert!(matches!(
         wrong_nonce.restore(pin, &restored, passphrase(), options),
         Err(RestoreError::Card(CardError::RepoMismatch))
@@ -480,7 +480,7 @@ fn restore_accepts_user_named_backups_through_an_ancestor_symlink() {
     symlink(&real, &alias).unwrap();
     let backups = alias.join("backups");
     let pin = RootPayload::decode(R1).unwrap().repo_id();
-    let options = UnlockOptions::Standard;
+    let options = UnlockOptions::STANDARD;
     let mut encrypted = Vec::new();
     encrypt::<4>(&mut encrypted, R1, passphrase()).unwrap();
     for (name, destination) in [
@@ -494,7 +494,7 @@ fn restore_accepts_user_named_backups_through_an_ancestor_symlink() {
         fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
         assert!(matches!(
             root_file::open(&source, passphrase(), options),
-            Err(RootFileError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput
+            Err(RootFileError::PathRefused(_))
         ));
         root_file::restore(
             &source,
@@ -517,7 +517,7 @@ fn restore_fixture(source: &Path, destination: &Path) -> Result<(), FileRestoreE
         RootPayload::decode(R1).unwrap().repo_id(),
         passphrase(),
         passphrase(),
-        UnlockOptions::Standard,
+        UnlockOptions::STANDARD,
     )
 }
 
@@ -528,7 +528,7 @@ fn restore_preserves_leftovers_until_init() {
     fs::create_dir(&backups).unwrap();
     let source = backups.join("backup.age");
     let destination = scratch.path().join("root.age");
-    root_file::seal_at::<4>(&source, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    root_file::seal_at::<4>(&source, R1, passphrase(), UnlockOptions::STANDARD).unwrap();
 
     let leftover = scratch.path().join(".root.age.0123456789abcdef.tmp");
     let original = b"left by an earlier publication";
@@ -550,7 +550,7 @@ fn restore_preserves_leftovers_until_init() {
         Some(pin),
         None,
         passphrase(),
-        UnlockOptions::Standard,
+        UnlockOptions::STANDARD,
     )
     .unwrap();
     assert!(adopted.encode().as_slice() == R1);
@@ -579,8 +579,10 @@ fn assert_refuses_restore_source(source: &Path, destination: &Path) -> FileResto
         "{result:?}"
     );
     assert!(
-        matches!(&result, Err(FileRestoreError::File(RootFileError::Io(error)))
-            if error.kind() == io::ErrorKind::InvalidInput),
+        matches!(
+            &result,
+            Err(FileRestoreError::File(RootFileError::PathRefused(_)))
+        ),
         "{source:?}: {result:?}"
     );
     result.unwrap_err()
@@ -660,7 +662,7 @@ fn restore_accepts_another_finals_lock_and_temporary_names() {
         result
     });
     assert!(results.iter().all(Result::is_ok), "{names:?}: {results:?}");
-    let restored = root_file::open(&destination, passphrase(), UnlockOptions::Standard).unwrap();
+    let restored = root_file::open(&destination, passphrase(), UnlockOptions::STANDARD).unwrap();
     assert!(restored.as_slice() == R1);
 }
 
@@ -677,7 +679,7 @@ fn restore_refuses_a_symlink_or_non_directory_as_its_source_parent() {
     let backups = scratch.path().join("backups");
     fs::create_dir(&backups).unwrap();
     let backup = backups.join("backup.age");
-    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::STANDARD).unwrap();
     let alias = scratch.path().join("alias");
     symlink(&backups, &alias).unwrap();
     let cycle = scratch.path().join("cycle");
@@ -729,13 +731,15 @@ fn restore_refuses_a_symlink_source() {
     let backup = scratch.path().join("backup.age");
     let source = scratch.path().join("alias.age");
     let destination = scratch.path().join("root.age");
-    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::STANDARD).unwrap();
     symlink(&backup, &source).unwrap();
 
     let result = restore_fixture(&source, &destination);
     assert!(
-        matches!(&result, Err(FileRestoreError::File(RootFileError::Io(error)))
-            if error.raw_os_error() == Some(libc::ELOOP)),
+        matches!(
+            &result,
+            Err(FileRestoreError::File(RootFileError::PathRefused(_)))
+        ),
         "{result:?}"
     );
     assert!(!destination.exists());
@@ -762,8 +766,10 @@ fn restore_refuses_a_fifo_source_without_waiting_for_a_writer() {
         .recv_timeout(std::time::Duration::from_secs(5))
         .expect("restore waited for a FIFO writer");
     assert!(
-        matches!(&result, Err(FileRestoreError::File(RootFileError::Io(error)))
-            if error.kind() == io::ErrorKind::InvalidInput),
+        matches!(
+            &result,
+            Err(FileRestoreError::File(RootFileError::PathRefused(_)))
+        ),
         "{result:?}"
     );
     assert!(!destination.exists());
@@ -775,15 +781,17 @@ fn restore_refuses_source_paths_with_trailing_separators() {
     let scratch = tempdir().unwrap();
     let backup = scratch.path().join("backup.age");
     let destination = scratch.path().join("root.age");
-    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::Standard).unwrap();
+    root_file::seal_at::<4>(&backup, R1, passphrase(), UnlockOptions::STANDARD).unwrap();
 
     for suffix in ["/", "/."] {
         let mut source = backup.as_os_str().to_owned();
         source.push(suffix);
         let result = restore_fixture(Path::new(&source), &destination);
         assert!(
-            matches!(&result, Err(FileRestoreError::File(RootFileError::Io(error)))
-                if error.kind() == io::ErrorKind::InvalidInput),
+            matches!(
+                &result,
+                Err(FileRestoreError::File(RootFileError::PathRefused(_)))
+            ),
             "{source:?}: {result:?}"
         );
         assert!(!destination.exists());
@@ -799,13 +807,19 @@ fn restore_refuses_a_noncanonical_destination() {
     let source = backups.join("backup.age");
     let destination = scratch.path().join("Root.age");
     let pin = RootPayload::decode(R1).unwrap().repo_id();
-    let options = UnlockOptions::Standard;
+    let options = UnlockOptions::STANDARD;
     root_file::seal_at::<4>(&source, R1, passphrase(), options).unwrap();
 
     assert!(matches!(
-        root_file::restore(&source, &destination, pin, passphrase(), passphrase(), options),
-        Err(FileRestoreError::File(RootFileError::Io(error)))
-            if error.kind() == io::ErrorKind::InvalidInput
+        root_file::restore(
+            &source,
+            &destination,
+            pin,
+            passphrase(),
+            passphrase(),
+            options
+        ),
+        Err(FileRestoreError::File(RootFileError::PathRefused(_)))
     ));
     assert!(!destination.exists());
     assert!(!scratch.path().join(".Root.age.lock").exists());
@@ -822,9 +836,9 @@ fn two_repositories_serialize_root_derivations() {
     };
     if let Some((scratch, slot)) = worker() {
         let options = if slot == "log18" {
-            UnlockOptions::AllowLogN18
+            UnlockOptions::ALLOW_LOG_N_18
         } else {
-            UnlockOptions::Standard
+            UnlockOptions::STANDARD
         };
         let expected = if slot == "log18" {
             unlock("first")

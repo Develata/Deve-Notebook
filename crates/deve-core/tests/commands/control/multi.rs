@@ -221,6 +221,61 @@ fn dead_in_both_reason_from_t0() {
 }
 
 #[test]
+fn redo_preview_preserves_an_unplaced_ancestor_before_it_moves_to_trash() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let x = directory(&mut e, 1, 70, "x");
+    let d = make(&mut e, 2, at(71, [OpId(x.0)]), x, "file");
+    let p = write(&mut e, 3, d, at(72, [OpId(d.0)]), 0, 0, "x");
+    let text = one(&apply(
+        &mut e,
+        4,
+        &undo(at(73, [p]), 72),
+        &[(Target::Doc(d), true)],
+    ));
+    let t = trash(&mut e, 5, x, at(70, [OpId(d.0)]));
+    let movement = one(&apply(
+        &mut e,
+        6,
+        &undo(at(74, [t]), 70),
+        &[(Target::Tree, true)],
+    ));
+    // Both the creation and the trash move of x were undone. A joint
+    // redo would place x in TRASH, but the refusal names the old hole.
+    assert_eq!(parent(&mut e, x), None);
+    assert_eq!(parent(&mut e, d), Some(x));
+    let mut positions = vec![
+        TreePositions {
+            node: x,
+            base: None,
+            current: None,
+        },
+        TreePositions {
+            node: d,
+            base: pos(x, "file"),
+            current: pos(x, "file"),
+        },
+    ];
+    positions.sort_by_key(|p| p.node);
+    for (n, branch) in [(7, MAIN), (8, B)] {
+        let base = CommandBase {
+            branch,
+            ..at(75, [text, movement])
+        };
+        reject(
+            &mut e,
+            n,
+            &redo(base, [text, movement]),
+            Code::TargetUnplaced,
+            Detail::TreePositions(positions.clone()),
+        );
+    }
+    let mut e = db.reopen(e);
+    assert_eq!(parent(&mut e, x), None);
+    assert_eq!(parent(&mut e, d), Some(x));
+}
+
+#[test]
 fn tree_only_while_trashed() {
     let db = Db::host();
     let mut e = db.engine();

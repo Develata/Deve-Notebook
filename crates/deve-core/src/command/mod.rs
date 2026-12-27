@@ -54,7 +54,8 @@ impl Session {
     }
 
     /// The bound author. None for another key than the host's, and when the
-    /// host key's unrevoked grants named no author, or several, at open.
+    /// host key's unrevoked grants had no default author at open (see
+    /// `deve_ledger::store::identity::AuthorRead`).
     pub fn author(&self) -> Option<ActorId> {
         self.author
     }
@@ -116,7 +117,7 @@ pub(crate) struct EditLimits {
 impl Default for EditLimits {
     fn default() -> Self {
         Self {
-            diff: None,
+            diff: Some(crate::diff::DiffLimits::V1),
             body: deve_ledger::MAX_BODY_LEN,
             probes: base::PROBES,
         }

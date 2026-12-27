@@ -7,7 +7,7 @@ mod common;
 
 use common::{
     Fixture, Running, WAIT,
-    cli::{ask, asked, last_line, result, root, said},
+    cli::{ask, asked, done, last_line, result, root, said},
     faults::{COMMIT_ERRORS, CommitError, commit_failing, stopped_by},
     host::{
         command,
@@ -29,7 +29,8 @@ use deve_app::{
     state::{self, StateRoot},
 };
 use deve_model::{
-    NodeId, NodeKind, Payload, Revocation, RevocationReason, SignerKey,
+    ActorId, NodeId, NodeKind, OpId, Payload, Revocation, RevocationReason, SignerKey,
+    code::Code,
     json::Encode,
     request::{Command, CommandBase, RequestV1},
     wire::{
@@ -105,6 +106,11 @@ async fn receipt(f: &Fixture, peer: &mut Peer, request: &Value) -> Value {
 
 /// How often a lost answer is asked for.
 const STATUSES: usize = 3;
+
+/// What a removal says of a request that a host may still carry out (D147).
+fn removed_late(entry: &str) -> Value {
+    json!({"id": entry, "state": "removed", "may_still_commit": true})
+}
 
 /// A create whose reply was lost has its receipt given to the next run, which makes
 /// nothing. The run after that is a new action.
@@ -838,7 +844,7 @@ fn cli_journal_corrupt_entry() {
                 continue;
             }
             assert_eq!(gone.exit, 0, "{damage}: {gone:?}");
-            assert_eq!(gone.last["result"], is(&entry, "removed"));
+            assert_eq!(gone.last["result"], removed_late(&entry));
             assert!(!path.exists() && files(&front, "rejected").is_empty());
             assert_eq!(journal.join("aside").exists(), damage == "link");
         }
@@ -918,8 +924,11 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         let calls = seen.calls().split_off(before);
         let methods: Vec<_> = calls.iter().map(|call| &call["method"]).collect();
+        // Then whether it is revoked now, which any session may ask.
         let way = ["hello", "session.bind", "request.status", "entry.submit"];
-        assert_eq!(methods, way);
+        assert_eq!(methods[..4], way);
+        assert_eq!(methods[4..], ["hello", "identity.grants"]);
+        assert_eq!(told.settled[0]["revoked"], false);
         assert_eq!(calls[1]["params"]["key"], entry[..64]);
         tell(&with_old, &["request", "abandon"], &[&granted]);
 
@@ -931,7 +940,14 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
         assert!(gone.settled.is_empty(), "its result is out of reach");
+        // What the host with that key had ended with it.
+        assert_eq!(gone.last["result"], is(&entry, "removed"));
         assert!(entries(&front).is_empty());
+        // A signed entry can have been sent by any session of its key.
+        let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
+        let granted = leave_of(&front, old, &action, 8, None, signed.encode());
+        let gone = tell(&front, &["request", "abandon"], &[&granted]);
+        assert_eq!(gone.last["result"], removed_late(&granted), "{gone:?}");
         drop(host);
     });
 }
@@ -981,8 +997,10 @@ fn an_entry_of_another_place_is_never_sent() {
             assert_eq!((other.exit, other.named().len()), (0, 0), "{other:?}");
         }
         assert!(sent(&seen).iter().all(|id| *id != entry[65..]));
+        // The host of that place was not asked, and can have it.
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
+        assert_eq!(gone.last["result"], removed_late(&entry));
         assert!(entries(&front).is_empty());
     });
 }
@@ -1384,6 +1402,10 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         assert!(told.settled.is_empty());
         assert_eq!(told.last["result"], is(&command, "removed"));
         assert_eq!(calls, ["hello", "session.bind", "request.status"]);
+        // It ended with the host that had the key, and nobody is told that it may come.
+        let another = create_left(front, 9, "b", None);
+        let (exit, out, _) = said(ask(front, &["request", "abandon"], &[&another]));
+        assert_eq!((exit, out), (0, format!("removed {another}\n")));
         assert_eq!(entries(front), from_ref(&signed));
 
         // The key comes back once more. The request is gone for good, and nothing asks.
@@ -1398,6 +1420,154 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         assert_eq!(names(&listing(&mut peer, NodeId::ROOT).await), ["a"]);
         let told = tell(front, &["request", "resend"], &[&signed]);
         assert_eq!(told.exit, 0, "{told:?}");
+    });
+}
+
+/// A grant to the host's key that names a further person. New sessions have no author then.
+async fn further_person(f: &Fixture, peer: &mut Peer, number: u8) -> OpId {
+    let mut grant = grant_op(f.repo, f.key(), number, [f.genesis()].into());
+    let Payload::Grant(named) = &mut grant.payload else {
+        unreachable!()
+    };
+    named.authors[0].actor = ActorId([5; 32]);
+    let grant = Call::EntrySubmit(f.entry(number, &signed(&grant)));
+    committed(peer.call(&grant).await.unwrap())
+}
+
+async fn revoke(f: &Fixture, peer: &mut Peer, number: u8, of: OpId, after: OpId) {
+    let mut end = grant_op(f.repo, f.key(), number, [after].into());
+    end.payload = Payload::Revocation(Revocation {
+        grant: of,
+        reason: RevocationReason::Revoked,
+    });
+    let end = Call::EntrySubmit(f.entry(number, &signed(&end)));
+    committed(peer.call(&end).await.unwrap());
+}
+
+/// D128: the host does not know the request, has its key, and has another author by now, or
+/// none. A command is given up, since no session that is opened now sends it. A signed entry
+/// stays.
+#[test]
+fn a_command_of_another_author_can_be_given_up() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let lossy = Lossy::new(&mut f, "doc.create", true);
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let (request, command) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
+        lossy.back();
+        let (front, seen) = (&lossy.front, &lossy.seen);
+        let frame = grant(f.repo, SignerKey([3; 32]), 3, [f.genesis()].into());
+        let frames = [&frame[..]];
+        let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
+        let grantee = Target {
+            kind: TargetKind::Grantee,
+            id: vec![3; 32],
+        };
+        let action = action(&f, "grant", Some(grantee), None);
+        let signed = leave(front, &action, 7, None, signed.encode());
+        let abandon = |entry: &str| tell(front, &["request", "abandon"], &[entry]);
+
+        // A resend shows the way out, and changes nothing. So does the same command.
+        let further = further_person(&f, &mut peer, 20).await;
+        let told = tell(front, &["request", "resend"], &[&command]);
+        assert_eq!((told.exit, told.code()), (3, "AuthorNotBound"));
+        assert_eq!(told.last["result"], table([is(&command, "kept")]));
+        let message = told.last["error"]["message"].as_str().unwrap();
+        let way = "its author is not this device's author now, and `deve request abandon` clears it, together with its input. If it was sent before, the host may still carry it out";
+        assert!(message.contains(way), "{message}");
+        let same = tell(front, &["doc", "create"], &["--path", "/a"]);
+        assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
+        assert!(only_new_action(&same, &command).contains(way), "{same:?}");
+        let listed = result(ask(front, &["request", "list"], &["--status"]));
+        let rows = listed["entries"].as_array().unwrap();
+        let unknown = |row: &Value| row["status"] == "unknown";
+        assert!(rows.len() == 2 && rows.iter().all(unknown), "{listed}");
+        let told = abandon(&signed);
+        assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        assert_eq!(told.last["result"], is(&signed, "kept"));
+
+        // The device has its author again, and with it the command could still be sent.
+        revoke(&f, &mut peer, 21, further, further).await;
+        let told = abandon(&command);
+        assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        let message = told.last["error"]["message"].as_str().unwrap();
+        let way = format!("deve request resend {command}");
+        assert!(message.contains(&way), "{message}");
+        assert_eq!(entries(front).len(), 2);
+
+        further_person(&f, &mut peer, 22).await;
+        let before = seen.methods().len();
+        let told = abandon(&command);
+        assert_eq!(told.exit, 0, "{told:?}");
+        assert!(told.settled.is_empty());
+        assert_eq!(told.last["result"], removed_late(&command));
+        assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
+        assert_eq!(entries(front), from_ref(&signed));
+
+        // Nothing asks about it any more. It never reached the host, so nothing comes of it.
+        let same = tell(front, &["doc", "create"], &["--path", "/a"]);
+        assert_eq!((same.exit, same.code()), (1, "AuthorNotBound"));
+        let status = status_of(&f, &mut peer, &request).await;
+        assert_eq!(status, StatusOutcome::Unknown);
+        assert_eq!(listing(&mut peer, NodeId::ROOT).await, []);
+        let told = tell(front, &["request", "resend"], &[&signed]);
+        assert_eq!(told.exit, 0, "{told:?}");
+    });
+}
+
+/// D145: giving up a command withdraws nothing. It was sent, and the host has not judged it
+/// yet when its entry goes. It is then judged with the author of the session that sent it,
+/// and commits as long as a grant that is not revoked names that one.
+#[test]
+fn a_command_that_was_given_up_can_still_commit() {
+    with_cli(async {
+        for revoked in [false, true] {
+            let mut f = Fixture::initialized();
+            let gate = Gate::new(&mut f, "doc.create");
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            let create = ask(&gate.front, &["doc", "create"], &["--path", "/a"]);
+            let mut create = Running::spawn(create);
+            gate.arrived();
+            // The CLI dies. Its message waits, and the host still has its session.
+            create.child().kill().unwrap();
+            create.child().wait().unwrap();
+            let entry = entries(&gate.front).remove(0);
+            let request = request_of(&gate.front, &entry);
+
+            let further = further_person(&f, &mut peer, 20).await;
+            if revoked {
+                revoke(&f, &mut peer, 21, f.genesis(), further).await;
+            }
+            let before = gate.seen.methods().len();
+            let out = done(ask(&gate.front, &["request", "abandon"], &[&entry]));
+            let late = "if it was sent before, the host may still carry it out";
+            assert_eq!(out, format!("removed {entry}\n  {late}\n"));
+            assert_eq!(gate.seen.methods()[before..], ["hello", "request.status"]);
+            assert!(entries(&gate.front).is_empty());
+            assert_eq!(listing(&mut peer, NodeId::ROOT).await, []);
+
+            gate.open();
+            let end = Instant::now() + WAIT;
+            let receipt = loop {
+                match status_of(&f, &mut peer, &request).await {
+                    StatusOutcome::Receipt(receipt) => break receipt,
+                    other => assert!(Instant::now() < end, "{other:?}"),
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            let nodes = listing(&mut peer, NodeId::ROOT).await;
+            match (&receipt.state, revoked) {
+                (ReceiptState::Committed, false) => assert_eq!(names(&nodes), ["a"]),
+                (ReceiptState::Rejected(rejection), true) => {
+                    assert_eq!(rejection.code, Code::SigningRefusedRevoked);
+                    assert_eq!(nodes, []);
+                }
+                _ => panic!("{receipt:?}"),
+            }
+            assert!(entries(&gate.front).is_empty());
+        }
     });
 }
 
@@ -1531,8 +1701,8 @@ fn cli_journal_abandon_waiting() {
         let (front, seen) = behind(&mut f, |_| Fate::Pass);
         let host = f.start();
         let mut peer = host.client().await.0;
-        let missing = grant(f.repo, f.key(), 2, [f.genesis()].into());
-        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&missing).unwrap().body);
+        let parent = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&parent).unwrap().body);
         let frame = grant(f.repo, f.key(), 3, [missing].into());
         let frames = [&frame[..]];
         let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
@@ -1564,7 +1734,7 @@ fn cli_journal_abandon_waiting() {
         let told = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&entry, "removed"));
+        assert_eq!(told.last["result"], removed_late(&entry));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         let listed = result(ask(&front, &["request", "list"], &["--all"]));
         assert_eq!(listed, list([]));
@@ -1579,6 +1749,12 @@ fn cli_journal_abandon_waiting() {
             StatusOutcome::Waiting,
             "the claim stays with the host"
         );
+
+        // What it waits for comes, and then a resend that was on its way.
+        let parent = Call::EntrySubmit(f.entry(2, &parent));
+        committed(peer.call(&parent).await.unwrap());
+        let late = Call::EntrySubmit(f.entry(7, &frame));
+        committed(peer.call(&late).await.unwrap());
     });
 }
 

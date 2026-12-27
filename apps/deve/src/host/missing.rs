@@ -4,7 +4,7 @@ use deve_ledger::store::codec::{OPS_PER_PAGE, RequestKey};
 use deve_model::{OpId, SignerKey, wire::*};
 use std::io;
 
-/// Provisional cache bounds. Sixteen slots limit the linear search. 24 MiB
+/// Shared cache bounds (D137 (4)). Sixteen slots limit the linear search. 24 MiB
 /// holds a maximum 524,288-ID list (16 MiB) and leaves room for a smaller one.
 #[derive(Clone, Copy, Debug)]
 pub struct MissingLimits {
@@ -151,6 +151,59 @@ mod tests {
             cache.page(key.creating_key, m),
             Err(invalid("page", ParamRule::NoSuchPage))
         );
+    }
+
+    #[test]
+    fn different_creating_keys_share_both_fifo_limits() {
+        let defaults = MissingLimits::default();
+        let one = size_of::<Slot>() + size_of::<OpId>();
+        eprintln!("missing slot: {} bytes", size_of::<Slot>());
+        for (limits, capacity) in [
+            (defaults, defaults.entries),
+            (
+                MissingLimits {
+                    bytes: 2 * one,
+                    ..defaults
+                },
+                2,
+            ),
+        ] {
+            let mut cache = Missing::new(limits);
+            let a = SignerKey([1; 32]);
+            let b = SignerKey([2; 32]);
+            let remember = |cache: &mut Missing, creating_key, n| {
+                let key = RequestKey {
+                    creating_key,
+                    request_id: [n; 16],
+                };
+                let digest = [3; 32];
+                let w = cache.remember(key, digest, vec![OpId([n; 32])]).unwrap();
+                RequestMissing {
+                    request_id: key.request_id,
+                    digest,
+                    judgment: w.judgment,
+                    page: 0,
+                }
+            };
+            let first = remember(&mut cache, a, 0);
+            let second = remember(&mut cache, b, 0);
+            for n in 2..capacity {
+                remember(&mut cache, b, n as u8);
+            }
+            assert_eq!(
+                cache.page(b, first.clone()),
+                Err(Error::PageCursorInvalidWaitingExpired(Empty {}))
+            );
+            assert!(cache.page(a, first.clone()).is_ok());
+            // Reading A did not make it more recent. B may occupy every slot.
+            let last = remember(&mut cache, b, capacity as u8);
+            assert_eq!(
+                cache.page(a, first),
+                Err(Error::PageCursorInvalidWaitingExpired(Empty {}))
+            );
+            assert!(cache.page(b, second).is_ok());
+            assert!(cache.page(b, last).is_ok());
+        }
     }
 
     #[test]

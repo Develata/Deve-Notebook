@@ -219,7 +219,7 @@ impl Reader {
         &self,
         heads: &mut DeliveryHeads,
     ) -> Result<std::result::Result<Option<DeliveryStep>, LiveCutInvalid>> {
-        self.read(|rows| {
+        let prepared = self.read(|rows| {
             let at = heads.position;
             let tip = match validate(rows, at)? {
                 Ok(tip) => tip,
@@ -240,25 +240,33 @@ impl Reader {
                 heads.prepare(rows, &self.versions, &admissions, &mut changed)?;
             }
 
-            // No fallible work after this point. Move out each old set just once.
-            let before = changed
-                .into_iter()
-                .map(|(slot, set)| {
-                    let next = set.into_iter().collect();
-                    (slot, std::mem::replace(&mut heads.heads[slot], next))
-                })
-                .collect();
-            heads.position = DeliveryPosition {
+            let position = DeliveryPosition {
                 number,
                 fingerprint: row.fingerprint,
                 ..at
             };
-            Ok(Ok(Some(DeliveryStep {
-                position: heads.position,
-                admissions,
-                before,
-            })))
-        })
+            Ok(Ok(Some((position, admissions, changed))))
+        })?;
+        // Even a successful snapshot can fail the final disk check in read_result.
+        // Only now publish the step, moving each old set out once.
+        let (position, admissions, changed) = match prepared {
+            Err(reason) => return Ok(Err(reason)),
+            Ok(None) => return Ok(Ok(None)),
+            Ok(Some(step)) => step,
+        };
+        let before = changed
+            .into_iter()
+            .map(|(slot, set)| {
+                let next = set.into_iter().collect();
+                (slot, std::mem::replace(&mut heads.heads[slot], next))
+            })
+            .collect();
+        heads.position = position;
+        Ok(Ok(Some(DeliveryStep {
+            position,
+            admissions,
+            before,
+        })))
     }
 }
 

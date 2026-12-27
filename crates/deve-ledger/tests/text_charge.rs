@@ -17,6 +17,8 @@ extern crate deve_ledger as reference_crate;
 #[path = "common/allocations.rs"]
 mod allocations;
 mod common;
+#[path = "text_charge/covers.rs"]
+mod covers;
 mod harness;
 mod persistent;
 mod support;
@@ -126,12 +128,16 @@ fn heads(world: &World, ops: &[Signed]) -> Frontier {
     ids.filter(|id| !named.contains(id)).collect()
 }
 
+fn freed<T>(value: T) -> u64 {
+    let before = allocations::snapshot().live;
+    drop(value);
+    before.wrapping_sub(allocations::snapshot().live) as u64
+}
+
 /// `charge` against what dropping `value` frees. A view lives in a box in
 /// the cache, and so does a judging replica: `value` is that box.
 fn check<T>(case: &str, charge: u64, value: Box<T>) {
-    let before = allocations::snapshot().live;
-    drop(value);
-    let freed = before.wrapping_sub(allocations::snapshot().live) as u64;
+    let freed = freed(value);
     println!(
         "{case}: charged {charge} B, freed {freed} B, {:.3}",
         charge as f64 / freed as f64
@@ -259,7 +265,7 @@ mod judging {
     use support::key;
 
     /// The judging replica the store keeps for `doc`, taken out of it.
-    fn check_judge(case: &str, store: &mut Store, doc: DocId) {
+    pub(super) fn check_judge(case: &str, store: &mut Store, doc: DocId) {
         let kept = store.test_hot().iter().find(|(d, _)| *d == doc).unwrap().1;
         let judge = Box::new(store.metrics_take_replica(doc).unwrap().unwrap());
         assert_eq!(judge.charge(), Some(kept), "{case}");

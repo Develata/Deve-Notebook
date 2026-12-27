@@ -5,9 +5,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[path = "../../../../deve-ledger/tests/common/allocations.rs"]
-mod allocations;
+pub(super) mod allocations;
 
-fn trace(run: impl FnOnce()) -> Vec<(Point, usize)> {
+pub(super) fn trace(run: impl FnOnce()) -> Vec<(Point, usize)> {
     trace_checked(|_, _| {}, run)
 }
 
@@ -27,7 +27,7 @@ fn trace_checked(
     Rc::into_inner(points).unwrap().into_inner()
 }
 
-fn selected(points: &[(Point, usize)], kinds: &[Point]) -> Vec<(Point, usize)> {
+pub(super) fn selected(points: &[(Point, usize)], kinds: &[Point]) -> Vec<(Point, usize)> {
     points
         .iter()
         .copied()

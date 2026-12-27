@@ -311,25 +311,34 @@ fn lock_probe_refuses_recovery_before_writes() {
 mod author {
     use super::*;
     use deve_ledger::store::identity::{AuthorGrants, AuthorRead, Cut, Grants};
-    use deve_model::{ActorId, IntentId, Payload};
+    use deve_model::{ActorId, ActorKind, IntentId, Payload};
     use proptest::prelude::*;
     use std::collections::BTreeSet;
 
-    fn check_order(rows: &[(u32, bool, Vec<u8>)]) -> AuthorRead {
+    type Entries = Vec<(ActorId, ActorKind)>;
+
+    /// Feeds the grants in this order, and compares every step with the set of
+    /// the actors that a live grant names as anything but an external editor.
+    fn check_order<'a>(rows: impl IntoIterator<Item = &'a (bool, Entries)>) -> AuthorRead {
         let mut grants = AuthorGrants::default();
-        let mut live = 0;
+        let mut live = false;
         let mut distinct = BTreeSet::new();
-        for (_, revoked, ids) in rows {
-            let actors = ids.iter().map(|id| ActorId([*id; 32]));
+        for (revoked, entries) in rows {
             if !revoked {
-                live += 1;
-                distinct.extend(actors.clone());
+                live = true;
+                distinct.extend(
+                    entries
+                        .iter()
+                        .filter(|(_, kind)| *kind != ActorKind::ExternalEditor)
+                        .map(|(actor, _)| *actor),
+                );
             }
-            assert_eq!(grants.add(*revoked, actors).is_break(), distinct.len() > 1);
+            let stopped = grants.add(*revoked, entries.iter().copied()).is_break();
+            assert_eq!(stopped, distinct.len() > 1);
             assert_eq!(
                 grants.read(),
                 AuthorRead {
-                    has_grant: live > 0,
+                    has_grant: live,
                     author: (distinct.len() == 1).then(|| *distinct.first().unwrap()),
                 }
             );
@@ -337,22 +346,60 @@ mod author {
         grants.read()
     }
 
+    /// Mostly external editors, so that one other actor among them is common.
+    fn entry() -> impl Strategy<Value = (ActorId, ActorKind)> {
+        let kind = prop_oneof![
+            6 => Just(ActorKind::ExternalEditor),
+            1 => Just(ActorKind::Person),
+            1 => Just(ActorKind::Agent),
+            1 => Just(ActorKind::Plugin),
+            1 => Just(ActorKind::Peer),
+        ];
+        ((1u8..5).prop_map(|id| ActorId([id; 32])), kind)
+    }
+
     proptest! {
         #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
         #[test]
         fn any_grant_order_matches_set(mut rows in prop::collection::vec(
-            (any::<u32>(), any::<bool>(), prop::collection::vec(1u8..5, 0..5)), 0..20
+            (any::<u32>(), (any::<bool>(), prop::collection::vec(entry(), 0..5))), 0..8
         )) {
-            let expected = check_order(&rows);
+            let expected = check_order(rows.iter().map(|row| &row.1));
             rows.sort_by_key(|row| row.0);
-            prop_assert_eq!(check_order(&rows), expected);
+            prop_assert_eq!(check_order(rows.iter().map(|row| &row.1)), expected);
         }
+    }
+
+    /// Every sequence of at most four grants that name one or two of two
+    /// actors, each as a person or as an external editor, revoked or not.
+    #[test]
+    fn every_short_history_matches_the_set() {
+        let kinds = [ActorKind::Person, ActorKind::ExternalEditor];
+        let one = |id| kinds.map(|kind| (ActorId([id; 32]), kind));
+        let mut entries: Vec<Entries> = one(1).iter().chain(&one(2)).map(|&e| vec![e]).collect();
+        for a in one(1) {
+            entries.extend(one(2).map(|b| vec![a, b]));
+        }
+        let grants: Vec<(bool, Entries)> = [false, true]
+            .into_iter()
+            .flat_map(|revoked| entries.iter().map(move |e| (revoked, e.clone())))
+            .collect();
+        assert_eq!(grants.len(), 16);
+        let mut histories = 0;
+        for len in 0..=4u32 {
+            for n in 0..16usize.pow(len) {
+                check_order((0..len).map(|i| &grants[n / 16usize.pow(i) % 16]));
+                histories += 1;
+            }
+        }
+        assert_eq!(histories, 69_905);
     }
 
     #[test]
     fn empty_live_grant_counts_without_an_actor() {
         let mut grants = AuthorGrants::default();
-        assert!(grants.add(true, [support::actor("B")]).is_continue());
+        let person = |name| (support::actor(name), ActorKind::Person);
+        assert!(grants.add(true, [person("B")]).is_continue());
         assert!(!grants.read().has_grant);
         assert!(grants.add(false, []).is_continue());
         assert_eq!(
@@ -362,7 +409,7 @@ mod author {
                 author: None
             }
         );
-        assert!(grants.add(false, [support::actor("A")]).is_continue());
+        assert!(grants.add(false, [person("A")]).is_continue());
         assert_eq!(grants.read().author, Some(support::actor("A")));
     }
 
@@ -388,6 +435,99 @@ mod author {
         harness::signed(op, "R")
     }
 
+    fn typed(w: &World, id: u64, actor: &str, kind: ActorKind) -> Signed {
+        let mut op = grant(w, id, actor).op;
+        let Payload::Grant(g) = &mut op.payload else {
+            unreachable!()
+        };
+        g.authors[0].kind = kind;
+        g.authors[0].label = format!("label-{id}");
+        harness::signed(op, "R")
+    }
+
+    #[test]
+    fn only_external_editors_are_absent_from_the_default_binding() {
+        let dir = Directory::new();
+        let mut store = create(&dir);
+        let w = World::build();
+        let read = |s: &Store, k, live: bool, unique: Option<&str>| {
+            assert_eq!(
+                s.identity_author(key(k)).unwrap(),
+                AuthorRead {
+                    has_grant: live,
+                    author: unique.map(support::actor),
+                }
+            );
+        };
+        // B5's original signed g1, including E and P. Its display data
+        // and both entries remain available in the full identity read.
+        deliver(&mut store, w.get("g1"));
+        read(&store, "D1", true, Some("P"));
+        read(&store, "K", false, None);
+        let original = store
+            .identity_cut(&Cut::Tip, Grants::Key(key("D1")))
+            .unwrap();
+        let Payload::Grant(g) = &w.get("g1").op.payload else {
+            unreachable!()
+        };
+        assert_eq!(&original.grants[0].grant, g);
+
+        let typed = |n, name, kind| typed(&w, n, name, kind);
+        let e = typed(1100, "E", ActorKind::ExternalEditor);
+        let agent = typed(1101, "A", ActorKind::Agent);
+        let duplicate = typed(1102, "A", ActorKind::Agent);
+        let plugin = typed(1103, "B", ActorKind::Plugin);
+        let peer = typed(1104, "B", ActorKind::Peer);
+        for (op, unique) in [
+            (&e, None),
+            (&agent, Some("A")),
+            (&duplicate, Some("A")),
+            (&plugin, None),
+            (&revoke(&w, 1105, &plugin), Some("A")),
+            (&peer, None),
+            (&revoke(&w, 1106, &agent), None),
+            (&revoke(&w, 1107, &duplicate), Some("B")),
+            (&revoke(&w, 1108, &peer), None),
+        ] {
+            deliver(&mut store, op);
+            read(&store, "K", true, unique);
+        }
+        deliver(&mut store, &revoke(&w, 1109, &e));
+        read(&store, "K", false, None);
+    }
+
+    /// Each entry is judged by itself: an ID that is a person's in one live
+    /// grant is not lost to an external editor's entry of the same ID in
+    /// another, whichever comes first.
+    #[test]
+    fn an_actor_is_bound_by_its_entry_as_a_person_beside_one_as_an_editor() {
+        let w = World::build();
+        let person = typed(&w, 1200, "A", ActorKind::Person);
+        let editor = typed(&w, 1201, "A", ActorKind::ExternalEditor);
+        let other = typed(&w, 1202, "B", ActorKind::Person);
+        let read = |author: Option<&str>| AuthorRead {
+            has_grant: true,
+            author: author.map(support::actor),
+        };
+        for order in [[&person, &editor], [&editor, &person]] {
+            let dir = Directory::new();
+            let mut store = create(&dir);
+            deliver(&mut store, w.get("g1"));
+            for op in order {
+                deliver(&mut store, op);
+            }
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(Some("A")));
+            // The editor's entry does not take its ID out of the two persons.
+            deliver(&mut store, &other);
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(None));
+            deliver(&mut store, &revoke(&w, 1203, &other));
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(Some("A")));
+            // The editor's entry alone binds nobody.
+            deliver(&mut store, &revoke(&w, 1204, &person));
+            assert_eq!(store.identity_author(key("K")).unwrap(), read(None));
+        }
+    }
+
     #[test]
     fn tip_and_accumulator_agree_through_revocations() {
         let dir = Directory::new();
@@ -408,7 +548,7 @@ mod author {
                 if grants
                     .add(
                         !row.revocations.is_empty(),
-                        row.grant.authors.into_iter().map(|a| a.actor),
+                        row.grant.authors.into_iter().map(|a| (a.actor, a.kind)),
                     )
                     .is_break()
                 {

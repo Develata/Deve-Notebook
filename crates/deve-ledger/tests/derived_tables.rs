@@ -67,6 +67,11 @@ fn snapshot<const N: usize>(store: &Store, tables: [&str; N]) -> [TableRows; N] 
 }
 
 fn drop_tables(dir: &Directory, tables: &[&str]) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = dir.0.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let raw = Database::open(dir.0.join("ledger.redb")).unwrap();
     let txn = raw.begin_write().unwrap();
     for name in tables {
@@ -180,12 +185,74 @@ fn derived_online_and_two_causal_rebuild_orders() {
     assert_eq!(store.snapshot().unwrap(), answers);
 }
 
+// A readable generation is excluded (group_e_recovery_rejects_repeated_generation).
+// A row whose *value* no longer decodes has no say in the new delivery history.
+#[test]
+fn derived_replaces_unreadable_delivery_generations() {
+    let world = World::build();
+    let mut bad_version = [7; 17];
+    bad_version[0] = 2;
+    let options = Options {
+        // A malformed tag followed by this draw is still unreadable.
+        entropy: |bytes| {
+            bytes.fill(7);
+            Ok(())
+        },
+        ..Options::default()
+    };
+    for offline in [true, false] {
+        for value in [
+            Some(&[1, 2][..]),
+            Some(&bad_version),
+            Some(&[]),
+            Some(&[1; 16]),
+            Some(&[1; 18]),
+            None,
+        ] {
+            let dir = Directory::new();
+            let mut store = create(&dir, options);
+            seed(&mut store, &world, &["g1", "c0", "t0"]);
+            let primary = snapshot(&store, PRIMARY);
+            let answers = store.snapshot().unwrap();
+            let projections = snapshot(&store, TABLES);
+            store
+                .test_edit_raw_row("counters", b"generation", value)
+                .unwrap();
+            if offline {
+                store.close().unwrap();
+                Store::recover_derived(&dir.0, repo("R1"), options).unwrap();
+            } else {
+                store.rebuild_derived().unwrap();
+                assert_eq!(store.snapshot().unwrap(), answers);
+                store.close().unwrap();
+            }
+
+            let store = open(&dir, options);
+            let tip = store.reader().live_tip(&[]).unwrap();
+            assert_eq!(tip.position.generation, [7; 16]);
+            assert_eq!(tip.position.number, 0);
+            assert!(store.table_rows("delivery").unwrap().is_empty());
+            assert_eq!(snapshot(&store, PRIMARY), primary);
+            assert_eq!(snapshot(&store, TABLES), projections);
+            assert_eq!(store.snapshot().unwrap(), answers);
+        }
+    }
+}
+
 #[test]
 fn derived_recovers_pre_p5_store() {
     let dir = Directory::new();
     let file = dir.0.join("ledger.redb");
     fs::write(&file, include_bytes!("fixtures/pre-p5-store.redb.fixture")).unwrap();
-    let before = inspect_store_copy(&file, repo("R1")).unwrap();
+    // A writable redb inspection changes the header. Keep the inspection
+    // separate from the store and the checksums it will leave on close.
+    let inspect = || {
+        let copy = Directory::new();
+        let path = copy.0.join("ledger.redb");
+        fs::copy(&file, &path).unwrap();
+        inspect_store_copy(&path, repo("R1")).unwrap()
+    };
+    let before = inspect();
     let schema = before.tables["meta"]
         .iter()
         .find(|(key, _)| key == b"schema")
@@ -196,7 +263,7 @@ fn derived_recovers_pre_p5_store() {
         assert!(!before.tables.contains_key(table));
     }
     assert_refuses(&dir);
-    assert_eq!(inspect_store_copy(&file, repo("R1")).unwrap(), before);
+    assert_eq!(inspect(), before);
 
     let options = Options::default();
     Store::recover_derived(&dir.0, repo("R1"), options).unwrap();

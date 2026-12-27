@@ -4,7 +4,7 @@
 #[allow(dead_code)]
 mod common;
 use common::{
-    Fixture, WAIT, async_test, check_status, descriptor,
+    Fixture, WAIT, async_test, check_status, descriptor, deve,
     host::{
         Raw, command, command_as, create, entry,
         grant::{AUTHOR, grant, grant_op, signed},
@@ -290,13 +290,8 @@ fn ipc_read_admission_budget() {
         assert_eq!(unread, prefix, "read before admission");
         drop(tap);
         drop(taps.recv().await.unwrap());
-        for mut io in [early, silent] {
-            let mut response = String::new();
-            io.read_to_string(&mut response).await.unwrap();
-            assert_eq!(
-                response,
-                "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            );
+        for io in [early, silent] {
+            assert_busy(io).await;
         }
         for mut raw in reads {
             raw.frame_prefix(0x80, 1, b" ").await;
@@ -305,6 +300,170 @@ fn ipc_read_admission_budget() {
                 result(&text, "w", Method::RepoStatus),
                 Reply::RepoStatus(_)
             ));
+        }
+    });
+}
+
+/// The host refuses before reading a handshake and then closes the socket.
+async fn assert_busy(mut stream: UnixStream) {
+    let mut response = String::new();
+    stream.read_to_string(&mut response).await.unwrap();
+    assert_eq!(
+        response,
+        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    );
+}
+
+/// The shipped defaults (D137) with nothing of a test in the host: the product
+/// binary, started as `deve host`.
+#[test]
+fn ipc_default_connections() {
+    use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as TransportError};
+
+    run(async {
+        let limits = HostLimits::default();
+        assert_eq!(limits.connections, 12);
+        let f = Fixture::initialized();
+        let mut host = ready(&f, deve());
+        let stream = || async { UnixStream::connect(f.socket()).await.unwrap() };
+        let connect = |io| Client::connect(io, &limits, f.repo, f.instance());
+        let greet = async |peer: &mut Peer| {
+            let Response::Result(Reply::Hello(h)) =
+                peer.call(&common::host::hello()).await.unwrap()
+            else {
+                panic!("expected hello")
+            };
+            assert_eq!(h.limits, limits.wire);
+            assert_eq!((h.repo, h.instance), (f.repo, f.instance()));
+        };
+
+        let mut held = Vec::new();
+        for _ in 0..limits.connections {
+            let mut client = connect(stream().await).await.unwrap();
+            greet(&mut client).await;
+            held.push(client);
+        }
+        assert_busy(stream().await).await;
+        drop(held.pop().unwrap());
+
+        // The host may still be retiring the closed connection. Retry only the
+        // admission refusal, never a failed greeting or a failed read.
+        let mut fresh = tokio::time::timeout(WAIT, async {
+            loop {
+                match connect(stream().await).await {
+                    Ok(client) => break client,
+                    Err(Failure::Transport(TransportError::Busy)) => tokio::task::yield_now().await,
+                    Err(e) => panic!("reconnecting: {e}"),
+                }
+            }
+        })
+        .await
+        .expect("a reservation released");
+        greet(&mut fresh).await;
+        assert_busy(stream().await).await;
+        for peer in [&mut fresh, &mut held[0]] {
+            let Response::Result(Reply::RepoStatus(s)) =
+                peer.call(&Call::RepoStatus(Empty {})).await.unwrap()
+            else {
+                panic!("expected repo.status")
+            };
+            assert_eq!((s.repo, s.instance), (f.repo, f.instance()));
+            assert_eq!(s.state, RepoState::Initialized);
+        }
+        assert!(host.child().try_wait().unwrap().is_none(), "one host");
+    });
+}
+
+/// What `ipc_default_connections` does not reach: the byte budget beside the
+/// count, one byte short and with room to spare.
+#[test]
+fn ipc_candidate_connections() {
+    use deve_protocol::{client::Failure, limits::HostLimits, transport::Error as TransportError};
+
+    run(async {
+        const N: u32 = 12;
+        let limits = HostLimits::default();
+        let slot = limits.reservation_bytes();
+        let bytes = limits.host_bytes() + u64::from(N) * slot;
+        // The part 9 calculation includes a platform-sized assembler.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(
+            (limits.host_bytes(), slot, bytes),
+            (9_437_184, 25_798_397, 319_017_948)
+        );
+
+        // At the exact budget, then one byte short, then with a spare
+        // slot in bytes only. Raising the count alone buys only seven.
+        for (budget, expected) in [
+            (bytes, N),
+            (bytes - 1, N - 1),
+            (bytes + slot, N),
+            (192 << 20, 7),
+        ] {
+            let f = Fixture::initialized();
+            let host = f.start_with(|config, _| {
+                assert_eq!(config.limits.connections, N);
+                assert_eq!(config.limits.connection_bytes, bytes);
+                assert_eq!(config.replica_budget, 96 << 20);
+                assert_eq!(config.view_budget, 72 << 20);
+                assert_eq!(config.reads.versions.entries, 178);
+                assert_eq!(config.missing.entries, 16);
+                assert_eq!(config.missing.bytes, 24 << 20);
+                assert_eq!(config.limits.handshake_ms, 5_000);
+                assert_eq!(config.limits.hello_ms, 10_000);
+                assert_eq!(config.limits.wire.read_deadline_ms, 30_000);
+                assert_eq!(config.limits.write_ms, 30_000);
+                assert_eq!(config.drain, std::time::Duration::from_secs(5));
+                if budget != bytes {
+                    config.limits.connection_bytes = budget;
+                }
+            });
+            let check = |h: HelloResult| {
+                assert_eq!(h.limits, limits.wire);
+                assert_eq!((h.repo, h.instance), (f.repo, f.instance()));
+            };
+            let mut held = Vec::new();
+            for _ in 0..expected {
+                let (client, greeting) = host.client().await;
+                check(greeting);
+                held.push(client);
+            }
+            assert_busy(host.stream().await).await;
+            drop(held.pop().unwrap());
+
+            // The host may still be retiring the closed connection. Retry only
+            // the admission refusal, never a failed greeting or a failed read.
+            let mut fresh = tokio::time::timeout(WAIT, async {
+                loop {
+                    match Client::connect(host.stream().await, &host.limits, f.repo, f.instance())
+                        .await
+                    {
+                        Ok(client) => break client,
+                        Err(Failure::Transport(TransportError::Busy)) => {
+                            tokio::task::yield_now().await
+                        }
+                        Err(e) => panic!("reconnecting: {e}"),
+                    }
+                }
+            })
+            .await
+            .expect("a reservation released");
+            let Response::Result(Reply::Hello(h)) =
+                fresh.call(&common::host::hello()).await.unwrap()
+            else {
+                panic!("expected hello")
+            };
+            check(h);
+            assert_busy(host.stream().await).await;
+            for peer in [&mut fresh, &mut held[0]] {
+                let Response::Result(Reply::RepoStatus(s)) =
+                    peer.call(&Call::RepoStatus(Empty {})).await.unwrap()
+                else {
+                    panic!("expected repo.status")
+                };
+                assert_eq!((s.repo, s.instance), (f.repo, f.instance()));
+                assert_eq!(s.state, RepoState::Initialized);
+            }
         }
     });
 }
@@ -582,8 +741,29 @@ fn ipc_session_author_fixed() {
         let (mut original, h) = host.client().await;
         assert_eq!(h.author, Some(AUTHOR));
         let (mut writer, _) = host.client().await;
+        let mut editor = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+        let Payload::Grant(g) = &mut editor.payload else {
+            unreachable!()
+        };
+        g.authors[0].actor = ActorId([5; 32]);
+        g.authors[0].kind = ActorKind::ExternalEditor;
+        let added = committed(
+            &mut writer,
+            &Call::EntrySubmit(f.entry(20, &signed(&editor))),
+        )
+        .await;
+        // D121: a session opened beside the editor commits as Alice.
+        let (mut beside, h) = host.client().await;
+        assert_eq!(h.author, Some(AUTHOR));
+        let mut other = create(&f).command.into_command();
+        let Command::DocCreate { name, base, .. } = &mut other else {
+            unreachable!()
+        };
+        (*name, base.intent) = ("beside", IntentId([6; 16]));
+        committed(&mut beside, &Call::Command(command(&f, 6, other))).await;
+
         let bob = ActorId([4; 32]);
-        let mut add = grant_op(f.repo, f.key(), 3, [f.genesis()].into());
+        let mut add = grant_op(f.repo, f.key(), 3, [added.ops[0].op].into());
         let Payload::Grant(g) = &mut add.payload else {
             unreachable!()
         };
@@ -972,7 +1152,11 @@ fn ipc_server_build_host() {
 fn ipc_edit_builder_defect() {
     run(async {
         let f = Fixture::initialized();
-        let host = f.start();
+        // Exercise a host without whole-text support, then reopen with
+        // the product defaults and the same request ID.
+        let host = f.start_with(|_, env| {
+            env.tune_engine = Some(Box::new(|engine| engine.test_disable_whole_text()));
+        });
         let (mut peer, _) = host.client().await;
         let created = committed(&mut peer, &Call::Command(create(&f))).await;
         let op = created.ops[0].op;
@@ -1030,7 +1214,6 @@ fn ipc_edit_builder_defect() {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let host = f.start_with(|_, env| {
             env.tune_engine = Some(Box::new(move |engine| {
-                engine.test_enable_whole_text();
                 engine.test_fail_next_diff_check();
                 assert!(tx.send(engine.test_reader()).is_ok());
             }));

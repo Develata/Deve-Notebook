@@ -5,6 +5,9 @@
 #[allow(dead_code)]
 mod common;
 
+#[path = "cli_recover/check.rs"]
+mod check;
+
 use common::{
     Fixture, Running, WAIT, async_test, deve, failed,
     host::{grant::grant, raw_to, result},
@@ -90,6 +93,71 @@ fn refused_start(f: &Fixture, code: &str) -> String {
     command
 }
 
+/// D138. A commit is confirmed, its receipt goes bad on the disk, and a read
+/// reports it. Then nothing opens the store again: both ways to start, the
+/// check and the recovery refuse, each time, and the table stays. Without it
+/// the start could come back without the commit.
+#[test]
+fn a_store_that_reported_damage_does_not_start_again() {
+    use deve_ledger::store::{StoreError, codec::RequestKey, damage::trace};
+    use std::os::unix::fs::FileExt;
+    let f = fixture();
+    let call = entry(&f);
+    let Call::EntrySubmit(sent) = &call else {
+        unreachable!()
+    };
+    let frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
+    let key = RequestKey {
+        creating_key: sent.creating_key,
+        request_id: sent.request_id,
+    };
+    let ledger = f.store.join("ledger.redb");
+    let receipt = |byte: u8| {
+        let bytes = fs::read(&ledger).unwrap();
+        let file = fs::File::options().write(true).open(&ledger).unwrap();
+        let rest = &sent.digest[1..];
+        let found = bytes.windows(rest.len()).enumerate();
+        let places: Vec<_> = found
+            .filter(|(_, b)| *b == rest)
+            .map(|(i, _)| i as u64 - 1)
+            .collect();
+        assert!(!places.is_empty());
+        for at in places {
+            file.write_all_at(&[byte], at).unwrap();
+        }
+    };
+    // A cold cache, so that the running store reads the page again.
+    trace(&[], || {
+        let mut store = f.open();
+        store
+            .settle_entry(key, f.repo, sent.digest, &[&frame], &|| Some(1))
+            .unwrap();
+        receipt(sent.digest[0] ^ 1);
+        assert!(matches!(
+            store.request_status(key, sent.digest),
+            Err(StoreError::StoreCorrupt("changed ledger block"))
+        ));
+        assert!(store.close().is_err());
+    });
+    let table = f.store.join("ledger.sums");
+    for _ in 0..2 {
+        assert!(table.is_file());
+        check::check(&f, Some("StoreCorrupt"));
+        refused_start(&f, "StoreCorrupt");
+        refused_recovery(recover(&f), "StoreCorrupt");
+    }
+    // With the right byte it opens, and the confirmed write is there.
+    receipt(sent.digest[0]);
+    check::check(&f, None);
+    let host = ready(&f, deve());
+    async_test(async {
+        let mut raw = raw_to(&f).await;
+        let found = status(&mut raw, &Unresolved::call(f.key(), &call)).await;
+        assert!(matches!(found, StatusOutcome::Receipt(_)), "{found:?}");
+    });
+    stop(host);
+}
+
 /// Stop a host and see it end cleanly.
 fn stop(mut host: Running) {
     let pid = host.child().id() as i32;
@@ -146,6 +214,11 @@ fn serves(f: &Fixture, call: &Call<'_>, receipt: &Receipt) {
 }
 
 fn edit_store(f: &Fixture, edit: impl FnOnce(&redb::WriteTransaction)) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = f.store.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let db = Database::open(f.store.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     edit(&txn);
@@ -163,6 +236,21 @@ fn chunk_keys(f: &Fixture) -> BTreeSet<Vec<u8>> {
         }
     });
     keys
+}
+
+#[test]
+fn cli_recover_malformed_generation_preserves_receipt() {
+    let f = fixture();
+    let call = entry(&f);
+    let receipt = written(&f, &call);
+    edit_store(&f, |txn| {
+        let counters = TableDefinition::<&[u8], &[u8]>::new("counters");
+        let mut table = txn.open_table(counters).unwrap();
+        let old = table.insert(b"generation".as_slice(), &[1, 2][..]).unwrap();
+        assert_eq!(old.unwrap().value().len(), 17);
+    });
+    succeeded(recover(&f));
+    serves(&f, &call, &receipt);
 }
 
 #[test]

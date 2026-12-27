@@ -543,8 +543,9 @@ fn views_events_exclude_failed_trial_waiting_receipts_duplicates_and_aliases() {
 type Scalar = (OpId, u32, char, ActorId);
 
 fn scalars(page: &DocumentPage) -> Vec<Scalar> {
-    char_ids(page)
-        .into_iter()
+    let ids = char_ids(page);
+    assert_eq!(ids.len(), page.text.chars().count());
+    ids.into_iter()
         .zip(page.text.chars())
         .zip(
             page.runs
@@ -637,6 +638,322 @@ fn assert_condition_v(
         assert_eq!(cold_tree[&node.id].parent, node.parent);
         assert_eq!(ledger.node_kind(&node.id), Some(node.kind));
     }
+}
+
+fn assert_document_pages(
+    hot: &mut Engine,
+    cold: &mut Engine,
+    doc: DocId,
+    tip: &Frontier,
+    expected: &[Scalar],
+) {
+    let mut pages = Pages::new(expected.len());
+    let mut cursor = None;
+    let mut paged = Vec::new();
+    let scope = Scope::Document(doc);
+    let limit = NonZeroUsize::new(7).unwrap();
+    loop {
+        let next = hot
+            .view_get(MAIN, &At::Tip, scope, cursor.as_ref(), limit)
+            .unwrap();
+        assert_eq!(
+            next,
+            cold.view_get(MAIN, &At::Tip, scope, cursor.as_ref(), limit)
+                .unwrap()
+        );
+        assert_eq!(&next.version, tip);
+        let SnapshotPage::Document(items) = next.items else {
+            panic!("document page")
+        };
+        paged.extend(scalars(&items));
+        pages.follow(next.next.as_ref());
+        cursor = next.next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(paged, expected);
+}
+
+#[test]
+fn views_large_batch_preserves_all_ids_for_both_interests() {
+    let w = World::build();
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    let mut parent = w.id("t0");
+    let mut ops = Vec::new();
+    for n in 0..90 {
+        let mut op = w.get("tX").op.clone();
+        op.parents = [parent].into();
+        op.auth_deps = Frontier::root();
+        op.intent = IntentId::from_u64(7000 + n);
+        op.payload = if n % 3 == 2 {
+            Payload::Delete { pos: 2, len: 2 }
+        } else {
+            Payload::Insert {
+                pos: 1,
+                text: "中🦀e\u{301}".into(),
+            }
+        };
+        let op = signed(op, "D1");
+        parent = op.id;
+        ops.push(op);
+    }
+    let batch = ops.iter().collect::<Vec<_>>();
+    let (_cold_dir, mut cold) = engine(0);
+    admit_names(&mut cold, &w, &["g1", "c0", "t0"]);
+    admit(&mut cold, &batch);
+    let expected = document(&mut cold, MAIN, &At::Tip, doc).1;
+    let mut minimum = None;
+    // A tree-only listener still receives the document's change if its
+    // replica is resident. Only direct interest maintains the rope.
+    for (interest, below) in [
+        (Scope::Tree, None),
+        (scope, None),
+        (scope, Some(0)),
+        (scope, Some(1)),
+    ] {
+        // Charge the rebuilt viewer at the exact admission boundary
+        // and again with one byte missing.
+        let budget = below.map_or(u64::MAX, |n| minimum.unwrap() - n);
+        let (_dir, mut e) = engine(budget);
+        admit_names(&mut e, &w, &["g1", "c0", "t0"]);
+        let listener = e.subscribe(MAIN, interest).unwrap();
+        let mut client = scalars(&document(&mut e, MAIN, &At::Tip, doc).1);
+        e.take_view_work();
+        admit(&mut e, &batch);
+        let event = listener.try_recv().unwrap();
+        assert!(!event.reset);
+        assert_eq!(event.admissions.len(), ops.len());
+        let delta = event
+            .views
+            .iter()
+            .find(|v| v.scope == scope && v.branch == MAIN)
+            .unwrap();
+        let ViewDelta::Text(edits) = &delta.delta else {
+            panic!("document event")
+        };
+        apply_text(&mut client, edits);
+        let resident = below != Some(1);
+        assert_eq!(
+            e.test_cache_state(MAIN, scope).map(|s| s.2),
+            resident.then_some(interest == scope)
+        );
+        let charged = e.test_cache_charges().charged;
+        if interest == scope && below.is_none() {
+            minimum = Some(u64::try_from(charged).unwrap());
+        }
+        assert!(charged <= u128::from(budget));
+        let (tip, page) = document(&mut e, MAIN, &At::Tip, doc);
+        assert_eq!(tip, [parent].into());
+        assert_eq!(page.text.chars().count(), 2 + 30 * 6);
+        assert_eq!(client, scalars(&page));
+        assert_eq!(page, expected);
+        let work = e.take_view_work();
+        assert_eq!(
+            (work.updates, work.hits, work.loads),
+            if resident { (1, 1, 0) } else { (1, 0, 1) }
+        );
+        assert_document_pages(&mut e, &mut cold, doc, &tip, &client);
+    }
+}
+
+#[test]
+fn views_undo_and_revert_restore_source_runs() {
+    let w = World::build();
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    // Equal text from alternating authors. Keep the first scalar of the
+    // last insert so a restoration starts at offset 1 and joins its left.
+    let change = |parent: OpId, n: u64, author, payload| {
+        let mut op = w.get("tX").op.clone();
+        op.parents = [parent].into();
+        op.intent = IntentId::from_u64(8000 + n);
+        op.author = support::actor(author);
+        op.payload = payload;
+        signed(op, "D1")
+    };
+    // With two sources the viewer updates in place. With 32, restoration
+    // before the trailing "b" exhausts the work budget of the three runs.
+    for count in [2, 32] {
+        let (_dir, mut hot) = engine(u64::MAX);
+        let (_cold_dir, mut cold) = engine(0);
+        let mut parent = w.id("t0");
+        let mut inserts = Vec::new();
+        for n in 0..count {
+            let author = if n % 2 == 0 { "P" } else { "E" };
+            let insert = change(
+                parent,
+                n,
+                author,
+                Payload::Insert {
+                    pos: 1,
+                    text: "中🦀e\u{301}".into(),
+                },
+            );
+            parent = insert.id;
+            inserts.push(insert);
+        }
+        let batch = inserts.iter().collect::<Vec<_>>();
+        for e in [&mut hot, &mut cold] {
+            admit_names(e, &w, &["g1", "c0", "t0"]);
+            admit(e, &batch);
+        }
+        let listener = hot.subscribe(MAIN, scope).unwrap();
+        // Each successive insert went before all its predecessors. Derive
+        // the names directly from the signed inputs, independently of replay.
+        let base = w.get("t0");
+        let mut original = vec![(base.id, 0, 'a', base.op.author)];
+        for insert in inserts.iter().rev() {
+            for (offset, c) in "中🦀e\u{301}".chars().enumerate() {
+                original.push((insert.id, offset as u32, c, insert.op.author));
+            }
+        }
+        original.push((base.id, 1, 'b', base.op.author));
+        assert_eq!(
+            scalars(&document(&mut cold, MAIN, &At::Tip, doc).1),
+            original
+        );
+        let mut client = scalars(&document(&mut hot, MAIN, &At::Tip, doc).1);
+        assert_eq!(client, original);
+        let kept = [original[0], original[1], *original.last().unwrap()];
+        let delete = change(
+            parent,
+            40,
+            "P",
+            Payload::Delete {
+                pos: 2,
+                len: original.len() as u32 - 3,
+            },
+        );
+        let undo = change(
+            delete.id,
+            41,
+            "P",
+            Payload::Undo {
+                target: deve_model::IntentKey {
+                    author: delete.op.author,
+                    intent: delete.op.intent,
+                },
+            },
+        );
+        let revert = |id, n| change(id, n, "P", Payload::Revert { targets: vec![id] });
+        let redo = revert(undo.id, 42);
+        let restore = revert(redo.id, 43);
+        for (op, restored) in [
+            (&delete, false),
+            (&undo, true),
+            (&redo, false),
+            (&restore, true),
+        ] {
+            hot.take_view_work();
+            admit(&mut cold, &[op]);
+            let slice = deliver(&mut hot, &[op]);
+            assert_eq!(slice.responses, [Response::New(State::Admitted)]);
+            let event = listener.try_recv().unwrap();
+            admitted_event(&slice, &event);
+            assert!(listener.try_recv().is_err());
+            let [delta] = event.views.as_slice() else {
+                panic!("one changed document")
+            };
+            assert_eq!((delta.branch, delta.scope), (MAIN, scope));
+            assert_eq!(delta.version, [op.id].into());
+            let ViewDelta::Text(edits) = &delta.delta else {
+                panic!("document event")
+            };
+            if restored {
+                assert!(edits.len() >= inserts.len());
+            }
+            apply_text(&mut client, edits);
+            let expected = if restored { original.as_slice() } else { &kept };
+            assert_eq!(client, expected);
+            assert!(hot.test_cache_state(MAIN, scope).unwrap().2);
+            assert_document_pages(&mut hot, &mut cold, doc, &delta.version, expected);
+            let work = hot.take_view_work();
+            assert_eq!((work.updates, work.loads), (1, 0));
+        }
+    }
+}
+
+#[test]
+fn views_undo_uses_the_restored_length_for_the_next_delete() {
+    let w = World::build();
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    let base = w.get("t0");
+    let author = support::actor("E");
+    let change = |parent: OpId, intent, payload| {
+        let mut op = w.get("tX").op.clone();
+        op.parents = [parent].into();
+        op.author = author;
+        op.intent = IntentId::from_u64(intent);
+        op.payload = payload;
+        signed(op, "D1")
+    };
+    // One intent turns "ab" into "b" followed by three Unicode scalars.
+    // Undo restores the earlier 'a' first. Its following deletion then
+    // ends at position 5, one past the length at the start of the event.
+    let delete = change(base.id, 9000, Payload::Delete { pos: 0, len: 1 });
+    let insert = change(
+        delete.id,
+        9000,
+        Payload::Insert {
+            pos: 1,
+            text: "🦀e\u{301}".into(),
+        },
+    );
+    let undo = change(
+        insert.id,
+        9001,
+        Payload::Undo {
+            target: deve_model::IntentKey {
+                author,
+                intent: insert.op.intent,
+            },
+        },
+    );
+    let (_dir, mut hot) = engine(u64::MAX);
+    let (_cold_dir, mut cold) = engine(0);
+    for e in [&mut hot, &mut cold] {
+        admit_names(e, &w, &["g1", "c0", "t0"]);
+        admit(e, &[&delete, &insert]);
+    }
+    let listener = hot.subscribe(MAIN, scope).unwrap();
+    let mut client = scalars(&document(&mut hot, MAIN, &At::Tip, doc).1);
+    let a = (base.id, 0, 'a', base.op.author);
+    let b = (base.id, 1, 'b', base.op.author);
+    assert_eq!(
+        client,
+        [
+            b,
+            (insert.id, 0, '🦀', author),
+            (insert.id, 1, 'e', author),
+            (insert.id, 2, '\u{301}', author),
+        ]
+    );
+    admit(&mut cold, &[&undo]);
+    let slice = deliver(&mut hot, &[&undo]);
+    let event = listener.try_recv().unwrap();
+    admitted_event(&slice, &event);
+    let [delta] = event.views.as_slice() else {
+        panic!("one changed document")
+    };
+    assert_eq!((delta.branch, delta.scope), (MAIN, scope));
+    assert_eq!(delta.version, [undo.id].into());
+    let ViewDelta::Text(edits) = &delta.delta else {
+        panic!("document event")
+    };
+    // Check the witness still visits the intended intermediate state.
+    assert!(matches!(
+        edits.as_slice(),
+        [
+            TextChange::Insert { pos: 0, .. },
+            TextChange::Delete { pos: 2, len: 3 }
+        ]
+    ));
+    apply_text(&mut client, edits);
+    assert_eq!(client, [a, b]);
+    assert_document_pages(&mut hot, &mut cold, doc, &delta.version, &[a, b]);
 }
 
 #[test]

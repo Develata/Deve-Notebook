@@ -14,6 +14,8 @@
 //! `--people` and `--agents` (4 and 8), `--warmup-secs` and `--minutes` (120
 //! and 30), `--smoke` (seconds of a small load), and `--memory-limit` and
 //! `--peak-line` in bytes, which it records and judges by.
+//! With `--key-evidence EXE --joint-out FILE`, it also observes one owner
+//! unlock after the load, while the host remains up.
 
 mod artifact;
 mod background;
@@ -21,6 +23,8 @@ mod beside;
 mod board;
 mod client;
 mod idle;
+mod joint;
+mod ledger_copy;
 mod load;
 mod process;
 mod ready;

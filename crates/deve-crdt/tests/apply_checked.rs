@@ -27,7 +27,7 @@ use deve_crdt::testkit::{
     tree_history, tree_undo_history,
 };
 use deve_crdt::text::{EgWalkerText, TextReplica, VisibleChange, VisibleChar};
-use deve_crdt::tree::{MoveTree, TreeReplica};
+use deve_crdt::tree::{MoveTree, TreeLoad, TreeReplica};
 use deve_crdt::{Event, LogCorrupt, ReplayError, ReplayPast};
 use deve_model::{
     ActorId, Frontier, IntentId, IntentKey, NodeId, NodeKind, NodeRef, OpId, TextEvent, TextOp,
@@ -978,8 +978,14 @@ fn apply_checked_counters_cumulative() {
     });
 }
 
-/// Why a wrong answer cannot build a tree replica that a later call finds
-/// broken (inferred, from `tree/moveop.rs`; owner confirmation needed):
+/// Why a wrong answer about one **move**, one creator or one target leaves a
+/// tree replica well formed (inferred, from `tree/moveop.rs`), and what a
+/// later call can still find. Since D114 a cover of more than eight moves is
+/// kept by its length, so a wrong answer about one of its moves can surface
+/// later as `LogCorrupt`, or never:
+/// [`apply_checked_tree_wrong_member_of_a_long_cover`]. One about an earlier
+/// **`Undo`** brings in all that it covers:
+/// [`apply_checked_tree_wrong_inherited_cover`].
 ///
 /// - A membership answer decides three things a tree replica keeps: the
 ///   moves an `Undo` covers (`cover`), whether a `Revert` is accepted
@@ -995,8 +1001,11 @@ fn apply_checked_counters_cumulative() {
 ///   so no answer is asked about it); and each has a Lamport number below
 ///   the judged event's (the three Lamport guards).
 ///   These are exactly what a legal history gives; causality beyond them
-///   is never used again.
-/// - Every later step depends only on those facts: `apply_control` looks
+///   is used again in one place only: a cover of more than eight moves is
+///   kept by its length (D114), and when a late move breaks its order, a
+///   pass over the parents finds it again. A length that differs is
+///   `LogCorrupt`.
+/// - Every other step depends only on those facts: `record_revert` looks
 ///   up registered controls (`tree list: target control lookup`);
 ///   `propagate` pops the greatest timestamp first and pushes only
 ///   smaller ones (the Lamport guards), so it ends; `replay_prefix`
@@ -1006,10 +1015,11 @@ fn apply_checked_counters_cumulative() {
 ///   would make a cycle, so `is_ancestor` meets no cycle; `cover` reads
 ///   only registered moves (`tree cover: move missing`).
 ///
-/// So a wrong answer changes which registered ops a control op lists, or
-/// which moves are kept, never whether the replica's structure holds:
-/// later calls judge with a wrong state (P2c's owner item 4, not
-/// detectable without re-validation), but find nothing broken. Unlike text, the tree has no
+/// So such a wrong answer changes which registered ops a control op lists,
+/// or which moves are kept, not whether the replica's structure holds. Later
+/// calls judge with a wrong state (P2c's owner item 4, not detectable without
+/// re-validation). With covers of up to eight moves they find nothing broken;
+/// with a longer one they may, by its length. Unlike text, the tree has no
 /// position arithmetic that a wrong list can push past the document.
 ///
 /// This test shows it on one case: `U` covers a concurrent move of its
@@ -1079,6 +1089,447 @@ fn apply_checked_tree_wrong_cover_consumed_later() {
                 }
             }
         }
+    });
+}
+
+/// A wrong answer about one move of a long cover, with no earlier `Undo`
+/// (the second Codex review of 2026-12-25, finding 1). The cover is kept by
+/// its newest move and its length, and a late move that sorts inside it makes
+/// a later event find it again in the graph.
+///
+/// - **A wrong "yes".** Eight moves in a line, one beside them, and `U` undoes
+///   the line. Nine moves are stored. The graph gives eight, so the `Revert`
+///   of `U` and the end of a load answer `LogCorrupt`.
+/// - **A wrong "no".** Ten moves in a line, then one of another intent, then
+///   `U`, which leaves out the tenth. The pass ends its list at the ninth,
+///   the newest it knows, and finds nine. Nobody notices that the tenth is
+///   missing.
+#[test]
+fn apply_checked_tree_wrong_member_of_a_long_cover() {
+    const X: u64 = 20;
+    const U: u64 = 30;
+    const LATE: u64 = 40;
+    const R: u64 = 41;
+    within(60, || {
+        let undone = |t: &MoveTree| -> Vec<OpId> { t.undone().into_iter().map(|u| u.op).collect() };
+        let line = |n: u64| -> Vec<TreeEvent> {
+            let parent = |i: u64| -> Vec<u64> { (i > 1).then(|| i - 1).into_iter().collect() };
+            let one = |i| create(i, A, 7, &parent(i), ROOT, "one");
+            (1..=n).map(one).collect()
+        };
+        let late = create(LATE, A, 7, &[], ROOT, "late");
+        let cancel = tree_revert(R, A, 51, &[U], &[U]);
+        // The replica and the load of `events` and then `late`, with the wrong
+        // answer `wrong` about `about`.
+        let build = |events: &[TreeEvent], about: u64, wrong: bool| {
+            let mut past = WrongPast::default();
+            for e in events.iter().chain([&late, &cancel]) {
+                past.exact.add_tree(e);
+            }
+            assert_eq!(past.exact.in_past(op(U), op(about)), !wrong);
+            past.set(op(U), op(about), wrong);
+            let (mut sound, mut broken) = (MoveTree::default(), MoveTree::default());
+            let mut load = TreeLoad::default();
+            for e in events {
+                sound.apply_checked(e, &mut past.exact).unwrap().unwrap();
+                broken.apply_checked(e, &mut past).unwrap().unwrap();
+                load.apply_admitted(e, &mut past).unwrap();
+            }
+            // Before the late move, the load notices nothing.
+            assert!(load.finish().unwrap() == broken);
+            let stored = (undone(&sound).len(), undone(&broken).len());
+            for tree in [&mut sound, &mut broken] {
+                assert_eq!(tree.apply_checked(&late, &mut past.exact), Ok(Ok(())));
+            }
+            let mut load = TreeLoad::default();
+            for e in events.iter().chain([&late]) {
+                load.apply_admitted(e, &mut past).unwrap();
+            }
+            assert_eq!(sound.apply_checked(&cancel, &mut past.exact), Ok(Ok(())));
+            assert_eq!(undone(&sound), vec![]);
+            (stored, broken, load, past)
+        };
+        let mut events = line(8);
+        events.push(create(X, A, 7, &[], ROOT, "beside"));
+        events.push(tree_undo(U, A, 50, &[8], A, 7));
+        let (stored, mut broken, load, mut past) = build(&events, X, true);
+        assert_eq!(stored, (8, 9));
+        assert_eq!(
+            corrupt(broken.apply_checked(&cancel, &mut past.exact), op(R)),
+            "tree cover: length of a stored cover"
+        );
+        let error = load.finish().unwrap_err();
+        assert_eq!(
+            (error.event, error.reason),
+            (op(U), "tree cover: length of a stored cover")
+        );
+
+        let mut events = line(10);
+        events.push(create(11, A, 100, &[10], ROOT, "between"));
+        events.push(tree_undo(U, A, 50, &[11], A, 7));
+        let (stored, mut broken, load, mut past) = build(&events, 10, false);
+        assert_eq!(stored, (10, 9));
+        let nine: Vec<OpId> = (1..=9).map(op).collect();
+        assert_eq!(undone(&broken), nine);
+        assert!(load.finish().unwrap() == broken);
+        assert_eq!(broken.apply_checked(&cancel, &mut past.exact), Ok(Ok(())));
+        assert_eq!(undone(&broken), vec![]);
+    });
+}
+
+/// One wrong "yes" about an earlier `Undo` stands for all that it covers
+/// (D114; the Codex review of 2026-12-25, B2). This records what happens
+/// then. It does not say that it should.
+///
+/// Branch one: nine moves of one intent, `U` undoes them, a `Revert` cancels
+/// `U`. Branch two: ten moves, only the tenth of that intent, and `V` undoes
+/// the intent there. `V` covers one move. With a wrong "yes" for `(V, U)` it
+/// takes over the nine of the other branch too.
+///
+/// - The replica loads, live and through a `TreeLoad`.
+/// - A `Revert` of `V` cancels the same wrong cover, and nothing is noticed.
+/// - After a concurrent move that sorts among them, the length no longer
+///   fits the graph: the `Revert` of `V`, or the end of a load, answers
+///   `LogCorrupt`.
+/// - Where `V`'s branch has no move of the intent, `V` is accepted, and an
+///   exact past refuses it (`EmptyUndo`).
+#[test]
+fn apply_checked_tree_wrong_inherited_cover() {
+    const U: u64 = 10;
+    const V: u64 = 31;
+    /// The two branches, `V` last. The tenth move of the second is of
+    /// `intent`.
+    fn branches(intent: u64) -> Vec<TreeEvent> {
+        let parent =
+            |i: u64, first: u64| -> Vec<u64> { (i > first).then(|| i - 1).into_iter().collect() };
+        let mut events: Vec<TreeEvent> = (1..=9)
+            .map(|i| create(i, A, 7, &parent(i, 1), ROOT, "one"))
+            .collect();
+        events.push(tree_undo(U, A, 50, &[9], A, 7));
+        events.push(tree_revert(11, A, 51, &[U], &[U]));
+        events.extend((21..=30).map(|i| {
+            let own = if i == 30 { intent } else { 100 + i };
+            create(i, A, own, &parent(i, 21), ROOT, "two")
+        }));
+        events.push(tree_undo(V, A, 52, &[30], A, 7));
+        events
+    }
+    fn source(events: &[TreeEvent]) -> WrongPast {
+        let mut past = WrongPast::default();
+        for e in events {
+            past.exact.add_tree(e);
+        }
+        past.set(op(V), op(U), true);
+        past
+    }
+    let undone = |t: &MoveTree| -> Vec<OpId> { t.undone().into_iter().map(|u| u.op).collect() };
+    within(60, move || {
+        let events = branches(7);
+        let cancel = tree_revert(41, A, 53, &[V], &[V]);
+        // Of the same intent, with no parents: Lamport number 1.
+        let late = create(40, A, 7, &[], ROOT, "late");
+        let mut all = events.clone();
+        all.extend([late.clone(), cancel.clone()]);
+        let mut past = source(&all);
+        let (mut sound, mut broken) = (MoveTree::default(), MoveTree::default());
+        let mut load = TreeLoad::default();
+        for e in &events {
+            sound.apply_checked(e, &mut past.exact).unwrap().unwrap();
+            broken.apply_checked(e, &mut past).unwrap().unwrap();
+            load.apply_admitted(e, &mut past).unwrap();
+        }
+        assert!(load.finish().unwrap() == broken);
+        assert_eq!(undone(&sound), vec![op(30)]);
+        let wrong: Vec<OpId> = (1..=9).chain([30]).map(op).collect();
+        assert_eq!(undone(&broken), wrong);
+
+        let mut unnoticed = broken.clone();
+        assert_eq!(
+            unnoticed.apply_checked(&cancel, &mut past.exact),
+            Ok(Ok(()))
+        );
+        assert_eq!(undone(&unnoticed), vec![]);
+
+        for tree in [&mut sound, &mut broken] {
+            assert_eq!(tree.apply_checked(&late, &mut past.exact), Ok(Ok(())));
+        }
+        assert_eq!(sound.apply_checked(&cancel, &mut past.exact), Ok(Ok(())));
+        assert_eq!(
+            corrupt(broken.apply_checked(&cancel, &mut past.exact), op(41)),
+            "tree cover: length of a stored cover"
+        );
+        let mut load = TreeLoad::default();
+        for e in events.iter().chain([&late]) {
+            load.apply_admitted(e, &mut past).unwrap();
+        }
+        let error = load.finish().unwrap_err();
+        assert_eq!(
+            (error.event, error.reason),
+            (op(V), "tree cover: length of a stored cover")
+        );
+
+        // Nothing of the intent in `V`'s past.
+        let events = branches(130);
+        let (last, before) = events.split_last().unwrap();
+        let mut past = source(&events);
+        let mut tree = MoveTree::default();
+        for e in before {
+            tree.apply_checked(e, &mut past.exact).unwrap().unwrap();
+        }
+        let refused = Ok(Err(ReplayError::EmptyUndo(op(V))));
+        assert_eq!(tree.clone().apply_checked(last, &mut past.exact), refused);
+        assert_eq!(tree.apply_checked(last, &mut past), Ok(Ok(())));
+    });
+}
+
+/// A wrong answer about one delete of a long cover, in a text. The tree's
+/// form is [`apply_checked_tree_wrong_member_of_a_long_cover`]. Here the order
+/// is that of arrival, so no later op changes what a length check will
+/// find. Other checks depend on how the history continues.
+///
+/// An insert, something beside it so that every question is asked, a delete
+/// of another intent, then deletes of one intent in a line, which `U` undoes
+/// and a `Revert` cancels.
+///
+/// - **A wrong "yes"** about an insert beside the line, or about a delete
+///   whose character nothing but the undone line deletes in the past of `U`:
+///   `U` is an error at once.
+/// - **A wrong "yes"** about a delete whose character the other intent also
+///   deletes there passes the length check if the line and the wrong one are
+///   all of the intent. Merging the wrong one's branch still fails at
+///   `shift`. With one more delete rightly left out, the `Revert` finds 65
+///   for 66 and answers `LogCorrupt`.
+/// - **A wrong "no"** about a delete in the middle: 66 for 65, `LogCorrupt`.
+///   About the newest or oldest one it moves the stored end, so that the
+///   length check misses the error.
+#[test]
+fn apply_checked_text_wrong_member_of_a_long_cover() {
+    const X: u64 = 101;
+    const Y: u64 = 102;
+    const U: u64 = 200;
+    const R: u64 = 201;
+    // `line` deletes, from op 4 on; `beside` arrive after the first of them.
+    // How many ops the replica then calls undone, which it reads from the
+    // graph for an incomplete cover, and the answer to the `Revert`.
+    let run = |line: u64, beside: &[u64], about: u64, wrong: bool| {
+        let last = line + 3;
+        let mut events = vec![
+            insert(1, A, 1, &[], 0, &"x".repeat(line as usize + 2)),
+            insert(2, A, 2, &[1], 0, "y"),
+            delete(3, A, 3, &[1], 0, 1),
+        ];
+        events.extend((4..=last).map(|i| delete(i, A, 7, &[i - 1], 0, 1)));
+        let others = beside.iter().map(|&i| delete(i, A, 7, &[1], 0, 1));
+        events.splice(4..4, others);
+        events.push(undo(U, A, 50, &[last], A, 7));
+        let cancel = revert(R, A, 51, &[U], &[U]);
+        let mut past = WrongPast::default();
+        for e in events.iter().chain([&cancel]) {
+            past.exact.add_text(e);
+        }
+        assert_eq!(past.exact.in_past(op(U), op(about)), !wrong);
+        past.set(op(U), op(about), wrong);
+        let (mut sound, mut broken) = (EgWalkerText::new(), EgWalkerText::new());
+        for e in &events {
+            sound.apply_checked(e, &mut past.exact).unwrap().unwrap();
+            broken.apply_checked(e, &mut past).unwrap().unwrap();
+        }
+        assert_eq!(sound.undone().len() as u64, line);
+        let undone = broken.undone().len();
+        if wrong && beside == [X] {
+            // The same cover passes the length check below. Merging X
+            // instead moves the prepare version over a primary whose count
+            // should still be zero. The ordinary shift check catches that.
+            let merge = revert(R + 1, A, 52, &[U, X], &[U]);
+            past.exact.add_text(&merge);
+            sound
+                .clone()
+                .apply_checked(&merge, &mut past.exact)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                corrupt(
+                    broken.clone().apply_checked(&merge, &mut past.exact),
+                    merge.id
+                ),
+                "walker shift: moving primary is undone"
+            );
+        }
+        let stored = if wrong { line + 1 } else { line - 1 };
+        if undone as u64 != stored {
+            let steps = broken.replay_counters().stored_cover_steps;
+            let error = broken.check_invariants().unwrap_err();
+            assert!(
+                error.ends_with("store control: length of a stored cover"),
+                "{error}"
+            );
+            assert_eq!(broken.replay_counters().stored_cover_steps, steps);
+        }
+        sound
+            .apply_checked(&cancel, &mut past.exact)
+            .unwrap()
+            .unwrap();
+        assert!(sound.undone().is_empty());
+        let answer = broken.apply_checked(&cancel, &mut past.exact);
+        if answer.is_ok() {
+            assert!(broken.undone().is_empty());
+        }
+        (undone, answer)
+    };
+    let noticed = |(undone, answer): (usize, _), size| {
+        assert_eq!(undone, size);
+        let reason = corrupt(answer, op(R));
+        assert_eq!(reason, "store control: length of a stored cover");
+    };
+    within(60, move || {
+        assert_eq!(run(65, &[X], X, true), (66, Ok(Ok(()))));
+        noticed(run(65, &[X, Y], X, true), 65);
+        noticed(run(66, &[], 30, false), 66);
+        assert_eq!(run(66, &[], 69, false), (65, Ok(Ok(()))));
+        assert_eq!(run(66, &[], 4, false), (65, Ok(Ok(()))));
+
+        // At once: an insert beside the line, and a delete whose character
+        // only the line itself deletes.
+        for (beside, reason) in [
+            (
+                insert(X, A, 7, &[1], 0, "z"),
+                "walker prepare flips: insert absent",
+            ),
+            (
+                delete(X, A, 7, &[1], 0, 1),
+                "walker count targets: delete count underflow",
+            ),
+        ] {
+            let mut events = vec![insert(1, A, 1, &[], 0, &"x".repeat(70)), beside];
+            for i in 2..=66 {
+                events.push(delete(i, A, 7, &[i - 1], 0, 1));
+            }
+            let last = undo(U, A, 50, &[66], A, 7);
+            let mut past = WrongPast::default();
+            for e in events.iter().chain([&last]) {
+                past.exact.add_text(e);
+            }
+            past.set(op(U), op(X), true);
+            let mut text = EgWalkerText::new();
+            for e in &events {
+                text.apply_checked(e, &mut past).unwrap().unwrap();
+            }
+            assert_eq!(
+                text.clone().apply_checked(&last, &mut past.exact),
+                Ok(Ok(()))
+            );
+            assert_eq!(corrupt(text.apply_checked(&last, &mut past), op(U)), reason);
+        }
+    });
+}
+
+/// The text's form of [`apply_checked_tree_wrong_inherited_cover`]. It
+/// records what happens, and does not say that it should.
+///
+/// An insert of 66 characters. Branch one: 65 deletes of one intent, `U`
+/// undoes them, a `Revert` cancels `U`. Branch two: one delete of 65
+/// characters, of another intent, a delete of the last one, of the first
+/// intent, and `V` undoes the first intent there. `V` covers one delete. With
+/// a wrong "yes" for `(V, U)` it takes over the 65 of the other branch too.
+///
+/// - `V` is accepted, since every character has another delete there, and a
+///   `Revert` of `V` cancels the same wrong cover: nothing is noticed.
+/// - If a delete of the intent that neither branch has seen arrives between
+///   them, the wrong cover is not all that came before its last delete. The
+///   `Revert` looks for it in the graph, finds one delete, and answers
+///   `LogCorrupt`.
+/// - Where branch two has no delete of the intent, `V` is accepted, and an
+///   exact past refuses it (`EmptyUndo`).
+/// - If the ops are inserts, `V` is an error at once: their characters are
+///   not in its past.
+#[test]
+fn apply_checked_text_wrong_inherited_cover() {
+    const N: u64 = 65;
+    const U: u64 = 100;
+    const V: u64 = 210;
+    /// All but the `Revert` of `V`. The last delete of branch two is of
+    /// `intent`.
+    fn branches(intent: u64, between: bool) -> Vec<TextEvent> {
+        let mut events = vec![insert(1, A, 1, &[], 0, &"x".repeat(N as usize + 1))];
+        events.extend((2..N + 2).map(|i| delete(i, A, 7, &[i - 1], 0, 1)));
+        events.push(undo(U, A, 50, &[N + 1], A, 7));
+        events.push(revert(U + 1, A, 51, &[U], &[U]));
+        if between {
+            events.push(delete(150, A, 7, &[1], 0, 1));
+        }
+        events.push(delete(200, A, 8, &[1], 0, N as u32));
+        events.push(delete(201, A, intent, &[200], 0, 1));
+        events.push(undo(V, A, 52, &[201], A, 7));
+        events
+    }
+    fn source(events: &[TextEvent]) -> WrongPast {
+        let mut past = WrongPast::default();
+        for e in events {
+            past.exact.add_text(e);
+        }
+        past.set(op(V), op(U), true);
+        past
+    }
+    let undone = |t: &EgWalkerText| -> Vec<OpId> { t.undone().into_iter().map(|u| u.op).collect() };
+    within(60, move || {
+        for between in [false, true] {
+            let events = branches(7, between);
+            let cancel = revert(220, A, 53, &[V], &[V]);
+            let mut past = source(&events);
+            past.exact.add_text(&cancel);
+            let (mut sound, mut broken) = (EgWalkerText::new(), EgWalkerText::new());
+            for e in &events {
+                sound.apply_checked(e, &mut past.exact).unwrap().unwrap();
+                broken.apply_checked(e, &mut past).unwrap().unwrap();
+            }
+            assert_eq!(undone(&sound), vec![op(201)]);
+            assert_eq!(sound.apply_checked(&cancel, &mut past.exact), Ok(Ok(())));
+            assert_eq!(undone(&sound), vec![]);
+            let answer = broken.clone().apply_checked(&cancel, &mut past.exact);
+            if between {
+                assert_eq!(
+                    corrupt(answer, op(220)),
+                    "store control: length of a stored cover"
+                );
+            } else {
+                assert_eq!(undone(&broken).len() as u64, N + 1);
+                assert_eq!(answer, Ok(Ok(())));
+            }
+        }
+
+        // Nothing of the intent in `V`'s past.
+        let events = branches(130, false);
+        let (last, before) = events.split_last().unwrap();
+        let mut past = source(&events);
+        let mut text = EgWalkerText::new();
+        for e in before {
+            text.apply_checked(e, &mut past.exact).unwrap().unwrap();
+        }
+        let refused = Ok(Err(ReplayError::EmptyUndo(op(V))));
+        assert_eq!(text.clone().apply_checked(last, &mut past.exact), refused);
+        assert_eq!(text.apply_checked(last, &mut past), Ok(Ok(())));
+        assert_eq!(undone(&text).len() as u64, N);
+
+        // Inserts in place of the deletes.
+        let mut events: Vec<TextEvent> = (1..=N)
+            .map(|i| {
+                let parents: Vec<u64> = (i > 1).then(|| i - 1).into_iter().collect();
+                insert(i, A, 7, &parents, 0, "x")
+            })
+            .collect();
+        events.push(undo(U, A, 50, &[N], A, 7));
+        events.push(insert(201, A, 7, &[], 0, "y"));
+        let last = undo(V, A, 52, &[201], A, 7);
+        events.push(last.clone());
+        let mut past = source(&events);
+        let mut text = EgWalkerText::new();
+        for e in &events[..events.len() - 1] {
+            text.apply_checked(e, &mut past.exact).unwrap().unwrap();
+        }
+        assert_eq!(
+            corrupt(text.apply_checked(&last, &mut past), op(V)),
+            "walker prepare flips: insert absent"
+        );
     });
 }
 
@@ -1285,11 +1736,9 @@ fn apply_checked_text_corrupt_shift_after_incorrect_cover() {
 ///
 /// The spec (`docs/work/2-p2d.md`, P2d-1, "The corrupt case") also asks
 /// for a tree case of the text kind: a wrong answer lets the replica load,
-/// and a later checked call finds it broken. None is known, and the
-/// argument below says none exists; see
-/// [`apply_checked_tree_wrong_cover_consumed_later`]. **Owner
-/// confirmation needed** that this argument, with these same-call guards,
-/// meets that item.
+/// and a later checked call finds it broken. Since D114 there are two:
+/// [`apply_checked_tree_wrong_member_of_a_long_cover`] and
+/// [`apply_checked_tree_wrong_inherited_cover`].
 #[test]
 fn apply_checked_tree_corrupt_lamport_guards() {
     within(60, || {

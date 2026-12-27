@@ -84,7 +84,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
             out["allocator_peak"] = json!(max);
         }
     }
-    if matches!(scenario, "peaks" | "diff" | "keystroke" | "nv1") {
+    if matches!(scenario, "peaks" | "diff" | "keystroke" | "nv1" | "covers") {
         let source = if cfg!(target_os = "macos") {
             "ru_maxrss"
         } else {
@@ -93,7 +93,7 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
         out["vmhwm"] = json!({"source":source, "bytes":maximum(cases, source)?});
     }
     // A child returns success only after all its scenario assertions pass.
-    if matches!(scenario, "a3" | "peaks" | "diff") {
+    if matches!(scenario, "a3" | "peaks" | "diff" | "covers") {
         out["correctness"] = json!({"checks_passed":true, "cases_checked":cases.len()});
     }
 
@@ -193,6 +193,11 @@ pub(super) fn summarize(out: &mut Value, scenario: &str, cases: &[Value]) -> Res
                 2 * trials,
             )
         }
+        "covers" => (
+            "D114. One intent undone repeatedly, in a line or on sibling branches. Reopen the tree or load one text after reopen.",
+            "replica load",
+            trials,
+        ),
         "tables" => {
             let c = &cases[0];
             out["table_bytes"] = c["derived_bytes"].clone();
@@ -220,6 +225,7 @@ fn a3(out: &mut Value, cases: &[Value]) -> u64 {
     out["history_sizes"] = json!(sizes);
     out["counters"] = by_case(cases, |c| {
         json!({
+            "view_replay":c["view_replay"],
             "violations":c["violations"], "hot_hits":c["hot_hits"], "view_hits":c["view_hits"],
             "stale_loads":c["stale_loads"], "judge_rows":c["judge_rows"], "trusted_replay":c["trusted_replay"],
             "command_scanned":c["command_scanned"], "command_fed":c["command_fed"],
@@ -266,6 +272,14 @@ fn diff(out: &mut Value, cases: &[Value]) -> Result<u64> {
     for (i, c) in cases.iter().enumerate() {
         let name = c["case"].as_str().unwrap();
         if name == "traces" {
+            out["trace_replays"] = c["replays"].clone();
+            out["correctness"]["trace_end_content"] = json!("/trace_replays");
+            let replays = c["replays"]
+                .as_object()
+                .context("missing replay evidence")?;
+            let count = |basis: &str| replays.values().filter(|v| v["basis"] == basis).count();
+            out["correctness"]["exact_replays"] = json!(count("end-content"));
+            out["correctness"]["timing_only"] = json!(count("timing-only"));
             for pair in c["pairs"].as_array().unwrap() {
                 samples += pair["edits"].as_u64().unwrap();
             }

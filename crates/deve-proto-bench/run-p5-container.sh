@@ -24,8 +24,8 @@ Usage: run-p5-container.sh prepare REPO COMMIT TRACES NEW_DIR
   corpus under P2d's diagnostic load, 60 s and 3 minutes. smoke sets up its
   own small corpus. Only full may become evidence.
   P5_MEMORY replaces the container's memory, in bytes, for that run.
-  remove drops the image, the volume and any container left. The results in DIR
-  stay.
+  remove drops the image, the volume and verified stopped containers whose
+  results were copied. Recover other containers first. The results in DIR stay.
 USAGE
     exit 2
 }
@@ -73,20 +73,195 @@ prepare() {
     echo "Ready: $dir (image $name:arm64, volume $name-data, commit $commit)"
 }
 
-# Ends the run, on its own end and on a signal alike: the container stops, and
-# what it measured leaves it before it goes. A detached container would go on
-# beside the next run.
+# Create stopped, with a receipt in this run's private directory. A signal
+# can arrive before the shell has assigned cid. Only adopt a full ID with
+# this launch's label, never a name that could belong to another launch.
+phase=
 cid=
+launched=no
+waiter=
+defer_signal=no
+interrupted=0
+
+identify() {
+    local candidate actual
+    candidate=$(cat "$control/$phase.cid") || return 1
+    [[ $candidate =~ ^[0-9a-f]{64}$ ]] || return 1
+    actual=$("${docker_cmd[@]}" inspect --format '{{.Id}} {{index .Config.Labels "deve.p5"}}' \
+        "$candidate") || return 1
+    [[ $actual = "$candidate ${control##*/}-$phase" ]] || return 1
+    cid=$candidate
+}
+
+# Both the saturation writer and the measured process use the same limits.
+# Keep the wait in the background so a signal can interrupt the shell's wait.
+run_container() {
+    local container=$2 receipt=$3
+    phase=$1
+    shift 3
+    "${docker_cmd[@]}" create "${platform[@]}" --cidfile "$control/$phase.cid" \
+        --label "deve.p5=${control##*/}-$phase" --name "$container" \
+        --memory="$MEMORY" --memory-swap="$MEMORY" --cpuset-cpus=0,1 \
+        --mount "type=volume,src=$name-data,dst=/data" "$@" > "$control/$phase.created"
+    identify || fail "Cannot verify ownership of $container"
+    launched=yes
+    "${docker_cmd[@]}" start "$cid" >/dev/null
+    defer_signal=yes
+    "${docker_cmd[@]}" wait "$cid" > "$receipt" &
+    waiter=$!
+    resume_signals
+    wait "$waiter"
+    waiter=
+    code=$(cat "$receipt")
+}
+
+# The P5 image emits these two reports. Bind both to the clean build and
+# prepared corpus. Smoke makes its own corpus. The load records its actual
+# command, including this run's unique output path, and one spike2 child.
+check_report() {
+    local report=$1 frames=
+    [[ -f $report && ! -L $report ]] || return 1
+    if [[ $mode != smoke ]]; then
+        # Production setup returns the digest of ledger-setup.frames.
+        frames=$(jq -ers 'if length == 1 then .[0].content_digest else false end' "$dir/setup.json") || return 1
+    fi
+    jq -es --arg commit "$commit" --arg phase "$phase" --arg mode "$mode" \
+        --arg scenario "$scenario" --arg frames "$frames" --args '
+        def count: type == "number" and isfinite and . >= 0 and . == floor;
+        def positive: count and . > 0;
+        def digest: type == "string" and test("^[0-9a-f]{64}$");
+        def saturation:
+            .schema == "deve-proto-bench/spike2-saturation/v1"
+            and .platform == ["linux", "aarch64"] and .setup_frames_sha256 == $frames
+            and (.prepared_request_ids_and_digests_sha256 | digest)
+            and .seconds == 20 and (.prepared | positive)
+            and (.transactions | positive) and .transactions < .prepared
+            and (.backend_data_sync_calls | positive)
+            and (.elapsed_ns_including_final_transaction | positive)
+            and .transaction_latency.count == .transactions
+            and .transactions_per_second.count == .seconds
+            and .fsyncs_per_second.count == .seconds
+            and ([.transactions_per_second,.fsyncs_per_second]
+                | all([.p50,.p95,.p99,.max,.sum] | all(count)))
+            and (.transaction_latency | [.p50_ns,.p95_ns,.p99_ns,.max_ns,.sum_ns] | all(count));
+        def load:
+            .source_sha == $commit and .machine.source == .source
+            and .seed == 182 and .scale == $mode and .scenario == $scenario
+            and (.binary_identity | digest) and .exit_code == 0
+            and (.command[0] | split("/") | last == "p5")
+            and .command[1:] == $ARGS.positional
+            and .child_exit_codes == {spike2:0}
+            and (.cases | type == "array" and length == 1)
+            and .cases[0].case == "spike2" and .cases[0].findings == []
+            and (.latency | type == "object" and length > 0) and .latency == .cases[0].latency
+            and .vmhwm.source == "VmHWM" and (.vmhwm.bytes | positive)
+            and .vmhwm.bytes == .cases[0].VmHWM
+            # The outer record also includes the P2d comparison artifact.
+            and (. as $record | all("ledger-setup.frames", "imports.frames",
+                "ledger-setup.json", "ledger.redb";
+                ($record.inputs_sha256[.] | digest)
+                and $record.inputs_sha256[.] == $record.cases[0].inputs_sha256[.]))
+            and ($mode == "smoke" or .inputs_sha256["ledger-setup.frames"] == $frames);
+        length == 1 and (.[0] |
+            .source == {commit:$commit, working_tree_diff_sha256:null}
+            and .profile == "release" and ($mode == "smoke" or ($frames | digest))
+            and (if $phase == "saturation" then saturation else load end))
+    ' -- "${args[@]}" --out "/data/results/$id/$scenario.json" < "$report" >/dev/null
+}
+
+# A missing record is an incomplete export. A complete dump that shows the
+# wrong limits is an environment failure, checked after collection as before.
+check_load_export() {
+    local result=$1/$scenario.json dump=$1/cgroup.txt
+    [[ ! -e $result.cases.jsonl && ! -L $result.cases.jsonl &&
+       ! -e $result.part && ! -L $result.part && -f $dump && ! -L $dump ]] || return 1
+    jq -es --arg cid "$cid" 'length == 1 and
+        (.[0] | type == "array" and length == 1 and .[0].Id == $cid)' \
+        "$host/container-state.json" >/dev/null || return 1
+    awk '
+        /^== / { section = $2; next }
+        section == "memory.max" && /^(max|[0-9]+)$/ { memory++ }
+        section == "memory.swap.max" && /^(max|[0-9]+)$/ { swap++ }
+        section == "memory.events" && /^oom_kill [0-9]+$/ { kills++ }
+        section == "cpuset.cpus.effective" && /^[0-9,-]+$/ { cpus++ }
+        END { exit (memory != 1 || swap != 1 || kills != 1 || cpus != 1) }
+    ' "$dump" || return 1
+    check_report "$result"
+}
+
+# Called once, either on the ordinary path or from EXIT. A failed export
+# leaves the stopped container and its volume available for recovery.
+collect() {
+    local copied=yes code=${1:-} results=$control/results file
+    [[ -n $phase ]] || return 0
+    if [[ -z $cid ]] && ! identify; then
+        echo "No verified $phase container to collect. See $control" >&2
+        return 1
+    fi
+    if [[ $launched = no ]]; then
+        # Interrupted create, with a verified receipt. Nothing ran.
+        "${docker_cmd[@]}" rm "$cid" >/dev/null
+        return
+    fi
+    if ! "${docker_cmd[@]}" stop -t 5 "$cid" >/dev/null; then
+        echo "Could not stop $cid. Check it before another run" >&2
+        return 1
+    fi
+    if [[ -n $waiter ]]; then wait "$waiter" || true; fi
+    if [[ $phase = saturation ]]; then
+        "${docker_cmd[@]}" logs "$cid" > "$out/saturation.json" 2> "$out/saturation.log" || copied=no
+        if [[ $copied = yes && $code = 0 ]]; then
+            check_report "$out/saturation.json" || copied=no
+        fi
+    else
+        "${docker_cmd[@]}" inspect "$cid" > "$host/container-state.json" || copied=no
+        "${docker_cmd[@]}" logs "$cid" > "$out/log.txt" 2>&1 || copied=no
+        # Check what this copy actually returned, never a file already in
+        # the run directory. Keep partial files and failed case journals too.
+        mkdir "$results" || return 1
+        "${docker_cmd[@]}" cp "$cid:/data/results/$id/." "$results/" || copied=no
+        if [[ $copied = yes && $code = 0 ]]; then
+            check_load_export "$results" || copied=no
+        fi
+        for file in "$results"/*; do
+            [[ -e $file || -L $file ]] || continue
+            # BSD and GNU mv -n can succeed without moving the file.
+            if [[ ! -f $file || -L $file ]] || ! mv -n "$file" "$out/" || [[ -e $file ]]; then
+                copied=no
+            fi
+        done
+    fi
+    if [[ $copied != yes ]]; then
+        echo "Incomplete export to $out. Recover $phase from $cid before remove" >&2
+        return 1
+    fi
+    printf '%s\n' "$cid" > "$control/$phase.copied" || return 1
+    "${docker_cmd[@]}" rm "$cid" >/dev/null
+}
+
+cancel() {
+    interrupted=$1
+    if [[ $defer_signal = no ]]; then exit "$interrupted"; fi
+}
+
+resume_signals() {
+    defer_signal=no
+    [[ $interrupted = 0 ]] || exit "$interrupted"
+}
+
+# A signal during collection still cancels publication. Do not start a
+# second collection on top of the one already copying this run's files.
 finish() {
-    trap '' INT TERM
+    local status=0
+    defer_signal=yes
     stop_sampling
-    [[ -n $cid ]] || return 0
-    "${docker_cmd[@]}" stop -t 5 "$cid" >/dev/null || true
-    "${docker_cmd[@]}" inspect "$cid" > "$host/container-state.json" || true
-    "${docker_cmd[@]}" logs "$cid" > "$out/log.txt" 2>&1 || true
-    "${docker_cmd[@]}" cp "$cid:/data/results/$id/." "$out/" || true
-    "${docker_cmd[@]}" rm "$cid" >/dev/null || true
+    collect "$code" || status=1
+    phase=
     cid=
+    launched=no
+    waiter=
+    resume_signals
+    [[ $status = 0 ]] || fail "Failed to collect $id"
 }
 
 fail() {
@@ -115,8 +290,10 @@ run() {
     commit=$(jq -er .commit "$dir/run.json")
     repo=$(jq -er .repo "$dir/run.json")
     image=$name:arm64
-    evidence=$repo/target/acceptance/$commit/p5
-    [[ $mode != full ]] || refuse_published "$evidence" "$scenario"
+    if [[ $mode = full ]]; then
+        evidence=$(evidence_dir "$repo" "$commit" p5)
+        refuse_published "$evidence" "$scenario"
+    fi
     # Two loads would share the two CPUs.
     if [[ -n $("${docker_cmd[@]}" ps -q --filter "name=^(p5|wire)-") ]]; then
         echo "Another run's container is running" >&2
@@ -130,29 +307,33 @@ run() {
 
     record_host "$host"
     [[ $mode != full ]] || preflight "$image" "$host"
+    control=$(mktemp -d "$out/containers.XXXXXXXX")
+    trap 'trap "" INT TERM HUP; stop_sampling; collect || true' EXIT
+    trap 'cancel 130' INT
+    trap 'cancel 143' TERM
+    trap 'cancel 129' HUP
     # P2d's single writer without other load: what a commit costs on this disk
     # today. The imports are mostly commits, so no time compares without it.
     if [[ $mode != smoke ]]; then
-        "${docker_cmd[@]}" run "${platform[@]}" --rm --name "$name-$id-saturation" \
-            --memory="$MEMORY" --memory-swap="$MEMORY" --cpuset-cpus=0,1 \
-            --mount "type=volume,src=$name-data,dst=/data" --entrypoint sh "$image" -ec '
+        run_container saturation "$name-$id-saturation" "$control/saturation.wait" \
+            --entrypoint sh "$image" -ec '
                 spike2 spike2-saturate --setup-dir /data/corpus --work-dir "/data/$1"
                 rm -rf "/data/$1"
-            ' sh "$id-saturation" > "$out/saturation.json" 2> "$out/saturation.log"
+            ' sh "$id-saturation"
+        finish
+        [[ $code = 0 ]] || fail "$id saturation failed with exit $code"
     fi
-    trap finish EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
+    # Let start_sampling record its child PID before an exit can interrupt it.
+    defer_signal=yes
     start_sampling "$host"
+    resume_signals
 
     # The scenario copies the corpus and runs on the copy: TMPDIR keeps it on
     # the volume, off the container's overlay. The launcher and the copy's page
     # cache share the run's cgroup, so its own counters are kept beside VmHWM.
     date +%s > "$host/run-start.txt"
-    cid=$("${docker_cmd[@]}" run -d "${platform[@]}" --name "$name-$id" \
-        --memory="$MEMORY" --memory-swap="$MEMORY" --cpuset-cpus=0,1 \
-        --mount "type=volume,src=$name-data,dst=/data" -e "CGROUP_DUMP=$cgroup_dump" \
-        --entrypoint sh "$image" -c '
+    run_container load "$name-$id" "$host/container-wait.txt" \
+        -e "CGROUP_DUMP=$cgroup_dump" --entrypoint sh "$image" -c '
             id=$1
             shift
             mkdir -p "/data/results/$id" "/data/tmp/$id"
@@ -162,25 +343,16 @@ run() {
             sh -c "$CGROUP_DUMP" > "/data/results/$id/cgroup.txt"
             rm -rf "/data/tmp/$id"
             exit "$status"
-        ' sh "$id" "${args[@]}")
-    # In the background, so that a signal is taken at once.
-    "${docker_cmd[@]}" wait "$cid" > "$host/container-wait.txt" &
-    wait $!
-    code=$(cat "$host/container-wait.txt")
+        ' sh "$id" "${args[@]}"
     record_host_after "$host"
     finish
-    trap - EXIT INT TERM
+    trap - EXIT INT TERM HUP
     if [[ $code != 0 ]]; then
         cat "$out/log.txt" >&2
         fail "$id failed with exit $code"
     fi
 
-    check_cgroup "$out/cgroup.txt" "$MEMORY" "$id"
-    jq -e --arg commit "$commit" --arg mode "$mode" --arg scenario "$scenario" '
-        .source_sha == $commit and .scale == $mode and .scenario == $scenario
-        and .exit_code == 0 and .vmhwm.source == "VmHWM" and .vmhwm.bytes > 0
-        and (.source.working_tree_diff_sha256 == null)
-    ' "$out/$scenario.json" >/dev/null || fail "$id: $scenario.json is not this run's"
+    check_cgroup "$out/cgroup.txt" "$MEMORY" "$id" 0-1
     if [[ $mode = full ]]; then
         # P2d's own checks: no gap in the samples, both power profiles off, the
         # container's limits.
@@ -195,12 +367,26 @@ run() {
 
 remove() {
     [[ $# = 1 ]] || usage
-    local name left
+    local name left candidate marker
     name=$(jq -er .name "$1/run.json")
     [[ $name = p5-* ]]
-    left=$("${docker_cmd[@]}" ps -aq --filter "name=^$name-")
-    # shellcheck disable=SC2086 # one container ID a word
-    [[ -z $left ]] || "${docker_cmd[@]}" rm -f $left
+    left=$("${docker_cmd[@]}" ps -aq --no-trunc --filter "volume=$name-data")
+    while IFS= read -r candidate; do
+        [[ -n $candidate ]] || continue
+        cid=
+        for marker in "$1"/*/containers.*/{load,saturation}.copied; do
+            [[ -f $marker && $(cat "$marker") = "$candidate" ]] || continue
+            control=${marker%/*}
+            phase=${marker##*/}
+            phase=${phase%.copied}
+            identify && break
+        done
+        if [[ $candidate != "$cid" ]]; then
+            echo "Check ownership and recover results from $candidate before remove" >&2
+            exit 1
+        fi
+        "${docker_cmd[@]}" rm "$cid"
+    done <<< "$left"
     "${docker_cmd[@]}" volume rm "$name-data"
     "${docker_cmd[@]}" image rm "$name:arm64"
 }

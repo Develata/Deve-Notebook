@@ -169,7 +169,11 @@ fn row_fields(row: &str) -> Vec<String> {
 import json, sys, tomllib
 with open(sys.argv[1], "rb") as matrix:
     rows = tomllib.load(matrix)["flows"]
-print(json.dumps(next(r for r in rows if r["id"] == sys.argv[2])["external"]["fields"]))
+row = sys.argv[2]
+contract = next(r for r in rows if r["id"] == row)["external"]
+platform = "" if row == "ipc_host_tail_latency" else "{os}/"
+assert contract["artifact"] == "evidence/{source_sha}/p6/" + platform + row + ".json"
+print(json.dumps(contract["fields"]))
 "#,
         )
         .arg(matrix)
@@ -192,10 +196,32 @@ fn load_runs_the_workload_through_the_host() {
     let data = dir.join("corpus");
     corpus(&data, dir);
     let out = dir.join("load.json");
+    // Exercise the second process and real RSS readers without opening a
+    // user's unlock.lock in the automated suite. Only a smoke uses this stub.
+    use std::os::unix::fs::PermissionsExt;
+    let helper = dir.join("helper");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+set -eu
+case "$1" in
+    seal17) echo fixture > "$2" ;;
+    open17) test "$(cat "$2")" = fixture && exec sleep 1 ;;
+    *) exit 7 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+    let joint = dir.join("joint.json");
     let mut load = Command::new(env!("CARGO_BIN_EXE_wire"));
     load.args(["load", "--smoke", "--people", "2", "--agents", "2"])
         // A line no host can meet: the run still ends well, and says so.
         .args(["--memory-limit", "768000000", "--peak-line", "1"])
+        .arg("--key-evidence")
+        .arg(&helper)
+        .arg("--joint-out")
+        .arg(&joint)
         .arg("--corpus")
         .arg(&data)
         .arg("--work")
@@ -207,8 +233,62 @@ fn load_runs_the_workload_through_the_host() {
     finish(load, "wire load");
 
     let v: Value = serde_json::from_slice(&fs::read(&out).unwrap()).unwrap();
+    let j = artifact(&joint, "ipc_joint_unlock_measurement");
+    assert_eq!(j["workload"]["log_n"], 17);
+    assert_eq!(j["connections_before_unlock"], 4);
+    assert_eq!(j["connections_after_unlock"], 4);
+    assert_eq!(
+        j["workload"]["unlock"],
+        "before releasing the workload connections"
+    );
+    assert_eq!(
+        j["inputs_sha256"]["owner_binary"],
+        sha256_file(&helper).unwrap()
+    );
+    assert_eq!(j["inputs_sha256"]["load"], sha256_file(&out).unwrap());
+    assert_eq!(j["binary_identity"], v["binary_identity"]);
+    assert_ne!(j["host_pid"], j["unlock_pid"]);
+    let samples = j["samples"].as_array().unwrap();
+    assert!(samples.len() >= 2);
+    assert!(
+        v["memory"]["host_resident_peak"].as_u64().unwrap() >= j["host_peak"].as_u64().unwrap()
+    );
+    assert_eq!(v["memory"]["of_which_during_unlock"], samples.len());
+    for sample in samples {
+        for high in ["host_hwm", "unlock_hwm"] {
+            if cfg!(target_os = "linux") {
+                assert!(sample[high].as_u64().unwrap() > 0);
+            } else {
+                assert_eq!(sample.get(high), Some(&Value::Null));
+            }
+        }
+    }
+    let rss = |row: &Value, name: &str| row[name].as_u64().filter(|&x| x > 0).unwrap();
+    assert_eq!(
+        j["host_peak"],
+        samples.iter().map(|s| rss(s, "host_rss")).max().unwrap()
+    );
+    assert_eq!(
+        j["unlock_peak"],
+        samples.iter().map(|s| rss(s, "unlock_rss")).max().unwrap()
+    );
+    assert_eq!(
+        j["joint_peak"],
+        samples
+            .iter()
+            .map(|s| rss(s, "host_rss") + rss(s, "unlock_rss"))
+            .max()
+            .unwrap()
+    );
     assert_eq!(v["exit_code"], 0);
     assert_eq!(v["peak_line_verdict"], "missed");
+    assert!(rss(&v["memory"], "host_resident_peak") >= rss(&v["stress"], "host_resident_before"));
+    assert!(v["memory"]["readings"].as_u64().unwrap() > samples.len() as u64);
+    if cfg!(target_os = "linux") {
+        assert!(
+            rss(&v["memory"], "host_high_water") >= rss(&v["stress"], "host_high_water_before")
+        );
+    }
     assert_eq!(v["scale"], "smoke");
     for empty in ["findings", "incomplete"] {
         assert_eq!(v[empty], serde_json::json!([]), "{empty}");
@@ -239,6 +319,33 @@ fn load_runs_the_workload_through_the_host() {
     assert_eq!(import["admitted"], PEER_FRAMES);
     assert!(import["entries"].as_u64().unwrap() >= PEER_FRAMES.div_ceil(64));
     assert!(import["completed_ns"].as_u64().is_some());
+
+    let split = &v["keystrokes_by_import"];
+    assert!(split.is_object());
+    for name in ["answer", "answer_from_send", "viewer"] {
+        let mut count = 0;
+        let mut sum = 0;
+        for window in ["during", "outside"] {
+            let group = &split[window][name];
+            let ns = &group["ns"];
+            let slow = group["over_16ms"].as_u64().unwrap();
+            if ns.is_null() {
+                assert_eq!(slow, 0);
+            } else {
+                let n = ns["count"].as_u64().unwrap();
+                assert!(slow <= n);
+                assert_eq!(ns["p95_ns"].as_u64().unwrap() > 16_000_000, slow > n / 20);
+                count += n;
+                sum += ns["sum_ns"].as_u64().unwrap();
+            }
+        }
+        assert_eq!(v["latency"][name]["keystroke"]["count"], count);
+        assert_eq!(v["latency"][name]["keystroke"]["sum_ns"], sum);
+    }
+    assert_eq!(
+        split["during"]["viewer"]["ns"],
+        v["latency"]["viewer_during_import"]["keystroke"]
+    );
 
     // Every connection's edit of the limit committed, as a chain, and was
     // read back.
@@ -301,6 +408,35 @@ fn load_runs_the_workload_through_the_host() {
     }
     assert!(v["memory"]["readings"].as_u64().unwrap() > 0);
     assert!(v["memory"]["host_resident_peak"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn joint_arguments_are_paired_and_outputs_are_distinct() {
+    for (extra, why) in [
+        (vec!["--key-evidence", "file"], "--joint-out"),
+        (vec!["--joint-out", "joint.json"], "--key-evidence"),
+        (
+            vec!["--key-evidence", "file", "--joint-out", "load.json"],
+            "distinct",
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_wire"))
+            .args([
+                "load",
+                "--corpus",
+                "none",
+                "--work",
+                "unused",
+                "--out",
+                "load.json",
+            ])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(why), "{error}");
+    }
 }
 
 /// What the load reaches only by chance, sent through the driver's own client.
@@ -433,10 +569,9 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     let (scratch, deve, data) = stand("writer");
     let dir = &scratch.0;
     let out = dir.join("writer.json");
-    // Two parts, and not much more: a debug host takes a millisecond or two an
-    // op. Slower commands than run B's: on a slow machine one takes longer than
-    // 50 ms, and the backlog would make up most of the run.
-    let more = ["--ops", "17000", "--runs", "2", "--cadence-ms", "500"];
+    // Run B's shape. Slower commands than run B's: on a slow machine one takes
+    // longer than 50 ms, and the backlog would make up most of the run.
+    let more = ["--runs", "2", "--cadence-ms", "500"];
     wire("writer", &data, &dir.join("work"), &deve, &out, &more);
 
     let v = artifact(&out, "ipc_writer_latency");
@@ -445,10 +580,18 @@ fn writer_commits_a_request_in_parts_with_commands_beside_it() {
     for request in requests {
         assert_eq!(request["refused"], Value::Null);
         assert_eq!(request["gave_up"], serde_json::json!([]));
-        assert_eq!(request["ops"], 17000);
-        // More than one message's worth.
-        assert!(request["parts"].as_u64().unwrap() >= 2);
+        assert_eq!(request["ops"], 10_000);
+        assert_eq!(request["bytes"], 16 << 20);
+        assert_eq!(request["parts"], 64);
+        let n = |key| request[key].as_u64().unwrap();
+        let fixed = 155 + 32 * n("heads") + 12 * 10_000;
+        assert_eq!(n("bytes"), fixed + n("text_bytes"));
     }
+    let control = &v["limit_control"];
+    assert_eq!(control["ops"], 10_001);
+    assert_eq!(control["code"], "TooManyChanges");
+    assert_eq!(control["op_count"], 0);
+    assert_eq!(control["heads_unchanged"], true);
     for beside in ["before", "settling", "after"] {
         let seen = &v["latency"][beside];
         assert!(seen["sent"].as_u64().unwrap() > 0, "{beside}");
@@ -492,9 +635,11 @@ fn ready_times_a_start_after_each_kind_of_cut_commit() {
     for (start, quick) in starts.iter().zip([false, true]) {
         assert_eq!(start["recovery_required"], true);
         assert_eq!(start["two_phase_commit"], quick);
-        // redb rebuilds what a full repair rebuilds only after a full commit.
+        // Both cuts need D119's full check, including the one with
+        // allocator state recorded. The header still distinguishes them.
+        assert_eq!(start["mode"], if quick { "quick" } else { "full" });
         let steps = start["full_repair_callbacks"].as_u64().unwrap();
-        assert_eq!(steps > 0, !quick);
+        assert!(steps > 0);
         assert!(start["ready_ns"].as_u64().unwrap() > 0);
     }
     let copied = sha256_file(&earlier.join("store/ledger.redb")).unwrap();
@@ -547,9 +692,12 @@ fn idle_reads_memory_by_connection_and_times_commands_beside_transfers() {
     let readings = v["idle_memory"]["resident_bytes_by_connections"]
         .as_array()
         .unwrap();
-    assert_eq!(readings.len(), 5);
+    let connections = deve_protocol::limits::HostLimits::default().connections;
+    assert_eq!(v["connections"], connections);
+    assert_eq!(readings.len(), connections as usize + 1);
+    assert_eq!(v["samples"], readings.len());
     assert!(readings.iter().all(|r| r.as_u64().unwrap() > 0));
-    // The host's default is four connections.
+    // Even after measuring every slot, an extra connection must see the limit.
     let one_more = v["idle_memory"]["one_more"].as_str().unwrap();
     assert!(one_more.starts_with("refused"), "{one_more}");
     assert!(one_more.contains("connection limit"), "{one_more}");

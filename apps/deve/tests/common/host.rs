@@ -45,7 +45,7 @@ pub fn run(test: impl Future<Output = ()>) {
     run_within(super::DEADLINE, test);
 }
 
-/// `run` for a heavy case, which names its own limit and is `#[ignore]`d.
+/// `run` for a case that names its own limit.
 pub fn run_within(limit: Duration, test: impl Future<Output = ()>) {
     const CHILD: &str = "deve-ipc-test";
     if env::args_os().next().as_deref() == Some(CHILD.as_ref()) {
@@ -78,6 +78,22 @@ pub fn run_within(limit: Duration, test: impl Future<Output = ()>) {
 }
 
 impl Fixture {
+    /// Snapshot only a closed ledger. Restore both files in place to keep
+    /// the same store identity in rollback and cursor tests.
+    pub fn backup(&self) -> tempfile::TempDir {
+        let snapshot = tempfile::tempdir_in(self.base.path()).unwrap();
+        for file in ["ledger.redb", "ledger.sums"] {
+            std::fs::copy(self.store.join(file), snapshot.path().join(file)).unwrap();
+        }
+        snapshot
+    }
+
+    pub fn restore(&self, snapshot: &tempfile::TempDir) {
+        for file in ["ledger.redb", "ledger.sums"] {
+            std::fs::copy(snapshot.path().join(file), self.store.join(file)).unwrap();
+        }
+    }
+
     pub fn with_descriptor(desc: Descriptor) -> Self {
         let f = Self::empty_for(&desc);
         f.create_with(&desc, Options::default());
@@ -162,6 +178,20 @@ impl Fixture {
         wait: Duration,
         configure: impl FnOnce(&mut Config, &mut Env),
     ) -> Host<'_> {
+        self.launch(wait, false, configure)
+    }
+
+    /// Keep reads cold even when a debug redb walks every page at open.
+    pub fn start_cold(&self, configure: impl FnOnce(&mut Config, &mut Env)) -> Host<'_> {
+        self.launch(WAIT, true, configure)
+    }
+
+    fn launch(
+        &self,
+        wait: Duration,
+        cold: bool,
+        configure: impl FnOnce(&mut Config, &mut Env),
+    ) -> Host<'_> {
         let mut config = Config::new(self.store.clone(), self.repo, self.device.clone());
         config.runtime_dir = Some(self.run.clone());
         let mut env = Env::product().unwrap();
@@ -171,7 +201,14 @@ impl Fixture {
         let (tx, ready) = mpsc::channel();
         env.hooks = Arc::new(Ready(tx, env.hooks));
         let limits = config.limits.clone();
-        let worker = thread::spawn(move || host::run(config, env));
+        let worker = thread::spawn(move || {
+            let run = || host::run(config, env);
+            if cold {
+                store::damage::trace(&[], run).0
+            } else {
+                run()
+            }
+        });
         let host = Host {
             fixture: self,
             limits,

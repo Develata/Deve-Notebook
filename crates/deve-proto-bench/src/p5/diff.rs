@@ -1,19 +1,15 @@
-use super::{
-    fixture::*,
-    run::{Case, measure},
-};
-use crate::{
-    args::Args, b3::sha256, convert::convert, p2d::distribution, spike2::harness::TRACE_PINS,
-    trace::TraceFile,
-};
+mod replay;
+
+use super::{fixture::*, run::Case};
+use crate::args::Args;
 use anyhow::{Context, Result, ensure};
 use deve_core::{
     At,
     diff::{DiffLimits, StopReason, Trace, diff_v1},
 };
-use deve_crdt::text::{EgWalkerText, TextReplica};
 use deve_ledger::store::ReceiptState;
 use deve_model::request::EditInput;
+pub(super) use replay::check_traces;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -173,20 +169,21 @@ fn probe_units(shape: &str, trace: &Trace, base: &str, b: usize) -> Result<u64> 
     }
 }
 
-// The stopping round's values are allocated, but it is never pushed.
+// Count only completed, pushed rounds. DMax stops before allocating
+// values. WMax and success can allocate a final buffer without pushing it.
 // Vec<Round> starts at four slots and doubles on the pinned 64-bit build.
 fn round_metadata(trace: &Trace) -> u64 {
     let pushed = trace.d_stop.or(trace.d).unwrap_or(0);
     if pushed == 0 {
         0
     } else {
-        24 * u64::from(pushed.max(4).next_power_of_two())
+        24 * u64::from(pushed).max(4).next_power_of_two()
     }
 }
 
 pub(super) fn run(case: Case) -> Result<Value> {
     if case.name == "traces" {
-        return traces(case);
+        return replay::run(case);
     }
     let mut it = case.name.split('-');
     let shape = it.next().unwrap();
@@ -303,116 +300,6 @@ pub(super) fn trace_dir(args: &Args) -> &Path {
     Path::new(args.get("traces").unwrap_or(ours))
 }
 
-/// The pinned files and their digests, by name. Git ignores the files, so a
-/// fresh worktree has none.
-fn pinned() -> Vec<(&'static str, &'static str)> {
-    let mut pins: Vec<_> = TRACE_PINS
-        .lines()
-        .filter_map(|line| line.split_once("  traces/"))
-        .map(|(hash, name)| (name, hash))
-        .collect();
-    pins.sort_unstable();
-    pins
-}
-
-fn read_trace(dir: &Path, name: &str, hash: &str) -> Result<Vec<u8>> {
-    let path = dir.join(name);
-    let bytes = std::fs::read(&path)
-        .with_context(|| format!("no trace {}: see --traces in the README", path.display()))?;
-    ensure!(
-        sha256::hex(&bytes) == hash,
-        "{} is not the pinned trace",
-        path.display()
-    );
-    Ok(bytes)
-}
-
-/// Fails unless every pinned trace is there. The fallback share the owner reads
-/// is over all of them, so a full run never replays fewer.
-pub(super) fn check_traces(dir: &Path) -> Result<()> {
-    let pins = pinned();
-    ensure!(pins.len() == 8, "{} trace pins", pins.len());
-    for (name, hash) in pins {
-        read_trace(dir, name, hash)?;
-    }
-    Ok(())
-}
-
-fn traces(case: Case) -> Result<Value> {
-    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/sequential.json");
-    let files = if case.smoke {
-        vec![("sequential.json", "")]
-    } else {
-        pinned()
-    };
-    let mut inputs = json!({});
-    let grid = pairs(case.limits, case.smoke);
-    let mut stats: Vec<_> = grid
-        .iter()
-        .map(|_| (0usize, Vec::new(), super::run::Report::default()))
-        .collect();
-    let mut samples = 0usize;
-
-    for (name, hash) in files {
-        let bytes = if case.smoke {
-            FIXTURE.to_vec()
-        } else {
-            read_trace(case.traces, name, hash)?
-        };
-        inputs[name] = json!(sha256::hex(&bytes));
-        let mut trace = TraceFile::parse(std::str::from_utf8(&bytes)?)?;
-        if case.smoke {
-            trace.txns.truncate(3);
-        }
-        let events = convert(&trace)?.events;
-        let mut replica = EgWalkerText::new();
-        let mut prev = String::new();
-        let mut iter = events.iter().peekable();
-
-        while let Some(event) = iter.next() {
-            replica.apply(event)?;
-            if iter.peek().is_some_and(|e| e.intent == event.intent) {
-                continue;
-            }
-            let mut next = String::new();
-            for (id, offset, len) in replica.visible_runs() {
-                next.extend(replica.text_of(id, offset, len).context("trace run")?.1);
-            }
-            if prev != next {
-                for (&(d, w), (fallback, distances, timing)) in grid.iter().zip(&mut stats) {
-                    let (answer, report) =
-                        measure(|| diff_v1(prev.as_str(), &next, DiffLimits::for_tests(d, w)));
-                    timing.merge(&report);
-                    let trace = answer?.trace;
-                    match trace.reason {
-                        StopReason::WMax | StopReason::DMax | StopReason::Precheck => {
-                            *fallback += 1
-                        }
-                        _ => distances.push(u64::from(trace.d.unwrap_or_else(|| {
-                            prev.chars().count().abs_diff(next.chars().count()) as u32
-                        }))),
-                    }
-                }
-                samples += 1;
-            }
-            prev = next;
-        }
-        if !case.smoke {
-            ensure!(prev == trace.end_content, "trace replay mismatch: {name}");
-        }
-    }
-    ensure!(samples > 0, "no trace edit was replayed");
-    let rows: Vec<_> = grid
-        .iter()
-        .zip(stats)
-        .map(|(&(d, w), (fails, ds, timing))| {
-            let share = fails as f64 / samples as f64;
-            json!({"D_max":d,"W_max":w,"edits":samples,"timing":timing.value(),
-            "fallbacks":fails,"fallback_share":share,"D":distribution(&ds)})
-        })
-        .collect();
-    Ok(json!({"inputs_sha256":inputs,"pairs":rows}))
-}
 fn search_stats(case: &Value) -> Result<Value> {
     let search = &case["command"]["phases"]["DiffSearch"];
     let ns = search["exclusive_ns"]
@@ -515,16 +402,15 @@ mod tests {
 
     #[test]
     fn a_missing_or_changed_trace_is_refused() -> Result<()> {
-        let dir = std::env::temp_dir().join(format!("p5-traces-{}", std::process::id()));
-        let _remove = Directory(dir.clone());
-        std::fs::create_dir(&dir)?;
-        let error = check_traces(&dir).unwrap_err().to_string();
+        let scratch = crate::test_dir::TestDir::create("traces")?;
+        let dir = scratch.path();
+        let error = check_traces(dir).unwrap_err().to_string();
         assert!(
             error.contains("no trace") && error.contains("A1.json"),
             "{error}"
         );
         std::fs::write(dir.join("A1.json"), "{}")?;
-        let error = check_traces(&dir).unwrap_err().to_string();
+        let error = check_traces(dir).unwrap_err().to_string();
         assert!(error.contains("not the pinned trace"), "{error}");
         Ok(())
     }

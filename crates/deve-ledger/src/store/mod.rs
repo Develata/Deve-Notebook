@@ -10,8 +10,11 @@ mod command_cut;
 mod commits;
 #[cfg(feature = "testkit")]
 mod crash;
+#[cfg(feature = "testkit")]
+pub mod damage;
 mod disk;
 mod engine;
+mod guard;
 mod hot;
 pub mod identity;
 mod lifecycle;
@@ -83,11 +86,13 @@ pub use testkit::profile::{LoadProfile, UndoReplay};
 #[cfg(feature = "testkit")]
 pub(crate) use testkit::stored_row_predicate;
 #[cfg(feature = "testkit")]
+pub use testkit::view::{ViewBatchCounts, ViewReplay};
+#[cfg(feature = "testkit")]
 pub use testkit::{
     Counters, JudgmentWork, KernelQuestion, LockFault, QueryKind, QueryObservation,
     SettlementFault, ViewUpdateFault, ViewUpdatePoint, with_view_update_fault,
 };
-pub use view_replica::{TextView, TreeView, ViewReplayWork};
+pub use view_replica::{TextView, TreeBefore, TreeView, ViewReplayWork};
 
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 /// Logical reads and work for one index query.
@@ -277,7 +282,23 @@ impl StoreError {
 
 impl From<redb::Error> for StoreError {
     fn from(e: redb::Error) -> Self {
+        if let redb::Error::Backend(error) = &e
+            && let Some(first) = error.downcast_ref::<guard::Failure>()
+        {
+            return first.store();
+        }
         Self::Redb(e)
+    }
+}
+
+impl From<redb::CommitError> for StoreError {
+    fn from(e: redb::CommitError) -> Self {
+        if let redb::CommitError::Storage(redb::StorageError::Backend(error)) = &e
+            && let Some(first) = error.downcast_ref::<guard::Failure>()
+        {
+            return first.store();
+        }
+        Self::Commit(e)
     }
 }
 
@@ -466,6 +487,21 @@ impl Store {
         lifecycle::recover(directory, pin, options)
     }
 
+    /// Check a stopped store without writing to it. Verify the recorded
+    /// checksums, redb's committed pages and the repository binding, schema
+    /// and counts. A pass cannot establish freshness or logical consistency.
+    ///
+    /// After locking, ask for a private, empty, unlinked read/write file
+    /// outside the given canonical store. The caller must keep no alias.
+    #[cfg(unix)]
+    pub fn check(
+        directory: &Path,
+        pin: RepoId,
+        scratch: impl FnOnce(&Path) -> io::Result<std::fs::File>,
+    ) -> Result<()> {
+        lifecycle::check::store(directory, pin, scratch)
+    }
+
     /// The caller's validated repository pin.
     pub fn repo(&self) -> RepoId {
         self.repo
@@ -603,8 +639,7 @@ impl Store {
     /// Closes redb and releases its lock.
     pub fn close(mut self) -> Result<()> {
         self.hot.clear();
-        self.db.close()?;
-        Ok(())
+        self.stopped.checked(self.db.close())
     }
 
     fn active(&self) -> Result<()> {
@@ -624,6 +659,7 @@ impl Store {
     }
 
     fn finish_write<T>(&mut self, result: Result<WriteOutcome<T>>) -> Result<T> {
+        let result = self.stopped.checked(result);
         // After judgment starts, the resident tree and holds may be ahead of durable state.
         self.write_exit(result.is_err());
         match result? {
@@ -742,7 +778,7 @@ fn commit(txn: WriteTransaction) -> Result<()> {
         Ok(())
     }
     #[cfg(not(feature = "testkit"))]
-    txn.commit().map_err(StoreError::Commit)
+    txn.commit().map_err(StoreError::from)
 }
 
 fn immediate(db: &Database) -> Result<WriteTransaction> {

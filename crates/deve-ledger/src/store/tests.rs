@@ -291,3 +291,142 @@ fn errors_redb_finds_are_classed_as_its_own() {
     let overflow = StoreError::CounterOverflow.class();
     assert_eq!(overflow, ErrorClass::CounterOverflow);
 }
+
+#[cfg(feature = "testkit")]
+#[test]
+fn late_disk_failure_does_not_advance_delivery() {
+    use super::guard::Failure;
+    use deve_model::{NodeId, NodeKind, NodeRef, TreeMove};
+
+    for fault in [
+        Failure::from(io::Error::other("snapshot I/O")),
+        Failure::Corrupt("snapshot corruption"),
+        Failure::Changed("snapshot mismatch"),
+        Failure::Unread(Arc::new(io::Error::from_raw_os_error(5))),
+        Failure::from(io::Error::from_raw_os_error(5)),
+    ] {
+        let dir = Directory::new();
+        let root_key = public_key(&[1; 32]);
+        let descriptor = Descriptor {
+            root_key,
+            nonce: [0; 16],
+        };
+        let repo = repo_id(&root_key, &descriptor.nonce);
+        let clock = || Some(42);
+        let mut store =
+            Store::create(&dir.0, &descriptor, repo, Options::default(), &clock).unwrap();
+        let mut grant = crate::decode_body(&grant_body(repo, root_key, 1))
+            .unwrap()
+            .op;
+        let Payload::Grant(g) = &mut grant.payload else {
+            unreachable!()
+        };
+        g.caps = Caps(Caps::TREE);
+        let deliver = |store: &mut Store, op: &Op, seed| {
+            let body = encode(op);
+            let frame = encode_frame(&body, &sign_op(&[seed; 32], &body));
+            assert_eq!(
+                store.deliver(&frame, &clock).unwrap(),
+                Response::New(State::Admitted)
+            );
+            crate::op_id(&body)
+        };
+        let id = deliver(&mut store, &grant, 1);
+        let reader = store.reader();
+        let groups = [
+            (Target::Tree, BranchId::MAIN),
+            (Target::Repository, BranchId::MAIN),
+            (Target::Tree, BranchId([7; 16])),
+            (Target::Tree, BranchId::MAIN),
+        ];
+        let mut heads = reader.delivery_tip_heads(&groups).unwrap();
+        let at = heads.position();
+        let before = heads.heads().to_vec();
+        let create = Op {
+            rules: 1,
+            repo,
+            target: Target::Tree,
+            branch: BranchId::MAIN,
+            signer: public_key(&[2; 32]),
+            author: ActorId([3; 32]),
+            grant: Some(id),
+            intent: IntentId::from_u64(2),
+            parents: Frontier::root(),
+            auth_deps: [id].into(),
+            payload: Payload::Move(TreeMove {
+                child: NodeRef::New(NodeKind::Doc),
+                new_parent: NodeId::ROOT,
+                name: "new".into(),
+            }),
+        };
+        let added = deliver(&mut store, &create, 2);
+        // A successful control warms precisely the pages for this step.
+        let mut control = reader.delivery_heads(at, &groups).unwrap().unwrap();
+        let step = reader
+            .advance_delivery(&mut control)
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.admissions, [added]);
+        assert_eq!(
+            step.before,
+            [
+                (0, Frontier::root()),
+                (2, Frontier::root()),
+                (3, Frontier::root())
+            ]
+        );
+        assert_eq!(step.position.number, at.number + 1);
+        assert_eq!(control.position(), step.position);
+        let new = Frontier::from([added]);
+        assert_eq!(
+            control.heads(),
+            &[new.clone(), Frontier::root(), new.clone(), new]
+        );
+
+        // Model a concurrent failure recorded after admission. A cached read
+        // can succeed all the way to Stop::read_result.
+        let discarded = &store.stopped.discarded_read;
+        assert!(!discarded.load(Ordering::Relaxed));
+        let shared = store.stopped.clone();
+        let injected = fault.clone();
+        let (result, decoded) = with_point_observer(
+            move |p, _| {
+                if p == Point::ReaderSnapshot {
+                    shared.disk.set(injected.clone()).unwrap();
+                }
+            },
+            || HookCounts::with_op_ids(|| reader.advance_delivery(&mut heads)),
+        );
+        assert!(
+            discarded.load(Ordering::Relaxed),
+            "the snapshot must succeed before the final disk check fails"
+        );
+        // An empty step or invalid cut would also be an outer read success.
+        assert_eq!(decoded, [added], "the step must read its tree admission");
+        let kept = matches!(fault, Failure::Changed(_) | Failure::Unread(_));
+        match (fault, result) {
+            (
+                Failure::Corrupt(msg) | Failure::Changed(msg),
+                Err(StoreError::StoreCorrupt(actual)),
+            ) => {
+                assert_eq!(actual, msg)
+            }
+            (Failure::Unread(err) | Failure::File(err), Err(StoreError::Io(actual))) => {
+                assert_eq!(actual.kind(), err.kind());
+                assert_eq!(actual.raw_os_error(), err.raw_os_error());
+                assert_eq!(actual.to_string(), err.to_string());
+            }
+            pair => panic!("unexpected result {pair:?}"),
+        }
+        assert!(matches!(
+            reader.initialized(),
+            Err(StoreError::StoreStopped)
+        ));
+        assert_eq!((heads.position(), heads.heads()), (at, before.as_slice()));
+        // D138. The table is left only after a fault that changed no checksum.
+        drop(reader);
+        assert!(store.close().is_err());
+        assert_eq!(dir.0.join("ledger.sums").exists(), kept);
+    }
+}

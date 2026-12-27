@@ -400,8 +400,12 @@ and the P1 incident's per-user-table digest, the SHA-256 of full reachable
 page allocations in root-first, left-to-right order from the durable slot.
 The K6 child acknowledges its checkpoint and is killed with its handle
 live. The parent times the dirty open and the clean reopen after close.
-K6 enables quick repair through the measurement helper `metrics_checkpoint`.
-The production store never calls `set_quick_repair`.
+The K6 label `repair_mode` names the last commit option. Only the
+measurement helper `metrics_checkpoint` turns on quick repair.
+D119 requires a full check after either kill because the checksum
+table is absent. The clean control checks for a published table and
+no full-repair callbacks. Failure to publish the table would cost the
+product a scan and would invalidate that control.
 
 M7 replays the worker's transaction boundaries and ordered frames on a setup
 copy and compares final state counts, receipt fingerprints and reach table
@@ -479,12 +483,27 @@ DEVE_BUILD_COMMIT=$(git rev-parse HEAD) cargo run --locked --release \
   tables --seed 182 --smoke --out /tmp/p5-tables-smoke.json
 ```
 
-Use `a3`, `charge`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke`, `nv1` or
+Use `a3`, `charge`, `covers`, `peaks`, `diff`, `hidden_order`, `tables`, `keystroke`, `nv1` or
 `v1-rerun`. The launcher runs one child at a time, and
 writes the combined JSON only after all cases succeed. A full run needs a release
 build and a clean checkout at the binary's commit, and never writes over an
 existing output. It cannot tell that a binary was built from changes since undone,
 so build it from the clean checkout.
+
+For D114, `p5 covers --seed 182` builds four signed stores. Each child makes
+12,000 primary operations of one intent and undoes it 12,000 times.
+In a line every undo after the first names its predecessor as parent.
+In a fork all undos name the last primary op. The smoke uses 80 of each,
+past both list limits. The child checks the exact heads, the visible result,
+and how many log rows the load replayed. It counts calls to the index without
+retaining one diagnostic record per question.
+
+For the tree, `load.whole` covers reopening the store. For text it covers
+the first document load after reopening. The peak growth in that window
+excludes setup. The process high water mark includes it. The page cache is
+left warm. Use the P5 image in a fresh container with CPUs 0 and 1, a
+512,000,000-byte memory limit, no swap and an ext4 work directory.
+The timing includes benchmark hooks. It does not measure CLI readiness.
 
 While it runs, `<output>.cases.jsonl` holds one line for the run's identity and one
 for each case, written when the case ends: its result, or its error. A failed case
@@ -498,18 +517,28 @@ cache. The per-child budget fields are bytes. The calibration uses 96 MiB
 per cache, with the resident MAIN tree charged separately. These are
 experimental settings. Reserve full runs (omit `--smoke`) for a quiet window.
 
-Default paths use the workspace root and the embedded `DEVE_BUILD_COMMIT`.
+All full P5 and P6 runs use the embedded `DEVE_BUILD_COMMIT` or the
+prepared run's commit. Resolve `evidence/` under `<git common dir>/deve/`
+in the source repository. Find that directory with
+`git rev-parse --path-format=absolute --git-common-dir` from any linked
+worktree. The runners share these paths and refuse occupied names. The
+first publication for a commit stays in place. Missing Git metadata blocks
+publication. Keep legacy files in place. The runners never import evidence
+from Cargo's target directory.
+Smoke and rehearsal paths remain relative to the workspace.
 
 | Run | Default JSON |
 | --- | --- |
-| Full scenario, including plain `diff` | `target/acceptance/{source_sha}/p5/<scenario>.json` |
-| Full `diff --grid` | `target/acceptance/{source_sha}/p5/diff-grid.json` |
+| Full scenario, including plain `diff` | `evidence/{source_sha}/p5/<scenario>.json` |
+| Full `diff --grid` | `evidence/{source_sha}/p5/diff-grid.json` |
 | Smoke scenario | `target/p5-smoke/{source_sha}/<scenario>.json` |
 | `diff --grid --smoke` | `target/p5-smoke/{source_sha}/diff-grid.json` |
 | `nv1` or `keystroke` with `--rehearse` | `target/p5-smoke/{source_sha}/<scenario>.json` |
 
-`--out` overrides the default. Smoke runs reject destinations under
-`target/acceptance`. A smoke verdict covers only the small workload.
+An explicit `--out` overrides the default. The P5 launcher rejects legacy
+`target/acceptance/` destinations. Smoke runs and rehearsals also reject
+destinations under shared `evidence/`. A smoke verdict covers only the
+small workload.
 The engine smoke tests use Python 3.11+ (`tomllib`
 and `hashlib`) to check the matrix contracts and executable digest without
 adding a Cargo dependency or writing to the acceptance path.
@@ -583,6 +612,16 @@ into `cases` to avoid duplicating detailed reports.
   files of `traces.sha256`, in this crate's `traces/` or in `--traces DIR`. It
   checks them before the first case and fails if one is missing or differs. A
   smoke replays the first three transactions of `tests/fixtures/sequential.json`.
+  See [P5-7](../../docs/work/2-p5.md) for the input pins. The seven exact
+  replays must match `endContent` in trace order. Only A2 uses B1's
+  agent-ascending order for timing. Its transaction images must match
+  a second replay's fixed digest and its terminal mismatch stays visible
+  in `trace_replays`. Read `fallback_share` for all eight workloads and
+  `matched.fallback_share` for the seven that match the exporter. A smoke
+  prefix has no end check and a null matched share. The per-pair distances
+  and timings cover all eight inputs. The trace process peak includes the
+  replay state and A2's 102,720-byte digest buffer. Only the synthetic
+  command cases measure the diff working bound.
 
   The grid-only `shifted` case transforms `a^n` into `b^k a^n c^k` with
   k = 128 (smoke 4) and n = ⌈W_max/k⌉ + k. Neither end trims. The length
@@ -674,12 +713,17 @@ reference and the plain `diff` scenario on one commit, and writes `v1-rerun.json
 requires each test by name, since Cargo exits 0 when a filter matches nothing. A full
 run checks the checkout again after the tests, which compile it.
 
-It takes no pair: `SIGNED` in `v1_rerun.rs` is the only source, and it is empty until
-the constants commit sets `DiffLimits::V1`. That commit has to give the type an
-accessor for its two fields, set `SIGNED` from it, and add the tests of
-`engine_diff_constants` to the list, which the smoke compares with the matrix. A
-smoke takes `--d-max` and `--w-max`, says `signed: false`, and leaves out the two
-steps that take a minute each.
+The full run reads both thresholds from `DiffLimits::V1` (D136). It rejects
+either command-line limit even if the values match. Each expected Rust test
+must appear once and pass. Extra tests also fail the check. The smoke compares
+the list with the matrix, including `engine_diff_constants`. It needs both
+`--d-max` and `--w-max`, always says `signed: false`, and leaves out two steps
+that take about a minute each.
+
+In a full run both pressure cases (`joint` and `largest`) must stay within
+512,000,000 bytes and one second of writer hold each. The rerun checks
+the two readings and their maxima before publishing a pass. Inspect
+`diff.json` and the rerun's journal if the calibration fails.
 
 ### Spike 2 through the engine
 
@@ -787,9 +831,11 @@ outside this interval.
 
 `run-p5-container.sh` runs `nv1` or `keystroke` where P2d's official run was: a fresh
 clone at the commit, a named ext4 volume, setup in a process of its own, then
-768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`. The
-memory is `MEMORY` in the script, and `P5_MEMORY` replaces it for one run. Each run
-records the value it started with, and the checks after it compare both Docker's
+768,000,000 bytes, no swap and CPUs 0 and 1. It needs Docker Desktop and `jq`.
+Full runs also need Python 3 and hard links in the evidence directory for
+exclusive publication. The memory is `MEMORY` in the script, and `P5_MEMORY`
+replaces it for one run. Each run records the value it started with, and the
+checks after it compare both Docker's
 limit and the kernel's with that record.
 
 ```sh
@@ -810,8 +856,15 @@ crates/deve-proto-bench/run-p5-container.sh remove "$DIR"
 - Each run's results, a failed run's too, are copied to a new directory under `DIR`, and
   Ctrl-C stops the container first. After a full run come P2d's checks of the host: no
   gap in the Low Power Mode samples, both power profiles off, the container's limits.
-  Only then is the output copied to `target/acceptance/<commit>/p5/`, never over an
+  Only then is the output copied to `evidence/<commit>/p5/`, never over an
   existing one, with the host's and the cgroup's files in `<scenario>-container/`.
+- After a zero exit, the runner checks the exported report before marking the
+  container as copied. If export fails, recover the stopped container's results
+  by ID before `remove`. Look in the run's `containers.*/results/` for files
+  that could not be moved into the run directory. A complete export can still
+  fail the resource checks. `remove` only removes containers with verified
+  launch and export records. Inspect any
+  leftover `.json.part`, `.json.cases.jsonl` or `<scenario>-container/` before retrying.
 - `rehearsal` is `--rehearse`: the real corpus, all its digest checks, and P2d's
   diagnostic load of 60 s and 3 minutes. It tries the path and is no evidence.
 - **What still differs from P2d's run:** the measured process works on a copy of the
@@ -923,14 +976,45 @@ target/release/wire load --corpus "$CORPUS" --work "$NEW_DIR" \
   four connections, so more clients need a host built for them.
 - `--memory-limit` and `--peak-line` are recorded. They set no limit: the container
   does. `peak_line_verdict` in the artifact says `passed`, `missed` or `not judged`.
-  The exit code does not: it says only that the load ran as it should.
+  On Linux R2 uses the highest `VmHWM` of the host's readings through the independent
+  reads after the unlock. A completed load can miss the line and still exit zero.
 - `--work` must not exist. It gets a copy of the store, checked against the setup
   record, the device key of the corpus's first person and the host's runtime directory.
   The host's log is `host.log` there.
 - With the host in a container of its own, `wire prepare --corpus DIR --work NEW_DIR`
   makes the directory on the shared volume and prints the repository to pin. `load`
   then takes `--attach PID` instead of `--host`, and needs the host's PID namespace to
-  read its binary and its memory.
+  read its binary and its memory. It stops unless the socket's listener is that PID.
+- For H12 add `--key-evidence EXE --joint-out NEW_FILE` together. Build the owner
+  example separately with `cargo build --locked --release -p deve --features owner --example key_evidence`.
+  The driver calls `seal17` on a fresh file in the private work directory before the
+  workload. After all subscriptions have caught up, and before closing the same
+  workload connections, it calls `open17` once in another process. A `repo.status`
+  on each socket before and after the unlock checks both repository and instance.
+  Use two new output paths, also for a smoke. The example uses the public P4 fixtures and
+  takes the OS account's normal unlock lock, even on a smoke. No owner key is needed.
+
+The H12 record repeats the load's build, host SHA-256, workload and command. It adds
+`inputs_sha256.owner_binary`, `owner_fixture` and `load` (the final load JSON), both
+PIDs, the two connection counts and `workload.log_n`. The load also counts these
+host readings in its peak. The load's `memory.period_ms` is the cadence outside
+the unlock. The joint record gives the pause within it. Before publication the
+runners compare the two records' sample counts, RSS maxima and (on Linux)
+high-water marks. Both runners write `host-features.txt` (the server
+without default features on Linux, the default build on macOS).
+Each item of `samples` holds `begin_ns` and `end_ns` on one
+monotonic clock from owner launch and the paired `host_rss` and `unlock_rss` in bytes.
+Linux reads both `/proc/PID/status` files and records `host_hwm` and `unlock_hwm`
+separately. macOS uses one `ps` for both PIDs and leaves the high-water fields null.
+There is a 2 ms pause before each pair. Discard a pair the owner exited during.
+On Linux the owner can release its address space before the parent sees its
+exit. A missing owner reading with all seven fields of `/proc/PID/statm`
+zero ends sampling. The runner still waits for successful exit and refuses
+the run if a reading returns. This never contributes a zero to the peaks.
+`host_peak` and `unlock_peak` are maxima of the two RSS columns during this window.
+`joint_peak` is the largest **row sum**. Samples can miss a short peak and the two
+reads can differ in time by up to the recorded interval. The sum counts pages shared
+by the processes twice. R2 uses the host alone.
 
 A command counts as resolved once a viewer has published its op, so a generator never
 takes a version that lacks its own edit. `latency.answer` is from an op's scheduled
@@ -958,6 +1042,16 @@ Beside the typing, as in spike 2, both on the agents' connections, which watch n
   `entry.submit` on the last agent's connection, one entry in flight. An entry has at
   most 64 frames and 64 KiB: it is one transaction on the host's engine thread.
 
+`keystrokes_by_import` partitions measured keystrokes by their scheduled time.
+`during` means the time falls in at least one import, including both endpoints.
+`outside` takes the complement. Each reports committed answers from the
+schedule and from send, their wait before send, and viewer delays from the
+schedule. For each series, `ns` is the distribution (null for an empty
+sample) and `over_16ms` counts values strictly above 16 ms. A refused
+request still contributes to the original all-request wait summary. A late
+send keeps its original group. The partition describes overlap and cannot
+identify a cause.
+
 The load fails on a refusal other than `BaseConflict` (an `EmptyUndo` to one of the
 plan's undos is counted), on an entry that does not commit whole, on a reset stream, on
 a cold open or a frame missing at the end, and if a watched or an imported document
@@ -965,8 +1059,13 @@ differs from what it should be.
 
 At the end, every connection at once sends a `doc.edit` of nearly a message's limit into a
 cold document of its own, and then each reads that document's snapshot. The artifact's
-`stress` holds the host's memory before and during it, apart from the load's peak and its
-line: one sample, since the host's interleaving decides it.
+`stress` starts with the last sample of the load. On Linux `memory.host_high_water`,
+which R2 judges, is the highest `VmHWM` of all the host's readings up to that sample,
+those that get no pair with the unlock's included, and `stress.host_high_water_before`
+is that sample's own, which is no higher. A reading without `VmHWM`, or with zero,
+fails the run. The runner checks the highest against the requested line and the
+reported verdict. Only the subsequent stress activity lies outside R2. The host's
+interleaving affects its peak.
 
 The artifact is written before this step, with `stress_error` "did not finish" and
 `exit_code` 1, and again after it: a host that dies in the step takes, in a container,
@@ -978,6 +1077,15 @@ A run that has failed drops the calls still waiting, so a host that stops answer
 it, `--settle-secs` (60) after the window.
 
 ### Runs B, C and D
+
+During setup the driver writes a new `ledger.redb` and syncs its
+data after each 8 MiB, including the final partial batch (D137 (6)).
+Allow space for a full copy on disk. This applies to the pristine
+input, a stopped run chosen with `--from` and C's private copies.
+For `--from` it checks the pristine file against the setup record
+and the new copy against the earlier run's ledger. Keep both inputs
+unchanged. The setup copies only the ledger data file. The product
+host's commit and sync policy stays the same.
 
 Each takes `--corpus DIR --work NEW_DIR --host DEVE --out FILE` and works on a copy of the
 pristine store. `--from WORK` takes the store an earlier run left in its work directory
@@ -996,25 +1104,34 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
   --host target/release/deve --out idle.json --latency-out transfer.json
 ```
 
-- **`writer`** (NV2): `--runs` (3) requests of `--ops` (10^6) four-character inserts each,
-  about 16 MB, sent in parts, each on a cold document of its own. Beside each, a one-character
+- **`writer`** (NV2): `--runs` (3) requests, each a `doc.edit` of 10,000 inserts at one
+  position, the most that one plans (D137), with text that makes the request exactly
+  16 MiB, sent in 64 parts, each on a cold document of its own. Beside each, a one-character
   `doc.edit` every 50 ms on another document and a new connection every second.
+  `requests[]` records the encoded bytes, the text's bytes, the base's heads and the
+  digest. After them, alone, a control: one insert more at the same size on one more cold
+  document. It must be refused with `TooManyChanges`, with no op and unchanged heads, and
+  `request.status` must give the same receipt (`limit_control`). No latency has it.
   `latency.before` holds the commands answered before the request began, the baseline,
   `sending` those while the parts went, `settling` those due or in flight between the last
   part and the answer, and `after` those due later, which what was held back goes ahead
   of. A refused or late command or connection is recorded and does not fail the run. The
-  run fails, after the artifact is written, if a request does not commit, if a sender
+  run fails, after the artifact is written, if a request does not commit, if the control
+  does not hold, if a sender
   stops because it cannot reconnect, or if a request has no committed command before it
   or while it settled (`requests[].refused`, `requests[].gave_up`, `failed`).
   `longest_ns` counts the refused ones too. A connection closed while the engine settles
   keeps its slot until the engine sees it close, so new ones are refused until then.
 - **`ready`** (H11, D45): `--samples` (5) starts after each kind of cut commit. The
   product never sets redb's `quick_repair`, so `wire hold` makes both: one empty-effect
-  commit, then `SIGKILL` with the store open. The redb header says which repair the cut
-  store asks for, and once a kind the driver opens a copy and counts redb's full-repair
-  steps. The time runs from starting the host to its first answered `hello`; the host
-  makes its socket only once the store is open. The store is read through before each
-  start, so the OS's page cache holds it.
+  commit, then `SIGKILL` with the store open. In `repair_modes`, `full` and
+  `quick` identify the last commit setting (off and on). Each start checks
+  the recovery bit, the two-phase flag and the absence of `ledger.sums`.
+  Once per setting the driver opens a separate copy. D119 requires
+  full-repair callbacks for both copies. The remaining samples have a
+  null callback count. The driver reads the file through before starting
+  the clock. It does not measure how much stays in the OS page cache.
+  Time runs from launching the host to its first answered `hello`.
 - **`idle`** (Q7): the host's resident memory with 0 to `--connections` (the host's
   limit, 4 as shipped) idle connections, `--settle-ms` (2000) after each, and what it says to one more. With
   `--latency-out`, a second connection then sends the parts of a 16 MiB request and
@@ -1025,8 +1142,11 @@ target/release/wire idle --corpus "$CORPUS" --work "$D_WORK" \
 `run-wire-container.sh` puts the host in a container of its own (512,000,000 bytes, D104, no
 swap, CPUs 0 and 1) and the driver in a second one on the other CPUs, on one named ext4
 volume, with the host's PID namespace. It needs Docker Desktop and `jq`.
+Full wire runs, including native runs, also need Python 3 and hard links in
+the evidence directory for exclusive publication.
 `WIRE_MEMORY` and `WIRE_PEAK_LINE` (400,000,000, R2) replace the two figures for a run,
-and the artifact records them, both containers' cgroups among `container_config`. What it
+and the artifact records them, both containers' cgroups among `container_config`. Such a
+run is a diagnosis: `full` with either figure changed publishes nothing. What it
 shares with `run-p5-container.sh` (the records of the host, the power samples, the
 limit's check, publishing) is `container-common.sh`, and both check an evidence run with
 P2d's rules.
@@ -1039,30 +1159,49 @@ P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
 crates/deve-proto-bench/run-wire-container.sh remove "$DIR"
 ```
 
-A run leaves its store in `DIR/<run>/work`, which `--from` takes; the volume keeps the
-run until the copies of its artifact and store match. The host's cgroup is in the
+On Linux run A uses the server build (`--no-default-features`). The owner example
+runs in the driver's container outside the host's memory limit. The runner checks
+both records and on `full` publishes `p6/ipc_host_tail_latency.json` and
+`p6/linux/ipc_joint_unlock_measurement.json`. A failed command, fewer than two usable
+pairs, a failed load or stress, a host that did not exit with 0, a digest mismatch or a
+wrong peak stops publication.
+
+A run leaves its store in `DIR/<run>/work`, which `--from` takes. The store is copied
+once the host has exited with 0, and the volume keeps the run until the copies of its
+artifact and store match. A run that passed writes the digest that the store's copy was
+compared with to `DIR/<run>/store.sha256`, and a published one has that file among its
+records. The host's cgroup is in the
 artifact before and after the last step. `full` is D40's 12 clients, and the shipped host takes four: it needs the candidate
 build of [2-p6-9.md](../../docs/work/2-p6-9.md), section 4.
 
 ### Runs B, C and D through their runner
 
 `run-wire-rows.sh` ties each artifact to the commit and to the host binary's SHA-256, and
-publishes it under `target/acceptance/<commit>/p6/linux` or `macos`.
+publishes it under `evidence/<commit>/p6/linux` or `macos`.
 
 - **linux** takes the `DIR` that `run-wire-container.sh prepare` made, so run A's image and
   volume. One container with the memory limit of A's host (`WIRE_MEMORY` replaces it), no
   swap; it holds the driver too. The host is on CPUs 0 and 1, the driver on the others.
-- **macos** builds `wire` and `deve` from a fresh clone at the commit and records their
-  digests; nothing limits or places the processes.
+- **macos** builds `wire`, `deve` and `key_evidence` from a fresh clone at the commit and
+  records their digests. For H12, `joint` runs the same load natively from the pristine
+  corpus. Only its `ipc_joint_unlock_measurement.json` is a macOS row. The companion
+  `load.json` stays with its evidence. Nothing limits or places the processes.
 
 `FROM` is a run directory of run A, whose store the run starts from: `full` needs it for
-`writer` and `ready`, on macOS too.
+`writer` and `ready`, on macOS too. For `full` the store there has to have the digest that
+a published full run A of the same commit names, in
+`evidence/<commit>/p6/ipc_host_tail_latency-container/store.sha256`. A smoke
+compares it with the directory's own `store.sha256`. The driver's own `--from` compares
+only its copy with the file.
 
 ```sh
 crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer smoke
 P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
   crates/deve-proto-bench/run-wire-rows.sh linux "$DIR" writer full "$DIR/full-…"
 crates/deve-proto-bench/run-wire-rows.sh prepare-macos . "$COMMIT" crates/deve-proto-bench/traces "$MAC"
+crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" joint smoke
+P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
+  crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" joint full
 P2D_AC_POWER=yes P2D_NO_POWER_AUTOMATION=yes \
   crates/deve-proto-bench/run-wire-rows.sh macos "$MAC" writer full "$DIR/full-…"
 ```
@@ -1077,4 +1216,5 @@ the artifact all the same.
 ```sh
 cargo test --locked -p deve-proto-bench --features wire
 cargo clippy --locked -p deve-proto-bench --all-targets --features wire -- -D warnings
+bash crates/deve-proto-bench/tests/wire_joint.sh
 ```

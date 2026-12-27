@@ -34,9 +34,9 @@ impl<'a, T: ReadableTable<Key, Value>> IndexedReplayPast<'a, T> {
     }
 
     /// How many of the ops asked about are in the event's past. After an
-    /// accepted `Undo` of a tree: the moves it covers. After an accepted
-    /// `Revert`: its targets. For a move it means nothing: a judgment asks
-    /// who created its nodes, a trusted replay does not.
+    /// accepted `Revert` of a tree: its targets. For the other tree ops it
+    /// is not a size: an `Undo` takes over most of what an earlier one
+    /// covers, and a judged move asks who created its nodes.
     pub(super) fn inside(&self) -> u64 {
         self.inside
     }

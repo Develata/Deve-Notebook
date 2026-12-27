@@ -22,6 +22,8 @@ pub mod p5;
 pub mod run;
 pub mod spike2;
 pub mod stats;
+#[cfg(test)]
+mod test_dir;
 pub mod trace;
 pub mod triggers;
 #[cfg(feature = "wire")]

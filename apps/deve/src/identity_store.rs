@@ -12,7 +12,7 @@ use deve_ledger::store::{
     identity::{AuthorGrants, AuthorRead, Cut, Grants, IdentityError},
 };
 use deve_model::{
-    ActorId, Frontier, OpId, RepoId, SignerKey,
+    ActorId, ActorKind, Frontier, OpId, RepoId, SignerKey,
     request::{RequestError, RequestV1},
 };
 use std::{collections::HashSet, path::Path};
@@ -96,6 +96,12 @@ pub enum CutError {
     /// The read got no answer.
     #[error(transparent)]
     Seam(#[from] SeamError),
+}
+
+impl From<HostError> for CutError {
+    fn from(error: HostError) -> Self {
+        CutError::Seam(error.into())
+    }
 }
 
 impl From<IdentityError> for CutError {
@@ -252,12 +258,12 @@ impl IdentityStore for Store {
 /// One row of `identity.grants` for one key, as the author read needs it.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AuthorRow {
-    /// A grant to the key, with the actors of its author entries.
+    /// A grant to the key, with its author entries.
     Grant {
         /// The grant's operation ID.
         id: OpId,
-        /// The actors of its author entries.
-        actors: Vec<ActorId>,
+        /// The actor and the kind of each author entry.
+        authors: Vec<(ActorId, ActorKind)>,
     },
     /// A revocation of a grant of the key.
     Revocation {
@@ -269,13 +275,22 @@ pub enum AuthorRow {
 /// The IPC feeder of N9's one accumulator, [`AuthorGrants`]. It takes the rows
 /// of every page of `identity.grants` at one returned version, in any order
 /// and split anywhere, and matches revocations to grants by grant ID across
-/// pages. The rule is the ledger's alone: a revoked grant is ignored, any
-/// other grant counts for `has_grant`, and the author is the one distinct actor
-/// of the rest, if there is exactly one. No lease, branch or capability filter.
+/// pages. The rule is the ledger's alone, so every entry reaches it with its
+/// kind and nothing is left out here. No lease, branch or capability filter.
 #[derive(Debug, Default)]
 pub struct AuthorRows {
-    grants: Vec<(OpId, Vec<ActorId>)>,
+    grants: Vec<(OpId, Vec<(ActorId, ActorKind)>)>,
     revoked: HashSet<OpId>,
+}
+
+/// How one grant to a key stands among the others.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GrantNow {
+    /// Something revokes it.
+    pub revoked: bool,
+    /// The key would have a default author without it, and has none (D145, D147). Whether a
+    /// lease has ended does not matter to that.
+    pub takes_default_author: bool,
 }
 
 impl AuthorRows {
@@ -283,7 +298,7 @@ impl AuthorRows {
     /// harmlessly: it can only revoke what it names.
     pub fn push(&mut self, row: AuthorRow) {
         match row {
-            AuthorRow::Grant { id, actors } => self.grants.push((id, actors)),
+            AuthorRow::Grant { id, authors } => self.grants.push((id, authors)),
             AuthorRow::Revocation { grant } => {
                 self.revoked.insert(grant);
             }
@@ -292,10 +307,25 @@ impl AuthorRows {
 
     /// The author read over every row taken so far.
     pub fn read(&self) -> AuthorRead {
+        self.read_but(None)
+    }
+
+    /// How this grant stands, if a row names it.
+    pub fn standing(&self, grant: OpId) -> Option<GrantNow> {
+        let is_there = self.grants.iter().any(|(id, _)| *id == grant);
+        is_there.then(|| GrantNow {
+            revoked: self.revoked.contains(&grant),
+            takes_default_author: self.read_but(Some(grant)).author.is_some()
+                && self.read().author.is_none(),
+        })
+    }
+
+    fn read_but(&self, left_out: Option<OpId>) -> AuthorRead {
         let mut author = AuthorGrants::default();
-        for (id, actors) in &self.grants {
+        let grants = self.grants.iter();
+        for (id, authors) in grants.filter(|(id, _)| Some(*id) != left_out) {
             if author
-                .add(self.revoked.contains(id), actors.iter().copied())
+                .add(self.revoked.contains(id), authors.iter().copied())
                 .is_break()
             {
                 break;

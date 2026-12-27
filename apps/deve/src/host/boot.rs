@@ -246,7 +246,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
-    // The CLI asks no host before it refuses a whole text.
+    // The CLI validates this capability before contacting the host.
     debug_assert_eq!(engine.accepts_whole_text(), super::WHOLE_TEXT);
     // For the log's anchor report: two clock reads per check.
     engine.time_anchor_checks(env.anchor_clock);

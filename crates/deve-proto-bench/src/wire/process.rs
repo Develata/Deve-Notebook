@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::ledger_copy::copy as copy_ledger;
+
 /// The part of the setup record the driver reads.
 #[derive(Deserialize)]
 pub(super) struct Setup {
@@ -84,18 +86,12 @@ impl Layout {
     pub fn copy_to(&self, work: &Path) -> Result<Self> {
         let copy = Self::at(work);
         copy.create(work)?;
-        for (from, to) in [
-            (
-                self.store.join("ledger.redb"),
-                copy.store.join("ledger.redb"),
-            ),
-            (
-                self.device.join("device.key"),
-                copy.device.join("device.key"),
-            ),
-        ] {
-            fs::copy(&from, &to).with_context(|| format!("copying {}", from.display()))?;
-        }
+        let from = self.store.join("ledger.redb");
+        copy_ledger(&from, &copy.store.join("ledger.redb"))
+            .with_context(|| format!("copying {}", from.display()))?;
+        let device = self.device.join("device.key");
+        fs::copy(&device, copy.device.join("device.key"))
+            .with_context(|| format!("copying {}", device.display()))?;
         Ok(copy)
     }
 
@@ -138,14 +134,37 @@ impl Layout {
 /// `work`, which must not exist: a copy of the pristine store, checked against
 /// the setup record, the host's device key and its runtime directory.
 pub(super) fn prepare(corpus: &Path, work: &Path) -> Result<()> {
-    let setup = setup(corpus)?;
+    prepare_input(&setup(corpus)?, corpus, work, None).map(|_| ())
+}
+
+/// Validate the corpus even when an earlier run provides the actual input.
+/// Copy exactly one ledger to a new file. Return the digest of that copy.
+pub(super) fn prepare_input(
+    setup: &Setup,
+    corpus: &Path,
+    work: &Path,
+    from: Option<&Path>,
+) -> Result<String> {
     let layout = Layout::at(work);
     layout.create(work)?;
+    let pristine = corpus.join("ledger.redb");
+    let mut expected = setup.audit_db_sha256()?;
+    let source = if let Some(from) = from {
+        ensure!(
+            expected == sha256_file(&pristine)?,
+            "the store differs from the setup record"
+        );
+        let source = Layout::at(from).store.join("ledger.redb");
+        expected = sha256_file(&source)?;
+        source
+    } else {
+        pristine
+    };
     let db = layout.store.join("ledger.redb");
-    fs::copy(corpus.join("ledger.redb"), &db).context("copying the pristine store")?;
+    copy_ledger(&source, &db).with_context(|| format!("copying {}", source.display()))?;
     ensure!(
-        setup.audit_db_sha256()? == sha256_file(&db)?,
-        "the store differs from the setup record"
+        expected == sha256_file(&db)?,
+        "the store copy differs from what it was copied from"
     );
     let pem = device_key_pem(&host_writer(&setup.meta)?.device.seed);
     fs::OpenOptions::new()
@@ -156,7 +175,7 @@ pub(super) fn prepare(corpus: &Path, work: &Path) -> Result<()> {
         .write_all(pem.as_bytes())?;
     // The repository a runner pins when it starts the host itself.
     println!("{}", pin(Repo::from_seed(setup.meta.params.seed).id));
-    Ok(())
+    Ok(expected)
 }
 
 /// A repository's id as `deve host --repo` takes it.

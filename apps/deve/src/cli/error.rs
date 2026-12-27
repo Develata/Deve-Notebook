@@ -1,5 +1,8 @@
 //! From every error to its one stable code (S2 §8; P7, "Codes of the CLI only").
 
+#[cfg(feature = "owner")]
+mod owner;
+
 use super::{
     output::{Outcome, printable},
     path::PathError,
@@ -97,6 +100,15 @@ impl Failure {
         }
     }
 
+    /// This machine cannot say what time it is.
+    #[cfg(feature = "owner")]
+    pub fn no_clock() -> Self {
+        Self::new(
+            Code::ClockUnavailable.name(),
+            "--lease needs the time of this machine, whose clock is before 1970",
+        )
+    }
+
     /// An error on the way to a host.
     pub fn host_io(error: impl ToString) -> Self {
         Self::new("HostIo", error.to_string())
@@ -129,7 +141,7 @@ impl Failure {
             ),
             FieldError::Unsupported => (
                 "input",
-                "this version takes no whole text yet: say what changed with --splices",
+                "whole text is unavailable here. Use --splices to give the changes",
             ),
         };
         let error = match error {
@@ -192,7 +204,8 @@ impl Failure {
     pub fn no_author() -> Self {
         Self::new(
             Code::AuthorNotBound.name(),
-            "this device has no author of its own here: its grant names none, or several",
+            "this device has no author of its own here: beside external editors, its grants \
+             name nobody, or several",
         )
     }
 
@@ -201,6 +214,8 @@ impl Failure {
         Self::new("NeedsConfirmation", text)
     }
 
+    const RECOVERED: &str = "RecoveredPending";
+
     /// A result of an earlier command of this action was given (S2 §1.8). `left`: what
     /// became of the others.
     pub fn recovered(left: &str) -> Self {
@@ -208,7 +223,13 @@ impl Failure {
         if !left.is_empty() {
             text.push_str(&format!(". Not settled: {left}"));
         }
-        Self::new("RecoveredPending", text)
+        Self::new(Self::RECOVERED, text)
+    }
+
+    /// Whether the command ended there.
+    #[cfg(feature = "owner")]
+    pub fn is_recovered(&self) -> bool {
+        self.code == Self::RECOVERED
     }
 
     /// Another process works on the entry.
@@ -237,14 +258,28 @@ impl Failure {
         Self::new(code.name(), "the host rejected the request")
     }
 
-    /// Whether a resend can still settle an entry that stays. Where it never can,
-    /// [`open`](Self::open) says so and names `request abandon`.
+    /// What the user can do about a rejection, where its code alone does not say. It is
+    /// said with the receipt, or with its status, on standard output, and nowhere else, so
+    /// a later run says it too and no run says it twice.
+    pub fn advice(code: Code) -> Option<&'static str> {
+        match code {
+            Code::TooManyChanges => {
+                Some("the edit takes more than 10,000 operations: send the change in parts")
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a resend can still settle an entry that stays. Where it cannot, for good or
+    /// as the host's key and grants are now, [`open`](Self::open) says so and names
+    /// `request abandon`.
     pub fn may_settle(open: Open, worked: &Worked) -> bool {
         match (open, &worked.heard) {
             (Open::Unsendable(Unsendable::Corrupt), _) | (_, Some(Heard::Conflict)) => false,
-            (_, Some(Heard::Refused(refusal))) => {
-                refusal.code != wire::ErrorCode::CommandNeedsHostSession
-            }
+            (_, Some(Heard::Refused(refusal))) => !matches!(
+                refusal.code,
+                wire::ErrorCode::CommandNeedsHostSession | wire::ErrorCode::AuthorNotBound
+            ),
             _ => true,
         }
     }
@@ -254,11 +289,16 @@ impl Failure {
         match (open, &worked.heard) {
             (Open::Host(_), Some(Heard::Refused(refusal))) => {
                 let mut text = refusal.text.clone();
-                if refusal.code == wire::ErrorCode::CommandNeedsHostSession {
-                    text.push_str(
-                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it, together with its input",
-                    );
-                }
+                text.push_str(match refusal.code {
+                    wire::ErrorCode::CommandNeedsHostSession => {
+                        ": it was made under a key that is not the host's now, and `deve request abandon` clears it, together with its input"
+                    }
+                    // Unlike the other, it can still be with the host that is asked.
+                    wire::ErrorCode::AuthorNotBound => {
+                        ": its author is not this device's author now, and `deve request abandon` clears it, together with its input. If it was sent before, the host may still carry it out"
+                    }
+                    _ => "",
+                });
                 Self {
                     detail: Some(refusal.detail.clone()),
                     ..Self::new(refusal.code.name(), text)
@@ -325,17 +365,7 @@ impl Failure {
                     ..Start::default()
                 })
             }
-            Stopped::Device(error) => {
-                let code = match &error {
-                    DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
-                    DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
-                    DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
-                    DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
-                    DeviceKeyError::Random => "RandomUnavailable",
-                    DeviceKeyError::Io(_) => "KeyFileIo",
-                };
-                Self::new(code, text)
-            }
+            Stopped::Device(error) => error.into(),
         }
     }
 
@@ -415,6 +445,22 @@ impl Failure {
             }
             StartError::Io(error) => Self::host_io(error),
         }
+    }
+}
+
+impl From<DeviceKeyError> for Failure {
+    fn from(error: DeviceKeyError) -> Self {
+        let code = match &error {
+            DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
+            DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
+            DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
+            DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
+            DeviceKeyError::Random => "RandomUnavailable",
+            DeviceKeyError::PathRefused(_) => "KeyPathRefused",
+            DeviceKeyError::Deadline => return Self::deadline(),
+            DeviceKeyError::Io(_) => "KeyFileIo",
+        };
+        Self::new(code, error.to_string())
     }
 }
 

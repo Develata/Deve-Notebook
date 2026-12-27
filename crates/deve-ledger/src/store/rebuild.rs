@@ -48,6 +48,7 @@ impl Store {
             #[cfg(feature = "testkit")]
             reverse_ready,
         );
+        let result = self.stopped.checked(result);
         self.write_exit(matches!(
             &result,
             Err(error) if matches!(error, StoreError::Commit(_))
@@ -67,6 +68,7 @@ impl Store {
             super::crash::barrier(Point::RebuildTreeInstall);
             Ok(tree)
         })();
+        let tree = self.stopped.checked(tree);
         self.write_exit(tree.is_err());
         self.tree = tree?;
         Ok(())
@@ -86,6 +88,8 @@ pub(super) fn rebuild(
     let old = {
         let read = db.begin_read()?;
         match read.open_table(Tab::Counters.definition()) {
+            // S1 §4 excludes the old generation only if its tag and width
+            // still decode. A redb error opening or reading the table is fatal.
             Ok(counters) => counters
                 .get(GENERATION)?
                 .and_then(|value| bytes::payload(value.value()).and_then(bytes::fixed).ok()),

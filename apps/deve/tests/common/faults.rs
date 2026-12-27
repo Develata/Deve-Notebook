@@ -178,6 +178,8 @@ pub fn unknown() -> FatalDetail {
 
 /// Flip one bit of `op` in the delivery row that admits it.
 pub fn damage_delivery(f: &Fixture, op: OpId) {
+    // This edit models what a writer could commit through redb alone.
+    std::fs::remove_file(f.store.join("ledger.sums")).unwrap();
     let db = redb::Database::open(f.store.join("ledger.redb")).unwrap();
     let delivery = redb::TableDefinition::<&[u8], &[u8]>::new("delivery");
     let txn = db.begin_write().unwrap();

@@ -3,17 +3,23 @@
 
 use super::{
     detail,
+    error::Failure,
     output::{Json, Object, line},
     path,
     read::{utc, version},
     write,
 };
+#[cfg(feature = "owner")]
+use crate::init::FirstRequest;
 use crate::{
-    drafts::{Draft, Holds},
+    drafts::Holds,
     journal::{Entry, EntryId, Form, Head, Listed, Target, TargetKind},
-    session::spelled,
+    session::{Beside, spelled},
 };
-use deve_ledger::store::codec::{Detail, decode_detail};
+use deve_ledger::{
+    decode_body, parse_frame,
+    store::codec::{Detail, RequestKey, decode_detail},
+};
 use deve_model::{
     IntentId,
     json::Encode,
@@ -51,8 +57,13 @@ fn base<'c>(command: &'c Command<'_>) -> Option<&'c CommandBase> {
 }
 
 fn intent_of(entry: &Entry) -> Option<IntentId> {
-    let Form::Command(command) = entry.form() else {
-        return None;
+    let command = match entry.form() {
+        Form::Command(command) => command,
+        // Every operation of a signed entry that this program makes has the same.
+        Form::Entry(frames) => {
+            let body = parse_frame(frames.first()?).ok()?.body;
+            return Some(decode_body(body).ok()?.op.intent);
+        }
     };
     match command.command() {
         Command::BranchAliasPut { intent, .. } | Command::BranchAliasRemove { intent, .. } => {
@@ -113,11 +124,15 @@ fn arguments(command: &Command<'_>) -> Option<Vec<(&'static str, Json)>> {
 /// The identity of a request, and its intent if it has one.
 pub fn request(entry: &Entry) -> Json {
     let head = &entry.head;
+    identity(&head.key, &head.digest, intent_of(entry))
+}
+
+fn identity(key: &RequestKey, digest: &[u8; 32], intent: Option<IntentId>) -> Json {
     Object::new()
-        .put("creating_key", &head.key.creating_key)
-        .put("request_id", &head.key.request_id)
-        .put("digest", &head.digest)
-        .put("intent", &intent_of(entry))
+        .put("creating_key", &key.creating_key)
+        .put("request_id", &key.request_id)
+        .put("digest", digest)
+        .put("intent", &intent)
         .value()
 }
 
@@ -277,26 +292,78 @@ pub struct Settled<'a> {
     pub next_base: Option<&'a wire::NextBase>,
     /// Where its rejected record is.
     pub record: Option<&'a Path>,
-    /// The draft of a rejected edit.
-    pub draft: Option<&'a Draft>,
+    /// What was found for it.
+    pub beside: &'a Beside,
     /// Whether an earlier command made it.
     pub recovered: bool,
     /// Whether the entry stays, for its own command.
     pub stays: bool,
 }
 
+/// What a grant does that takes the default author of its device away (D145).
+pub const NO_AUTHOR: &str =
+    "The device has no author of its own after this grant: its later commands get AuthorNotBound";
+
 /// The command that clears an entry whose result was given.
 pub fn clears(id: EntryId) -> String {
     format!("deve request abandon {id}")
 }
 
-impl Settled<'_> {
-    /// The inline part of the detail. A longer one is in the record.
-    fn detail(&self) -> Option<Detail> {
-        let bytes = self.receipt.detail.as_ref()?;
-        decode_detail(self.receipt.detail_tag, &bytes.0).ok()
-    }
+/// The inline part of a receipt's detail. A longer one is in the rejected record.
+fn detail_of(receipt: &wire::Receipt) -> Option<Detail> {
+    let bytes = receipt.detail.as_ref()?;
+    decode_detail(receipt.detail_tag, &bytes.0).ok()
+}
 
+/// What a receipt says, in short.
+fn result_of(receipt: &wire::Receipt) -> String {
+    match &receipt.state {
+        wire::ReceiptState::Committed => "committed".to_owned(),
+        wire::ReceiptState::Rejected(rejection) => {
+            format!("rejected as {}", rejection.code.name())
+        }
+    }
+}
+
+/// Who made the request of a receipt.
+fn maker(recovered: bool) -> &'static str {
+    match recovered {
+        true => "earlier request ",
+        false => "",
+    }
+}
+
+/// The identity of a first request, as [`request`] gives that of an entry.
+#[cfg(feature = "owner")]
+pub fn first_request(request: &FirstRequest) -> Json {
+    identity(&request.key, &request.digest, Some(request.intent))
+}
+
+/// The receipt of a first request, which is in no journal: the line for programs, and those
+/// for people.
+#[cfg(feature = "owner")]
+pub fn first(
+    receipt: &wire::Receipt,
+    request: &FirstRequest,
+    recovered: bool,
+) -> (Object, Vec<String>) {
+    let detail = detail_of(receipt);
+    let object = Object::new()
+        .put("method", "init")
+        .put("request", &first_request(request))
+        .put("receipt", receipt)
+        .put("detail", &detail.as_ref().and_then(detail::json))
+        .put("recovered", &recovered);
+    let mut lines = vec![
+        format!("{}{}: init", maker(recovered), result_of(receipt)),
+        format!("request {}", EntryId(request.key)),
+        format!("intent {}", spelled(&request.intent)),
+    ];
+    lines.extend(detail.iter().flat_map(detail::lines));
+    (object, lines)
+}
+
+impl Settled<'_> {
     fn is_committed(&self) -> bool {
         matches!(self.receipt.state, wire::ReceiptState::Committed)
     }
@@ -333,17 +400,24 @@ impl Settled<'_> {
 
     /// The line for programs.
     pub fn object(&self) -> Object {
+        let grant = self.beside.grant.as_ref();
+        let grant = grant.and_then(|read| read.as_ref().ok());
+        let takes = grant.is_some_and(|now| now.takes_default_author);
         let record = self.record.map(file);
-        let draft = self.draft.map(|draft| file(&draft.path));
+        let kept = self.beside.draft.as_ref();
+        let draft = kept.map(|draft| file(&draft.path));
         let holds = |what| {
-            let is = self.draft.is_some_and(|draft| draft.holds == what);
+            let is = kept.is_some_and(|draft| draft.holds == what);
             is.then_some(true)
         };
         Object::new()
             .put("method", self.entry.head.method.as_str())
             .put("request", &request(self.entry))
             .put("receipt", self.receipt)
-            .put("detail", &self.detail().as_ref().and_then(detail::json))
+            .put(
+                "detail",
+                &detail_of(self.receipt).as_ref().and_then(detail::json),
+            )
             .put("next_base", &self.next_base)
             .put("draft", &draft.as_deref())
             .put("draft_without_old", &holds(Holds::WithoutOld))
@@ -351,27 +425,23 @@ impl Settled<'_> {
             .put("arguments", &self.arguments())
             .put("record", &record.as_deref())
             .put("recovered", &self.recovered)
+            .put("revoked", &grant.map(|now| now.revoked))
+            .put("takes_default_author", &takes.then_some(true))
     }
 
     /// The lines for people.
     pub fn lines(&self) -> Vec<String> {
         let head = &self.entry.head;
-        let result = match &self.receipt.state {
-            wire::ReceiptState::Committed => "committed".to_owned(),
-            wire::ReceiptState::Rejected(rejection) => {
-                format!("rejected as {}", rejection.code.name())
-            }
-        };
-        let who = match self.recovered {
-            true => "earlier request ",
-            false => "",
-        };
+        let (who, result) = (maker(self.recovered), result_of(self.receipt));
         let mut lines = vec![
             format!("{who}{result}: {}", made_by(head)),
             format!("request {}", EntryId(head.key)),
         ];
         lines.extend(intent_of(self.entry).map(|intent| format!("intent {}", spelled(&intent))));
-        match self.detail() {
+        if let wire::ReceiptState::Rejected(rejection) = &self.receipt.state {
+            lines.extend(Failure::advice(rejection.code).map(str::to_owned));
+        }
+        match detail_of(self.receipt) {
             Some(detail) => lines.extend(detail::lines(&detail)),
             None if self.record.is_some() => {
                 lines.push("its detail is too long to show here: the record has it".into());
@@ -382,7 +452,7 @@ impl Settled<'_> {
             self.record
                 .map(|path| format!("record {}", line(&file(path)))),
         );
-        if let Some(draft) = self.draft {
+        if let Some(draft) = &self.beside.draft {
             lines.push(format!("draft {}", line(&file(&draft.path))));
             let more = match draft.holds {
                 Holds::Input => None,
@@ -396,6 +466,23 @@ impl Settled<'_> {
             lines.extend(more.map(str::to_owned));
         }
         lines.extend(self.arguments_lines().into_iter().flatten());
+        match &self.beside.grant {
+            Some(Ok(now)) => {
+                let state = if now.revoked {
+                    "revoked now"
+                } else {
+                    "not revoked"
+                };
+                lines.push(format!("the grant is {state}"));
+                lines.extend(now.takes_default_author.then(|| NO_AUTHOR.to_owned()));
+            }
+            Some(Err(why)) => {
+                lines.push(format!(
+                    "whether the grant is revoked now is not known: {why}"
+                ));
+            }
+            None => {}
+        }
         match self.next_base {
             Some(wire::NextBase::Version(at)) => lines.push(format!("next base {}", version(at))),
             Some(wire::NextBase::Unavailable(_)) => {

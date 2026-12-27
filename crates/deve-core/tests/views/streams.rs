@@ -3,6 +3,7 @@
 //! and the state it builds with a snapshot at the version it was given.
 
 mod live;
+mod net;
 
 use super::*;
 use deve_core::Subscription;

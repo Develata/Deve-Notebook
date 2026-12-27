@@ -13,7 +13,7 @@ use super::{Admission, CommitInfo, Reader, Result, StoreError};
 use crate::{State, key_is_valid};
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText};
-use deve_crdt::tree::{MoveTree, TreeEntry, TreeLoad, TreeReplica};
+use deve_crdt::tree::{MoveTree, TreeEntry, TreeLoad, TreeReplica, TreeUpdate};
 use deve_model::{ActorId, BranchId, DocId, Frontier, NodeId, Op, OpId, Target, TreeEvent, TreeOp};
 use redb::ReadableTable;
 use std::collections::BTreeMap;
@@ -121,66 +121,104 @@ impl TextView {
     }
 }
 
+/// Pre-update placements of exactly the nodes whose placement changed.
+/// A key with value `None` was unplaced. An absent key did not change.
+/// Read the new placements from the same [`TreeView`] before its next update.
+pub type TreeBefore = BTreeMap<NodeId, Option<TreeEntry>>;
+
 /// Private tree replica for one branch.
-#[derive(Clone)]
 pub struct TreeView {
     branch: BranchId,
     replica: MoveTree,
     charge: TreeCharge,
 }
 
+/// By hand, because a clone's log has another capacity than its source's.
+impl Clone for TreeView {
+    fn clone(&self) -> Self {
+        Self {
+            branch: self.branch,
+            replica: self.replica.clone(),
+            charge: self.charge.of_clone(),
+        }
+    }
+}
+
 /// The estimated bytes of a [`MoveTree`].
 ///
-/// The formula and its calibration are in `docs/work/2-p5.md` ("The tree's
-/// own charge"): never below what dropping the tree frees, and at most twice
-/// it but for the shapes named there. `tests/tree_charge.rs` holds both
-/// bounds.
-#[derive(Clone, Copy)]
+/// On the pinned 64-bit build, a tree that frees `h` bytes on drop is
+/// charged between `h` and `2,340 + 3h`. The proof in `docs/work/2-p5.md`
+/// ("The tree's own charge") assumes a cover list limit of 1 to 8 moves.
+/// Production uses 8. See `tests/tree_charge.rs` for both bounds and the
+/// counterexamples with the test limit set to 0 or 64.
 struct TreeCharge {
-    /// The sum so far, or `None` after an overflow.
+    /// The sum so far but for the log's entries, or `None` after an overflow.
     bytes: Option<u64>,
-    /// Applied moves, undone ones included.
+    /// Applied moves, undone ones included: the length of the log.
     moves: u64,
+    /// The capacity of the log, a deque that doubles when it is full, from 4
+    /// on.
+    log: u64,
     /// Whether an `Undo` was applied. A `Revert` lists control ops, so the
     /// first control op is an `Undo`.
     controls: bool,
 }
 
 impl TreeCharge {
-    /// The charge of the empty tree.
+    /// The charge of the empty tree. It owns no heap yet: this is set aside
+    /// for the first nodes of its maps.
     const EMPTY: Self = Self {
-        bytes: Some(3000),
+        bytes: Some(2340),
         moves: 0,
+        log: 0,
         controls: false,
     };
+
+    /// The sum.
+    fn total(&self) -> Option<u64> {
+        self.bytes?.checked_add(self.log.checked_mul(184)?)
+    }
+
+    /// Nonempty maps keep their shape. An empty map loses any retained leaf.
+    /// The clone's lists, names and log have no spare room. The log grows
+    /// from its length, with a minimum capacity of four on growth.
+    fn of_clone(&self) -> Self {
+        Self {
+            log: self.moves,
+            ..*self
+        }
+    }
 
     /// Adds an applied event. `inside` is [`IndexedReplayPast::inside`] after
     /// it.
     fn add(&mut self, event: &TreeEvent, inside: u64) {
         // The parents are a B-tree set: a leaf of 368 bytes for each 11 IDs,
-        // and inner nodes of 464 from the second leaf on.
-        let parents = 600 * event.parents.len().div_ceil(11) as u64;
-        // What this op adds, and what each op it covers or lists adds.
+        // and above more than one node an inner one of 464 for each 12.
+        let mut nodes = event.parents.len().div_ceil(11) as u64;
+        let mut parents = 368 * nodes;
+        while nodes > 1 {
+            nodes = nodes.div_ceil(12);
+            parents += 464 * nodes;
+        }
+        // What this op adds, and what each target of a `Revert` adds. What
+        // an `Undo` keeps does not grow with its cover (D114): at most the
+        // 256 bytes of 8 IDs.
         let (own, each) = match &event.op {
             TreeOp::Move(change) => {
-                // The log is a deque of 184-byte entries that doubles when
-                // it is full, from 4 on.
-                let grown = match self.moves {
-                    0 => 4,
-                    full if full >= 4 && full.is_power_of_two() => full,
-                    _ => 0,
-                };
+                if self.moves == self.log {
+                    self.log = self.log.saturating_mul(2).max(4);
+                }
                 self.moves += 1;
                 // The log keeps the name, and so does the tree or the record
                 // of the next move of the same node.
-                (600 + 184 * grown + 2 * change.name.len() as u64, 0)
+                (680 + 2 * change.name.len() as u64, 0)
             }
-            TreeOp::Undo { .. } => (640, 144),
-            TreeOp::Revert { .. } => (640, 96),
+            TreeOp::Undo { .. } => (800, 0),
+            TreeOp::Revert { .. } => (540, 96),
         };
         // The first `Undo` allocates the maps that only control ops use.
         let first = match &event.op {
-            TreeOp::Undo { .. } if !self.controls => 1800,
+            TreeOp::Undo { .. } if !self.controls => 1980,
             _ => 0,
         };
         self.controls |= first > 0;
@@ -195,7 +233,36 @@ impl TreeCharge {
 impl TreeView {
     /// Estimated byte charge, by the tree's own formula.
     pub fn charge(&self) -> Option<u64> {
-        self.charge.bytes
+        self.charge.total()
+    }
+
+    /// A view of `events`, loaded as from a store, with `past` in place of
+    /// its index.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn test_loaded(events: &[TreeEvent], past: &mut impl deve_crdt::ReplayPast) -> Self {
+        let mut replay = TreeLoad::default();
+        let mut charge = TreeCharge::EMPTY;
+        for event in events {
+            let mut past = TestPast { past, inside: 0 };
+            replay.apply_admitted(event, &mut past).unwrap();
+            charge.add(event, past.inside);
+        }
+        Self {
+            branch: BranchId::MAIN,
+            replica: replay.finish().unwrap(),
+            charge,
+        }
+    }
+
+    /// Applies `event` as [`Reader::update_tree`] does, with `past` in place
+    /// of the store's index.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub fn test_apply(&mut self, event: &TreeEvent, past: &mut impl deve_crdt::ReplayPast) {
+        let mut past = TestPast { past, inside: 0 };
+        self.replica.apply_admitted(event, &mut past).unwrap();
+        self.charge.add(event, past.inside);
     }
 
     /// Diagnostics: [`MoveTree::replayed_entries`].
@@ -233,19 +300,40 @@ impl TreeView {
         rows: &Rows<T>,
         id: OpId,
         op: &Op,
-    ) -> Result<std::result::Result<(), ReplayError>> {
+    ) -> Result<std::result::Result<TreeBefore, ReplayError>> {
         if op.target != Target::Tree || !crate::visible(op, self.branch) {
             return Err(StoreError::StoreCorrupt("tree preview scope"));
         }
         let mut past = IndexedReplayPast::new(rows, op);
         let event = tree_event(id, op)?;
-        let result = self.replica.apply_checked(&event, &mut past);
+        let mut update = TreeUpdate::new(&mut self.replica);
+        let result = update.apply_checked(&event, &mut past);
         let inside = past.inside();
         let judgment = past.judgment(result, "tree preview")?;
-        if judgment.is_ok() {
+        Ok(judgment.map(|()| {
             self.charge.add(&event, inside);
-        }
-        Ok(judgment)
+            update.finish()
+        }))
+    }
+}
+
+/// Counts the answers "yes", as [`IndexedReplayPast::inside`] does.
+#[cfg(feature = "testkit")]
+struct TestPast<'a, P> {
+    past: &'a mut P,
+    inside: u64,
+}
+
+#[cfg(feature = "testkit")]
+impl<P: deve_crdt::ReplayPast> deve_crdt::ReplayPast for TestPast<'_, P> {
+    fn contains(
+        &mut self,
+        event: OpId,
+        candidate: OpId,
+    ) -> std::result::Result<bool, deve_crdt::LogCorrupt> {
+        let answer = self.past.contains(event, candidate)?;
+        self.inside += u64::from(answer);
+        Ok(answer)
     }
 }
 
@@ -260,6 +348,8 @@ impl Reader {
     ) -> Result<Option<(TextView, ViewReplayWork)>> {
         self.read(|rows| {
             load_text(
+                #[cfg(feature = "testkit")]
+                self.observer.read_load(),
                 rows,
                 &self.versions,
                 doc,
@@ -278,6 +368,8 @@ impl Reader {
     ) -> Result<Option<(TreeView, ViewReplayWork)>> {
         self.read(|rows| {
             load_tree(
+                #[cfg(feature = "testkit")]
+                self.observer.read_load(),
                 rows,
                 &self.versions,
                 &mut FrontierQuery::new(rows, Index::L, frontier),
@@ -297,37 +389,88 @@ impl Reader {
         commit: &CommitInfo,
         sink: &mut (impl ChangeSink + ?Sized),
     ) -> Result<bool> {
-        self.update(
+        #[cfg(feature = "testkit")]
+        let batch = self.observer.update();
+        #[cfg(feature = "testkit")]
+        let before = view.replica.replay_counters();
+        let result = self.update(
+            #[cfg(feature = "testkit")]
+            &batch,
             commit,
             Target::Doc(view.doc),
             view.branch,
             |rows, entry, op| {
                 let mut past = IndexedReplayPast::new(rows, op);
                 let event = text_event(entry.id, op)?;
+                #[cfg(feature = "testkit")]
+                batch.feed();
                 let applied = view
                     .replica
                     .apply_admitted_reporting(&event, &mut past, sink);
                 past.finish(applied, "text view update")
             },
-        )
+        );
+        #[cfg(feature = "testkit")]
+        batch.finish(
+            before,
+            view.replica.replay_counters(),
+            matches!(result, Ok(true)),
+        );
+        result
     }
 
     /// Apply the first admissions visible in a current tree view. The
     /// caller supplies the preceding prefix and discards the view on error.
     pub fn update_tree(&self, view: &mut TreeView, commit: &CommitInfo) -> Result<bool> {
-        self.update(commit, Target::Tree, view.branch, |rows, entry, op| {
-            let mut past = IndexedReplayPast::new(rows, op);
-            let event = tree_event(entry.id, op)?;
-            let applied = view.replica.apply_admitted(&event, &mut past);
-            let inside = past.inside();
-            past.finish(applied, "tree view update")?;
-            view.charge.add(&event, inside);
-            Ok(())
-        })
+        Ok(self.update_tree_reporting(view, commit)?.is_some())
+    }
+
+    /// Like [`Self::update_tree`], reporting the net changes across all
+    /// visible admissions together. An invalidated commit returns `None`
+    /// before changing the view. On error discard the view. Hold the result
+    /// until all other views of the commit have also succeeded.
+    pub fn update_tree_reporting(
+        &self,
+        view: &mut TreeView,
+        commit: &CommitInfo,
+    ) -> Result<Option<TreeBefore>> {
+        #[cfg(feature = "testkit")]
+        let batch = self.observer.update();
+        #[cfg(feature = "testkit")]
+        let before = view.replica.replay_counters();
+        let mut update = TreeUpdate::new(&mut view.replica);
+        let result = self
+            .update(
+                #[cfg(feature = "testkit")]
+                &batch,
+                commit,
+                Target::Tree,
+                view.branch,
+                |rows, entry, op| {
+                    let mut past = IndexedReplayPast::new(rows, op);
+                    let event = tree_event(entry.id, op)?;
+                    #[cfg(feature = "testkit")]
+                    batch.feed();
+                    let applied = update.apply_admitted(&event, &mut past);
+                    let inside = past.inside();
+                    past.finish(applied, "tree view update")?;
+                    view.charge.add(&event, inside);
+                    Ok(())
+                },
+            )
+            .map(|valid| valid.then(|| update.finish()));
+        #[cfg(feature = "testkit")]
+        batch.finish(
+            before,
+            view.replica.replay_counters(),
+            matches!(result, Ok(Some(_))),
+        );
+        result
     }
 
     fn update(
         &self,
+        #[cfg(feature = "testkit")] batch: &super::testkit::view::Batch,
         commit: &CommitInfo,
         target: Target,
         branch: BranchId,
@@ -355,9 +498,14 @@ impl Reader {
                     return Err(StoreError::StoreCorrupt("view update header"));
                 }
                 let wire = rows.frame(&entry.id, &record)?;
+                #[cfg(feature = "testkit")]
+                let mark = batch.mark();
                 let decoded = self
                     .versions
-                    .stored_admitted(kept_body(wire.value())?, key_is_valid)?;
+                    .stored_admitted(kept_body(wire.value())?, key_is_valid);
+                #[cfg(feature = "testkit")]
+                batch.decoded(mark);
+                let decoded = decoded?;
                 if decoded.id != entry.id
                     || decoded.op.target != target
                     || decoded.op.branch != entry.branch
@@ -372,6 +520,7 @@ impl Reader {
 }
 
 pub(super) fn load_text<T: ReadableTable<Key, Value>>(
+    #[cfg(feature = "testkit")] batch: super::testkit::view::Batch,
     rows: &Rows<T>,
     versions: &Versions,
     doc: DocId,
@@ -381,6 +530,8 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
     #[cfg(feature = "testkit")]
     let _load = super::Point::ViewLoadBegin.enter();
     let mut replica = EgWalkerText::new();
+    #[cfg(feature = "testkit")]
+    let mark = batch.mark();
     let work = load(
         rows,
         versions,
@@ -389,10 +540,21 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
         branch,
         |id, op, past| {
             let event = text_event(id, op)?;
+            #[cfg(feature = "testkit")]
+            batch.feed();
             Ok(replica.apply_admitted(&event, past))
         },
-    )?;
-    Ok(work.map(|work| {
+    );
+    #[cfg(feature = "testkit")]
+    {
+        batch.decoded(mark);
+        batch.finish(
+            Default::default(),
+            replica.replay_counters(),
+            matches!(work, Ok(Some(_))),
+        );
+    }
+    Ok(work?.map(|work| {
         (
             TextView {
                 doc,
@@ -405,6 +567,7 @@ pub(super) fn load_text<T: ReadableTable<Key, Value>>(
 }
 
 pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
+    #[cfg(feature = "testkit")] batch: super::testkit::view::Batch,
     rows: &Rows<T>,
     versions: &Versions,
     query: &mut FrontierQuery<'_, T>,
@@ -414,6 +577,8 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
     let _load = super::Point::ViewLoadBegin.enter();
     let mut replay = TreeLoad::default();
     let mut charge = TreeCharge::EMPTY;
+    #[cfg(feature = "testkit")]
+    let mark = batch.mark();
     let work = load(
         rows,
         versions,
@@ -422,17 +587,32 @@ pub(super) fn load_tree<T: ReadableTable<Key, Value>>(
         branch,
         |id, op, past| {
             let event = tree_event(id, op)?;
+            #[cfg(feature = "testkit")]
+            batch.feed();
             let applied = replay.apply_admitted(&event, past);
             charge.add(&event, past.inside());
             Ok(applied)
         },
-    )?;
-    let Some(work) = work else {
-        return Ok(None);
+    );
+    #[cfg(feature = "testkit")]
+    batch.decoded(mark);
+    let work = match work {
+        Ok(Some(work)) => work,
+        other => {
+            #[cfg(feature = "testkit")]
+            batch.finish(Default::default(), replay.replay_counters(), false);
+            return other.map(|_| None);
+        }
     };
-    let replica = replay
-        .finish()
-        .map_err(|_| StoreError::StoreCorrupt("view replay"))?;
+    #[cfg(feature = "testkit")]
+    let replica = {
+        let (result, counters) = replay.finish_counted();
+        batch.finish(Default::default(), counters, result.is_ok());
+        result
+    };
+    #[cfg(not(feature = "testkit"))]
+    let replica = replay.finish();
+    let replica = replica.map_err(|_| StoreError::StoreCorrupt("view replay"))?;
     Ok(Some((
         TreeView {
             branch,

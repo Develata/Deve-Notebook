@@ -13,7 +13,6 @@ use common::{
 use deve_ledger::State;
 use deve_model::{OpId, code::Code, request::RequestV1, wire::*};
 use deve_protocol::client::{Client, Response};
-use std::fs;
 use tokio::net::UnixStream;
 
 fn op_id(frame: &[u8]) -> OpId {
@@ -135,10 +134,7 @@ async fn check_pages(host: &Host<'_>, ops: &Receipt, op: OpId, rejected: &Receip
 fn ipc_receipt_pages() {
     run(async {
         let f = Fixture::initialized();
-        let ledger = f.store.join("ledger.redb");
-        let before = f.base.path().join("before");
-        let after = f.base.path().join("after");
-        fs::copy(&ledger, &before).unwrap();
+        let before = f.backup();
 
         let (key, digest, bytes) = large_rejection(&f, f.key());
         let frame = grant(f.repo, f.key(), 2, [f.genesis()].into());
@@ -165,8 +161,8 @@ fn ipc_receipt_pages() {
 
         // Copy only closed stores. Replace the live file with the earlier
         // image first so the matching restore really has to recover both rows.
-        fs::copy(&ledger, &after).unwrap();
-        fs::copy(&before, &ledger).unwrap();
+        let after = f.backup();
+        f.restore(&before);
         let host = f.start();
         let (mut peer, _) = host.client().await;
         for d in [cursor(&ops, 1, 1), cursor(&rejected, 2, 1)] {
@@ -178,14 +174,14 @@ fn ipc_receipt_pages() {
         drop(peer);
         drop(host);
 
-        fs::copy(&after, &ledger).unwrap();
+        f.restore(&after);
         let host = f.start();
         check_pages(&host, &ops, op, &rejected, &bytes).await;
         drop(host);
 
         // A restore to the earlier image, then a resend that judges the entry
         // again (S2 section 1.5). The same content gives the same fingerprint.
-        fs::copy(&before, &ledger).unwrap();
+        f.restore(&before);
         let host = f.start();
         let (mut raw, _) = host.connected().await;
         assert_eq!(committed(&wire, raw.upload(&wire, width).await), ops);
@@ -201,7 +197,7 @@ fn ipc_receipt_pages() {
         // Other content: the grant is admitted first by another request, so
         // every occurrence of the resend is a duplicate and the fingerprint
         // moves. The old cursors never join the new receipt.
-        fs::copy(&before, &ledger).unwrap();
+        f.restore(&before);
         let host = f.start();
         let (mut raw, _) = host.connected().await;
         let other = Wire::new(

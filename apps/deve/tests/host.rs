@@ -802,6 +802,8 @@ fn failures_before_publication() {
     assert_eq!(detail.path.unwrap().0, log.as_os_str().as_bytes());
     assert!(detail.errno.is_some());
     reopen(&cfg, false);
+    // This edit models what a writer could commit through redb alone.
+    std::fs::remove_file(cfg.store.join("ledger.sums")).unwrap();
     let db = redb::Database::open(cfg.store.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     let meta = redb::TableDefinition::<&[u8], &[u8]>::new("meta");

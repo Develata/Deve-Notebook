@@ -11,14 +11,13 @@ use super::{
     prompt, read,
 };
 use crate::{
-    drafts::Draft,
     host::WHOLE_TEXT,
     journal::{
         Action, EntryId, Head, Journal, Listed, Patience, Target, TargetKind, Work,
         step::{self, After, Open, Role, Stand},
     },
     session::{
-        self, CallError, Client, Heard, Link, Node, Start, Stopped, Version, Worked, within,
+        self, Beside, CallError, Client, Heard, Link, Node, Start, Stopped, Version, Worked, within,
     },
     state::{StateError, StateRoot},
 };
@@ -79,23 +78,14 @@ pub async fn write(
 
     // 3. The earlier requests of the same action, as far as the arguments name it.
     let root = StateRoot::open(&found.root)?;
-    let mut own = Own {
-        journal: Journal::open(&root)?,
-        found,
-        action: Action {
-            repo,
-            instance: instance.0,
-            method: command.method().to_owned(),
-            target: has_target(&change).then(|| target(&command)).flatten(),
-            input: named(&change),
-        },
-        stand: match new_action {
-            true => Stand::NewAction,
-            false => Stand::Asks,
-        },
-        waited: Duration::ZERO,
-        handled: Vec::new(),
+    let action = Action {
+        repo,
+        instance: instance.0,
+        method: command.method().to_owned(),
+        target: has_target(&change).then(|| target(&command)).flatten(),
+        input: named(&change),
     };
+    let mut own = Own::new(&root, found, action, new_action)?;
     own.look(link, output).await?;
 
     // 4. Everything the user named, at one cut. From here on there are IDs only.
@@ -135,7 +125,7 @@ pub async fn write(
             },
             version(&base.base)
         );
-        if confirmed(question, until).await? != Some(true) {
+        if confirmed(vec![question], until).await? != Some(true) {
             return Err(Failure::needs_confirmation(
                 "--merge needs a typed yes on a terminal: nothing was sent",
             )
@@ -143,7 +133,7 @@ pub async fn write(
         }
     }
 
-    // 6. The request, and its entry. Nothing is said before the end.
+    // 6 to 9. The request, its entry, its receipt, and the end of the entry.
     let key = RequestKey {
         creating_key,
         request_id: random()?,
@@ -151,46 +141,24 @@ pub async fn write(
     let limits = link.client().await?.limits().expect("known since hello");
     let limit = limits.request_bytes.min(request_limit());
     let request = encoded(repo, author, command, limit)?;
-    let created = SystemTime::now().duration_since(UNIX_EPOCH);
-    let created = created.ok().map(|since| since.as_secs());
-    let mut work = own.journal.publish(&own.action, key, created, request)?;
-    let made = entry::request(work.entry().expect("just made"));
-    // It has no name yet. From the next step on it has, and is sent some day.
-    found.in_time()?;
-    let ran = work.run().map(drop);
-    // Its name can be there although a step after that failed.
-    if work.is_published() {
-        output.made(made);
-        output.unsettled(true);
-    }
-    ran?;
+    let settled = own.commit(link, output, key, request, own_file(&change));
+    let rejected = settled.await?;
+    concluded(output, rejected)?;
+    Ok(None)
+}
 
-    // 7 to 9. Send it, give its receipt, and take the entry out of the journal.
-    let worked = settle(link, output, &mut work, false, own_file(&change)).await?;
-    match worked.end {
-        step::End::Dequeued(_) => match worked.heard.as_ref().and_then(rejected) {
-            Some(rejected) => {
-                output.concluded(Outcome::Refused);
-                Err(rejected.into())
-            }
-            None => {
-                output.concluded(Outcome::Done);
-                Ok(None)
-            }
-        },
-        step::End::Open(Open::NotGiven) => Err(output.not_given()),
-        step::End::Open(open) => {
-            let mut failure = Failure::open(open, &worked);
-            let id = EntryId(key);
-            failure.text.push_str(&match Failure::may_settle(open, &worked) {
-                true => format!(
-                    ". The request is in the journal: the same command again settles it, or `deve request resend {id}`"
-                ),
-                false => format!(". The request is in the journal as {id}"),
-            });
-            Err(failure.into())
+/// The command's one request has its result, and nothing that comes now changes the exit
+/// code.
+pub fn concluded(output: &mut Output<'_>, rejected: Option<Failure>) -> Result<(), End> {
+    match rejected {
+        Some(rejected) => {
+            output.concluded(Outcome::Refused);
+            Err(rejected.into())
         }
-        end => unreachable!("the maker of an entry came to {end:?}"),
+        None => {
+            output.concluded(Outcome::Done);
+            Ok(())
+        }
     }
 }
 
@@ -215,8 +183,8 @@ pub async fn settle(
     file: Option<&Path>,
 ) -> Result<Worked, Stopped> {
     let worked = link
-        .work(work, file, |work, heard, draft| {
-            give(output, work, heard, draft, recovered, false)
+        .work(work, file, |work, heard, beside| {
+            give(output, work, heard, beside, recovered, false)
         })
         .await?;
     if let Some(error) = work.unsynced() {
@@ -231,7 +199,7 @@ pub fn give(
     output: &mut Output<'_>,
     work: &Work<'_>,
     heard: &Heard,
-    draft: Option<&Draft>,
+    beside: &Beside,
     recovered: bool,
     stays: bool,
 ) -> bool {
@@ -243,7 +211,7 @@ pub fn give(
         receipt,
         next_base: next_base.as_ref(),
         record: work.record(),
-        draft,
+        beside,
         recovered,
         stays,
     };
@@ -261,21 +229,135 @@ pub fn rejected(heard: &Heard) -> Option<Failure> {
     }
 }
 
-/// The earlier requests of a command's own action.
-struct Own<'r> {
-    journal: Journal<'r>,
+/// The requests of a command's own action: the earlier ones, and the one it makes.
+pub struct Own<'r> {
+    /// The command's one journal, which has the lock of one entry at a time.
+    pub journal: Journal<'r>,
     found: &'r Found,
-    action: Action,
-    stand: Stand,
+    /// The action.
+    pub action: Action,
+    /// How it takes those that stay.
+    pub stand: Stand,
     waited: Duration,
     /// Those that the user knows of by now.
     handled: Vec<EntryId>,
+    /// Those whose result this command gave, of the ones it found.
+    given: Vec<EntryId>,
+    /// Those that had their three reconnections, and what to say of each.
+    unanswered: Vec<(EntryId, End)>,
 }
 
-impl Own<'_> {
+impl<'r> Own<'r> {
+    /// Nothing is looked for yet.
+    pub fn new(
+        root: &'r StateRoot,
+        found: &'r Found,
+        action: Action,
+        new_action: bool,
+    ) -> Result<Self, StateError> {
+        Ok(Self {
+            journal: Journal::open(root)?,
+            found,
+            action,
+            stand: match new_action {
+                true => Stand::NewAction,
+                false => Stand::Asks,
+            },
+            waited: Duration::ZERO,
+            handled: Vec::new(),
+            given: Vec::new(),
+            unanswered: Vec::new(),
+        })
+    }
+
+    /// The place of the first of these that is in the journal still.
+    #[cfg(feature = "owner")]
+    pub fn first_of(&self, ids: &[EntryId]) -> Result<Option<usize>, StateError> {
+        let look = self.journal.look()?.entries;
+        let is_there = |id: &EntryId| look.iter().any(|listed| listed.id == *id);
+        Ok(ids.iter().position(is_there))
+    }
+
+    /// Whether this command gave the result of an entry.
+    #[cfg(feature = "owner")]
+    pub fn gave(&self, id: EntryId) -> bool {
+        self.given.contains(&id)
+    }
+
+    /// How long the next lock is waited for.
+    fn patience(&self) -> Patience {
+        match self.found.until {
+            Some(until) => Patience::Until(until.into_std()),
+            None => Patience::For(LOCK_WAIT.saturating_sub(self.waited)),
+        }
+    }
+
+    /// Publish a request of this action, send it, give its receipt, and take the entry out of
+    /// the journal. An error leaves it there, if it came so far. `Some`: the host rejected it
+    /// for good. `file` is [`own_file`].
+    pub async fn commit(
+        &mut self,
+        link: &mut Link,
+        output: &mut Output<'_>,
+        key: RequestKey,
+        request: Vec<u8>,
+        file: Option<&Path>,
+    ) -> Result<Option<Failure>, End> {
+        let created = SystemTime::now().duration_since(UNIX_EPOCH);
+        let created = created.ok().map(|since| since.as_secs());
+        let mut work = self.journal.publish(&self.action, key, created, request)?;
+        let made = entry::request(work.entry().expect("just made"));
+        // It has no name yet. From the next step on it has, and is sent some day.
+        self.found.in_time()?;
+        let ran = work.run().map(drop);
+        // Its name can be there although a step after that failed.
+        if work.is_published() {
+            output.made(made);
+            output.unsettled(true);
+        }
+        ran?;
+        let worked = settle(link, output, &mut work, false, file).await?;
+        drop(work);
+        self.ended(output, EntryId(key), &worked)
+    }
+
+    /// The same for a request of this action that is in the journal already. One that nobody
+    /// answered for when this command looked is not asked about again.
+    #[cfg(feature = "owner")]
+    pub async fn again(
+        &mut self,
+        link: &mut Link,
+        output: &mut Output<'_>,
+        id: EntryId,
+    ) -> Result<Option<Failure>, End> {
+        output.unsettled(true);
+        if let Some(at) = self.unanswered.iter().position(|(of, _)| *of == id) {
+            return Err(self.unanswered.swap_remove(at).1);
+        }
+        let mut work = self.journal.work(id, Role::Same, self.patience());
+        let worked = settle(link, output, &mut work, true, None).await;
+        self.waited += work.waited();
+        drop(work);
+        let worked = worked?;
+        self.ended(output, id, &worked)
+    }
+
+    /// The end of a request of this command's own. Its result was given if it has one.
+    fn ended(
+        &mut self,
+        output: &mut Output<'_>,
+        id: EntryId,
+        worked: &Worked,
+    ) -> Result<Option<Failure>, End> {
+        if let step::End::Dequeued(_) = worked.end {
+            self.given.push(id);
+        }
+        ended(output, id, worked)
+    }
+
     /// Settle those that are not handled yet, and stop unless the command may go on (S2
     /// §1.8, "Before a write").
-    async fn look(&mut self, link: &mut Link, output: &mut Output<'_>) -> Result<(), End> {
+    pub async fn look(&mut self, link: &mut Link, output: &mut Output<'_>) -> Result<(), End> {
         let role = |listed: &Listed| {
             let role = self.action.role(listed.head.as_ref()?)?;
             (!self.handled.contains(&listed.id)).then_some((listed.id, role))
@@ -293,11 +375,7 @@ impl Own<'_> {
         // What ends the look before every entry was worked on.
         let mut stopped = None;
         for (id, role) in own {
-            let patience = match self.found.until {
-                Some(until) => Patience::Until(until.into_std()),
-                None => Patience::For(LOCK_WAIT.saturating_sub(self.waited)),
-            };
-            let mut work = self.journal.work(id, role, patience);
+            let mut work = self.journal.work(id, role, self.patience());
             let worked = settle(link, output, &mut work, true, None).await;
             self.waited += work.waited();
             let worked = match worked {
@@ -310,11 +388,23 @@ impl Own<'_> {
             match worked.end {
                 step::End::Open(Open::NotGiven) => return Err(output.not_given()),
                 step::End::Open(open) => {
+                    if open == Open::Unanswered {
+                        let end = ended(output, id, &worked).err();
+                        self.unanswered.extend(end.map(|end| (id, end)));
+                    }
                     may_settle |= Failure::may_settle(open, &worked);
                     left.push((id, Failure::open(open, &worked).text));
                 }
                 step::End::InFlight => left.push((id, "another command works on it".to_owned())),
-                _ => {}
+                // A `grant` to what is revoked. It stays for its own action.
+                step::End::Settled(_) => {
+                    let heard = worked.heard.as_ref().expect("it has a receipt");
+                    if !give(output, &work, heard, &Beside::default(), true, true) {
+                        return Err(output.not_given());
+                    }
+                }
+                step::End::Dequeued(_) => self.given.push(id),
+                step::End::Gone | step::End::Removed => {}
             }
             self.handled.push(id);
             ends.push(worked.end);
@@ -360,7 +450,8 @@ impl Own<'_> {
                 let answer = match output.is_json() {
                     true => None,
                     false => {
-                        confirmed(format!("{open}. Run it all the same?"), self.found.until).await?
+                        let question = vec![format!("{open}. Run it all the same?")];
+                        confirmed(question, self.found.until).await?
                     }
                 };
                 match answer {
@@ -381,7 +472,36 @@ impl Own<'_> {
     }
 }
 
-/// The same, for a command that did not look at the journal yet. It makes none.
+/// What a command is told of the end of its own request, which has the lock no more.
+fn ended(output: &mut Output<'_>, id: EntryId, worked: &Worked) -> Result<Option<Failure>, End> {
+    match worked.end {
+        step::End::Dequeued(_) => {
+            output.unsettled(false);
+            Ok(worked.heard.as_ref().and_then(rejected))
+        }
+        // Another command finished it. The host knows how.
+        step::End::Gone => {
+            output.unsettled(false);
+            Ok(None)
+        }
+        step::End::InFlight => Err(Failure::in_flight(&id.to_string()).into()),
+        step::End::Open(Open::NotGiven) => Err(output.not_given()),
+        step::End::Open(open) => {
+            let mut failure = Failure::open(open, worked);
+            failure.text.push_str(&match Failure::may_settle(open, worked) {
+                true => format!(
+                    ". The request is in the journal: the same command again settles it, or `deve request resend {id}`"
+                ),
+                false => format!(". The request is in the journal as {id}"),
+            });
+            Err(failure.into())
+        }
+        end => unreachable!("the work on a request of its own came to {end:?}"),
+    }
+}
+
+/// The entries of this store that nobody works on, for a command that did not look at the
+/// journal yet. It makes none.
 pub fn open(found: &Found) -> Result<Vec<Listed>, StateError> {
     let root = StateRoot::find(&found.root)?;
     match root.as_ref().map(Journal::find).transpose()?.flatten() {
@@ -418,10 +538,10 @@ impl Found {
     }
 }
 
-/// Ask on the terminal. `None` without one. Nobody can end a wait for a person, so it has
-/// a thread of its own, which ends with the process.
-async fn confirmed(
-    question: String,
+/// Ask on the terminal, under these lines. `None` without one. Nobody can end a wait for a
+/// person, so it has a thread of its own, which ends with the process.
+pub async fn confirmed(
+    question: Vec<String>,
     until: Option<Instant>,
 ) -> Result<Option<bool>, session::Stopped> {
     let answer = within(until, aside(move || prompt::confirmed(&question))).await?;
@@ -448,11 +568,11 @@ fn new_branch(mut draw: impl FnMut() -> Result<[u8; 16], Failure>) -> Result<Bra
 }
 
 /// The most bytes of a request that this program makes.
-fn request_limit() -> u32 {
+pub fn request_limit() -> u32 {
     HostLimits::default().wire.request_bytes
 }
 
-fn random<const N: usize>() -> Result<[u8; N], Failure> {
+pub fn random<const N: usize>() -> Result<[u8; N], Failure> {
     let mut bytes = [0; N];
     getrandom::getrandom(&mut bytes).map_err(Failure::random)?;
     Ok(bytes)

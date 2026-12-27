@@ -123,14 +123,17 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
         .unwrap_or_else(|| panic!("missing {id} contract"));
     assert!(!fields.is_empty());
     check_fields(fields, v).unwrap_or_else(|field| panic!("{id}: absent or null {field}"));
-    if stem == "diff-grid" {
-        for field in ["diff_trace", "phase_timings"] {
+    if matches!(stem, "diff" | "diff-grid") {
+        for field in ["diff_trace", "phase_timings", "trace_replays"] {
             let saved = v.as_object_mut().unwrap().remove(field).unwrap();
             assert_eq!(
                 check_fields(fields, v),
                 Err(field),
                 "{id} must require {field}"
             );
+            v[field] = saved;
+            let saved = v[field].take();
+            assert_eq!(check_fields(fields, v), Err(field));
             v[field] = saved;
         }
     }
@@ -140,13 +143,19 @@ fn check_contract(scenario: &str, stem: &str, v: &mut Value) {
     // Exercise the launcher's path builder without overwriting acceptance
     // evidence with a test run. The smoke invocation below uses --out.
     let pattern = contract["artifact"].as_str().unwrap();
+    assert_eq!(pattern, format!("evidence/{{source_sha}}/p5/{stem}.json"));
+    let common = Command::new("git")
+        .current_dir(root)
+        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+        .output()
+        .unwrap();
+    assert!(common.status.success());
+    let common = String::from_utf8(common.stdout).unwrap();
     assert_eq!(
-        pattern,
-        format!("target/acceptance/{{source_sha}}/p5/{stem}.json")
-    );
-    assert_eq!(
-        artifact_path(sha, stem),
-        root.join(pattern.replace("{source_sha}", sha))
+        artifact_path(sha, stem).unwrap(),
+        Path::new(common.trim())
+            .join("deve")
+            .join(pattern.replace("{source_sha}", sha))
     );
     assert_eq!(v["os"], v["machine"]["os"]);
     assert_eq!(v["hardware"], v["machine"]["hardware"]);
@@ -263,7 +272,10 @@ fn smoke(scenario: &str, extra: &[&str]) -> Value {
     } else {
         scenario
     };
-    check_contract(scenario, stem, &mut v);
+    // D114 is a study before a decision, with no due row of its own (D86).
+    if scenario != "covers" {
+        check_contract(scenario, stem, &mut v);
+    }
     let argv: Vec<_> = std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
         .map(|s| s.to_str().unwrap())
@@ -279,6 +291,13 @@ fn smoke(scenario: &str, extra: &[&str]) -> Value {
     assert!(v["build"]["rustc"].is_string());
     assert!(v["build"]["profile"].is_string());
     assert_eq!(v["build"]["features"][0], "engine");
+    assert!(
+        v["build"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "deve-crdt/testkit")
+    );
     assert!(v["inputs_sha256"].is_object());
     let mut pids = BTreeSet::new();
     for c in v["cases"].as_array().unwrap() {
@@ -304,6 +323,32 @@ fn case<'a>(v: &'a Value, name: &str) -> &'a Value {
 }
 
 #[test]
+fn p5_long_cover_loads() {
+    let v = smoke("covers", &[]);
+    assert_eq!(v["cases"].as_array().unwrap().len(), 4);
+    for target in ["tree", "text"] {
+        for shape in ["line", "fork"] {
+            let c = case(&v, &format!("{target}-{shape}"));
+            assert_eq!(c["ops"], 80);
+            assert_eq!(c["undos"], 80);
+            assert_eq!(c["cache"]["a3_counting"], false);
+            assert_eq!(c["cache"]["view_budget"], 0);
+            assert!(c["load"]["whole"]["ns"].is_u64());
+            assert_eq!(c["frames"], 160 + u64::from(target == "tree"));
+            assert_eq!(c["heads"], if shape == "line" { 1 } else { 80 });
+            assert_eq!(
+                c["questions"],
+                c["load"]["whole"]["hooks"]["replay_past_read"]
+            );
+        }
+    }
+    let line = case(&v, "tree-line");
+    let fork = case(&v, "tree-fork");
+    assert!(line["questions"].as_u64().unwrap() <= 80);
+    assert!(fork["questions"].as_u64().unwrap() >= 79 * 80);
+}
+
+#[test]
 fn p5_a3_smoke_and_pins() {
     let v = smoke("a3", &[]);
     assert_eq!(v["verdict"], "PASS");
@@ -315,6 +360,26 @@ fn p5_a3_smoke_and_pins() {
         let name = c["case"].as_str().unwrap();
         assert_eq!(v["append_times"][name]["count"], n);
         assert_eq!(v["counters"][name]["violations"], c["violations"]);
+        let views = &c["view_replay"];
+        assert_eq!(v["counters"][name]["view_replay"], *views);
+        let warm = c["mode"] == "warm";
+        let loads = if warm { 0 } else { n };
+        let commands = if c["mode"] == "stale" { n * 2 } else { loads };
+        let updates = if warm { n } else { 0 };
+        for (kind, completed, fed) in [
+            ("command_load", commands, c["command_fed"].as_u64().unwrap()),
+            ("read_load", loads, c["view_fed"].as_u64().unwrap()),
+            ("view_update", updates, updates),
+        ] {
+            assert_eq!(
+                views[kind],
+                serde_json::json!({
+                    "completed":completed, "fed":fed, "predicates":0,
+                    "judgments":0, "past_walk_steps":0, "stored_cover_steps":0,
+                }),
+                "{name} {kind}"
+            );
+        }
         let violations = c["violations"].as_object().unwrap();
         assert_eq!(violations.len(), 8);
         assert!(violations.values().all(|v| v == 0));
@@ -489,6 +554,9 @@ fn p5_peaks_smoke() {
     assert_eq!(v["cases"].as_array().unwrap().len(), 8);
     let c = case(&v, "committed_inserts");
     assert_eq!(c["event_admissions"], c["splices"]);
+    // One insert past what a `doc.edit` plans (D137), refused with no op.
+    assert_eq!(c["over_limit"]["splices"], 10_001);
+    assert_eq!(c["over_limit"]["receipt"]["pages"], 0);
     assert!(c["receipt"]["pages"].as_u64().unwrap() > 1);
     assert!(
         case(&v, "refused_splices")["receipt"]["pages"]
@@ -576,11 +644,13 @@ fn p5_v1_rerun_smoke() {
         cmd.args(["v1-rerun", "--seed", "182", "--out"]).arg(&out);
         cmd.args(args).output().unwrap()
     };
-    // No evidence before the pair is signed, whatever the arguments.
+    // A full run rejects even a matching pair supplied by a caller. An
+    // equal-valued smoke must still identify itself as unsigned.
     let pair = ["--d-max", "10000", "--w-max", "10000000"];
     for (args, message) in [
-        (&[][..], "DiffLimits::V1 is not set yet"),
-        (&pair, "a rerun takes the signed pair"),
+        (&pair[..], "a rerun takes the signed pair"),
+        (&pair[..2], "a rerun takes the signed pair"),
+        (&pair[2..], "a rerun takes the signed pair"),
         (&["--smoke"], "needs --d-max and --w-max"),
     ] {
         let run = run(args);
@@ -604,7 +674,7 @@ fn p5_v1_rerun_smoke() {
     check_fields(contract["fields"].as_array().unwrap(), &v).unwrap();
     assert_eq!(
         contract["artifact"],
-        "target/acceptance/{source_sha}/p5/v1-rerun.json"
+        "evidence/{source_sha}/p5/v1-rerun.json"
     );
     assert_eq!(
         (&v["verdict"], &v["scale"]),
@@ -697,6 +767,14 @@ fn p5_diff_needs_its_pair_and_traces() {
 #[test]
 fn p5_diff_grid_and_trace_hash() {
     let v = smoke("diff", &["--grid"]);
+    let replay = &v["trace_replays"]["sequential.json"];
+    assert_eq!(replay["basis"], "fixture-prefix");
+    assert_eq!(replay["id_scheme"], "trace");
+    assert_eq!(replay["snapshots"], 3);
+    assert_eq!(replay["edits"], 3);
+    assert_eq!(replay.get("end_content_match"), Some(&Value::Null));
+    assert_eq!(v["correctness"]["exact_replays"], 0);
+    assert_eq!(v["correctness"]["timing_only"], 0);
     assert_eq!(
         v["inputs_sha256"]["sequential.json"],
         deve_proto_bench::b3::sha256::hex(include_bytes!("fixtures/sequential.json"))
@@ -707,6 +785,8 @@ fn p5_diff_grid_and_trace_hash() {
     let mut pairs = BTreeSet::new();
     for row in v["candidates"].as_array().unwrap() {
         assert_eq!(row["edits"], 3);
+        assert_eq!(row["matched"]["edits"], 0);
+        assert_eq!(row["matched"].get("fallback_share"), Some(&Value::Null));
         assert_eq!(row["fallback_share"], 0.0);
         assert!(row["joint_writer_hold_ns"].is_u64());
         let d = row["D_max"].as_u64().unwrap();

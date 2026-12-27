@@ -621,33 +621,36 @@ pub(super) fn node_row(node: deve_core::Node) -> wire::Node<'static> {
     }
 }
 
+/// A grant's fields as the wire has them.
+pub(crate) fn grant_of(g: m::Grant) -> wire::Grant<'static> {
+    wire::Grant {
+        grantee: g.grantee,
+        authors: g
+            .authors
+            .into_iter()
+            .map(|a| wire::AuthorEntry {
+                actor: a.actor,
+                kind: a.kind,
+                label: a.label.into(),
+            })
+            .collect(),
+        main: g.main,
+        proposals: match g.proposals {
+            m::ProposalScope::None => wire::ProposalScope::None,
+            m::ProposalScope::Any => wire::ProposalScope::Any,
+            m::ProposalScope::List(list) => wire::ProposalScope::List(list.into_iter().collect()),
+        },
+        caps: g.caps.0,
+        lease_term: g.lease_term,
+        enrolment: g.enrolment,
+        label: g.label.into(),
+    }
+}
+
 fn grant_row(fragment: GrantFragment) -> wire::GrantRow<'static> {
     let GrantFragment { position, op, last } = fragment;
     let payload = match op.payload {
-        m::Payload::Grant(g) => wire::GrantPayload::Grant(wire::Grant {
-            grantee: g.grantee,
-            authors: g
-                .authors
-                .into_iter()
-                .map(|a| wire::AuthorEntry {
-                    actor: a.actor,
-                    kind: a.kind,
-                    label: a.label.into(),
-                })
-                .collect(),
-            main: g.main,
-            proposals: match g.proposals {
-                m::ProposalScope::None => wire::ProposalScope::None,
-                m::ProposalScope::Any => wire::ProposalScope::Any,
-                m::ProposalScope::List(list) => {
-                    wire::ProposalScope::List(list.into_iter().collect())
-                }
-            },
-            caps: g.caps.0,
-            lease_term: g.lease_term,
-            enrolment: g.enrolment,
-            label: g.label.into(),
-        }),
+        m::Payload::Grant(g) => wire::GrantPayload::Grant(grant_of(g)),
         m::Payload::Revocation(r) => wire::GrantPayload::Revocation(wire::Revocation {
             grant: r.grant,
             reason: r.reason,

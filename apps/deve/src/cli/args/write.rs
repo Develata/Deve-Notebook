@@ -263,7 +263,8 @@ pub(super) fn request(name: &str, args: &ArgMatches) -> Request {
     }
 }
 
-fn writes(name: &'static str) -> Clap {
+/// A command that makes a request of its own, and so meets the re-run guard.
+pub(super) fn writes(name: &'static str) -> Clap {
     at_host(name).arg(
         flag("new-action")
             .help("Run it although an earlier request of the same action is not settled"),
@@ -343,6 +344,10 @@ pub(super) fn nodes() -> [Clap; 2] {
             .subcommand(creates("Make an empty document"))
             .subcommand(
                 on_node("edit", "Change a document's text")
+                    .after_help(
+                        "One edit takes at most 10,000 operations, and a replacement takes at \
+                         least two. Send a larger change in parts.",
+                    )
                     .mut_arg("base", |base| base.required(true))
                     .arg(file("file", "The whole new text, - for standard input"))
                     .arg(file(

@@ -131,9 +131,7 @@ fn parse(body: &[u8], signer_is_valid: impl FnOnce(&SignerKey) -> bool) -> Resul
         return Err(Malformed::Size.into());
     }
     let mut r = Reader::new(body);
-    let rules = r.u16(Malformed::Rules)?;
-    let repo = RepoId(r.array(Malformed::Repo)?);
-    let target = parse_target(&mut r)?;
+    let (rules, repo, target) = target_prefix(&mut r)?;
     let branch = BranchId(r.array(Malformed::Branch)?);
     let signer = checked_key(&mut r, Malformed::Signer, signer_is_valid)?;
     let author = ActorId(r.array(Malformed::Author)?);
@@ -156,6 +154,22 @@ fn parse(body: &[u8], signer_is_valid: impl FnOnce(&SignerKey) -> bool) -> Resul
         auth_deps,
         payload,
     })
+}
+
+fn target_prefix(r: &mut Reader<'_>) -> Result<(u16, RepoId, Target), Error> {
+    let rules = r.u16(Malformed::Rules)?;
+    let repo = RepoId(r.array(Malformed::Repo)?);
+    Ok((rules, repo, parse_target(r)?))
+}
+
+/// A v1 grant must target the repository (§A.6). A negative answer
+/// only rules out a grant. It says nothing about frame validity.
+#[cfg(feature = "store")]
+pub(crate) fn could_be_grant(body: &[u8]) -> bool {
+    !matches!(
+        target_prefix(&mut Reader::new(body)),
+        Ok((RULES_V1, _, Target::Doc(_) | Target::Tree))
+    )
 }
 
 fn parse_target(r: &mut Reader<'_>) -> Result<Target, Error> {

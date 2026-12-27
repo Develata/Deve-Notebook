@@ -1,5 +1,7 @@
 //! N9's differential test: the ledger's own `Store::identity_author` against
 //! the IPC feeder (`AuthorRows`) over the rows `identity.grants` would send.
+//! Both use one accumulator, so the ledger's answer is also compared with the
+//! rule as it is stated, on the set of actors ([`Named`]).
 //! The rows come from the store's own cut, are shuffled and re-split, and a
 //! revocation may come before the grant it names or name no grant at all.
 use super::*;
@@ -8,6 +10,7 @@ use crate::{
     identity_store::{AuthorRow, AuthorRows},
 };
 use deve_ledger::store::identity::AuthorRead;
+use std::collections::BTreeSet;
 
 /// A small deterministic generator; the test needs reproducible variety only.
 struct Lcg(u64);
@@ -35,7 +38,7 @@ fn rows_of(s: &Store, key: SignerKey) -> Vec<AuthorRow> {
     for g in cut.grants {
         rows.push(AuthorRow::Grant {
             id: g.id,
-            actors: g.grant.authors.iter().map(|a| a.actor).collect(),
+            authors: g.grant.authors.iter().map(|a| (a.actor, a.kind)).collect(),
         });
         for _ in &g.revocations {
             rows.push(AuthorRow::Revocation { grant: g.id });
@@ -46,19 +49,19 @@ fn rows_of(s: &Store, key: SignerKey) -> Vec<AuthorRow> {
 
 /// The wire may slice a grant's authors over several fragments of one row, each
 /// repeating the grant's ID, a slice possibly empty. Cut every grant into one
-/// fragment per actor and an empty one, and put the fragments in any order.
+/// fragment per author and an empty one, and put the fragments in any order.
 fn sliced(rows: &[AuthorRow], rng: &mut Lcg) -> Vec<AuthorRow> {
     let mut out = Vec::new();
     for row in rows {
         match row {
-            AuthorRow::Grant { id, actors } => {
+            AuthorRow::Grant { id, authors } => {
                 out.push(AuthorRow::Grant {
                     id: *id,
-                    actors: Vec::new(),
+                    authors: Vec::new(),
                 });
-                out.extend(actors.iter().map(|&actor| AuthorRow::Grant {
+                out.extend(authors.iter().map(|&author| AuthorRow::Grant {
                     id: *id,
-                    actors: vec![actor],
+                    authors: vec![author],
                 }));
             }
             revocation => out.push(revocation.clone()),
@@ -66,6 +69,45 @@ fn sliced(rows: &[AuthorRow], rng: &mut Lcg) -> Vec<AuthorRow> {
     }
     rng.shuffle(&mut out);
     out
+}
+
+/// Whom a key's unrevoked grants name as external editors, and whom as
+/// anything else.
+#[derive(Default)]
+struct Named {
+    live: bool,
+    editors: BTreeSet<ActorId>,
+    others: BTreeSet<ActorId>,
+}
+
+impl Named {
+    fn at_tip(s: &Store, key: SignerKey) -> Self {
+        let mut named = Self::default();
+        let cut = s.identity_cut(&Cut::Tip, Grants::Key(key)).unwrap();
+        for g in cut.grants.iter().filter(|g| g.revocations.is_empty()) {
+            named.live = true;
+            for a in &g.grant.authors {
+                match a.kind {
+                    ActorKind::ExternalEditor => named.editors.insert(a.actor),
+                    _ => named.others.insert(a.actor),
+                };
+            }
+        }
+        named
+    }
+
+    /// The only other actor, whether or not it is an external editor too.
+    fn read(&self) -> AuthorRead {
+        let mut others = self.others.iter().copied();
+        let author = match (others.next(), others.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        };
+        AuthorRead {
+            has_grant: self.live,
+            author,
+        }
+    }
 }
 
 fn feed(rows: &[AuthorRow]) -> AuthorRead {
@@ -83,7 +125,8 @@ fn author_rows_agree_with_the_ledger_on_random_histories() {
     let keys = [who(3), who(4), who(9)];
     // Which corners the histories reached, so the test cannot pass vacuously.
     let (mut none, mut one, mut many, mut revocation_mattered) = (0, 0, 0, 0);
-    for seed in 0..12u64 {
+    let (mut beside_an_editor, mut editors_alone, mut both_kinds) = (0, 0, 0);
+    for seed in 0..24u64 {
         let mut rng = Lcg(seed + 1);
         let dir = TempDir::new().unwrap();
         let mut s = db(dir.path(), &root);
@@ -100,7 +143,11 @@ fn author_rows_agree_with_the_ledger_on_random_histories() {
                 .iter()
                 .map(|&a| AuthorEntry {
                     actor: ActorId::from_u64(a),
-                    kind: ActorKind::Person,
+                    kind: match rng.below(5) {
+                        0 | 1 => ActorKind::ExternalEditor,
+                        2 => ActorKind::Agent,
+                        _ => ActorKind::Person,
+                    },
                     label: "a".into(),
                 })
                 .collect();
@@ -142,6 +189,16 @@ fn author_rows_agree_with_the_ledger_on_random_histories() {
         }
         for key in keys {
             let expected = s.identity_author(key).unwrap();
+            let named = Named::at_tip(&s, key);
+            assert_eq!(named.read(), expected, "seed {seed} key {key:?}");
+            if !named.editors.is_empty() {
+                match named.others.len() {
+                    0 => editors_alone += 1,
+                    1 if named.editors.is_disjoint(&named.others) => beside_an_editor += 1,
+                    1 => both_kinds += 1,
+                    _ => {}
+                }
+            }
             let rows = rows_of(&s, key);
             let live_only: Vec<_> = rows
                 .iter()
@@ -181,6 +238,10 @@ fn author_rows_agree_with_the_ledger_on_random_histories() {
     }
     assert!(none > 0 && one > 0 && many > 0, "{none} {one} {many}");
     assert!(revocation_mattered > 0, "revocations never changed a read");
+    assert!(
+        beside_an_editor > 0 && editors_alone > 0 && both_kinds > 0,
+        "{beside_an_editor} {editors_alone} {both_kinds}"
+    );
 }
 
 /// The corners a random history may miss: several single-author grants of

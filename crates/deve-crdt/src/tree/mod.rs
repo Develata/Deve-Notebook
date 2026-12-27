@@ -3,7 +3,7 @@
 
 mod moveop;
 
-pub use moveop::{MoveTree, TreeLoad};
+pub use moveop::{MoveTree, TreeLoad, TreeUpdate};
 
 use crate::{ReplayError, causal_order};
 use deve_model::{NodeId, TreeEvent};

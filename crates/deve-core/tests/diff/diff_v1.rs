@@ -12,6 +12,33 @@ fn unlimited(a: &str, b: &str) -> DiffResult {
     run(a, b, u32::MAX, u64::MAX)
 }
 
+#[test]
+fn signed_search_boundaries() {
+    let limits = DiffLimits::V1;
+    assert_eq!(limits.thresholds(), (10_000, 10_000_000));
+    // The precheck is strict. At exactly D_max, every diagonal costs
+    // work even when it has no point. One more scalar bypasses the search.
+    let text = "b".repeat(10_002);
+    let at = diff_v1("a", &text[..10_001], limits).unwrap();
+    // Rounds 2i and 2i+1 cost i+1 and i+2. After 3161 pairs,
+    // 1757 more probes fit. The next k is -6322 + 2 * 1757.
+    assert_eq!(
+        at,
+        fallback(
+            StopReason::WMax,
+            Some(6322),
+            Some(-2808),
+            10_000_000,
+            h(0, 1, 0..10_001)
+        )
+    );
+    let over = diff_v1("a", &text, limits).unwrap();
+    assert_eq!(
+        over,
+        fallback(StopReason::Precheck, None, None, 0, h(0, 1, 0..10_002))
+    );
+}
+
 fn h(pos: u32, del: u32, ins: Range<u32>) -> Hunk {
     Hunk { pos, del, ins }
 }

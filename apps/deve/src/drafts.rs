@@ -1,4 +1,4 @@
-//! What a rejected `doc edit` leaves of its input for its user (S2 §2.7; P7, "Drafts"). The
+//! What a refused command leaves of its input for its user (S2 §2.7, §6.2; P7, "Drafts"). The
 //! files are written here and nowhere else, and nothing reads them back.
 
 use crate::{
@@ -87,7 +87,7 @@ impl Rejected<'_> {
         let name = format!("{name}.{extension}");
         let directory = root.directory(DIRECTORY)?;
         let path = root.path(DIRECTORY).join(&name);
-        let new = self.publish(&directory, &name);
+        let new = publish(&directory, &name, |out| self.write(out));
         let new = new.map_err(StateError::io(path.clone()))?;
         let holds = match self.input {
             _ if !new => Holds::Earlier,
@@ -97,28 +97,11 @@ impl Rejected<'_> {
         Ok(Draft { path, holds })
     }
 
-    /// Whether there was no such file yet.
-    fn publish(&self, directory: &Directory, name: &str) -> io::Result<bool> {
-        let mut out = BufWriter::new(Publication::create(directory)?);
+    fn write(&self, out: &mut impl Write) -> io::Result<()> {
         match self.input {
-            EditInput::Whole(text) => out.write_all(text.as_bytes())?,
-            EditInput::Splices(splices) => self.positional(splices, &mut out)?,
+            EditInput::Whole(text) => out.write_all(text.as_bytes()),
+            EditInput::Splices(splices) => self.positional(splices, out),
         }
-        let mut publication = out.into_inner()?;
-        publication.sync()?;
-        let name = CString::new(name).expect("hex and ASCII");
-        let new = match publication.link(&name) {
-            Ok(_) => true,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
-            Err(error) => return Err(error),
-        };
-        #[cfg(feature = "testkit")]
-        crate::steps::reached("draft-linked");
-        // Also for one that was there: who made it may have died before this.
-        directory.sync()?;
-        #[cfg(feature = "testkit")]
-        crate::steps::reached("draft-synced");
-        Ok(new)
     }
 
     /// The draft of splices: one JSON object, with each splice on a line of its own. It is an
@@ -149,6 +132,73 @@ impl Rejected<'_> {
         }
         out.write_all(b"\n]}\n")
     }
+}
+
+/// Publish a draft. Says whether there was no such file yet.
+fn publish(
+    directory: &Directory,
+    name: &str,
+    write: impl FnOnce(&mut BufWriter<Publication<'_>>) -> io::Result<()>,
+) -> io::Result<bool> {
+    let mut out = BufWriter::new(Publication::create(directory)?);
+    write(&mut out)?;
+    let mut publication = out.into_inner()?;
+    publication.sync()?;
+    let name = CString::new(name).expect("hex and ASCII");
+    let new = match publication.link(&name) {
+        Ok(_) => true,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(error),
+    };
+    #[cfg(feature = "testkit")]
+    crate::steps::reached("draft-linked");
+    // Also for one that was there: who made it may have died before this.
+    directory.sync()?;
+    #[cfg(feature = "testkit")]
+    crate::steps::reached("draft-synced");
+    Ok(new)
+}
+
+/// Keep what was to be signed, and did not fit one operation (S2 §6.2). There is no request,
+/// so the draft has the name of its intent. When this returns, it is durable.
+#[cfg(feature = "owner")]
+pub fn unsigned(
+    root: &StateRoot,
+    repo: deve_model::RepoId,
+    draft: crate::entries::Draft,
+) -> Result<PathBuf, StateError> {
+    use crate::entries::GovernanceAction::{Grant, RevokeDevice, RevokeGrant};
+    let mut name = String::new();
+    for byte in draft.intent.0 {
+        write!(name, "{byte:02x}").expect("a string takes everything");
+    }
+    let name = format!("{name}.json");
+    let directory = root.directory(DIRECTORY)?;
+    let path = root.path(DIRECTORY).join(&name);
+    let new = publish(&directory, &name, |out| {
+        out.write_all(br#"{"format":"deve-governance-draft","version":1"#)?;
+        let mut member = |name: &str, value: &dyn Encode| -> io::Result<()> {
+            write!(out, ",\"{name}\":")?;
+            value.write_json(out)
+        };
+        member("repo", &repo)?;
+        member("cut", &draft.heads)?;
+        member("intent", &draft.intent)?;
+        match draft.action {
+            Grant(grant) => member("grant", &crate::host::grant_of(grant))?,
+            RevokeGrant(grant, reason) => {
+                member("revoke_grant", &grant)?;
+                member("reason", &reason)?;
+            }
+            RevokeDevice(device, reason) => {
+                member("revoke_device", &device)?;
+                member("reason", &reason)?;
+            }
+        }
+        out.write_all(b"}\n")
+    });
+    new.map_err(StateError::io(path.clone()))?;
+    Ok(path)
 }
 
 /// The real path of the user's own file, if it holds exactly this text and is durable now. A
@@ -278,6 +328,101 @@ mod tests {
             }
             cutter.piece(&text[from..]);
             assert_eq!(cutter.end(), expected, "{cuts:b}");
+        }
+    }
+
+    /// What was not signed is whole in its draft, for each kind of it. It is only its
+    /// owner's to read, and it lasts.
+    #[cfg(feature = "owner")]
+    #[test]
+    fn what_was_not_signed_is_kept_whole() {
+        use crate::entries::{Draft, GovernanceAction};
+        use deve_ledger::store::{codec::Detail, identity::Cut};
+        use deve_model::{
+            ActorId, ActorKind, AuthorEntry, Caps, Frontier, Grant, IntentId, OpId, ProposalScope,
+            RevocationReason, SignerKey, Target,
+        };
+        use serde_json::{Value, json};
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let root = StateRoot::open(&base.join("state")).unwrap();
+        let heads: Frontier = [OpId([3; 32]), OpId([4; 32])].into_iter().collect();
+        let grant = Grant {
+            grantee: SignerKey([5; 32]),
+            authors: vec![AuthorEntry {
+                actor: ActorId([6; 32]),
+                kind: ActorKind::Agent,
+                label: "a \"b\"".into(),
+            }],
+            main: false,
+            proposals: ProposalScope::None,
+            caps: Caps(Caps::TEXT),
+            lease_term: 60,
+            enrolment: None,
+            label: "L".into(),
+        };
+        let hex = |byte: &str, n| byte.repeat(n);
+        let cases = [
+            (
+                GovernanceAction::Grant(grant),
+                json!({"grant": {
+                    "grantee": hex("05", 32),
+                    "authors": [{"actor": hex("06", 32), "kind": "agent", "label": "a \"b\""}],
+                    "main": false,
+                    "proposals": "none",
+                    "caps": 1,
+                    "lease_term": "60",
+                    "label": "L",
+                }}),
+            ),
+            (
+                GovernanceAction::RevokeGrant(OpId([7; 32]), RevocationReason::Revoked),
+                json!({"revoke_grant": hex("07", 32), "reason": "revoked"}),
+            ),
+            (
+                GovernanceAction::RevokeDevice(SignerKey([8; 32]), RevocationReason::LeaseExpired),
+                json!({"revoke_device": hex("08", 32), "reason": "lease_expired"}),
+            ),
+        ];
+        for (n, (action, said)) in cases.into_iter().enumerate() {
+            let intent = IntentId([n as u8 + 0x10; 16]);
+            let draft = Draft {
+                cut: Cut::Tip,
+                heads: heads.clone(),
+                intent,
+                action,
+                detail: Detail::BaseNotRepresentable {
+                    dag: Target::Repository,
+                    exact_parent_count: 2,
+                    required_bytes: 0,
+                    limit: 0,
+                },
+            };
+            let path = unsigned(&root, deve_model::RepoId([1; 32]), draft).unwrap();
+            let name = hex(&format!("1{n}"), 16);
+            assert_eq!(path, root.path("drafts").join(format!("{name}.json")));
+            assert!(crate::test_support::is_durable(&base, &path, true));
+            let mode = path.metadata().unwrap().permissions().mode();
+            assert_eq!(mode & 0o7777, 0o600);
+            let mut kept: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let mut expected = json!({
+                "format": "deve-governance-draft",
+                "version": 1,
+                "repo": hex("01", 32),
+                "cut": [hex("03", 32), hex("04", 32)],
+                "intent": name,
+            });
+            let members = expected.as_object_mut().unwrap();
+            members.extend(said.as_object().unwrap().clone());
+            if let Some(grant) = kept.get_mut("grant") {
+                // As `identity grants` has it, whatever that says beside these.
+                let named = said["grant"].as_object().unwrap();
+                let grant = grant.as_object_mut().unwrap();
+                grant.retain(|name, value| named.contains_key(name) || !value.is_null());
+            }
+            assert_eq!(kept, expected);
         }
     }
 

@@ -719,3 +719,57 @@ impl super::Reader {
         })
     }
 }
+
+// Negative control for the disk boundary. Only this test opens a separate
+// copy with bare redb. Both readers use exactly the product lookup above.
+#[cfg(all(test, feature = "testkit"))]
+#[test]
+fn bare_redb_returns_a_false_request_conflict() {
+    use super::{Descriptor, ErrorClass, Options, tests::Directory};
+    use std::fs;
+
+    let dir = Directory::new();
+    let descriptor = Descriptor {
+        root_key: crate::public_key(&[1; 32]),
+        nonce: [2; 16],
+    };
+    let repo = crate::repo_id(&descriptor.root_key, &descriptor.nonce);
+    let key = RequestKey {
+        creating_key: descriptor.root_key,
+        request_id: [3; 16],
+    };
+    let record = codec::RequestRecord {
+        digest: [4; 32],
+        received: None,
+        form: Form::Command,
+        outcome: codec::Outcome::Committed {
+            ops: vec![],
+            detail: codec::Detail::AlreadyAchieved,
+        },
+    };
+    let mut store = Store::create(&dir.0, &descriptor, repo, Options::default(), &|| None).unwrap();
+    store.write_test_record(key, &record).unwrap();
+    let expected = store.request_status(key, record.digest).unwrap();
+    assert!(matches!(expected, RequestStatus::Receipt(_)));
+    store.close().unwrap();
+
+    let path = dir.0.join("ledger.redb");
+    let mut bytes = fs::read(&path).unwrap();
+    let at = bytes
+        .windows(record.digest.len())
+        .position(|b| b == record.digest)
+        .unwrap();
+    bytes[at] ^= 1;
+    let copy = dir.0.join("bare.redb");
+    fs::write(&copy, &bytes).unwrap();
+    let db = redb::Database::open(copy).unwrap();
+    assert_eq!(
+        request_status(&db.begin_read().unwrap(), repo, key, record.digest).unwrap(),
+        RequestStatus::RequestConflict
+    );
+    db.close().unwrap();
+    fs::write(&path, bytes).unwrap();
+    let answer = Store::open(&dir.0, repo, Options::default(), &|| None)
+        .and_then(|s| s.request_status(key, record.digest));
+    assert_eq!(answer.unwrap_err().class(), ErrorClass::Corrupt);
+}

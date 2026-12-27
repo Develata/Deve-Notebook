@@ -278,7 +278,7 @@ fn command_form_p5_catalog_vectors() {
     let f = Fixtures::new();
     let p5 = vectors(P5);
     let commands = p5["commands"].as_object().unwrap();
-    assert_eq!(commands.len(), 19);
+    assert_eq!(commands.len(), 20);
     for (name, vector) in commands {
         let method = string(&vector["method"]);
         assert_eq!(vector["method_version"], 1);
@@ -576,6 +576,7 @@ fn command_form_code_names_and_detail_tags() {
         ),
         (Code::DependsOnHeld, "DependsOnHeld", None, 0),
         (Code::CapacityExceeded, "CapacityExceeded", None, 0),
+        (Code::TooManyChanges, "TooManyChanges", None, 0),
         (
             Code::BaseConflictRunBroken,
             "BaseConflict:RunBroken",

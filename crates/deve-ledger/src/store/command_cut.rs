@@ -6,7 +6,8 @@ use super::lifecycle::Versions;
 use super::probes::decode_kept;
 use super::reach::{FrontierQuery, Index, Query};
 use super::{
-    ReplayError, Result, StoreError, TextView, TreeView, ViewReplayWork, bytes, view_replica,
+    ReplayError, Result, StoreError, TextView, TreeBefore, TreeView, ViewReplayWork, bytes,
+    view_replica,
 };
 use crate::{Level, State, rules::OpKind};
 use deve_model::{
@@ -150,6 +151,8 @@ pub struct CommandCut<'cut> {
     versions: &'cut Versions,
     reads: Cell<CommandReads>,
     totals: &'cut ReadCounters,
+    #[cfg(feature = "testkit")]
+    observations: &'cut super::testkit::Observations,
 }
 
 impl<'cut> CommandCut<'cut> {
@@ -157,12 +160,15 @@ impl<'cut> CommandCut<'cut> {
         rows: &'cut WriteRows<'cut>,
         versions: &'cut Versions,
         totals: &'cut ReadCounters,
+        #[cfg(feature = "testkit")] observations: &'cut super::testkit::Observations,
     ) -> Self {
         Self {
             rows,
             versions,
             reads: Cell::default(),
             totals,
+            #[cfg(feature = "testkit")]
+            observations,
         }
     }
 
@@ -198,6 +204,8 @@ impl<'cut> CommandCut<'cut> {
     ) -> Result<Option<TextView>> {
         self.count(|r| r.materializations += 1);
         Ok(view_replica::load_text(
+            #[cfg(feature = "testkit")]
+            self.observations.command_load(),
             self.rows,
             self.versions,
             doc,
@@ -214,6 +222,8 @@ impl<'cut> CommandCut<'cut> {
     pub fn tree_view(&self, frontier: &Frontier, branch: BranchId) -> Result<Option<TreeView>> {
         self.count(|r| r.materializations += 1);
         Ok(view_replica::load_tree(
+            #[cfg(feature = "testkit")]
+            self.observations.command_load(),
             self.rows,
             self.versions,
             &mut FrontierQuery::new(self.rows, Index::L, frontier),
@@ -251,6 +261,17 @@ impl<'cut> CommandCut<'cut> {
         id: OpId,
         op: &Op,
     ) -> Result<std::result::Result<(), ReplayError>> {
+        Ok(self.preview_tree_reporting(view, id, op)?.map(drop))
+    }
+
+    /// Like [`Self::preview_tree`], with the previous placements of changed
+    /// nodes on success. A refusal leaves the view as it was.
+    pub fn preview_tree_reporting(
+        &self,
+        view: &mut TreeView,
+        id: OpId,
+        op: &Op,
+    ) -> Result<std::result::Result<TreeBefore, ReplayError>> {
         self.count(|r| r.previews += 1);
         view.preview(self.rows, id, op)
     }
@@ -326,6 +347,8 @@ impl<'cut> CommandCut<'cut> {
     }
 
     /// Probe higher heads first. On exhaustion try the map before walking the L past.
+    /// Return the first error to the caller of the cut. Further calls on this
+    /// query return `StoreStopped` because its walk may have been interrupted.
     pub fn control_membership_l<'a>(
         &'a self,
         base: &'a Frontier,
@@ -346,7 +369,7 @@ impl<'cut> CommandCut<'cut> {
         let mut heads = Vec::new();
         let mut above = BinaryHeap::new();
         let mut seen = HashSet::new();
-        move |id| {
+        let mut ask = move |id| {
             #[cfg(feature = "testkit")]
             if let Some(old) = &mut original {
                 return old(id);
@@ -387,6 +410,17 @@ impl<'cut> CommandCut<'cut> {
                 }
             }
             Ok(seen.contains(&id))
+        };
+        let mut failed = false;
+        move |id| {
+            if failed {
+                return Err(StoreError::StoreStopped);
+            }
+            // An error can come after a pop or halfway through adding a
+            // node's dependencies. Never resume from that incomplete queue.
+            let answer = ask(id);
+            failed = answer.is_err();
+            answer
         }
     }
 

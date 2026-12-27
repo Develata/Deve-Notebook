@@ -21,11 +21,11 @@ type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
 
 /// The commits of a followed view, with no page of a stream of it in between,
-/// at which its mark ends. Provisional.
+/// at which its mark ends. Part 9 ran with it. D137 names no value for it.
 const MARK_COMMITS: u16 = 256;
 
-/// The marks held at most: one for each stream the candidate limits let be open
-/// at once, 12 connections (D103) of 8 subscriptions. A stream with credit pages
+/// The marks held at most: one for each stream the shipped limits let be open
+/// at once, 12 connections (D137) of 8 subscriptions. A stream with credit pages
 /// after every commit, so at the cap the mark followed longest ago is a closed
 /// stream's or one that waits for credit. Losing a mark costs a replay.
 const MOST_MARKS: usize = 12 * 8;
@@ -1051,6 +1051,7 @@ impl Views {
                 let marked = self.marks.contains_key(&key);
                 let delta = match &mut entry.replica {
                     Replica::Text(view, viewer) => {
+                        let initial_len = view.visible_len();
                         let mut sink = RunEdits::default();
                         if !reader.update_text(view, commit, &mut sink)? {
                             self.clear();
@@ -1058,6 +1059,8 @@ impl Views {
                         }
                         #[cfg(feature = "testkit")]
                         if std::mem::take(&mut self.spoil_update) {
+                            // Preserve the final length and valid positions.
+                            // Only resolving the missing source can catch it.
                             deve_ledger::store::ChangeSink::insert(
                                 &mut sink,
                                 0,
@@ -1065,10 +1068,13 @@ impl Views {
                                 0,
                                 1,
                             );
+                            deve_ledger::store::ChangeSink::delete(&mut sink, 0, 1);
                         }
-                        let edits = sink.finish(view)?;
-                        if let Some(viewer) = viewer.as_mut().filter(|_| live) {
-                            viewer.apply(&edits);
+                        // Each listener gets all touched scopes, even ones
+                        // it does not itself keep hot. A stream uses runs.
+                        let edits = sink.finish(view, initial_len, !watched.is_empty())?;
+                        if live {
+                            *viewer = viewer.take().and_then(|v| v.updated(&edits));
                         }
                         if marked {
                             let runs = RecordedDelta::Text(sink.into_runs());
@@ -1077,12 +1083,11 @@ impl Views {
                         ViewDelta::Text(edits)
                     }
                     Replica::Tree(view) => {
-                        let old = view.nodes();
-                        if !reader.update_tree(view, commit)? {
+                        let Some(old) = reader.update_tree_reporting(view, commit)? else {
                             self.clear();
                             return Ok(reset());
-                        }
-                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view.nodes()))?;
+                        };
+                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view))?;
                         if marked {
                             let list = RecordedDelta::Tree(list.clone());
                             followed.insert(key, (heads.clone(), list));
@@ -1252,6 +1257,22 @@ mod tests {
             .at_cut(|cut| cut.text_view(doc, &heads, BranchId::MAIN))
             .unwrap();
         view.expect("t0 is admitted").0
+    }
+
+    #[test]
+    fn a_valid_range_can_still_leave_the_wrong_length() {
+        let view = text_view();
+        assert_eq!(view.visible_len(), 2);
+        let mut edits = RunEdits::default();
+        // A spurious deletion is in range and has no source to resolve.
+        // Only the comparison against the final replica can reject it.
+        deve_ledger::store::ChangeSink::delete(&mut edits, 0, 1);
+        for publish in [false, true] {
+            assert!(matches!(
+                edits.finish(&view, 2, publish),
+                Err(StoreError::StoreCorrupt("stream run"))
+            ));
+        }
     }
 
     fn empty(position: DeliveryPosition) -> Views {

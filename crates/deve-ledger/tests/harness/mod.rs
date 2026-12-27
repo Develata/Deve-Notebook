@@ -10,8 +10,10 @@
 
 use super::common::fixtures::{FIXTURES, Fixture};
 use super::support::{Signed, World, key, repo, row, seed};
-use deve_ledger::{Descriptor, Ledger, TAG_OP_SIG, encode, encode_frame, op_id, sign_op};
-use deve_model::{Frontier, IntentId, NodeId, Op, OpId, Payload, Target};
+use deve_ledger::{
+    Descriptor, Ledger, TAG_OP_SIG, decode_body, encode, encode_frame, op_id, sign_op,
+};
+use deve_model::{Frontier, IntentId, NodeId, Op, OpId, Payload, Target, TextEvent, TextOp};
 use std::collections::{HashMap, HashSet};
 
 /// The descriptor of `R1`: root key `R`, nonce `16 × 0x00` (§F, "Setup").
@@ -100,6 +102,26 @@ pub fn text_op(
     op.auth_deps = auth_deps.iter().copied().collect::<Frontier>();
     op.payload = payload;
     signed(op, "D1")
+}
+
+/// Reads a text event from the signed body for independent replay.
+pub fn text_event(frame: &Signed) -> TextEvent {
+    let d = decode_body(&frame.body).unwrap();
+    let op = match d.op.payload {
+        Payload::Insert { pos, text } => TextOp::Insert { pos, text },
+        Payload::Delete { pos, len } => TextOp::Delete { pos, len },
+        Payload::Undo { target } => TextOp::Undo { target },
+        Payload::Revert { targets } => TextOp::Revert { targets },
+        other => panic!("unexpected text payload {other:?}"),
+    };
+    TextEvent {
+        id: d.id,
+        author: d.op.author,
+        intent: d.op.intent,
+        text_parents: d.op.parents,
+        auth_deps: d.op.auth_deps,
+        op,
+    }
 }
 
 /// An insert payload.

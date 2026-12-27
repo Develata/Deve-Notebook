@@ -142,6 +142,15 @@ points! {
         SetLenAfter => ("set_len", "after"),
         SetLenBefore => ("set_len", "before"),
         StoreReadSnapshot => ("store_read", "snapshot"),
+        SumsReadAfter => ("sums_read", "after"),
+        SumsRemoveAfter => ("sums_remove", "after"),
+        SumsRemovalSyncAfter => ("sums_removal_sync", "after"),
+        SumsLedgerSyncAfter => ("sums_ledger_sync", "after"),
+        SumsCreateAfter => ("sums_create", "after"),
+        SumsBodyAfter => ("sums_body", "after"),
+        SumsFileSyncAfter => ("sums_file_sync", "after"),
+        SumsRenameAfter => ("sums_rename", "after"),
+        SumsPublishAfter => ("sums_publish", "after"),
         SyncDataAfter => ("sync_data", "after"),
         SyncDataBefore => ("sync_data", "before"),
         TempCloseAfter => ("temp_close", "after"),
@@ -575,7 +584,7 @@ pub(super) fn commit(mut txn: WriteTransaction) -> Result<()> {
         return Err(StoreError::Commit(redb::CommitError::TransactionPoisoned));
     }
     if !armed() {
-        return txn.commit().map_err(StoreError::Commit);
+        return txn.commit().map_err(StoreError::from);
     }
     let quick = HOOKS.with_borrow_mut(|hooks| {
         hooks.crash.commit = Some(Publication::default());
@@ -584,7 +593,7 @@ pub(super) fn commit(mut txn: WriteTransaction) -> Result<()> {
     if quick {
         txn.set_quick_repair(true);
     }
-    let result = txn.commit().map_err(StoreError::Commit);
+    let result = txn.commit().map_err(StoreError::from);
     let publication = HOOKS.with_borrow_mut(|hooks| hooks.crash.commit.take().unwrap());
     if result.is_ok() {
         assert!(

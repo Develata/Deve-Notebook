@@ -53,9 +53,8 @@ pub(crate) fn check(dir: &Path, held: Held) -> Result<()> {
 
 #[test]
 fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
-    let dir = std::env::temp_dir().join(format!("p5-host-{}", std::process::id()));
-    let _remove = Directory(dir.clone());
-    std::fs::create_dir(&dir)?;
+    let scratch = crate::test_dir::TestDir::create("host")?;
+    let dir = scratch.path();
     let write = |name: &str, text: &str| std::fs::write(dir.join(name), text);
     let custom =
         |ac: u8| format!("Battery Power:\n lowpowermode 0\nAC Power:\n lowpowermode {ac}\n");
@@ -78,26 +77,26 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
     };
     good()?;
     let check = |dir: &Path| super::host_check::check(dir, Held::Limited);
-    check(&dir)?;
+    check(dir)?;
     write("memory.txt", "512000000\n")?;
     write("container-state.json", &state(512_000_000, false))?;
-    check(&dir)?;
+    check(dir)?;
     // A run that places its processes on CPUs itself keeps the memory limit.
     let placed = state(512_000_000, false).replace(r#""CpusetCpus":"0,1""#, r#""CpusetCpus":"""#);
     write("container-state.json", &placed)?;
-    super::host_check::check(&dir, Held::Memory)?;
+    super::host_check::check(dir, Held::Memory)?;
     ensure!(
-        check(&dir).is_err(),
+        check(dir).is_err(),
         "a container on any CPU passed as limited"
     );
     write("container-state.json", &state(0, false))?;
-    let unlimited = super::host_check::check(&dir, Held::Memory);
+    let unlimited = super::host_check::check(dir, Held::Memory);
     ensure!(unlimited.is_err(), "an unlimited container passed");
     // A run in no container has only the machine's records.
     std::fs::remove_file(dir.join("container-state.json"))?;
     std::fs::remove_file(dir.join("memory.txt"))?;
-    super::host_check::check(&dir, Held::Native)?;
-    let none = super::host_check::check(&dir, Held::Memory);
+    super::host_check::check(dir, Held::Native)?;
+    let none = super::host_check::check(dir, Held::Memory);
     ensure!(none.is_err(), "no container state passed");
     for (name, text, why) in [
         // The host slept: every line that is there says off.
@@ -119,18 +118,8 @@ fn a_gap_a_mode_or_a_limit_is_refused() -> Result<()> {
     ] {
         good()?;
         write(name, &text)?;
-        let error = check(&dir).unwrap_err().to_string();
+        let error = check(dir).unwrap_err().to_string();
         assert!(error.contains(why), "{name}: {error}");
     }
     Ok(())
-}
-
-#[cfg(test)]
-struct Directory(std::path::PathBuf);
-
-#[cfg(test)]
-impl Drop for Directory {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }

@@ -82,14 +82,14 @@ fn help_has_no_side_effects() {
     for words in GROUPS
         .into_iter()
         .chain(at_host)
-        .chain([&["host"][..], &["recover"]])
+        .chain([&["host"][..], &["recover"], &["check"]])
     {
         for help in [&["--help"][..], &["-h"], &["--help", "--what"]] {
             let mut command = bare(&f, words);
             match words {
                 ["host"] => f.args(&mut command),
                 words if at_host.contains(&words) => f.args(&mut command),
-                ["recover"] => {
+                ["recover" | "check"] => {
                     command.args(["--store", store, "--repo", &pin]);
                 }
                 _ => {}
@@ -135,8 +135,8 @@ fn a_bare_command_gives_a_hint() {
         (
             &[][..],
             &[
-                "host", "recover", "repo", "tree", "view", "checkout", "history", "anchor",
-                "branch", "identity",
+                "host", "recover", "check", "repo", "tree", "view", "checkout", "history",
+                "anchor", "branch", "identity",
             ][..],
         ),
         (&["repo"], &["status"]),

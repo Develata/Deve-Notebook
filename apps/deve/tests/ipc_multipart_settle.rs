@@ -239,6 +239,50 @@ async fn status_reply(peer: &mut Raw) {
     assert_eq!(s.state, RepoState::Initialized);
 }
 
+/// A pending registration owns a slot even after its client has dropped
+/// the socket. Holding Status fixes the order without a wall-clock race.
+#[test]
+fn ipc_short_hellos_while_the_engine_is_held() {
+    use deve_protocol::{
+        client::{Client, Failure},
+        transport::Error,
+    };
+
+    run(async {
+        let f = Fixture::initialized();
+        let (host, watch) = watched(&f, |_| {});
+        let (mut a, _) = host.connected().await;
+        let (mut b, _) = host.connected().await;
+        watch.hold(&mut a, 2).await;
+        let spare = host.limits.connections - 2;
+        assert!(spare > 0);
+
+        for _ in 0..spare {
+            drop(host.connected().await);
+            watch.until_counts(1, Some(Point::Disconnected));
+        }
+        let try_one = || async {
+            Client::connect(host.stream().await, &host.limits, f.repo, f.instance()).await
+        };
+        let next = try_one().await;
+        watch.resume.send(()).unwrap();
+        assert!(matches!(next, Err(Failure::Transport(Error::Busy))));
+        status_reply(&mut a).await;
+        // This second engine turn is after the Closed jobs and their retirement.
+        b.call("status", &Call::RepoStatus(Empty {})).await;
+        status_reply(&mut b).await;
+
+        let mut fresh = Vec::new();
+        for _ in 0..spare {
+            fresh.push(host.connected().await.0);
+        }
+        assert!(matches!(
+            try_one().await,
+            Err(Failure::Transport(Error::Busy))
+        ));
+    });
+}
+
 #[test]
 // Disconnect releases a partial upload, so a complete retry starts at zero and commits once.
 fn ipc_multipart_retry() {

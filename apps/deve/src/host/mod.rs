@@ -13,6 +13,8 @@ mod stream;
 #[cfg(test)]
 #[path = "../../tests/common/grant.rs"]
 mod test_grant;
+#[cfg(test)]
+mod test_probe;
 mod token;
 mod versions;
 mod write;
@@ -24,7 +26,11 @@ use deve_ledger::{
 use deve_model::{RepoId, wire::StartFailure};
 use deve_protocol::limits::HostLimits;
 pub use missing::MissingLimits;
+#[cfg(feature = "owner")]
+pub(crate) use read::grant_of;
 pub use read::{PageUnits, ReadLimits};
+#[cfg(feature = "owner")]
+pub(crate) use receipt::receipt as receipt_of;
 use std::{
     io::{self, Write},
     path::{Path, PathBuf},
@@ -44,8 +50,8 @@ pub use versions::{
     HEADS_PER_PAGE, Held, NoSuchPage, VersionError, VersionLimits, Versions, fingerprint,
 };
 
-/// Provisional until part 9, which sets it from a measurement.
-const VIEW_BYTES_PROVISIONAL: u64 = 8 << 20;
+/// D137 (1). Check the host high water through the final reads in run A.
+const VIEW_BYTES: u64 = 72 << 20;
 
 /// Inputs fixed for one host lifetime.
 #[derive(Clone)]
@@ -74,7 +80,7 @@ pub struct Config {
     pub view_budget: u64,
     /// Bytes of judging replicas the ledger may keep between requests, by its
     /// estimate. At zero every write reloads its document from the log. A
-    /// default above zero is the owner's to give (P2d, owner item 5).
+    /// default of 96 MiB follows D137 (1).
     pub replica_budget: u64,
     /// Enable idle shutdown.
     pub spawned: bool,
@@ -85,7 +91,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// A manually started host with provisional transport and drain limits.
+    /// A manually started host with the D137 transport and drain defaults.
     pub fn new(store: PathBuf, repo: RepoId, device_dir: PathBuf) -> Self {
         Self {
             store,
@@ -96,8 +102,8 @@ impl Config {
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
-            view_budget: VIEW_BYTES_PROVISIONAL,
-            replica_budget: 0,
+            view_budget: VIEW_BYTES,
+            replica_budget: 96 << 20,
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
@@ -105,11 +111,9 @@ impl Config {
     }
 }
 
-/// Whether the product's engine gets the bounds of the diff that a whole text needs. P6 part
-/// 9 fixes them, and sets this with them. Until then the CLI makes no such request either: a
-/// host of its own version would refuse it each time, and its entry could be neither settled
-/// nor given up.
-pub const WHOLE_TEXT: bool = false;
+/// The CLI may journal a whole text because the matching host always
+/// starts its product engine with the signed v1 limits (D136).
+pub const WHOLE_TEXT: bool = true;
 
 /// One stop request.
 pub enum Stop {
@@ -320,6 +324,22 @@ impl From<StartFailure> for RunError {
 /// start would give.
 pub fn recover(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
     Store::recover_derived(store, repo, Options::default()).map_err(boot::store_failure)
+}
+
+/// Verify a private copy of a stopped store without changing the original.
+pub fn check(store: &Path, repo: RepoId) -> Result<(), StartFailure> {
+    Store::check(store, repo, |source| {
+        use crate::key_file::{Directory, check_private_file};
+        let dir = Directory::open_followed(&std::env::temp_dir())?;
+        if dir.inside(&[source])? {
+            return Err(io::Error::other("scratch directory is inside the store"));
+        }
+        let (mut name, file) = dir.create_temp(b".deve-check-")?;
+        name.remove()?;
+        check_private_file(&file)?;
+        Ok(file)
+    })
+    .map_err(boot::store_failure)
 }
 
 /// Run to completion on the calling thread, outside any async runtime.

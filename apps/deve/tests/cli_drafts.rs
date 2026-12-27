@@ -15,7 +15,7 @@ use common::{
     streams::read_text,
     writes::{
         Told, action, base, commits, created, entries, files, heard, inside, leave, listing,
-        request, status_of, tell, text, with_cli,
+        request, status_of, tell, text, with_cli, with_cli_within,
     },
 };
 use deve_app::{
@@ -102,16 +102,13 @@ impl Case {
         }
     }
 
-    /// Its host, which also takes a whole text.
+    /// Only the refusal for a body that cannot fit needs a test limit.
     fn start(&self) -> Host<'_> {
-        let narrow = self.narrow;
+        if !self.narrow {
+            return self.f.start();
+        }
         self.f.start_with(|_, env| {
-            env.tune_engine = Some(Box::new(move |engine| {
-                engine.test_enable_whole_text();
-                if narrow {
-                    engine.test_set_chunk_bound(1);
-                }
-            }));
+            env.tune_engine = Some(Box::new(|engine| engine.test_set_chunk_bound(1)));
         })
     }
 
@@ -281,8 +278,7 @@ fn cli_draft_recovery() {
     });
 }
 
-/// The same for whole content. The product's CLI takes no whole text before P6's part 9, so
-/// the request is an earlier command's here, and a later one gives its result.
+/// Recover a whole text left by an earlier command without its input file.
 #[test]
 fn cli_refused_draft_no_write() {
     const TEXT: &str = "ONE two 🙂\r\n\0\u{202e}\n\n";
@@ -326,9 +322,8 @@ fn cli_refused_draft_no_write() {
     });
 }
 
-/// The command that made the request can name its user's own file, once that is as durable as
-/// a copy would be. The product's gets there with P6's part 9, so this is the work on the
-/// entry without the command line around it.
+/// Exercise file changes and sync errors between submission and refusal
+/// directly on the entry. The product CLI case follows.
 #[test]
 fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
     const TEXT: &str = "ONE two";
@@ -374,7 +369,8 @@ fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
             let action = action(f, "doc.edit", None, Some("/doc"));
             let mut work = journal.publish(&action, key, None, bytes).unwrap();
             let mut given = None;
-            let worked = link.work(&mut work, file, |_, _, draft| {
+            let worked = link.work(&mut work, file, |_, _, beside| {
+                let draft = beside.draft.as_ref();
                 given = draft.map(|draft| (draft.path.clone(), draft.holds));
                 true
             });
@@ -386,6 +382,97 @@ fn the_users_own_file_is_the_draft_while_it_holds_the_text() {
             // No copy is made of what the user has, and will still have after a power loss.
             assert_eq!(path == own, n == 0x71, "{n:x}");
             assert_eq!(files(f, "drafts").len(), usize::from(n - 0x71));
+        }
+    });
+}
+
+/// A real invocation can reuse a durable named input. A stdin reader has
+/// to leave a private copy even if a file called "-" happens to exist.
+#[test]
+fn cli_whole_file_or_pipe_survives_refusal_and_retry() {
+    use common::{Running, WAIT};
+    use std::{io::Write, process::Stdio, time::Instant};
+
+    const TEXT: &str = "ONE 🙂two\r\nthree";
+    const RETRY: &str = "ONE 🙂two\r\nthree\n又改了一行\n";
+    with_cli(async {
+        for (narrow, pipe) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = Case::new(narrow).await;
+            let (f, ops) = (&case.f, case.ops());
+            let mut dir = f.base.path().canonicalize().unwrap();
+            dir.push("user files");
+            fs::create_dir(&dir).unwrap();
+            let path = dir.join(if pipe { "-" } else { "my draft.txt" });
+            fs::write(&path, TEXT).unwrap();
+            let host = case.start();
+            let mut peer = host.client().await.0;
+            let version = format!("heads:{}", id(case.old));
+            let file = if pipe { "-" } else { path.to_str().unwrap() };
+            let mut cmd = ask(
+                f,
+                &["doc", "edit"],
+                &[
+                    "--path", "/doc", "--base", &version, "--file", file, "--json",
+                ],
+            );
+            cmd.current_dir(&dir);
+            if pipe {
+                cmd.stdin(Stdio::piped());
+            }
+            let mut child = Running::spawn(cmd);
+            if pipe {
+                child
+                    .child()
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(TEXT.as_bytes())
+                    .unwrap();
+            }
+            let output = child.output(Instant::now() + WAIT);
+            assert!(output.stderr.is_empty(), "{output:?}");
+            let told = heard(
+                output.status.code().unwrap(),
+                std::str::from_utf8(&output.stdout).unwrap(),
+            );
+            assert_eq!((told.exit, told.code()), (1, case.code()), "{told:?}");
+            let settled = told.own();
+            let draft = if pipe {
+                case.draft(&mut peer, settled, "txt", false).await
+            } else {
+                assert_eq!(settled["draft"], path.to_str().unwrap());
+                path.clone()
+            };
+            assert_eq!(files(f, "drafts").len(), usize::from(pipe));
+            assert_eq!(fs::read(&draft).unwrap(), TEXT.as_bytes());
+            assert!(entries(f).is_empty());
+            assert_eq!(text(&mut peer, case.doc).await, case.text());
+            drop((peer, host));
+            assert_eq!(case.ops(), ops);
+
+            fs::write(&draft, RETRY).unwrap();
+            let host = f.start();
+            commits(
+                f,
+                &["doc", "edit"],
+                &[
+                    "--path",
+                    "/doc",
+                    "--base",
+                    "tip",
+                    "--file",
+                    draft.to_str().unwrap(),
+                ],
+            );
+            assert!(entries(f).is_empty());
+            drop(host);
+            let host = f.start();
+            let mut peer = host.client().await.0;
+            assert_eq!(text(&mut peer, case.doc).await, RETRY);
+            assert_eq!(fs::read(&draft).unwrap(), RETRY.as_bytes());
+            if pipe {
+                assert_eq!(fs::read(path).unwrap(), TEXT.as_bytes());
+            }
         }
     });
 }
@@ -475,7 +562,8 @@ async fn tip(peer: &mut Peer, doc: NodeId) -> Frontier {
 /// user made of the draft since then stays.
 #[test]
 fn a_killed_cli_leaves_the_input() {
-    with_cli(async {
+    // Each stop has a host of its own.
+    with_cli_within(Duration::from_secs(300), async {
         let mut steps = Vec::new();
         for stop in 1.. {
             assert!(stop < 50, "{steps:?}");
@@ -1002,5 +1090,117 @@ fn drafts_are_outside_the_store() {
         assert_eq!((told.exit, told.code()), (1, "StateInsecure"), "{told:?}");
         assert!(entries(f).is_empty());
         assert!(files(f, "rejected").is_empty());
+    });
+}
+
+/// D137: an edit of more than 10,000 ops is refused whole. The CLI says what to do, and
+/// keeps the input as after every rejection.
+#[test]
+fn an_edit_of_too_many_changes_is_refused_and_kept() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), "old").await;
+        let file = splices(&f, "input", &[(0, 0, "x"); 10_001]);
+        let base = format!("heads:{}", id(old));
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
+
+        let told = tell(&f, &["doc", "edit"], &args);
+        assert_eq!((told.exit, told.code()), (1, "TooManyChanges"), "{told:?}");
+        // A program has the code. The message is the last line's text, as general.
+        assert_eq!(
+            told.last["error"]["message"],
+            "the host rejected the request"
+        );
+        let draft = read(Path::new(told.own()["draft"].as_str().unwrap()));
+        assert_eq!(draft["code"], "TooManyChanges");
+        assert_eq!(draft["splices"].as_array().unwrap().len(), 10_001);
+        assert!(entries(&f).is_empty());
+
+        // Once, with the receipt. The last line stays general.
+        let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
+        assert_eq!(exit, 1, "{err}");
+        assert_eq!(advised(&out), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
+        assert_eq!(text(&mut peer, node(doc)).await, "old");
+        let (_, help, _) = said(ask(&f, &["doc", "edit"], &["--help"]));
+        assert!(help.contains("at most 10,000 operations"), "{help}");
+    });
+}
+
+/// What people are told beside a receipt that says `TooManyChanges` (D137).
+const SPLIT: &str = "  the edit takes more than 10,000 operations: send the change in parts";
+
+/// How often `out` says it. Two such lines in a row count as two.
+fn advised(out: &str) -> usize {
+    out.lines().filter(|line| *line == SPLIT).count()
+}
+
+/// D137: a refusal that only a later run is told of says what to do, as a first one does.
+#[test]
+fn a_recovered_refusal_of_too_many_changes_says_what_to_do() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), "old").await;
+
+        // The host has recorded the refusal, and the CLI dies before it gives it.
+        let file = splices(&f, "input", &[(0, 0, "x"); 10_001]);
+        let base = format!("heads:{}", id(old));
+        let args = ["--path", "/doc", "--base", &base, "--splices", &file];
+        let (mark, out) = (f.base.path().join("mark"), Path::new("/dev/null"));
+        let step = killed(&ask(&f, &["doc", "edit"], &args), "Send", &mark, out);
+        assert_eq!(step.as_deref(), Ok("Send"));
+        assert_eq!(entries(&f).len(), 1);
+        let (exit, out, err) = said(ask(&f, &["request", "list"], &["--status"]));
+        assert_eq!(exit, 0, "{err}");
+        assert!(out.contains("rejected TooManyChanges"), "{out}");
+        assert_eq!(advised(&out), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
+        assert_eq!(entries(&f).len(), 1);
+        let (exit, out, err) = said(ask(&f, &["doc", "edit"], &args));
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("RecoveredPending"), "{err}");
+        assert_eq!(advised(&out), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
+        assert!(entries(&f).is_empty());
+    });
+}
+
+/// `resend --all` ends with the words of the first refusal, so each one says its own.
+#[test]
+fn a_resend_says_what_to_do_about_a_later_refusal_too() {
+    with_cli(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let mut peer = host.client().await.0;
+        let doc = make(&f, &mut peer, 300, NodeKind::Doc, NodeId::ROOT, "doc", &[]).await;
+        let old = splice(&f, &mut peer, 301, node(doc), doc, (0, 0), "old").await;
+        let many = vec![(0, "x"); 10_001];
+        for (number, splices) in [(0x41, vec![(100, "x")]), (0x42, many)] {
+            let splices = splices
+                .into_iter()
+                .map(|(pos, text)| Splice { pos, len: 0, text });
+            let edit = Command::DocEdit {
+                doc: node(doc),
+                base: CommandBase {
+                    base: [old].into(),
+                    ..common::writes::base(9)
+                },
+                merge: false,
+                input: EditInput::Splices(splices.collect()),
+            };
+            left(&f, node(doc), number, edit);
+        }
+        let (exit, out, err) = said(ask(&f, &["request", "resend"], &["--all"]));
+        assert_eq!(exit, 1, "{err}");
+        assert!(err.contains("OutOfRange"), "{err}");
+        assert!(out.contains("rejected as TooManyChanges"), "{out}");
+        assert_eq!(advised(&out), 1, "{out}");
+        assert!(!err.contains("in parts"), "{err}");
     });
 }

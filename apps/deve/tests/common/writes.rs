@@ -4,7 +4,7 @@ use super::{
     Fixture, WAIT,
     cli::{Stream, ask, root, said},
     deve,
-    host::{grant::AUTHOR, run, signal},
+    host::{grant::AUTHOR, run, run_within, signal},
     private,
     reads::Peer,
     relay::{Fate, Seen, behind, method},
@@ -37,7 +37,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// What a `--json` command says, line by line.
@@ -212,17 +212,33 @@ impl Gate {
         Self::nth(f, word, 1)
     }
 
-    pub fn nth(f: &mut Fixture, word: &'static str, n: usize) -> Self {
+    pub fn nth(f: &mut Fixture, word: &'static str, mut n: usize) -> Self {
+        Self::at(f, move |method| {
+            n -= usize::from(method == word);
+            n == 0
+        })
+    }
+
+    /// At the first message of a method after so many of another.
+    pub fn after(f: &mut Fixture, word: &'static str, mut n: usize, next: &'static str) -> Self {
+        Self::at(f, move |method| {
+            let is_next = n == 0 && method == next;
+            n = n.saturating_sub(usize::from(method == word));
+            is_next
+        })
+    }
+
+    fn at(f: &mut Fixture, which: impl FnMut(&str) -> bool + Send + 'static) -> Self {
         let (here, arrived) = mpsc::channel();
         let (open, opened) = mpsc::channel::<()>();
-        let kept = Mutex::new((n, opened));
+        let kept = Mutex::new(Some((which, opened)));
         let (front, seen) = behind(f, move |text| {
-            if method(text) != word {
-                return Fate::Pass;
-            }
-            let (left, opened) = &mut *kept.lock().unwrap();
-            *left = left.wrapping_sub(1);
-            if *left == 0 {
+            let mut kept = kept.lock().unwrap();
+            let is_it = kept.as_mut().is_some_and(|(which, _)| which(&method(text)));
+            let taken = if is_it { kept.take() } else { None };
+            // Whatever comes meanwhile passes.
+            drop(kept);
+            if let Some((_, opened)) = taken {
                 here.send(()).unwrap();
                 // An error is the end of the test.
                 let _ = opened.recv();
@@ -253,7 +269,13 @@ pub async fn end_host(f: &Fixture) {
     let pid = stream.peer_cred().unwrap().pid().unwrap();
     drop(stream);
     signal(pid, libc::SIGTERM);
-    until(Instant::now() + WAIT, || ended(pid));
+    until(Instant::now() + WAIT, || {
+        // One that a command inside this process started is this process's own to wait for.
+        // SAFETY: waitpid takes no pointer here, and asks for this one process.
+        #[allow(unsafe_code)]
+        let waited = unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
+        waited == pid || ended(pid)
+    });
 }
 
 /// Whether a process that the test cannot wait for has ended. Its ID is free once its parent
@@ -277,6 +299,12 @@ pub fn ended(pid: i32) -> bool {
 pub fn with_cli(test: impl Future<Output = ()>) {
     deve();
     run(test);
+}
+
+/// The same for a test that repeats a command at each of its steps.
+pub fn with_cli_within(limit: Duration, test: impl Future<Output = ()>) {
+    deve();
+    run_within(limit, test);
 }
 
 /// The writes that reached the relay, by their request IDs.

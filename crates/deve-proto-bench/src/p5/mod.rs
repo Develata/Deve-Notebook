@@ -1,6 +1,7 @@
 //! P5-7 measurements, compiled only for the dedicated benchmark.
 mod a3;
 mod charge;
+mod covers;
 mod diff;
 mod evidence;
 mod fixture;

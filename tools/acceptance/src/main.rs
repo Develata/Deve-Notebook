@@ -89,7 +89,7 @@ fn main() -> ExitCode {
     let root = git(Path::new("."), &["rev-parse", "--show-toplevel"])
         .map(|p| PathBuf::from(p.trim_end()))
         .unwrap_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
-    let path = matrix.unwrap_or_else(|| root.join("docs/acceptance/flows.toml"));
+    let path = matrix.unwrap_or_else(|| root.join(matrix::PRODUCTION));
     let mut results = Vec::new();
     let report = match fs::read_to_string(&path) {
         Ok(input) => {

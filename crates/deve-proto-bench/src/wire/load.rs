@@ -6,7 +6,8 @@ use super::{
     background::{self, ENTRY_BYTES, ENTRY_FRAMES, Imported},
     board::{Board, Viewed},
     client::{self, Answered, Connection, Drafts, Job, Run, Tally, Target, Watched, class_name},
-    process::{self, Host, Layout, Setup},
+    joint::Joint,
+    process::{self, Host, Layout, Memory, Setup},
     stress,
 };
 use crate::{
@@ -24,6 +25,7 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use deve_model::{DocId, NodeId, OpId, RepoId, wire::*};
+use deve_protocol::client::Response;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
@@ -143,11 +145,36 @@ struct Ended {
     watched: HashMap<u32, Watched>,
 }
 
+/// Keep the same sockets, streams and runtimes after the final catch-up.
+/// Waiting for the unlock *before* catch-up would hide subscriber lag.
+struct SeatAtRest {
+    host: client::Connected,
+    runtime: tokio::runtime::Runtime,
+}
+
+fn still_connected(seats: &mut [SeatAtRest], target: &Target, expected: usize) -> Result<usize> {
+    ensure!(seats.len() == expected, "some clients did not settle");
+    for seat in &mut *seats {
+        seat.runtime.block_on(bounded(async {
+            let call = Call::RepoStatus(Empty {});
+            let response = seat.host.client.call(&call).await?;
+            ensure!(
+                matches!(response, Response::Result(Reply::RepoStatus(status))
+                if status.repo == target.repo && status.instance.0 == target.instance
+                   && status.state == RepoState::Initialized),
+                "a workload connection lost the host"
+            );
+            Ok(())
+        }))?;
+    }
+    Ok(seats.len())
+}
+
 struct Client {
     start: std_mpsc::Sender<Run>,
     drafts: mpsc::UnboundedSender<Job>,
     feedback: Arc<Mutex<Feedback>>,
-    thread: thread::JoinHandle<Result<Ended>>,
+    thread: thread::JoinHandle<Result<(Ended, SeatAtRest)>>,
 }
 
 struct Seat {
@@ -188,7 +215,10 @@ async fn attend(seat: &mut Seat, ready: &std_mpsc::Sender<(u16, Initial)>) -> Re
 }
 
 /// The thread of one connection, with a runtime of its own.
-fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result<Ended> {
+fn connection(
+    mut seat: Seat,
+    ready: std_mpsc::Sender<(u16, Initial)>,
+) -> Result<(Ended, SeatAtRest)> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -209,11 +239,17 @@ fn connection(mut seat: Seat, ready: std_mpsc::Sender<(u16, Initial)>) -> Result
         run.shared
             .fail(format!("client {}: {e:#}", connection.index));
     }
-    Ok(Ended {
-        index: connection.index,
-        tally: connection.tally,
-        watched: connection.watched,
-    })
+    Ok((
+        Ended {
+            index: connection.index,
+            tally: connection.tally,
+            watched: connection.watched,
+        },
+        SeatAtRest {
+            host: connection.host,
+            runtime,
+        },
+    ))
 }
 
 /// The connections, and each hot document's heads and length as they opened it.
@@ -262,26 +298,100 @@ fn open_clients(plan: &Plan, target: &Target, hot: &[DocId]) -> Result<Opened> {
     Ok((clients, initial))
 }
 
+/// Fails unless the process that listens on the host's socket is `pid`, whose
+/// memory the run samples.
+fn listens(target: &Target, pid: u32) -> Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let peer = runtime.block_on(client::connect(target))?.peer;
+    ensure!(
+        peer.and_then(|p| u32::try_from(p).ok()) == Some(pid),
+        "the socket's listener is {peer:?}, the sampled process is {pid}"
+    );
+    Ok(())
+}
+
 /// The host's memory over a run, as sampled.
 #[derive(Default)]
-struct Peak {
+pub(super) struct Peak {
     resident: u64,
     high_water: Option<u64>,
     samples: u64,
+    /// Linux keeps a `VmHWM`, so there a reading without one fails the run.
+    needs_high_water: bool,
+    /// Set by one such reading and never cleared.
+    missed: bool,
 }
 
 impl Peak {
-    fn sample(&mut self, host: &Host) {
-        if let Some(memory) = host.memory() {
-            self.resident = self.resident.max(memory.resident);
-            self.high_water = self.high_water.max(memory.high_water);
-            self.samples += 1;
+    pub(super) fn new(needs_high_water: bool) -> Self {
+        Self {
+            needs_high_water,
+            ..Self::default()
         }
     }
 
-    /// The larger of the two readings, as far as they exist.
-    fn value(&self) -> Option<u64> {
-        (self.samples > 0).then(|| self.resident.max(self.high_water.unwrap_or(0)))
+    /// Every reading of the host up to the boundary comes here, one that gets
+    /// no pair with the unlock's too, so that its high water is in the maximum.
+    pub(super) fn note(&mut self, reading: Option<Memory>) {
+        let high_water = reading.and_then(|m| m.high_water);
+        self.missed |= self.needs_high_water && high_water.is_none_or(|h| h == 0);
+        if let Some(memory) = reading {
+            self.resident = self.resident.max(memory.resident);
+            self.high_water = self.high_water.max(high_water);
+        }
+    }
+
+    /// A reading that counts as a sample.
+    pub(super) fn record(&mut self, memory: Memory) {
+        self.note(Some(memory));
+        self.samples += 1;
+    }
+
+    fn sample(&mut self, host: &Host) -> Option<Memory> {
+        let reading = host.memory();
+        match reading {
+            Some(memory) => self.record(memory),
+            None => self.note(None),
+        }
+        reading
+    }
+
+    pub(super) fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    #[cfg(test)]
+    pub(super) fn resident(&self) -> u64 {
+        self.resident
+    }
+
+    /// The load's last sample, shared with stress so that neither side can
+    /// miss a peak at the boundary. Gives it and the figure that the line
+    /// judges: the highest `VmHWM` read up to here (D104). `/proc`'s counters
+    /// are approximate, so no comparison of one with another refuses anything,
+    /// only a reading that is missing or zero.
+    fn finish(&mut self, last: Option<Memory>) -> Result<(Memory, u64)> {
+        let last = last.context("no host memory at the end of the load")?;
+        // Into the figures first, so that a run that fails keeps them.
+        self.record(last);
+        ensure!(last.resident > 0, "no final resident reading");
+        ensure!(!self.missed, "a host reading came without VmHWM (D104)");
+        // A native smoke can supply a line on a system that offers only
+        // sampled RSS.
+        Ok((last, self.high_water.unwrap_or(self.resident)))
+    }
+
+    /// [`Self::finish`] after `reads`: the end check is part of the load, so
+    /// the last sample comes after it.
+    fn close<T>(
+        &mut self,
+        reads: impl FnOnce() -> T,
+        sample: impl FnOnce() -> Option<Memory>,
+    ) -> (T, Result<(Memory, u64)>) {
+        let seen = reads();
+        (seen, self.finish(sample()))
     }
 }
 
@@ -289,6 +399,7 @@ struct Driven {
     clock: crate::spike2::shared::Clock,
     generators: Vec<GenReport>,
     ended: Vec<Ended>,
+    seats: Vec<SeatAtRest>,
     viewed: Vec<Viewed>,
     unpublished: usize,
     /// The cold opens handed to the connections.
@@ -469,9 +580,13 @@ fn drive(
         }
     }
     let mut ended = Vec::new();
+    let mut seats = Vec::new();
     for handle in connections {
         match handle.join() {
-            Ok(Ok(end)) => ended.push(end),
+            Ok(Ok((end, seat))) => {
+                ended.push(end);
+                seats.push(seat);
+            }
             Ok(Err(e)) => sh.fail(format!("{e:#}")),
             Err(_) => sh.fail("a connection panicked".into()),
         }
@@ -483,6 +598,7 @@ fn drive(
         clock: sh.clock,
         generators: reports.into_iter().flatten().collect(),
         ended,
+        seats,
         viewed,
         unpublished,
         cold_opens,
@@ -579,8 +695,55 @@ fn imported(driven: &Driven) -> Value {
         .collect()
 }
 
+/// Partition the same measured keystrokes as the main summaries.
+/// Membership uses the scheduled time, including both endpoints, as
+/// for viewer_during_import. Delayed sends never move between groups.
+fn import_windows<'a>(
+    imports: &[Imported],
+    answered: impl Iterator<Item = &'a Answered>,
+    viewed: impl Iterator<Item = &'a Viewed>,
+) -> Value {
+    use crate::spike2::shared::Class;
+
+    // Only after the clock stops. Keep the threshold separate from the
+    // quantiles so the contribution to a miss can be counted exactly.
+    #[derive(Default)]
+    struct Samples {
+        answer: Vec<u64>,
+        sent: Vec<u64>,
+        wait: Vec<u64>,
+        viewer: Vec<u64>,
+    }
+    let mut groups = [Samples::default(), Samples::default()];
+    let group = |t| usize::from(during_an_import(imports, t));
+    for a in answered.filter(|a| a.committed && a.class == Class::Keystroke) {
+        let g = &mut groups[group(a.scheduled)];
+        g.answer.push(a.from_scheduled_ns);
+        g.sent.push(a.from_sent_ns);
+        g.wait.push(a.wait_ns);
+    }
+    for v in viewed.filter(|v| v.class == Class::Keystroke) {
+        groups[group(v.scheduled)].viewer.push(v.from_scheduled_ns);
+    }
+    let record = |values: &[u64]| {
+        json!({
+            "ns": percentiles(values),
+            "over_16ms": values.iter().filter(|n| **n > 16_000_000).count(),
+        })
+    };
+    let [outside, during] = groups.map(|s| {
+        json!({
+            "answer": record(&s.answer),
+            "answer_from_send": record(&s.sent),
+            "wait_before_send": record(&s.wait),
+            "viewer": record(&s.viewer),
+        })
+    });
+    json!({"outside":outside, "during":during})
+}
+
 /// Latencies of the commands scheduled inside the measured window.
-fn latency(driven: &Driven) -> (Value, usize) {
+fn latency(driven: &Driven) -> (Value, usize, Value) {
     let inside = |at: Instant| driven.clock.in_window(at);
     let answered = || {
         driven
@@ -615,7 +778,8 @@ fn latency(driven: &Driven) -> (Value, usize) {
     if let (Value::Object(value), Value::Object(rest)) = (&mut value, rest) {
         value.extend(rest);
     }
-    (value, answered().filter(|a| a.committed).count())
+    let windows = import_windows(&driven.imports, answered(), viewed());
+    (value, answered().filter(|a| a.committed).count(), windows)
 }
 
 /// The answers' latencies. `answer` and `answer_from_send`, which the rows
@@ -737,6 +901,7 @@ fn identity(
 
 pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result<()> {
     let mut plan = Plan::from(args)?;
+    let joint = Joint::options(args, work, out)?;
     ensure!(
         plan.smoke || !out.exists(),
         "{} exists: move it away to measure again",
@@ -770,6 +935,9 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     };
     let mut artifact = identity(corpus, &plan, &setup, &store_db, &binary)?;
     artifact["inputs_sha256"]["import_frames"] = json!(frames_sha256);
+    if let Some(joint) = &joint {
+        joint.seal(&mut artifact)?;
+    }
     let layout = Layout::at(work);
     let seed = setup.meta.params.seed;
     let repo = Repo::from_seed(seed).id;
@@ -790,10 +958,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         instance: layout.instance()?,
         author: process::host_writer(&setup.meta)?.author,
     };
-    let mut peak = Peak::default();
+    // With `--attach`, nothing else ties the sampled process to the socket.
+    listens(&target, host.pid())?;
+    let mut peak = Peak::new(cfg!(target_os = "linux"));
     let (clients, initial) = open_clients(&plan, &target, &hot)?;
-    peak.sample(&host);
-    let at_start = host.memory();
+    let at_start = peak.sample(&host);
     let sh = worker::start(&plan.params, initial, plan.people + plan.agents);
     let stage = Stage {
         plan: &plan,
@@ -803,7 +972,26 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         cold: setup.cold.iter().map(|&id| NodeId(id)).collect(),
         frames,
     };
-    let driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
+    let mut driven = drive(&stage, clients, sh, &mut host, &mut peak)?;
+    let connections = plan.people + plan.agents;
+    let mut unlock_readings = 0_u64;
+    let companion = joint.map(|joint| {
+        let measured = (|| -> Result<Value> {
+            ensure!(driven.failure.is_none(), "not run: the load failed");
+            let before = still_connected(&mut driven.seats, &target, connections)?;
+            let sampled = peak.samples();
+            let mut record = joint.measure(&artifact, &mut host, &mut peak)?;
+            unlock_readings = peak.samples() - sampled;
+            let after = still_connected(&mut driven.seats, &target, connections)?;
+            record["connections_before_unlock"] = json!(before);
+            record["connections_after_unlock"] = json!(after);
+            Ok(record)
+        })();
+        peak.sample(&host);
+        (joint, measured)
+    });
+    // Verification opens its own connection, even at the admission limit.
+    driven.seats.clear();
     let hot = stage.hot;
     let stage_docs = stage.cold;
     let watched: Vec<&Watched> = driven
@@ -829,14 +1017,14 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             .build()?;
         runtime.block_on(bounded(verify(&target, &hot, &watched, &imports)))
     };
-    let (differ, imports_differ, check_error) = match &driven.failure {
+    let reads = || match &driven.failure {
         Some(_) => (None, None, None),
         None => match check() {
             Ok((differ, imports)) => (Some(differ), Some(imports), None),
             Err(e) => (None, None, Some(format!("{e:#}"))),
         },
     };
-    let connections = plan.people + plan.agents;
+    let ((differ, imports_differ, check_error), boundary) = peak.close(reads, || host.memory());
     let host_cgroup = || attach.map(|pid| cgroup(&format!("/proc/{pid}/root")));
     let before_stress = host_cgroup();
 
@@ -865,13 +1053,13 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
         && driven.imports.len() == setup.meta.imports.len()
         && driven.imports.iter().all(|i| i.admitted == i.frames)
         && cold_opens(&driven).count() as u64 == driven.cold_opens;
-    let (latencies, samples) = latency(&driven);
-    let verdict = peak_line_verdict(plan.peak_line, peak.value());
+    let (latencies, samples, windows) = latency(&driven);
+    let judged_peak = boundary.as_ref().ok().map(|&(_, bytes)| bytes);
+    let verdict = peak_line_verdict(plan.peak_line, judged_peak);
     if verdict == "missed" {
         eprintln!(
             "PEAK LINE MISSED: the host held {:?} bytes, the line is {:?}",
-            peak.value(),
-            plan.peak_line
+            judged_peak, plan.peak_line
         );
     }
     // Why the run does not count, though its figures stand in the artifact.
@@ -884,6 +1072,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     let mut fields = json!({
         "latency_judged": judged(&latencies),
         "latency": latencies,
+        "keystrokes_by_import": windows,
         "catch_up": catch_up(&driven),
         "samples": samples,
         "counts": counts(&driven),
@@ -903,6 +1092,7 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
             "host_resident_peak": peak.resident,
             "host_high_water": peak.high_water,
             "readings": peak.samples,
+            "of_which_during_unlock": unlock_readings,
             "period_ms": SAMPLE.as_millis() as u64,
         },
         "findings": findings,
@@ -929,11 +1119,12 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     // container the driver with the host.
     artifact::write(out, artifact.clone(), fields.clone())?;
     let mut stress_ok = false;
-    let stressed = match &driven.failure {
-        Some(_) => Err(anyhow!("not run: the load failed")),
-        None => {
+    let stressed = match (&driven.failure, boundary) {
+        (Some(_), _) => Err(anyhow!("not run: the load failed")),
+        (None, Err(error)) => Err(error),
+        (None, Ok((before, _))) => {
             let docs = &stage_docs[stage_docs.len() - connections..];
-            stress::run(&target, &mut host, docs, seed)
+            stress::run(&target, &mut host, docs, seed, before)
         }
     };
     match stressed {
@@ -949,7 +1140,11 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     if let Err(e) = &stopped {
         fields["stop_error"] = json!(format!("{e:#}"));
     }
-    let ok = load_ok && stress_ok && stopped.is_ok();
+    let mut ok = load_ok && stress_ok && stopped.is_ok();
+    if let Some((_, Err(error))) = &companion {
+        ok = false;
+        void.push(format!("joint unlock: {error:#}"));
+    }
     if !stress_ok {
         void.push("the last step failed or was refused: see stress, stress_error".into());
     }
@@ -958,7 +1153,10 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
     }
     fields["void_because"] = json!(void);
     fields["exit_code"] = json!(u8::from(!ok));
-    artifact::write(out, artifact, fields)?;
+    artifact::write(out, artifact.clone(), fields)?;
+    if let Some((joint, measured)) = companion {
+        joint.finish(artifact, out, ok, measured)?;
+    }
     ensure!(ok, "the load failed: see {}", out.display());
     Ok(())
 }
@@ -967,6 +1165,68 @@ pub(super) fn run(args: &Args, corpus: &Path, work: &Path, out: &Path) -> Result
 mod tests {
     use super::{Answered, answers, peak_line_verdict};
     use crate::spike2::shared::Class;
+
+    #[test]
+    fn the_scheduled_keystroke_belongs_to_exactly_one_import_group() {
+        use super::{Imported, Viewed, import_windows};
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        let at = |n| t + Duration::from_millis(n);
+        let import = |start, end: Option<u64>| Imported {
+            name: "test".into(),
+            frames: 1,
+            admitted: 1,
+            entries: 1,
+            bytes: 1,
+            scheduled: t,
+            start: at(start),
+            completed: end.map(at),
+            longest_entry_ns: 0,
+        };
+        let windows = [import(5, Some(7)), import(7, Some(9)), import(20, None)];
+        let sample = |n, ms: u64, class, committed| Answered {
+            class,
+            scheduled: at(n),
+            from_scheduled_ns: ms * 1_000_000u64,
+            from_sent_ns: 1_000_000,
+            wait_ns: (ms - 1) * 1_000_000u64,
+            committed,
+        };
+        let keys = [
+            sample(4, 17, Class::Keystroke, true),
+            sample(5, 16, Class::Keystroke, true),
+            sample(7, 19, Class::Keystroke, true),
+            sample(9, 3, Class::Keystroke, true),
+            sample(10, 15, Class::Keystroke, true),
+            sample(11, 5, Class::Keystroke, false),
+            sample(21, 22, Class::Keystroke, true),
+            sample(22, 99, Class::Undo, true),
+        ];
+        let views = keys
+            .iter()
+            .filter(|k| k.committed)
+            .map(|k| Viewed {
+                class: k.class,
+                scheduled: k.scheduled,
+                from_scheduled_ns: k.from_scheduled_ns + 1,
+                from_sent_ns: k.from_sent_ns + 1,
+                behind_call: false,
+            })
+            .collect::<Vec<_>>();
+        let groups = import_windows(&windows, keys.iter(), views.iter());
+        for (name, n, ms, over) in [("during", 4, 60, 2), ("outside", 2, 32, 1)] {
+            let g = &groups[name];
+            assert_eq!(g["answer"]["ns"]["count"], n);
+            assert_eq!(g["answer"]["ns"]["sum_ns"], ms * 1_000_000);
+            assert_eq!(g["answer"]["over_16ms"], over);
+            assert_eq!(g["answer_from_send"]["over_16ms"], 0);
+            assert_eq!(g["wait_before_send"]["ns"]["sum_ns"], (ms - n) * 1_000_000);
+            assert_eq!(g["viewer"]["ns"]["sum_ns"], ms * 1_000_000 + n);
+        }
+        let none = import_windows(&[], keys.iter(), views.iter());
+        assert!(none["during"]["answer"]["ns"].is_null());
+        assert_eq!(none["outside"]["answer"]["ns"]["count"], 6);
+    }
 
     #[test]
     fn a_fast_refusal_does_not_improve_the_judged_answers() {
@@ -986,6 +1246,75 @@ mod tests {
         }
         assert_eq!(value["answer_refused"]["keystroke"]["count"], 2);
         assert_eq!(value["answer_refused"]["keystroke"]["p99_ns"], 1_000_000);
+    }
+
+    #[test]
+    fn include_the_end_check_before_stress() {
+        use super::{Memory, Peak};
+        let mut peak = Peak::new(true);
+        // An earlier RSS above every high water, as counters kept per CPU can
+        // read.
+        peak.record(Memory {
+            resident: 12,
+            high_water: Some(10),
+        });
+        assert!(peak.finish(None).is_err());
+        // A last reading that is refused still leaves its high water.
+        let mut refused = Peak::new(true);
+        let empty = Memory {
+            resident: 0,
+            high_water: Some(12),
+        };
+        assert!(refused.finish(Some(empty)).is_err());
+        assert_eq!(refused.high_water, Some(12));
+        // The sample is there only once the reads have run.
+        let read = std::cell::Cell::new(false);
+        let last = Memory {
+            resident: 8,
+            high_water: Some(11),
+        };
+        let ((), boundary) = peak.close(|| read.set(true), || read.get().then_some(last));
+        let (before, judged) = boundary.unwrap();
+        assert_eq!(before.high_water, Some(11));
+        // Judged is the highest VmHWM, not the higher RSS.
+        assert_eq!(judged, 11);
+        assert_eq!(
+            (peak.resident, peak.high_water, peak.samples),
+            (12, Some(11), 2)
+        );
+        assert_eq!(peak_line_verdict(Some(10), Some(judged)), "missed");
+        // A later reading below an earlier one refuses and lowers nothing.
+        let fallen = Memory {
+            resident: 8,
+            high_water: Some(9),
+        };
+        let (before, judged) = peak.finish(Some(fallen)).unwrap();
+        assert_eq!((before.high_water, judged), (Some(9), 11));
+    }
+
+    #[test]
+    fn every_host_reading_counts_and_one_without_vmhwm_fails_the_run() {
+        use super::{Memory, Peak};
+        let at = |high_water| Memory {
+            resident: 8,
+            high_water,
+        };
+        // A reading that is no sample, which no later one reaches, is judged.
+        let mut peak = Peak::new(true);
+        peak.note(Some(at(Some(12))));
+        assert_eq!(peak.samples(), 0);
+        assert_eq!(peak.finish(Some(at(Some(11)))).unwrap().1, 12);
+
+        for bad in [None, Some(at(None)), Some(at(Some(0)))] {
+            let mut peak = Peak::new(true);
+            peak.note(bad);
+            assert!(peak.finish(Some(at(Some(11)))).is_err(), "kept");
+            assert!(Peak::new(true).finish(bad).is_err(), "as the last");
+            // A system without the mark is judged by what it has.
+            let mut peak = Peak::new(false);
+            peak.note(bad);
+            assert_eq!(peak.finish(Some(at(Some(11)))).unwrap().1, 11);
+        }
     }
 
     #[test]

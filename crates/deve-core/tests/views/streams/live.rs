@@ -855,8 +855,8 @@ fn a_mark_ends_at_its_256th_commit() {
     assert_eq!(e.test_recorded_served(), 256);
 }
 
-/// A session of the host's key as one author. `g1` names two, so a grant of
-/// its own binds `P`, and the session opens before `g1` (D69).
+/// A session of the host's key as `P`, under a grant of its own. It opens
+/// before `g1` (D69).
 fn bound(e: &mut Engine, w: &World) -> Session {
     let mut own = w.get("g1").op.clone();
     own.intent = IntentId::from_u64(981);
@@ -1243,7 +1243,7 @@ fn a_recorded_step_joins_the_runs_of_one_insert() {
 /// cap, and a stream that keeps paging keeps its own.
 #[test]
 fn marks_are_capped_and_a_paging_stream_keeps_its_own() {
-    // The streams the candidate limits let be open at once.
+    // The streams the shipped limits let be open at once.
     const CAP: u128 = 96;
     let w = World::build();
     let (_dir, mut e, scope) = long_document(&w, u64::MAX);
@@ -1634,6 +1634,32 @@ fn the_commit_stands(directory: &Path, ops: &[OpId]) {
 #[test]
 fn a_reported_run_the_view_does_not_hold_fails_the_commit() {
     a_run_the_view_does_not_hold(Engine::test_spoil_next_update);
+}
+
+#[test]
+fn an_unwatched_update_still_validates_its_runs() {
+    let w = World::build();
+    let (directory, mut e, scope) = long_document(&w, u64::MAX);
+    read_tip(&mut e, scope);
+    let reader = e.test_reader();
+    let op = prepends(&w, &mut e, 1, 0).remove(0);
+    let ops = [&op];
+    let at = e.delivery_position();
+    e.test_spoil_next_update();
+    let settled = e.settle_command(request(1), repo("R1"), [1; 32], CLOCK, |_| {
+        Ok(plan(&ops, None))
+    });
+    assert!(matches!(
+        settled,
+        Err(StoreError::StoreCorrupt("stream run"))
+    ));
+    assert_eq!(e.delivery_position(), at);
+    assert!(matches!(
+        reader.initialized(),
+        Err(StoreError::StoreStopped)
+    ));
+    e.close().unwrap();
+    the_commit_stands(directory.path(), &[op.id]);
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! What the CLI's own suites share: its command lines, what it says, and what it leaves.
 
-use super::{Fixture, Running, WAIT, deve, private};
+use super::{DEADLINE, Fixture, Running, WAIT, deve, private};
 use deve_app::state;
 use serde_json::Value;
 use std::{
@@ -50,7 +50,7 @@ pub fn configure(f: &Fixture, store: &Path, pin: &[u8]) -> PathBuf {
 }
 
 pub fn output(command: Command) -> Output {
-    Running::spawn(command).output(Instant::now() + WAIT)
+    Running::spawn(command).output(Instant::now() + DEADLINE)
 }
 
 /// The exit code and both streams.
@@ -223,6 +223,12 @@ pub fn terminal() -> (File, File) {
         use std::ptr::null_mut;
         let made = libc::openpty(&mut user, &mut program, null_mut(), null_mut(), null_mut());
         assert_eq!(made, 0, "{}", io::Error::last_os_error());
+        // Else the host that a command starts has both for its whole life, and on Linux
+        // the terminal does not end before it.
+        for end in [user, program] {
+            let marked = libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
+            assert_eq!(marked, 0, "{}", io::Error::last_os_error());
+        }
         (File::from_raw_fd(user), File::from_raw_fd(program))
     }
 }

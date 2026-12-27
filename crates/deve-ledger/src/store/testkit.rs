@@ -1,6 +1,7 @@
 //! Fault injection and counters for the persistent settlement tests.
 
 pub(super) mod profile;
+pub(super) mod view;
 
 use super::{Result, Store, StoreError};
 use deve_crdt::testkit::ReplayCounters;
@@ -8,7 +9,10 @@ use deve_model::{DocId, OpId, Target};
 use redb::ReadableDatabase;
 use std::{
     cell::{Cell, RefCell},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use super::QueryWork;
@@ -151,6 +155,8 @@ pub struct KernelQuestion {
 /// A3 observations made on this handle since the last reset.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Counters {
+    /// Historical view work, separate from the judging replica.
+    pub view_replay: view::ViewReplay,
     /// Judgments of previously admitted operations.
     pub stage_reruns: u64,
     /// Visits of past walks outside the shadow oracle.
@@ -171,6 +177,10 @@ pub struct Counters {
     pub kernel_judgments: u64,
     /// Kernel exact past-walk visits while loading replicas.
     pub kernel_past_walk_steps: u64,
+    /// Events the kernel visited to find covers of stored undos again
+    /// (D114), while loading replicas. Recorded, not held to zero: no op is
+    /// validated by them.
+    pub kernel_stored_cover_steps: u64,
     /// Trusted kernel applications attempted when loading a replica: counted
     /// by the load before it calls `apply_admitted`, so on its own it equals
     /// the rows that reached the kernel. A load that went back to the store's
@@ -185,6 +195,9 @@ pub struct Counters {
     pub judgment_kernel_walk_steps: u64,
     /// Walk steps from the debug cross-check during first judgment.
     pub judgment_kernel_oracle_steps: u64,
+    /// As [`Counters::kernel_stored_cover_steps`], in judgment dispatches:
+    /// what a judged `Revert` needs after its own checks.
+    pub judgment_kernel_stored_cover_steps: u64,
     /// Membership calls made by judgment kernels.
     pub judgment_kernel_questions: u64,
     /// R-index op and node reads for judgment kernels.
@@ -208,36 +221,46 @@ struct LoadWork {
     questions: Vec<KernelQuestion>,
 }
 
+#[derive(Default)]
+struct Shared {
+    enabled: AtomicBool,
+    counters: Mutex<Counters>,
+}
+
 pub(super) struct Observations {
     pub(super) shadow: bool,
-    pub(super) enabled: bool,
     pub(super) walking_judgment: bool,
-    counters: Mutex<Counters>,
+    shared: Arc<Shared>,
 }
 
 impl Default for Observations {
     fn default() -> Self {
         Self {
             shadow: true,
-            enabled: false,
             walking_judgment: false,
-            counters: Mutex::default(),
+            shared: Arc::default(),
         }
     }
 }
 
 impl Observations {
     pub(super) fn new(enabled: bool) -> Self {
-        Self {
-            enabled,
-            ..Self::default()
-        }
+        let observations = Self::default();
+        observations
+            .shared
+            .enabled
+            .store(enabled, Ordering::Relaxed);
+        observations
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.shared.enabled.load(Ordering::Relaxed)
     }
 
     pub(super) fn update(&self, update: impl FnOnce(&mut Counters)) {
         crate::store::crash::count_hook(|c| c.observations_update += 1);
-        if self.enabled && !SUSPENDED.get() {
-            update(&mut self.counters.lock().expect("A3 counters"));
+        if self.enabled() && !SUSPENDED.get() {
+            update(&mut self.shared.counters.lock().expect("A3 counters"));
         }
     }
 
@@ -262,7 +285,7 @@ impl Observations {
         admitted: bool,
     ) -> Option<JudgmentScope<'_>> {
         crate::store::crash::count_hook(|c| c.observations_begin_judgment += 1);
-        if !self.enabled || SUSPENDED.get() {
+        if !self.enabled() || SUSPENDED.get() {
             return None;
         }
         self.update(|c| c.stage_reruns += u64::from(admitted));
@@ -275,7 +298,7 @@ impl Observations {
 
     pub(super) fn load<T>(&self, f: impl FnOnce() -> T) -> T {
         crate::store::crash::count_hook(|c| c.observations_load += 1);
-        if !self.enabled || SUSPENDED.get() {
+        if !self.enabled() || SUSPENDED.get() {
             return f();
         }
         LOAD.with(|load| {
@@ -294,6 +317,7 @@ impl Observations {
                 c.stored_row_predicates += work.predicates;
                 c.kernel_judgments += work.kernel.judgments;
                 c.kernel_past_walk_steps += work.kernel.past_walk_steps.total();
+                c.kernel_stored_cover_steps += work.kernel.stored_cover_steps;
                 c.trusted_replay += work.trusted;
                 c.replay_past_questions += work.kernel.past_questions;
                 c.replay_past_index_reads += work.index_reads;
@@ -308,6 +332,7 @@ struct DispatchWork {
     judgment: JudgmentWork,
     walks: u64,
     oracle_steps: u64,
+    stored_cover_steps: u64,
     questions: u64,
     reads: u64,
     errors: Vec<deve_crdt::LogCorrupt>,
@@ -324,6 +349,7 @@ impl DispatchWork {
             },
             walks: 0,
             oracle_steps: 0,
+            stored_cover_steps: 0,
             questions: 0,
             reads: 0,
             errors: Vec::new(),
@@ -352,6 +378,7 @@ impl Drop for JudgmentScope<'_> {
             c.judgments.push(work.judgment);
             c.judgment_kernel_walk_steps += work.walks;
             c.judgment_kernel_oracle_steps += work.oracle_steps;
+            c.judgment_kernel_stored_cover_steps += work.stored_cover_steps;
             c.judgment_kernel_questions += work.questions;
             c.judgment_kernel_index_reads += work.reads;
             c.judgment_errors.extend(work.errors);
@@ -386,6 +413,7 @@ pub(super) fn kernel_replay() {
 
 pub(crate) fn stored_row_predicate() {
     crate::store::crash::count_hook(|c| c.stored_row_predicate += 1);
+    view::predicate();
     load_work(|work| work.predicates += 1);
 }
 
@@ -435,22 +463,27 @@ fn dispatch_work(update: impl FnOnce(&mut DispatchWork)) {
 
 pub(super) fn judgment_kernel(before: ReplayCounters, after: ReplayCounters) {
     crate::store::crash::count_hook(|c| c.judgment_kernel += 1);
+    let steps = walk_delta(before, after);
+    dispatch_work(|work| {
+        work.walks += steps.total();
+        work.oracle_steps += steps.oracle;
+        work.stored_cover_steps += after.stored_cover_steps - before.stored_cover_steps;
+        work.questions += after.past_questions - before.past_questions;
+    });
+}
+
+fn walk_delta(before: ReplayCounters, after: ReplayCounters) -> deve_crdt::testkit::PastWalkSteps {
     // Difference each source before summing, so a saturated aggregate does
     // not hide walks in a different source.
     use deve_crdt::testkit::PastWalkSteps;
     let a = before.past_walk_steps;
     let b = after.past_walk_steps;
-    let steps = PastWalkSteps {
+    PastWalkSteps {
         cover: b.cover - a.cover,
         revert: b.revert - a.revert,
         v4: b.v4 - a.v4,
         oracle: b.oracle - a.oracle,
-    };
-    dispatch_work(|work| {
-        work.walks += steps.total();
-        work.oracle_steps += steps.oracle;
-        work.questions += after.past_questions - before.past_questions;
-    });
+    }
 }
 
 pub(super) fn judgment_error(error: &deve_crdt::LogCorrupt) {
@@ -615,6 +648,26 @@ impl Store {
         self.test_edit_row(|rows| rows.remove(super::disk::Tab::ReachROp, &id.0))
     }
 
+    /// Gives `id` the R-index row of `other`: a row that reads well and is
+    /// wrong.
+    pub fn test_swap_replay_row(&mut self, id: OpId, other: OpId) -> Result<()> {
+        self.test_edit_row(|rows| {
+            let tab = super::disk::Tab::ReachROp;
+            let row = rows.required(tab, &other.0)?.value().to_vec();
+            rows.put(tab, &id.0, &row)
+        })
+    }
+
+    /// Loads the tree replica again, as an open does.
+    pub fn test_load_tree(&self) -> Result<deve_crdt::tree::MoveTree> {
+        self.run_read(|| {
+            let txn = self.db.begin_read()?;
+            let rows = super::disk::ReadRows::read(&txn)?;
+            self.observations
+                .load(|| super::engine::load_tree(&rows, &self.versions, Target::Tree))
+        })
+    }
+
     fn test_edit_row(
         &mut self,
         edit: impl FnOnce(&mut super::disk::WriteRows<'_>) -> Result<()>,
@@ -623,7 +676,7 @@ impl Store {
         let result = (|| {
             let txn = super::immediate(&self.db)?;
             edit(&mut super::disk::WriteRows::write(&txn)?)?;
-            txn.commit().map_err(StoreError::Commit)
+            txn.commit().map_err(StoreError::from)
         })();
         self.write_exit(result.is_err());
         result
@@ -697,7 +750,7 @@ impl Store {
         let txn = super::immediate(&self.db)?;
         txn.delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))?;
         txn.open_table(redb::TableDefinition::<u64, u64>::new(name))?;
-        txn.commit().map_err(StoreError::Commit)
+        txn.commit().map_err(StoreError::from)
     }
 
     /// Rewrites the state of an existing primary record for a fixture.
@@ -768,13 +821,25 @@ impl Store {
     }
 
     /// Enables or disables collecting the A3 counters on this handle.
+    /// Quiesce its readers before toggling or draining. A view samples the
+    /// switch at batch entry and contributes all its work at batch exit.
     pub fn set_a3_counting(&mut self, enabled: bool) {
-        self.observations.enabled = enabled;
+        self.observations
+            .shared
+            .enabled
+            .store(enabled, Ordering::Relaxed);
     }
 
     /// Returns and resets this handle's counters.
     pub fn take_a3_counters(&self) -> Counters {
-        std::mem::take(&mut *self.observations.counters.lock().expect("A3 counters"))
+        std::mem::take(
+            &mut *self
+                .observations
+                .shared
+                .counters
+                .lock()
+                .expect("A3 counters"),
+        )
     }
 
     /// Interrupts the next rebuild just before committing.

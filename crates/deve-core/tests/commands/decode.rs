@@ -2,8 +2,15 @@ use super::*;
 use deve_model::{code::InvalidParamsReason::*, request::EditInput};
 
 fn check(cmd: Command<'_>, error: Option<FieldError>) {
+    check_with_whole(cmd, error, true);
+}
+
+fn check_with_whole(cmd: Command<'_>, error: Option<FieldError>, enabled: bool) {
     let db = Db::new(&[fixture("g1")]);
     let mut e = db.engine();
+    if !enabled {
+        e.test_disable_whole_text();
+    }
     let r = request(cmd);
     let k = req("D1", 9);
     if error.is_some() {
@@ -289,7 +296,7 @@ fn whole_before_v1() {
     for merge in [false, true] {
         for draft in ["", "a whole draft"] {
             let diffs = deve_core::diff::calls_on_this_thread();
-            check(
+            check_with_whole(
                 Command::DocEdit {
                     doc: NodeId([1; 32]),
                     base: base(1),
@@ -297,11 +304,12 @@ fn whole_before_v1() {
                     input: EditInput::Whole(draft),
                 },
                 Some(FieldError::Unsupported),
+                false,
             );
             assert_eq!(deve_core::diff::calls_on_this_thread(), diffs, "a diff ran");
         }
     }
-    check(
+    check_with_whole(
         Command::DocEdit {
             doc: NodeId([1; 32]),
             base: base(1),
@@ -309,6 +317,7 @@ fn whole_before_v1() {
             input: EditInput::Splices(vec![]),
         },
         None,
+        false,
     );
 }
 

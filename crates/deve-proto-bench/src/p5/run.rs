@@ -1,5 +1,5 @@
 use super::{
-    a3, charge, diff, evidence, hidden_order,
+    a3, charge, covers, diff, evidence, hidden_order,
     journal::Journal,
     load::{self, corpus},
     peaks, tables, v1_rerun,
@@ -393,8 +393,7 @@ fn limits(scenario: &str, grid: bool, args: &Args) -> Result<Option<(u32, u64)>>
     let pair = (args.get("d-max"), args.get("w-max"));
     if scenario == "v1-rerun" && !args.switch("smoke") {
         ensure!(pair == (None, None), "a rerun takes the signed pair");
-        let signed = v1_rerun::SIGNED.context("DiffLimits::V1 is not set yet")?;
-        return Ok(Some(signed));
+        return Ok(Some(v1_rerun::SIGNED));
     }
     if !matches!(scenario, "diff" | "v1-rerun") || grid {
         ensure!(pair == (None, None), "--d-max and --w-max are for diff");
@@ -415,6 +414,7 @@ fn cases(name: &str, smoke: bool, limits: Option<(u32, u64)>) -> Result<Vec<Stri
     Ok(match name {
         "a3" => a3::cases(smoke),
         "charge" => charge::cases(smoke),
+        "covers" => covers::CASES.map(String::from).into(),
         "peaks" => peaks::CASES.iter().map(|s| s.to_string()).collect(),
         "diff" => diff::cases(limits, smoke),
         "hidden_order" => hidden_order::cases(smoke),
@@ -447,7 +447,11 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         } else {
             budget
         },
-        view: if scenario == "tables" { 0 } else { budget },
+        view: if matches!(scenario, "tables" | "covers") {
+            0
+        } else {
+            budget
+        },
         mutant,
         limits: limits(scenario, args.switch("grid"), args)?,
         traces: diff::trace_dir(args),
@@ -464,6 +468,7 @@ fn child(scenario: &str, name: &str, args: &Args) -> Result<Value> {
         ),
         "a3" => a3::run(case),
         "charge" => charge::run(case),
+        "covers" => covers::run(case),
         "peaks" => peaks::run(case),
         "diff" => diff::run(case),
         "hidden_order" => hidden_order::run(case),
@@ -526,45 +531,78 @@ pub(super) fn workspace() -> &'static Path {
         .expect("workspace/crates/deve-proto-bench")
 }
 
+fn evidence_root(repo: &Path) -> Result<PathBuf> {
+    let git_dir = git(
+        repo,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common = Path::new(&git_dir);
+    ensure!(common.is_absolute(), "missing Git common directory");
+    Ok(common.canonicalize()?.join("deve/evidence"))
+}
+
 /// Default evidence location for a validated build SHA and scenario.
-pub fn artifact_path(sha: &str, scenario: &str) -> PathBuf {
-    workspace()
-        .join("target/acceptance")
+pub fn artifact_path(sha: &str, scenario: &str) -> Result<PathBuf> {
+    artifact_in(workspace(), sha, scenario)
+}
+
+fn artifact_in(repo: &Path, sha: &str, scenario: &str) -> Result<PathBuf> {
+    let path = evidence_root(repo)?
         .join(sha)
         .join("p5")
-        .join(format!("{scenario}.json"))
+        .join(format!("{scenario}.json"));
+    ensure!(
+        !path.ancestors().any(Path::is_symlink),
+        "redirected evidence path"
+    );
+    Ok(path)
 }
 
 /// `trial`: a smoke or a rehearsal, no evidence.
-fn default_path(sha: &str, scenario: &str, trial: bool, grid: bool) -> PathBuf {
+fn default_path(sha: &str, scenario: &str, trial: bool, grid: bool) -> Result<PathBuf> {
     let stem = if grid { "diff-grid" } else { scenario };
     if trial {
-        workspace()
+        Ok(workspace()
             .join("target/p5-smoke")
             .join(sha)
-            .join(format!("{stem}.json"))
+            .join(format!("{stem}.json")))
     } else {
         artifact_path(sha, stem)
     }
 }
 
+fn reject_legacy(path: &Path, repo: &Path) -> Result<()> {
+    let legacy = repo.join("target/acceptance");
+    if legacy.try_exists()? {
+        let parent = path.parent().context("missing output directory")?;
+        ensure!(
+            !parent.canonicalize()?.starts_with(legacy.canonicalize()?),
+            "cannot publish in the legacy acceptance directory"
+        );
+    }
+    Ok(())
+}
+
 // Check explicit destinations too, including ../ and symlinked parents.
-fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
+fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<Option<std::fs::Metadata>> {
     let parent = path.parent().context("missing output directory")?;
     let dir = if parent.as_os_str().is_empty() {
         Path::new(".")
     } else {
         parent
     };
+    // The parent must already exist when we look for the evidence root.
+    // Another publisher may create both directories before we open the journal.
+    let dir = dir.canonicalize()?;
     if acceptance.try_exists()? {
         ensure!(
-            !dir.canonicalize()?.starts_with(acceptance.canonicalize()?),
+            !dir.starts_with(acceptance.canonicalize()?),
             "a smoke or rehearsal cannot write acceptance evidence"
         );
     }
     let meta = match path.symlink_metadata() {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     ensure!(meta.is_file(), "expected regular smoke output file");
@@ -573,13 +611,19 @@ fn check_smoke_path(path: &Path, acceptance: &Path) -> Result<()> {
         std::os::unix::fs::MetadataExt::nlink(&meta) == 1,
         "linked smoke output file"
     );
-    Ok(())
+    Ok(Some(meta))
 }
 
-fn git(args: &[&str]) -> Result<String> {
+fn git(dir: &Path, args: &[&str]) -> Result<String> {
     let out = std::process::Command::new("git")
         .args(args)
-        .current_dir(workspace())
+        .current_dir(dir)
+        // Inspect this checkout even when invoked from a hook in another one.
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
         .output()?;
     ensure!(out.status.success(), "git {args:?}: {}", out.status);
     Ok(String::from_utf8(out.stdout)?.trim().to_owned())
@@ -589,14 +633,31 @@ fn git(args: &[&str]) -> Result<String> {
 /// checkout must be at that commit and unchanged when a run starts. It cannot
 /// show that a binary was built from changes since undone.
 pub(super) fn check_checkout(sha: &str) -> Result<()> {
-    let head = git(&["rev-parse", "HEAD"])?;
+    let head = git(workspace(), &["rev-parse", "HEAD"])?;
     ensure!(
         sha == head,
         "the checkout is at {head}, this binary says {sha}"
     );
-    let dirty = git(&["status", "--porcelain"])?;
+    check_clean(workspace())
+}
+
+fn check_clean(dir: &Path) -> Result<()> {
+    let dirty = git(dir, &["status", "--porcelain", "--untracked-files=all"])?;
     ensure!(dirty.is_empty(), "the checkout has changes:\n{dirty}");
     Ok(())
+}
+
+fn source_commit(source: &Value, trial: bool) -> Result<&str> {
+    let sha = source["commit"].as_str().context("missing source commit")?;
+    ensure!(
+        sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()),
+        "expected full SHA in DEVE_BUILD_COMMIT"
+    );
+    ensure!(
+        trial || source.get("working_tree_diff_sha256") == Some(&Value::Null),
+        "a diagnostic source overlay cannot qualify for a full run"
+    );
+    Ok(sha)
 }
 
 /// Run one launcher or private child invocation.
@@ -684,11 +745,7 @@ pub fn run() -> Result<()> {
     );
     corpus::validate(&scenario, &args)?;
     let source = crate::p2d::source_identity()?;
-    let sha = source["commit"].as_str().context("missing source commit")?;
-    ensure!(
-        sha.len() == 40 && sha.bytes().all(|c| c.is_ascii_hexdigit()),
-        "expected full SHA in DEVE_BUILD_COMMIT"
-    );
+    let sha = source_commit(&source, smoke || rehearse)?;
     if args.switch("child") {
         let name = args.get("case").context("missing --case")?;
         if matches!(scenario.as_str(), "keystroke" | "nv1") && smoke && name == "setup" {
@@ -712,15 +769,16 @@ pub fn run() -> Result<()> {
             PathBuf::from(path)
         }
         None => {
-            let path = default_path(sha, &scenario, smoke || rehearse, grid);
+            let path = default_path(sha, &scenario, smoke || rehearse, grid)?;
             std::fs::create_dir_all(path.parent().unwrap())?;
             path
         }
     };
     // The rerun's steps run elsewhere.
     let path = std::path::absolute(path)?;
-    if smoke || rehearse {
-        check_smoke_path(&path, &workspace().join("target/acceptance"))?;
+    reject_legacy(&path, workspace())?;
+    let previous = if smoke || rehearse {
+        check_smoke_path(&path, &evidence_root(workspace())?)?
     } else {
         // One measurement for a commit. A second would hide the first, and a
         // failed one would leave the first in place.
@@ -734,7 +792,8 @@ pub fn run() -> Result<()> {
             "a full run needs a release build"
         );
         check_checkout(sha)?;
-    }
+        None
+    };
     let machine = crate::p2d::machine()?;
     let os = machine["os"].as_str().context("missing operating system")?;
     let hardware = machine["hardware"].as_str().context("missing hardware")?;
@@ -746,6 +805,7 @@ pub fn run() -> Result<()> {
         "engine",
         "metrics",
         "deve-core/testkit",
+        "deve-crdt/testkit",
         "deve-ledger/store-metrics",
         "deve-ledger/testkit",
     ];
@@ -767,9 +827,9 @@ pub fn run() -> Result<()> {
     if scenario == "v1-rerun" {
         let pair = pair.context("missing pair")?;
         let traces = std::path::absolute(diff::trace_dir(&args))?;
-        return v1_rerun::run(output, &path, &exe, pair, &traces, smoke);
+        return v1_rerun::run(output, &path, &exe, pair, &traces, smoke, previous);
     }
-    let mut journal = Journal::create(&path, &output)?;
+    let mut journal = Journal::create(&path, &output, previous)?;
     let mut results = Vec::new();
     let mut inputs = BTreeMap::new();
     let mut statuses = BTreeMap::new();
@@ -808,6 +868,14 @@ pub fn run() -> Result<()> {
     journal.publish(&output)
 }
 
+// Exercise a competing smoke at a precise point in another run, without a load.
+#[cfg(test)]
+pub(super) fn publish_smoke(path: &Path) -> Result<()> {
+    let acceptance = path.parent().unwrap().join("acceptance");
+    let previous = check_smoke_path(path, &acceptance)?;
+    Journal::create(path, &json!({"run":"B"}), previous)?.publish(&json!({"result":"B"}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -820,26 +888,159 @@ mod tests {
     }
 
     #[test]
+    fn a_publisher_can_create_the_evidence_directory_after_the_trial_checks() -> Result<()> {
+        let scratch = crate::test_dir::TestDir::create("late-parent")?;
+        let acceptance = scratch.path().join("acceptance");
+        let folder = acceptance.join("other/p5");
+        let output = folder.join("a3.json");
+        let checked = check_smoke_path(&output, &acceptance);
+        // Another run creates the default directory before the trial claims its journal.
+        std::fs::create_dir_all(&folder)?;
+        let result = checked.and_then(|previous| {
+            Journal::create(&output, &json!({}), previous)?.publish(&json!({"trial":true}))
+        });
+        let failure = result.expect_err("trial must stop before it can publish");
+        assert_eq!(
+            failure
+                .downcast_ref::<std::io::Error>()
+                .map(std::io::Error::kind),
+            Some(std::io::ErrorKind::NotFound),
+            "{failure:#}"
+        );
+        assert!(!output.try_exists()?);
+        assert_eq!(std::fs::read_dir(folder)?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
     fn another_commit_is_refused() {
         let error = check_checkout(&"0".repeat(40)).unwrap_err().to_string();
         assert!(error.contains("this binary says 000"), "{error}");
     }
 
     #[test]
+    fn hidden_untracked_inputs_make_the_checkout_dirty() -> Result<()> {
+        let scratch = crate::test_dir::TestDir::create("dirty")?;
+        let dir = scratch.path();
+        git(dir, &["init", "--quiet", "--template="])?;
+        git(
+            dir,
+            &["config", "--local", "status.showUntrackedFiles", "no"],
+        )?;
+        check_clean(dir)?;
+        std::fs::write(dir.join("input.rs"), b"untracked")?;
+        assert!(git(dir, &["status", "--porcelain"])?.is_empty());
+        let err = check_clean(dir).unwrap_err().to_string();
+        assert!(err.contains("input.rs"), "{err}");
+        Ok(())
+    }
+
+    #[test]
+    fn diagnostic_source_is_for_trials_only() -> Result<()> {
+        let sha = "a".repeat(40);
+        let mut source = json!({"commit":sha, "working_tree_diff_sha256":null});
+        assert_eq!(source_commit(&source, false)?, sha);
+        for mark in ["", "diagnostic"] {
+            source["working_tree_diff_sha256"] = json!(mark);
+            assert_eq!(source_commit(&source, true)?, sha);
+            assert!(source_commit(&source, false).is_err());
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trial_reuses_only_the_regular_output_it_saw() -> Result<()> {
+        use std::fs;
+        let dir = crate::test_dir::TestDir::create("repeat-trial")?;
+        let acceptance = dir.path().join("acceptance");
+        let path = dir.path().join("out.json");
+        let start = || Journal::create(&path, &json!({}), check_smoke_path(&path, &acceptance)?);
+
+        // Also support callers that reserve an empty output before the smoke.
+        fs::File::create_new(&path)?;
+        for i in 0..2 {
+            start()?.publish(&json!(i))?;
+            assert_eq!(fs::read(&path)?, serde_json::to_vec_pretty(&i)?);
+        }
+
+        let other = dir.path().join("other");
+        fs::hard_link(&path, &other)?;
+        assert!(start().is_err());
+        fs::remove_file(&other)?;
+
+        let previous = check_smoke_path(&path, &acceptance)?;
+        fs::write(&path, b"changed")?;
+        assert!(Journal::create(&path, &json!({}), previous).is_err());
+        assert!(!super::super::journal_path(&path).exists());
+        assert_eq!(fs::read(&path)?, b"changed");
+
+        let rerun = start()?;
+        fs::write(&other, b"another")?;
+        fs::rename(&other, &path)?;
+        assert!(rerun.publish(&json!(4)).is_err());
+        assert_eq!(fs::read(&path)?, b"another");
+        assert!(super::super::journal_path(&path).exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_smokes_protect_both_locations() -> Result<()> {
+        use std::{fs, os::unix::fs::symlink};
+        let scratch = crate::test_dir::TestDir::create("evidence")?;
+        let primary = scratch.path().canonicalize()?;
+        git(&primary, &["init", "--quiet", "--template="])?;
+        git(
+            &primary,
+            &[
+                "worktree", "add", "--quiet", "--orphan", "-b", "test", "linked",
+            ],
+        )?;
+        let repo = primary.join("linked");
+        let shared = evidence_root(&repo)?;
+        assert_eq!(shared, primary.join(".git/deve/evidence"));
+        let old = repo.join("target/acceptance");
+        for (root, name) in [(&shared, "new"), (&old, "old")] {
+            fs::create_dir_all(root)?;
+            symlink(root, repo.join(name))?;
+        }
+        let output = |name: &str| repo.join(name).join("case.json");
+        assert!(check_smoke_path(&output("new"), &shared).is_err());
+        assert!(reject_legacy(&output("old"), &repo).is_err());
+        assert!(check_smoke_path(&output("."), &shared)?.is_none());
+        reject_legacy(&output("."), &repo)?;
+        assert!(evidence_root(&repo.join("missing")).is_err());
+        symlink(&old, shared.join("sha"))?;
+        assert!(artifact_in(&repo, "sha", "case").is_err());
+        assert!(!old.join("p5").exists());
+        Ok(())
+    }
+
+    #[test]
     fn distinct_default_paths() {
+        let common = git(
+            workspace(),
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .unwrap();
         for (smoke, grid, relative) in [
-            (false, false, "target/acceptance/sha/p5/diff.json"),
-            (false, true, "target/acceptance/sha/p5/diff-grid.json"),
+            (false, false, "deve/evidence/sha/p5/diff.json"),
+            (false, true, "deve/evidence/sha/p5/diff-grid.json"),
             (true, false, "target/p5-smoke/sha/diff.json"),
             (true, true, "target/p5-smoke/sha/diff-grid.json"),
         ] {
             assert_eq!(
-                default_path("sha", "diff", smoke, grid),
-                workspace().join(relative)
+                default_path("sha", "diff", smoke, grid).unwrap(),
+                if smoke {
+                    workspace().join(relative)
+                } else {
+                    Path::new(&common).join(relative)
+                }
             );
         }
         assert_eq!(
-            default_path("sha", "a3", true, false),
+            default_path("sha", "a3", true, false).unwrap(),
             workspace().join("target/p5-smoke/sha/a3.json")
         );
     }

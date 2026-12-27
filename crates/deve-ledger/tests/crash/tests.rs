@@ -14,6 +14,9 @@ use std::time::Instant;
 pub fn copy_store(source: &Path) -> Directory {
     let directory = Directory::new();
     fs::copy(source.join(FINAL), directory.0.join(FINAL)).unwrap();
+    if source.join("ledger.sums").try_exists().unwrap() {
+        fs::copy(source.join("ledger.sums"), directory.0.join("ledger.sums")).unwrap();
+    }
     directory
 }
 
@@ -238,6 +241,8 @@ fn crash_create() {
             "commit.after",
             "temp_close.before",
             "temp_close.after",
+            "sums_remove.after@first",
+            "sums_removal_sync.after@first",
             "link.before",
             "link.after",
             "unlink.after",
@@ -280,6 +285,9 @@ fn crash_create() {
     assert_ne!(generation(&initial), generation(&retried));
     for barrier in sites {
         let directory = Directory::new();
+        // A previous ledger may have been removed without its table.
+        let stale = directory.0.join("ledger.sums");
+        fs::copy(retry_control.0.join("ledger.sums"), &stale).unwrap();
         let mut child = Process::start("create", "", &directory.0, &barrier.name, false);
         let reached = stop(&mut child, &barrier.name);
         assert_eq!(reached, barrier);
@@ -291,6 +299,7 @@ fn crash_create() {
         let file = directory.0.join(FINAL);
         assert_eq!(file.exists(), published);
         if published {
+            assert!(!stale.exists());
             assert_eq!(oracle::inspect(&directory.0), initial);
             cases::open(&directory.0, initial.limits).close().unwrap();
         } else {
@@ -795,6 +804,46 @@ fn crash_backend_counts_unarmed_io() {
 }
 
 #[test]
+fn crash_checksum_publication() {
+    let fixture = scenario("repair", "");
+    let baseline = Directory::new();
+    oracle::prepare(&fixture, &baseline.0);
+    let old = fs::read(baseline.0.join("ledger.sums")).unwrap();
+    for (where_, table, temp, committed) in [
+        ("read", true, false, false),
+        ("remove", false, false, false),
+        ("removal_sync", false, false, false),
+        ("ledger_sync", false, false, true),
+        ("create", false, true, true),
+        ("body", false, true, true),
+        ("file_sync", false, true, true),
+        ("rename", true, false, true),
+        ("publish", true, false, true),
+    ] {
+        let dir = copy_store(&baseline.0);
+        let label = format!("sums_{where_}.after.1");
+        let mut child = Process::start("repair", "", &dir.0, &label, false);
+        let barrier = stop(&mut child, &label);
+        kill("checksum", &mut child, &barrier);
+        assert_eq!(child.progress.committed.len(), usize::from(committed));
+        let sums = dir.0.join("ledger.sums");
+        assert_eq!(sums.is_file(), table);
+        assert_eq!(dir.0.join(".ledger.sums.tmp").is_file(), temp);
+        if table {
+            assert_eq!(fs::read(&sums).unwrap() != old, committed);
+        }
+        let expected = Candidate::new(&fixture, child.progress.committed.clone());
+        let (store, repair) = repair_open(&dir.0, &fixture);
+        assert_eq!(repair.is_empty(), table);
+        assert!(!sums.exists());
+        assert_no_temps(&dir.0);
+        oracle::assert_tables(&store, &expected.tables);
+        store.close().unwrap();
+        assert!(sums.is_file());
+    }
+}
+
+#[test]
 fn crash_repair_modes() {
     let name = "repair";
     let scenario = scenario(name, "");
@@ -817,12 +866,10 @@ fn crash_repair_modes() {
             &barrier,
         );
         let (store, callback) = repair_open(&directory.0, &scenario);
-        if quick {
-            assert!(callback.is_empty());
-        } else {
-            assert_eq!(callback.first(), Some(&0.0));
-            assert!(callback.contains(&0.6));
-        }
+        // A kill left no table. D119 verifies the whole file even when the
+        // previous transaction recorded allocator state for quick repair.
+        assert_eq!(callback.first(), Some(&0.0));
+        assert!(callback.contains(&0.6));
         oracle::assert_tables(&store, &expected.tables);
         store.close().unwrap();
     }

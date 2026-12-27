@@ -1,6 +1,6 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is in its last part: its plan, `docs/work/2.md`, is accepted (D43). The code of the next phases has started on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is written and merged. Its measurements run when there is need for them (D157), and the rest of its exit is still owed (`docs/work/2-p8.md`). The code of the next phases is on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
 
 ## Read first
 
@@ -39,7 +39,7 @@ The matrix check reuses a recorded pass only when every input of a row is unchan
 
 Heavy suites run in release only, once per input. Older specs that list them in debug as well are amended by this table.
 
-**Build caches go when their work is over (D99).** That is the end of the run for a fresh `CARGO_TARGET_DIR` and for mutation runs, and the merge for a part, its reviews and controls and the integration checkout included. Delete only Cargo's own folders (`debug`, `release`, `doc`, `<target triple>`, and the same inside `product`), by exact path and when nothing uses them. `acceptance/`, `nextest/`, reports and logs are evidence and stay.
+**Build caches go when their work is over (D99).** That is the end of the run for a fresh `CARGO_TARGET_DIR` and for mutation runs, and the merge for a part, its reviews and controls and the integration checkout included. Delete only Cargo's own folders (`debug`, `release`, `doc`, `<target triple>`, and the same inside `product`), by exact path and when nothing uses them. New evidence lives in `<git common dir>/deve/evidence/`, for all worktrees together. That directory, the earlier `acceptance/` and `nextest/`, reports and logs stay.
 
 Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or differential tests and a cross-model review before they land.
 

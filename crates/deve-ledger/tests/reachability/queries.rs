@@ -4,6 +4,11 @@ use deve_model::{Anchor, IntentId, NodeId, NodeKind, NodeRef, TreeMove};
 use redb::{Database, TableDefinition, WriteTransaction};
 
 pub(super) fn edit_file(dir: &Directory, edit: impl FnOnce(&WriteTransaction)) {
+    // This edit models what a writer could commit through redb alone.
+    let sums = dir.0.join("ledger.sums");
+    if sums.try_exists().unwrap() {
+        std::fs::remove_file(sums).unwrap();
+    }
     let db = Database::open(dir.0.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     edit(&txn);

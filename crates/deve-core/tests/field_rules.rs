@@ -1,5 +1,5 @@
 //! Differential checks against the public engine's P5-0 field gate.
-use deve_core::{CommandAnswer, DeviceSignError, DeviceSigner, Engine, diff::DiffLimits};
+use deve_core::{CommandAnswer, DeviceSignError, DeviceSigner, Engine};
 use deve_ledger::{
     Descriptor, public_key, repo_id,
     store::{Options, Store},
@@ -62,25 +62,17 @@ fn field_rules_match_engine() {
             &|| Some(1),
         )
         .unwrap();
-        let mut engine = if whole {
-            Engine::with_diff_limits(
-                store,
-                dir.path(),
-                0,
-                Box::new(UnusedSigner),
-                Box::new(clock),
-                DiffLimits::for_tests(100, 100),
-            )
-        } else {
-            Engine::new(
-                store,
-                dir.path(),
-                0,
-                Box::new(UnusedSigner),
-                Box::new(clock),
-            )
-        }
+        let mut engine = Engine::new(
+            store,
+            dir.path(),
+            0,
+            Box::new(UnusedSigner),
+            Box::new(clock),
+        )
         .unwrap();
+        if !whole {
+            engine.test_disable_whole_text();
+        }
         let session = engine.open_session(UnusedSigner.public_key()).unwrap();
         let mut check = |command: Command<'_>, want: Option<FieldError>| {
             let model = command.fields(whole).err();
