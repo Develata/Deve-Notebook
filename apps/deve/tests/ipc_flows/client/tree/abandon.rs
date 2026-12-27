@@ -211,7 +211,7 @@ fn an_unknown_already_on_the_way_is_not_the_final_question() {
         held.await.unwrap();
         let abandoned = abandon(&mut t, id).await;
         release.send(()).unwrap();
-        super::recovery::resumed(&mut t).await;
+        super::recovery::resumed(&mut t, None).await;
         assert_eq!(app.files.commands(f.repo).unwrap().entries, [abandoned]);
         let methods = traffic.methods();
         assert_eq!(methods.iter().filter(|m| *m == "request.status").count(), 1);
@@ -271,5 +271,87 @@ fn an_older_command_without_an_author_cannot_prevent_the_last_question() {
         let methods = traffic.methods();
         assert_eq!(methods.iter().filter(|m| *m == "request.status").count(), 2);
         assert_eq!(methods.iter().filter(|m| *m == "doc.create").count(), 2);
+    });
+}
+
+#[test]
+fn an_abandoned_partial_upload_releases_the_connection_for_the_next_request() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let created = {
+            let host = f.start();
+            let mut p = peer(&host).await;
+            make_doc(&f, &mut p, "").await
+        };
+        let store = f.open();
+        let op = store.test_read().unwrap().op(&created).unwrap().unwrap();
+        store.close().unwrap();
+        let key = DeviceKey::open(&f.device).unwrap();
+        let (reached, held) = oneshot::channel();
+        let signal = Mutex::new(Some(reached));
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let (front, traffic) = behind(&mut f, move |s| {
+            if method(s) == "write.part"
+                && let Some(tx) = signal.lock().unwrap().take()
+            {
+                tx.send(()).unwrap();
+                wait.lock().unwrap().recv_timeout(common::WAIT).unwrap();
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        let mut p = peer(&host).await;
+        // A branch with 65 concurrent heads requires an upload even
+        // for a short name. Each creation starts at the empty tree.
+        for n in 10..74 {
+            let body = deve_ledger::encode(&Op {
+                intent: IntentId([n; 16]),
+                ..op.clone()
+            });
+            let frame = deve_ledger::encode_frame(&body, &key.sign_op_body(&body).unwrap());
+            committed(
+                p.call(&Call::EntrySubmit(f.entry(n, &frame)))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        assert_eq!(t.nodes().len(), 65);
+        let id = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "partial"))
+            .unwrap();
+        given(&mut t, id).await;
+        time::timeout(common::WAIT, held).await.unwrap().unwrap();
+        abandon(&mut t, id).await;
+        release.send(()).unwrap();
+        app.attempting(2).await;
+        app.allow(1);
+        let end = super::recovery::resumed(&mut t, Some(id)).await.unwrap();
+        assert_eq!(end.state, TreeState::NotCarriedOut);
+        t.shown(id).unwrap();
+        let done_id = done(&app, &mut t, create(NodeId::ROOT, NodeKind::Doc, "next")).await;
+        take_until(&mut t, |t| t.node(done_id).is_some()).await;
+        assert_eq!(t.nodes().len(), 66);
+        agrees(&t, &mut p).await;
+        t.close().await.unwrap();
+        app.stop().await;
+        let writes: Vec<_> = traffic
+            .methods()
+            .into_iter()
+            .filter(|m| m.starts_with("write.") || m == "request.status" || m == "doc.create")
+            .collect();
+        assert_eq!(
+            writes,
+            [
+                "write.begin",
+                "write.part",
+                "request.status",
+                "write.begin",
+                "write.part",
+                "write.finish"
+            ]
+        );
     });
 }

@@ -13,12 +13,20 @@ const METHODS: [&str; 5] = [
     "tree.restore",
 ];
 
-pub(super) async fn resumed(t: &mut Tree) {
+// Access keeps the latest value. A slow shell can see the new access
+// before it takes the already published end.
+pub(super) async fn resumed(t: &mut Tree, id: Option<RequestId>) -> Option<TreeEntry> {
+    let mut up = false;
+    let mut end = None;
     for _ in 0..32 {
         match event(t).await {
-            TreeEvent::Access(Access::ReadWrite) => return,
+            TreeEvent::Access(Access::ReadWrite) => up = true,
             TreeEvent::Access(_) | TreeEvent::Snapshot | TreeEvent::Changed(_) => (),
+            TreeEvent::Ended(row) if Some(row.id) == id && end.is_none() => end = Some(*row),
             other => panic!("before resume {other:?}"),
+        }
+        if up && (id.is_none() || end.is_some()) {
+            return end;
         }
     }
     panic!("no resume")
@@ -73,14 +81,13 @@ fn every_loss_checks_status_before_resend_and_resume() {
                 )
                 .await;
                 app.allow(1);
-                let end = ended(&mut t, id).await;
+                let end = resumed(&mut t, Some(id)).await.unwrap();
                 let TreeState::Done(node) = end.state else {
                     panic!("unexpected end {end:?}")
                 };
                 let proof = receipt(&mut p, &original, 1).await;
                 assert_eq!(node, action.target().unwrap_or(NodeId(proof.ops[0].op.0)));
                 t.shown(id).unwrap();
-                resumed(&mut t).await;
                 let calls = traffic.calls();
                 let relevant: Vec<_> = calls[start..]
                     .iter()
@@ -173,5 +180,74 @@ fn passing_error_retries_the_identical_request_and_conflict_records_without_rese
                 .all(|v| v["params"] == writes[0]["params"])
         );
         assert_eq!(read_tree(&mut p).await.nodes.len(), 1);
+    });
+}
+
+#[test]
+fn shutdown_flushes_the_local_queue_without_a_host_answer() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let (sent, held) = oneshot::channel();
+        let signal = std::sync::Mutex::new(Some(sent));
+        let (front, traffic) = behind(&mut f, move |s| {
+            if method(s) == "doc.create"
+                && let Some(sent) = signal.lock().unwrap().take()
+            {
+                sent.send(()).unwrap();
+                return Fate::Hold;
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let a = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "first"))
+            .unwrap();
+        given(&mut t, a).await;
+        held.await.unwrap();
+        let b = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "second"))
+            .unwrap();
+        let files = app.files.clone();
+        app.client.shutdown();
+        drop(t);
+        time::timeout(common::WAIT, app.stop()).await.unwrap();
+        let kept = files.commands(f.repo).unwrap().entries;
+        assert_eq!(kept.iter().map(|r| r.id).collect::<Vec<_>>(), [a, b]);
+        assert!(kept.iter().all(|r| r.state == TreeState::Open));
+        drop(files);
+
+        let app = Shell::new(&front);
+        let mut t = app.client.tree(BranchId::MAIN).unwrap();
+        assert_eq!(given(&mut t, a).await, kept[0]);
+        assert_eq!(given(&mut t, b).await, kept[1]);
+        for id in [a, b] {
+            assert!(matches!(ended(&mut t, id).await.state, TreeState::Done(_)));
+            t.shown(id).unwrap();
+        }
+        snapshot(&mut t).await;
+        let methods: Vec<_> = traffic
+            .methods()
+            .into_iter()
+            .filter(|m| matches!(m.as_str(), "request.status" | "doc.create" | "stream.open"))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                "stream.open",
+                "doc.create",
+                "request.status",
+                "doc.create",
+                "request.status",
+                "doc.create",
+                "stream.open"
+            ]
+        );
+        assert_eq!(t.nodes().len(), 2);
+        agrees(&t, &mut peer(&host).await).await;
+        t.close().await.unwrap();
+        assert!(app.files.commands(f.repo).unwrap().entries.is_empty());
+        app.stop().await;
     });
 }
