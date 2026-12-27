@@ -6398,7 +6398,7 @@ tests = [{ binary = "deve::cli_parity", test = "ipc_frame_errors" }]
 
 [[flows]]
 id = "cli_json_catalog"
-outcome = "Every command of the P7 command table except deve host, deve recover and deve check supports --json, and its last line is an outcome that carries the stable code when there is one."
+outcome = "Every command in the P7 and folder tables except deve host, deve recover and deve check supports --json, and its last line is an outcome that carries the stable code when there is one."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"

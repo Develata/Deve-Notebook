@@ -519,7 +519,7 @@ fn cli_spawn_race() {
         until(end, || families.iter().all(hung_up));
         f.closed();
         let expected = format!(
-            "repo: {}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\n",
+            "repo: {}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\nfolder: none\n",
             f.pin(),
             f.store.canonicalize().unwrap().display()
         );
