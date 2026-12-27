@@ -131,21 +131,23 @@ Check the exact request and both bodies in causal order. Other tests
 check fresh salts, bitmap fallback, an unrelated rejection, parked
 intermediates and exception overflow.
 
-[Live traces](test_live.py) include append during the cut, filtered-empty
+[Live traces](test_live.py) include maximal whole rows by item and byte
+limits, a single multi-page row, append during the cut, filtered-empty
 commits, wake-ups, echoes, retention boundaries, generation changes,
 ahead and reused numbers, missing rows, repeated and invalid credit acks
 and a commit larger than its credit window.
 
-[Duplex traces](test_session.py) check four cases with injected page,
+[Duplex traces](test_session.py) check bursts of 1, 10 and 100 commits
+in one live plan each, plus four cases with injected page,
 window, part and slice limits. Fixing the salt makes prefixes repeatable.
 
 - Lose the connection at every boundary of a trace with an equal group
   of 257 heads, divergent edits and a late root. Check the exact records
   on each side, cursor movement only on Done and exactly the outstanding
-  bodies on reconnection. There are 188 message deliveries including
-  grants and credits and six transactions, giving 195 cuts including
+  bodies on reconnection. There are 132 message deliveries including
+  grants and credits and six transactions, giving 139 cuts including
   the empty one.
-- At each of 160 boundaries of a second trace, including quiescence,
+- At each of 118 boundaries of a second trace, including quiescence,
   append on both sides, waking a parked op on one. Check both cursors
   reach their own tips with one comparison each, without echoing bodies.
 - Stop, abort or disconnect between the two slices of a three-body page.

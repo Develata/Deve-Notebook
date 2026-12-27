@@ -135,13 +135,20 @@ alone, rejection alone, alias changes and zero-op successes add nothing.
    previous fingerprint, boundary and **all** ordered first admissions,
    including unsupported ones. The generation seed covers no rebuilt
    history. A rebuild can have nonempty S at number zero.
-2. Take that row's IDs in admission order, then restrict to V. Use exact
-   paged offers (§5), even for echoes. A peer that supplied an original
-   already has its record and requests no body. Keep no extra per-peer
-   origin set. A filtered-empty commit still requires a checked end.
-3. Advance only on completion (§7). By induction on contiguous rows,
-   every supported predecessor was covered by the initial cut, an
-   earlier row or an earlier position of this row. The prefix belongs
+2. Fix the current tip as the scan limit. Validate each successive row
+   as in step 1. In admission order, restrict to V and take the longest
+   contiguous prefix of whole rows fitting one page by both slots and
+   offered bytes. If the first row alone exceeds either limit, page it
+   alone. Include filtered-empty rows, even in a zero-page plan. Name
+   the last included position with its full fingerprint. Use exact
+   offers (§5), even for echoes. A peer that supplied an original
+   already has its record and requests no body.
+3. Check the end of the entire plan (§7). Induct over its rows, then
+   over admissions within each row. Every supported predecessor occurs
+   in the cut, a previous plan, an earlier row of this plan or earlier
+   in the same row. Thus, starting with a covered prefix, recording
+   every offered slot extends coverage through the named position.
+   Never infer coverage from the position alone. The prefix belongs
    to this source alone. A receiver cannot recompute it from filtered
    replies, and peers never compare their commit numbers.
 
@@ -540,7 +547,8 @@ No in-session retries. Zero counts close empty sequences explicitly.
    Exceptions are sorted E or overflow. Drop receiver K after Hint and
    source K, marks and Hint after freezing the ordered plan.
 4. **Transfer.** → `Plan(position,pages,slots,skippedVersions)` for the cut,
-   thereafter for exactly the next row (same generation, number + 1).
+   thereafter through §1's last included row (same generation, strictly
+   increasing number).
    Report the mask of filtered rules even if none are common.
    * When there are pages left, the receiver requests a local place for
      exactly the next page. If it waits, send ← `Queued(index)` once.
@@ -582,9 +590,9 @@ No in-session retries. Zero counts close empty sequences explicitly.
      After both replies retire the link. Reconnect automatically with
      capped backoff and compare from the ledgers. A permanent gap can
      repeat, so retain backoff across such reconnects.
-6. **Follow.** Read §1's next validated row and go straight to Transfer,
+6. **Follow.** Read §1's next batch of rows and go straight to Transfer,
    exact only. At tip, wait on the already registered watch, rechecking
-   the latest value before sleeping. Coalesce wakes, never rows. Wake on
+   the latest value before sleeping. Coalesce wakes. Wake on
    teardown too. Keep no snapshot or per-peer backlog. Any §1 invalidation
    ends the session. A later connection starts at Open from both ledgers.
 

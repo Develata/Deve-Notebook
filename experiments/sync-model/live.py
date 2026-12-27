@@ -115,11 +115,30 @@ class Follow:
         self.check()
         if self.active is not None:
             raise Stop("unfinished transfer")
-        row = self.log.after(self.cursor)
-        if row is not None:
-            self.target, ids = row
-            source = self.log.peer
-            keys = (k for k in ids if source.kept[k].op.rules in self.sink.versions)
+        source = self.log.peer
+        keys = []
+        size = 0
+        end = self.cursor
+        # Check even at tip (or ahead) for eviction and prefix mismatch.
+        for _ in range(max(1, self.log.tip.number - end.number)):
+            row = self.log.after(end)
+            if row is None:
+                break
+            position, ids = row
+            eligible = [k for k in ids if source.kept[k].op.rules in self.sink.versions]
+            total = size + sum(source.kept[k].op.weight for k in eligible)
+            # A single oversized commit gets a multi-page plan of its own.
+            if len(keys) + len(eligible) > self.limit.items or total > self.limit.payload:
+                if end != self.cursor:
+                    break
+                keys = eligible
+                end = position
+                break
+            keys.extend(eligible)
+            size = total
+            end = position
+        if end != self.cursor:
+            self.target = end
             # Exact offers avoid echoing bodies, including a peer's own edits.
             self.active = Transfer(source, self.sink, self.limit, keys, set())
         return self.active

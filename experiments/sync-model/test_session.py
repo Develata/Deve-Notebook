@@ -43,6 +43,19 @@ def events_until_idle(session):
 
 
 class Duplex(unittest.TestCase):
+    def test_live_bursts_use_one_plan(self):
+        left, right = Delivery(Replica()), Delivery(Replica())
+        session = Session(left, right, Limit(256, 2 << 20), part=65536,
+                          window=2 << 20, slice_frames=256)
+        self.finish(session)
+        for count in (1, 10, 100):
+            for _ in range(count):
+                left.commit(Copy(Op(len(left.peer.heights), weight=300)))
+            trace = [e for e in self.finish(session) if e.lane == 0]
+            self.assertEqual([e.value[0] for e in trace if e.kind == "plan"], [left.tip])
+            self.assertEqual(sum(e.kind == "page" for e in trace), 1)
+            self.assertEqual(left.peer.kept, right.peer.kept)
+
     def finish(self, session):
         events = list(events_until_idle(session))
         for i, log in enumerate(session.logs):
@@ -71,7 +84,7 @@ class Duplex(unittest.TestCase):
             "hint", "plan", "ready", "page", "want", "part", "transaction", "recorded",
             "end", "done", "credit",
         })
-        self.assertEqual((len(trace), sum(e.kind == "transaction" for e in trace)), (194, 6))
+        self.assertEqual((len(trace), sum(e.kind == "transaction" for e in trace)), (138, 6))
         self.assertTrue(any(e.kind == "want" and e.value for e in trace))
         self.assertTrue(any(e.kind == "want" and not e.value for e in trace))
         # Losing a message on an ordered connection delivers just the prefix
@@ -117,7 +130,7 @@ class Duplex(unittest.TestCase):
     @patch("discovery.token_bytes", bytes)
     def test_append_at_every_boundary_including_idle_and_both_handovers(self):
         trace = self.finish(connect(parked_fork()))
-        self.assertEqual(len(trace), 159)
+        self.assertEqual(len(trace), 117)
         for cut in range(len(trace) + 1):
             with self.subTest(cut=cut):
                 logs = parked_fork()
