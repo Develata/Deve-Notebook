@@ -1,0 +1,298 @@
+//! One read-only live document. The application owns time and presentation.
+#![forbid(unsafe_code)]
+mod panel;
+mod status;
+
+pub use accesskit::{Role, TreeUpdate};
+use deve_client::{Address, Client, ClientError, Document};
+use deve_editor::{Editor, HostEvent, Request};
+use deve_render::{Delta, Limits, Resources, Scroll, raster};
+pub use deve_render::{Font, FontError};
+use panel::Panel;
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+/// A window event, in logical points.
+pub enum Event {
+    /// A new viewport and its backing scale.
+    Resize(f32, f32, f32),
+    /// Positive towards the end of the document.
+    Scroll(f32, f32),
+    /// The next scheduled call.
+    Wake,
+    /// Cancel an opening, close, or retry a failed close.
+    Close,
+}
+
+/// A decision after polling the close.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    /// The disk has released this window.
+    Quit,
+    /// Cancel termination and let the user retry.
+    Stay,
+}
+
+/// Construction failed before any document was opened.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// Invalid platform font.
+    #[error(transparent)]
+    Font(#[from] FontError),
+    /// No free opening or local storage.
+    #[error(transparent)]
+    Open(#[from] ClientError),
+}
+
+type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>>;
+
+/// The application polls on each client wake. Draw only when marked.
+pub struct Shell {
+    client: Client,
+    document: Option<Document>,
+    closing: Option<Closing>,
+    editor: Option<Editor>,
+    panel: Panel,
+    stopped: bool,
+    now: u64,
+    idle_at: Option<u64>,
+}
+
+// Polling is also the handoff point. Never look ahead past a request.
+fn drain(
+    editor: &mut Editor,
+    now: u64,
+    mut exchange: impl FnMut(Vec<Request>, bool) -> Option<HostEvent>,
+) -> bool {
+    let mut changed = false;
+    for n in 0..=256 {
+        let Some(event) = exchange(editor.requests(), n == 256) else {
+            return changed;
+        };
+        editor.take(now, event);
+        changed = true;
+    }
+    changed
+}
+
+impl Shell {
+    /// Open on the supplied connection, always with backups.
+    pub fn new(client: Client, address: Address, fonts: Vec<Font>) -> Result<Self, Error> {
+        let resources = Resources::new(fonts, Limits::default())?;
+        let document = client.open(address, true)?;
+        let panel = Panel::new(
+            resources,
+            status::opening(deve_client::Waiting::Host("Connecting".into())),
+        );
+        Ok(Self {
+            client,
+            document: Some(document),
+            panel,
+            editor: None,
+            closing: None,
+            stopped: false,
+            now: 0,
+            idle_at: None,
+        })
+    }
+    /// A mark survives drawing until the platform hands the picture over.
+    pub fn marked(&self) -> bool {
+        self.panel.dirty()
+    }
+    /// Acknowledge the last successful draw.
+    pub fn presented(&mut self) {
+        self.panel.presented()
+    }
+    /// The vertical position and its upper bound, in points.
+    pub fn offset(&self) -> Option<(f32, f32)> {
+        self.panel.offset()
+    }
+    /// A window, its visible lines and its status.
+    pub fn accessibility(&mut self) -> TreeUpdate {
+        self.panel.tree(frame(&mut self.editor))
+    }
+    /// The full visible height, with width including any row padding.
+    pub fn draw(&mut self, pixels: &mut [u8], width: u32) -> Result<(), raster::Error> {
+        self.panel.draw(frame(&mut self.editor), pixels, width)
+    }
+    /// Earliest absolute deadline on the caller's millisecond clock.
+    pub fn next_wake(&self) -> Option<u64> {
+        if self.closing.is_some() || self.stopped {
+            return self.idle_at;
+        }
+        [
+            self.idle_at,
+            self.panel.due(self.now),
+            self.editor.as_ref().and_then(Editor::next_call),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+    /// Drop any spare surface when idle.
+    pub fn idle(&self) -> bool {
+        self.idle_at.is_none()
+    }
+
+    fn refresh(&mut self, scroll: Scroll, advance: bool) {
+        let doc = frame(&mut self.editor);
+        self.panel.refresh(doc, self.now, scroll, advance);
+        if doc.is_none() && self.editor.is_some() {
+            self.panel.say(status::LONG.into());
+        }
+    }
+    /// Apply input. Poll afterwards to perform pending client work.
+    pub fn handle(&mut self, now: u64, event: Event) {
+        self.now = now;
+        let scroll = match event {
+            Event::Resize(w, h, s) => {
+                self.panel.resize(w, h, s);
+                Scroll::Keep
+            }
+            Event::Scroll(x, y) => {
+                let Some(delta) = Delta::new(x, y) else {
+                    return;
+                };
+                Scroll::By(delta)
+            }
+            Event::Wake => return,
+            Event::Close => {
+                let Some(mut document) = self.document.take() else {
+                    return;
+                };
+                let backup = if let Some(editor) = &mut self.editor {
+                    editor.end_step(now);
+                    for request in editor.requests() {
+                        document.send(request).expect("valid read-only request");
+                    }
+                    editor.backup()
+                } else {
+                    vec![]
+                };
+                self.closing = Some(Box::pin(async move {
+                    let result = document.close(backup).await;
+                    (document, result)
+                }));
+                self.panel.say(status::CLOSING.into());
+                return;
+            }
+        };
+        self.idle_at = Some(now.saturating_add(10_000));
+        self.refresh(scroll, false);
+    }
+
+    /// Drain notifications before advancing speculative layout.
+    pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
+        self.now = now;
+        self.idle_at.take_if(|t| *t <= now);
+        if let Some(closing) = &mut self.closing {
+            let Poll::Ready((document, result)) = closing.as_mut().poll(cx) else {
+                return None;
+            };
+            self.closing = None;
+            self.stopped = true;
+            if result.is_ok() {
+                self.client.shutdown();
+                return Some(Effect::Quit);
+            }
+            self.document = Some(document);
+            self.panel.say(status::RETRY.into());
+            return Some(Effect::Stay);
+        }
+        if self.stopped {
+            if self.editor.is_some() {
+                self.panel.say(status::RETRY.into());
+            }
+            return None;
+        }
+        let document = self.document.as_mut().expect("live opening");
+        let mut changed = false;
+        if self.editor.is_none() {
+            match document.poll_start(cx) {
+                Poll::Pending => {
+                    if let Some(reason) = document.waiting() {
+                        self.panel.say(status::opening(reason));
+                    }
+                    return None;
+                }
+                Poll::Ready(Err(error)) => {
+                    self.stopped = true;
+                    self.panel.say(status::failed(&error));
+                    return None;
+                }
+                Poll::Ready(Ok(start)) => {
+                    self.editor = Some(Editor::open(start, now).expect("validated snapshot"));
+                    changed = true;
+                }
+            }
+        }
+        let editor = self.editor.as_mut().unwrap();
+        if editor.next_call().is_some_and(|t| t <= now) {
+            editor.tick(now);
+            changed = true;
+        }
+        changed |= drain(editor, now, |requests, yield_now| {
+            for request in requests {
+                document.send(request).expect("valid read-only request");
+            }
+            if yield_now {
+                cx.waker().wake_by_ref();
+                return None;
+            }
+            match document.poll_next(cx) {
+                Poll::Ready(event) => event,
+                Poll::Pending => None,
+            }
+        });
+        if changed {
+            let message = if !document.unreadable_backups().is_empty() {
+                status::BACKUP.into()
+            } else {
+                status::reading(editor)
+            };
+            self.panel.say(message);
+            self.refresh(Scroll::Keep, false);
+        } else if self.panel.due(now).is_some_and(|t| t <= now) {
+            self.refresh(Scroll::Keep, true);
+        }
+        None
+    }
+}
+
+fn frame(editor: &mut Option<Editor>) -> Option<&deve_render::Document> {
+    Some(editor.as_mut()?.frame().ok()?.document)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deve_editor::{Access, Changes, Names, Revision, Start, Text};
+    #[test]
+    fn send_resync_before_taking_the_next_event() {
+        let mut editor = Editor::open(
+            Start::new(Revision(0), Text::default(), Names::default()),
+            0,
+        )
+        .unwrap();
+        let mut turn = 0;
+        drain(&mut editor, 0, |requests, _| {
+            turn += 1;
+            match turn {
+                1 => Some(HostEvent::Changed {
+                    from: Revision(1),
+                    to: Revision(2),
+                    changes: Changes::identity(0),
+                    answer: None,
+                }),
+                2 => {
+                    assert!(matches!(requests.as_slice(), [Request::Resync { .. }]));
+                    Some(HostEvent::Access(Access::ReadWrite))
+                }
+                _ => None,
+            }
+        });
+        assert_eq!(turn, 3);
+    }
+}

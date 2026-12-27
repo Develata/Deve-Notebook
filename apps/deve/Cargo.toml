@@ -45,6 +45,7 @@ libc.workspace = true
 errno.workspace = true
 
 [dev-dependencies]
+deve-shell = { path = "../../crates/deve-shell" }
 deve-local = { path = "../../crates/deve-local", features = ["testkit"] }
 deve-client = { path = "../../crates/deve-client" }
 # Exercise a real editor against the socket host without linking it into the server.

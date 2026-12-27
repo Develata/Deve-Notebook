@@ -1,0 +1,65 @@
+//! All reader-facing sentences for the single-document window.
+use deve_client::{ClientError, Waiting};
+use deve_editor::{Access, Editor, Reason};
+
+pub const CLOSING: &str = "Closing…";
+pub const RETRY: &str = "Could not save the backup. Check the disk and close again.";
+pub const LONG: &str = "This document is too long to display.";
+pub const BACKUP: &str = "Some previous backups could not be read.";
+
+pub fn opening(wait: Waiting) -> String {
+    match wait {
+        Waiting::Disk => "Reading or saving local backups…".into(),
+        Waiting::Text => "Loading the document…".into(),
+        Waiting::Host(code) => connection(code.as_str()),
+    }
+}
+
+fn connection(code: &str) -> String {
+    match code {
+        "Connecting" => "Connecting to Deve…".into(),
+        "Settling" => "Checking previous changes…".into(),
+        "ConnectionLimit" => "Deve is busy. Waiting for a connection…".into(),
+        "ProgramMissing" => "The deve program is missing. Put it beside deve-desktop.".into(),
+        "ClientIo" => "Check the disk. Retrying the local backup…".into(),
+        _ => format!("Connection paused ({code}). Retrying…"),
+    }
+}
+
+fn stopped(code: &str) -> String {
+    match code {
+        "StoreCorrupt" => {
+            "The repository is damaged (StoreCorrupt). Check it with deve check.".into()
+        }
+        "ClientWrongHost" => "Another repository answered. Check the store.".into(),
+        "Incompatible" => {
+            "Another version of Deve is running. Stop it or wait for it to exit.".into()
+        }
+        _ => format!("Cannot continue ({code})."),
+    }
+}
+
+pub fn failed(error: &ClientError) -> String {
+    match error {
+        ClientError::Closed(code) => stopped(code.as_str()),
+        ClientError::Files(_) => "Could not read local backups. Check the disk.".into(),
+        _ => "Could not open this document.".into(),
+    }
+}
+
+pub fn reading(editor: &Editor) -> String {
+    if let Some(reason) = editor.closed() {
+        return match reason {
+            Reason::Closed(code) => stopped(code.as_str()),
+            _ => "This document is closed.".into(),
+        };
+    }
+    match editor.access() {
+        Access::ReadWrite => "Read only".into(),
+        Access::ReadOnly(c) if c.as_str() == "AuthorNotBound" => {
+            "Read only. No author is assigned to this device (AuthorNotBound).".into()
+        }
+        Access::ReadOnly(c) => format!("Read only ({}).", c.as_str()),
+        Access::Paused(c) => connection(c.as_str()),
+    }
+}

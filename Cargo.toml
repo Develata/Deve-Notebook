@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/deve-local", "apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor", "crates/deve-render", "crates/deve-client"]
+members = ["crates/deve-shell", "crates/deve-local", "apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor", "crates/deve-render", "crates/deve-client"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -13,6 +13,8 @@ repository = "https://github.com/Develata/Deve-Notebook.git"
 publish = false
 
 [workspace.dependencies]
+# Desktop only. On-demand tree of visible lines, no platform adapter.
+accesskit = "=0.25.2"
 # P6 Q8: transient CLI parser, without derive, color or suggestions.
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # P6 local IPC (Q7, O9). Tokio I/O, timers and channels use task and queue
