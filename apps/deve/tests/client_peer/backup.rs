@@ -1,6 +1,5 @@
 use super::peer::*;
 use crate::paused;
-use deve_client::{ClientError, FileError};
 use deve_editor::{Access, EditId, HostEvent, Kept, Request, Swap};
 use deve_model::{SignerKey, wire::*};
 use std::fs;
@@ -153,7 +152,7 @@ fn the_last_untimed_backup_is_recovered_once_per_file_before_open() {
 }
 
 #[test]
-fn a_damage_in_a_takeover_is_reported_without_a_stream_or_deletion() {
+fn damage_is_reported_alongside_a_working_stream() {
     run(async {
         let mut test = Test::new();
         let mut d = test.client.open(DOC, true).unwrap();
@@ -161,20 +160,31 @@ fn a_damage_in_a_takeover_is_reported_without_a_stream_or_deletion() {
         p.snapshot().await;
         d.start().await.unwrap();
         p.applied().await;
-        d.close(vec![kept(1, "saved")]).await.unwrap();
+        let mut draft = kept(1, "saved");
+        draft.edit = None;
+        d.close(vec![draft]).await.unwrap();
         advance(0).await;
         let path = fs::read_dir(test.home.path().join("client"))
             .unwrap()
             .map(|e| e.unwrap().path())
             .find(|p| p.extension().is_some_and(|s| s == "bak"))
             .unwrap();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let path = path.with_file_name(format!(
+            "{}{}.bak",
+            &name[..name.len() - 36],
+            "0".repeat(32)
+        ));
         fs::write(&path, b"new format").unwrap();
         let mut d = test.open();
-        let b = test.connect().await;
-        assert!(
-            matches!(d.start().await,Err(ClientError::Files(FileError::Unreadable(p))) if p==path)
-        );
-        assert!(b.jobs.is_empty());
+        let mut b = test.connect().await;
+        b.snapshot().await;
+        let inherited = d.start().await.unwrap().earlier;
+        assert_eq!(inherited.len(), 1);
+        assert!(inherited[0].perhaps);
+        assert_eq!(inherited[0].words[0].come, "saved");
+        b.applied().await;
+        assert_eq!(d.unreadable_backups(), std::slice::from_ref(&path));
         assert_eq!(fs::read(&path).unwrap(), b"new format");
         assert_eq!(test.files.saved(REPO, DOC).unwrap().unreadable, [path]);
         d.close(vec![]).await.unwrap();

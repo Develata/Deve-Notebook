@@ -206,6 +206,34 @@ impl Files {
     }
 
     fn read(&self, repo: RepoId, at: Address, active: &BTreeSet<FileId>) -> io::Result<Inventory> {
+        self.read_with(repo, at, active, |path| fs::read(path))
+    }
+
+    fn read_with(
+        &self,
+        repo: RepoId,
+        at: Address,
+        active: &BTreeSet<FileId>,
+        mut load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Inventory> {
+        // A writer may have replaced an entire generation between
+        // listing and reading. Never mix that partial list into a retry.
+        for _ in 0..4 {
+            match self.scan(repo, at, active, &mut load) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound && self.path().is_dir() => continue,
+                result => return result,
+            }
+        }
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+
+    fn scan(
+        &self,
+        repo: RepoId,
+        at: Address,
+        active: &BTreeSet<FileId>,
+        load: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Inventory> {
         let prefix = prefix(repo, at);
         let mut valid = BTreeMap::new();
         let mut unreadable = Vec::new();
@@ -230,10 +258,11 @@ impl Files {
                 unreadable.push(path);
                 continue;
             }
-            match fs::read(&path).and_then(|bytes| Backup::decode(&bytes)) {
+            match load(&path).and_then(|bytes| Backup::decode(&bytes)) {
                 Ok(b) if b.repo == repo && b.address == at && !b.takes.contains(&file) => {
                     valid.insert(file, b);
                 }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
                 _ => unreadable.push(path),
             }
         }
@@ -250,9 +279,15 @@ impl Files {
         at: Address,
     ) -> Result<(Window, Vec<Backup>), FileError> {
         let mut active = self.0.active.lock().unwrap();
-        let files = self.read(repo, at, &active)?;
-        if let Some(path) = files.unreadable.into_iter().next() {
-            return Err(FileError::Unreadable(path));
+        let mut files = self.read(repo, at, &active)?;
+        if !files.unreadable.is_empty() {
+            // An unreadable successor may have submitted even a draft
+            // which had no request ID in an older generation.
+            for root in &mut files.roots {
+                for entry in &mut root.entries {
+                    entry.text.perhaps = true;
+                }
+            }
         }
         let id = random().map_err(io::Error::other)?;
         if files.takes.contains(&id) || !active.insert(id) {
@@ -264,6 +299,7 @@ impl Files {
                 files: self.clone(),
                 id,
                 prefix: prefix(repo, at),
+                unreadable: files.unreadable,
                 found: files.found,
                 takes: files.takes,
             },
@@ -284,7 +320,7 @@ fn inventory(
     mut unreadable: Vec<PathBuf>,
     path: impl Fn(FileId) -> PathBuf,
 ) -> Inventory {
-    let found: Vec<_> = valid.keys().copied().collect();
+    let mut found: Vec<_> = valid.keys().copied().collect();
     let mut takes: BTreeSet<_> = valid
         .values()
         .flat_map(|b| b.takes.iter().copied())
@@ -297,11 +333,13 @@ fn inventory(
     // ignored file must have a live successor naming it directly, since
     // a takeover always keeps the entire ancestry.
     let covered: BTreeSet<_> = roots.iter().flat_map(|b| b.takes.iter().copied()).collect();
-    for &id in &found {
+    found.retain(|&id| {
         if takes.contains(&id) && !covered.contains(&id) {
             unreadable.push(path(id));
+            return false;
         }
-    }
+        true
+    });
     takes.extend(&found);
     Inventory {
         roots,
@@ -312,6 +350,7 @@ fn inventory(
 }
 
 pub(crate) struct Window {
+    pub unreadable: Vec<PathBuf>,
     files: Files,
     prefix: String,
     id: FileId,

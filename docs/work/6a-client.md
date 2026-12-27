@@ -103,14 +103,14 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 **The backup file,** one per document: version, repository, store, branch, document, the host's key, the IDs of the files it took over, then every `Kept` in order with its mark, `RequestId` and digest, and a SHA-256 over all of it. It is replaced as a whole: temporary file, fsync, rename, fsync of the directory. An empty backup removes the file.
 
-- **At opening** a document takes over every file of its kind that no living one has. One registry in the process gives them out, one opening at a time. A file that another intact file names is ignored, but it is taken over too.
-  1. The new file names every file found, the ignored ones, and every name in their lists. It is on the disk before anything goes.
-  2. The files found are unlinked, and the directory is fsynced.
+- **At opening** a document takes over every intact file of its kind that no living one has. One registry in the process gives them out, one opening at a time. A file that another intact file names is ignored, but it is taken over too.
+  1. The new file names the intact files found, the ignored ones, and every name in their lists. It is on the disk before anything goes.
+  2. Only the covered intact files are unlinked, and the directory is fsynced.
   3. Only then may the new file drop the names, or go when it is empty.
 
   So a crash at any point, and one after it, offers nothing twice.
 - **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed. The marks are set for each file found by itself, before the texts are put together. A text without a mark is surely not in the document only if the ledger was not restored since the text was first sent (`6a-editor.md`, "The marks after a crash").
-- **A damaged file, or one of a newer version,** stays where it is and is reported. No text is ever dropped in silence.
+- **A damaged file, or one of a newer version,** stays where it is. The document opens and the shell reports the paths from `Document::unreadable_backups` after start. A file with contradictory ownership is also left in place. An unreadable successor may have replaced an older file or submitted a draft. Mark every inherited text at that opening as possibly in the document, even without a request ID. Keep the marks in the takeover file. A file gone between listing and reading restarts the inventory from scratch. Four interrupted scans return `WouldBlock`.
 - **Without a host,** or when the document cannot be opened, the shell can still list the texts of the files, all marked.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.

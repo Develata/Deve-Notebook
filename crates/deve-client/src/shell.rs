@@ -346,6 +346,12 @@ pub struct Document {
 }
 
 impl Document {
+    /// After start, show these files to the user. Their contents could
+    /// not be recovered. All inherited texts then carry a warning.
+    pub fn unreadable_backups(&self) -> &[std::path::PathBuf] {
+        self.port.disk.unreadable.get().map_or(&[], Vec::as_slice)
+    }
+
     /// Wait for the first complete snapshot and durable takeover. A
     /// failed opening leaves the files available through [Files::saved].
     pub async fn start(&mut self) -> Result<Start, ClientError> {
