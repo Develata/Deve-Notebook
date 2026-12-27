@@ -1,3 +1,4 @@
+mod line;
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use deve_render::{
     raster::{self, Target},
@@ -92,6 +93,10 @@ pub enum PanelId {
     Status,
     /// Insertion point.
     Caret,
+    /// Input field.
+    Field,
+    /// Refusal above the status.
+    Refusal,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -167,7 +172,9 @@ pub(super) struct Panel {
     pub mode: ModeChoice,
     styles: [Settings; 3],
     right: Option<Page>,
-    pub layers: [LayerInfo; 4],
+    line: Option<line::Line>,
+    refusal: Option<(Document, Page)>,
+    pub layers: [LayerInfo; 6],
     pub selection: Option<Selection>,
     pub pointer_down: bool,
     pub in_right: bool,
@@ -244,11 +251,15 @@ impl Panel {
             mode: ModeChoice::Live,
             styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false)),
             right: None,
+            line: None,
+            refusal: None,
             layers: [
                 PanelId::Body,
                 PanelId::Right,
                 PanelId::Status,
                 PanelId::Caret,
+                PanelId::Field,
+                PanelId::Refusal,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -617,6 +628,8 @@ impl Panel {
             .chain(&self.right)
             .filter_map(move |page| doc.map(|d| (d, page)))
             .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
+            .chain(self.line.iter().map(|l| l.doc.text()))
+            .chain(self.refusal.iter().map(|(d, _)| d.text()))
     }
 
     pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
@@ -696,6 +709,24 @@ impl Panel {
         };
         match id {
             PanelId::Caret => {}
+            PanelId::Field => {
+                let line = self.line.as_ref().unwrap();
+                paint(&line.page, pixels)?;
+                for r in &line.ink {
+                    let left = ((r.x * scale).round() as usize).min(width as usize);
+                    let right = (((r.x + r.width) * scale).round() as usize).min(width as usize);
+                    for row in (r.y * scale).round() as usize
+                        ..(((r.y + r.height) * scale).round() as usize).min(height as usize)
+                    {
+                        for p in pixels[row * stride + left * 4..row * stride + right * 4]
+                            .chunks_exact_mut(4)
+                        {
+                            p.copy_from_slice(&[45, 91, 122, 255]);
+                        }
+                    }
+                }
+            }
+            PanelId::Refusal => paint(&self.refusal.as_ref().unwrap().1, pixels)?,
             PanelId::Status => paint(&self.bar, pixels)?,
             _ => {
                 let page = if id == PanelId::Body {

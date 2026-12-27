@@ -4,6 +4,16 @@ use deve_editor::{Access, Editor, Reason};
 
 pub const UNCONFIRMED: &str =
     "Undo or redo unconfirmed. Close again to leave without confirmation.";
+pub const KEPT: &str = "Not saved. Use Edit to insert, copy or discard the first text.";
+pub const COMPOSING: &str = "Composing…";
+pub fn refused(s: &str, count: usize) -> String {
+    let preview: String = s
+        .chars()
+        .take(512)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    format!("Not in the document ({count})  {preview}")
+}
 pub const CLOSING: &str = "Closing…";
 pub const INVALID: &str = "Could not open this document.";
 pub const LONG: &str = "This document is too long to display.";

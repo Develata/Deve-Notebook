@@ -8594,7 +8594,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_read_only" }]
 
 [[flows]]
 id = "desktop_saved"
-outcome = "The window says \"saved\" only when the host has settled every edit, a deletion included."
+outcome = "The window says \"saved\" only when the host has settled every edit, a deletion included, and no composition or refused text remains."
 surface = "desktop"
 due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"

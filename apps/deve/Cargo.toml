@@ -53,7 +53,7 @@ deve-desktop = { path = "../deve-desktop", features = ["testkit"] }
 
 [dev-dependencies]
 libtest-mimic.workspace = true
-deve-shell = { path = "../../crates/deve-shell" }
+deve-shell = { path = "../../crates/deve-shell", features = ["testkit"] }
 deve-local = { path = "../../crates/deve-local", features = ["testkit"] }
 deve-client = { path = "../../crates/deve-client" }
 # Exercise a real editor against the socket host without linking it into the server.
