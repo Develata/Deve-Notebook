@@ -148,6 +148,9 @@ impl TextClient {
         }
     }
     pub fn call(&self, c: Call) -> Answer {
+        self.dispatch(c, None)
+    }
+    pub(super) fn dispatch(&self, c: Call, _key: Option<(u16, bool)>) -> Answer {
         let Some(view) = self.ivars().view.load() else {
             return Answer::None;
         };
@@ -163,7 +166,7 @@ impl TextClient {
                 return Answer::None;
             };
             #[cfg(feature = "trace")]
-            s.recorder.call(&s.shell, self.ivars().id, &c);
+            s.recorder.call(&s.shell, self.ivars().id, &c, _key);
             let result = s.shell.input((s.clock)(), self.ivars().id, c);
             #[cfg(feature = "trace")]
             {

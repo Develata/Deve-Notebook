@@ -115,12 +115,23 @@ mod writer {
                 eprintln!("Recording failed.");
             }
         }
-        pub(in crate::macos) fn call(&mut self, shell: &Shell, id: TargetId, c: &Call) {
+        pub(in crate::macos) fn call(
+            &mut self,
+            shell: &Shell,
+            id: TargetId,
+            c: &Call,
+            key: Option<(u16, bool)>,
+        ) {
             if self.file.is_none() {
                 return;
             }
             let field = shell.probe_field().is_some_and(|(f, _)| f == id);
-            self.write(json!({"field":field,"call":c}));
+            let mut event = json!({"field":field,"call":c});
+            if let Some((code, repeat)) = key {
+                event["keyCode"] = json!(code);
+                event["repeat"] = json!(repeat);
+            }
+            self.write(event);
             if matches!(c,Call::Mark(w,..) if !w.is_empty()) && self.remaining > 0 {
                 self.remaining -= 1;
                 if self.remaining == 0
@@ -135,7 +146,11 @@ mod writer {
         }
         pub(in crate::macos) fn reply(&mut self, shell: &Shell, a: &Answer) {
             if self.file.is_some() {
-                self.write(json!({"answer":answer(a),"state":state(shell)}));
+                let mut event = json!({"answer":answer(a),"state":state(shell)});
+                if let Answer::Rect(r, _) = a {
+                    event["points"] = json!([r.x, r.y, r.width, r.height]);
+                }
+                self.write(event);
             }
         }
         pub(in crate::macos) fn action(&mut self, shell: &Shell, act: &str) {
@@ -217,7 +232,12 @@ impl Application {
                     .clone()
             };
             let result = client.call(c);
-            let expected = parse(lines.next().ok_or("missing answer")?)?;
+            let mut expected = parse(lines.next().ok_or("missing answer")?)?;
+            if matches!(&result, Answer::Rect(..))
+                && let Some(obj) = expected.as_object_mut()
+            {
+                obj.remove("points");
+            }
             let b = self.view.ivars().borrow();
             if expected
                 != json!({"answer":answer(&result),"state":state(&b.as_ref().unwrap().shell)})

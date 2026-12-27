@@ -46,9 +46,10 @@ impl Shell {
     pub(super) fn leave_field(&mut self) {
         self.input.focus_field = false;
         if let Some(c) = &mut self.input.control
-            && c.field.marked().is_some()
+            && c.pending
         {
             c.field.accept();
+            c.pending = false;
             c.blocked = true;
             self.input.discard = Some(c.id());
         }
@@ -67,17 +68,12 @@ impl Shell {
         {
             return answer;
         }
-        if matches!(call, Call::Mark(..))
-            && c.field.marked().is_none()
-            && (self.retry || self.input.blocked_field)
+        if matches!(call, Call::Mark(..)) && !c.pending && (self.retry || self.input.blocked_field)
         {
             self.input.discard = Some(c.id());
             return Answer::None;
         }
-        if matches!(call, Call::Insert(..))
-            && self.input.blocked_field
-            && c.field.marked().is_none()
-        {
+        if matches!(call, Call::Insert(..)) && self.input.blocked_field && !c.pending {
             return Answer::None;
         }
         let answer = c.input(call, self.input.limit);

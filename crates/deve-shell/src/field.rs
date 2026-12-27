@@ -261,6 +261,7 @@ pub struct Control {
     pub(crate) id: TargetId,
     pub(crate) field: Field,
     pub(crate) blocked: bool,
+    pub(crate) pending: bool,
 }
 impl Control {
     /// Stable identity during this opening.
@@ -279,12 +280,14 @@ impl Control {
             id: TargetId::new(),
             field,
             blocked: false,
+            pending: false,
         }
     }
     /// Apply a call with the editor byte limit.
     pub fn input(&mut self, call: Call, limit: usize) -> Answer {
         if matches!(call, Call::Key) {
             self.blocked = false;
+            self.pending = self.field.marked().is_some();
             return Answer::Done;
         }
         if self.blocked {
@@ -292,7 +295,13 @@ impl Control {
         }
         let f = &mut self.field;
         let ok = match call {
-            Call::Mark(w, s, r) => f.change(&w, Some(s), r, limit),
+            Call::Mark(w, s, r) => {
+                if !f.change(&w, Some(s), r, limit) {
+                    return Answer::None;
+                }
+                self.pending = true;
+                return Answer::Done;
+            }
             Call::Insert(w, r) => f.change(&w, None, r, limit),
             Call::Command(name) => {
                 if f.marked().is_some() {
@@ -309,7 +318,12 @@ impl Control {
             }
             _ => return f.query(&call),
         };
-        if ok { Answer::Done } else { Answer::None }
+        if ok {
+            self.pending = false;
+            Answer::Done
+        } else {
+            Answer::None
+        }
     }
 }
 

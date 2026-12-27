@@ -119,6 +119,9 @@ check() {  # check SELECTION...
 
 if [ "$#" -gt 0 ]; then
   mode=control
+  if [ -z "${CRATE:-}" ] && [ "${1:-}" = -p ] && [ "${2:-}" = deve-desktop ]; then
+    crate=deve-desktop
+  fi
   check "$@"
 else
   mode=product

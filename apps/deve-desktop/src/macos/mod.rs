@@ -114,7 +114,10 @@ define_class!(
         fn accepts(&self)->bool{true}
         #[unsafe(method(keyDown:))]
         fn key(&self,event:&NSEvent){
-            if let Some(client)=self.client() && let Some(context)=self.inputContext(){client.call(Call::Key);context.handleEvent(event);}
+            if let Some(client) = self.client() && let Some(context) = self.inputContext() {
+                client.dispatch(Call::Key, Some((event.keyCode(), event.isARepeat())));
+                context.handleEvent(event);
+            }
         }
         #[unsafe(method_id(inputContext))]
         fn input_context(&self)->Option<Retained<NSTextInputContext>>{

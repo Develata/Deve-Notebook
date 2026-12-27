@@ -70,12 +70,7 @@ impl Shell {
     }
     pub(super) fn composing(&self) -> bool {
         #[cfg(feature = "probe")]
-        if self
-            .input
-            .control
-            .as_ref()
-            .is_some_and(|c| c.field.marked().is_some())
-        {
+        if self.input.control.as_ref().is_some_and(|c| c.pending) {
             return true;
         }
         self.input.composing.is_some()
