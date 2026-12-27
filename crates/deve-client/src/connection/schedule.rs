@@ -22,7 +22,7 @@ struct Lane {
     id: u64,
     live: Option<Box<Stream>>,
     retired: Option<u32>,
-    writes: VecDeque<Open>,
+    writes: Vec<Open>,
 }
 
 impl Lane {
@@ -76,7 +76,7 @@ impl Lane {
             // Earlier requests that were given up can be blocked, or
             // waiting for a retry. They must not hold a later edit back.
             if let Some(result) = self.writes[i].turn(socket, &d.records, upload).await? {
-                let work = self.writes.remove(i).unwrap().item.work;
+                let work = self.writes.remove(i).item.work;
                 let edit = work.edit;
                 d.hub.orders.lock().unwrap().settle(work);
                 if let Some(doc) = &mut self.live {
@@ -96,7 +96,7 @@ impl Lane {
 }
 
 #[derive(Default)]
-pub(super) struct Deck {
+pub(crate) struct Deck {
     lanes: VecDeque<Lane>,
     upload: Option<RequestId>,
     pub up: Option<Instant>,
@@ -113,7 +113,7 @@ impl Deck {
                     id,
                     live: None,
                     retired: None,
-                    writes: VecDeque::new(),
+                    writes: Vec::new(),
                 });
                 self.lanes.len() - 1
             });
@@ -146,7 +146,7 @@ impl Deck {
             if let Some(peer) = peer {
                 open.hello(peer.key);
             }
-            lane.writes.push_back(open);
+            lane.writes.push(open);
         }
         if let Some(peer) = peer {
             for lane in &mut self.lanes {
@@ -160,6 +160,18 @@ impl Deck {
                 if lane.live.as_ref().is_some_and(|d| d.port.ended()) {
                     lane.live = None;
                 }
+            }
+        }
+        // Nothing below the fence could ever have reached the socket.
+        // A stopped worker can no longer advance it. Wake any waiter
+        // that missed the allowance earlier in this same collection.
+        for lane in &mut self.lanes {
+            for lost in lane.writes.extract_if(.., |w| {
+                let status = w.item.disk.status();
+                status.stopped && status.durable < w.item.fence
+            }) {
+                hub.orders.lock().unwrap().settle(lost.item.work);
+                hub.wake.notify_one();
             }
         }
         self.lanes
@@ -210,7 +222,7 @@ impl Deck {
         doc.receive(event, limits)
     }
 
-    pub async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
+    pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         d: &Driver,
         mut socket: Socket<S>,

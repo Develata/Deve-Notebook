@@ -242,6 +242,11 @@ impl Orders {
         Some(item)
     }
 
+    #[cfg(test)]
+    pub fn charged(&self) -> usize {
+        self.used
+    }
+
     pub fn settle(&mut self, work: Material) {
         self.used -= work.plan.bytes().len();
     }

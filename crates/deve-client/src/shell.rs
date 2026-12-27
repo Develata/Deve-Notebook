@@ -548,7 +548,9 @@ impl Document {
                     if status.durable >= fence {
                         break;
                     }
-                    if let Some(kind) = status.failed {
+                    if status.attempted >= fence
+                        && let Some(kind) = status.failed
+                    {
                         return Err(FileError::Io(kind.into()).into());
                     }
                     if status.stopped {

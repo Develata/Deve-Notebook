@@ -300,7 +300,11 @@ records separately.
 
 - An edit waiting for its **first** reservation has sent nothing.
   Abandon or close can withdraw it. After admission even a closed
-  window pays until settlement. A permanently held request can keep
+  window pays until settlement. The exception is a worker stopped
+  below the submit's fence. That request could never have been sent,
+  so collection releases its bytes and the lane. Close tests failure
+  against its own fence, including when an older write is still in flight.
+  A permanently held request can keep
   its space without keeping an idle socket. On a change of key an
   open conflict must reach disk even for a departed window.
 - A first damage report counts even beside a connection. During

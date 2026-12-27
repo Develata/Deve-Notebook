@@ -124,6 +124,66 @@ fn close_rejects_text_without_a_writable_window() {
     }
 }
 
+#[test]
+fn stopped_below_fence_returns_the_bytes_and_releases_the_lane() {
+    let tmp = Scratch::new();
+    let (client, driver) = setup(&tmp);
+    let mut doc = begin(&client, true);
+    opened(&doc);
+    let held = Scratch::new();
+    std::fs::rename(&tmp.0, &held.0).unwrap();
+    doc.send(Request::Backup(vec![example().entries.remove(0).text]))
+        .unwrap();
+    doc.send(edit(1)).unwrap();
+    let ticket = doc.ids.request(EditId(1)).unwrap();
+    let mut deck = crate::connection::Deck::default();
+    let hub = &driver.hub;
+    assert!(deck.collect(hub, doc.peer));
+    assert!(hub.orders.lock().unwrap().charged() > 0);
+    let disk = doc.port.disk.clone();
+    drop(doc);
+    complete(async {
+        while !disk.status().stopped {
+            hub.wake.notified().await;
+        }
+    });
+    assert!(disk.status().failed.is_some());
+    assert!(!deck.collect(hub, None));
+    assert_eq!(hub.orders.lock().unwrap().charged(), 0);
+    assert!(ticket.sent.get().is_none());
+}
+
+#[test]
+fn first_close_after_repair_reports_its_own_write() {
+    for shutdown in [false, true] {
+        let tmp = Scratch::new();
+        let (client, driver) = setup(&tmp);
+        let mut doc = begin(&client, true);
+        opened(&doc);
+        let held = Scratch::new();
+        std::fs::rename(&tmp.0, &held.0).unwrap();
+        if shutdown {
+            client.shutdown();
+            assert!(matches!(
+                complete(doc.next()),
+                Some(HostEvent::Closed { .. })
+            ));
+        }
+        let text = example().entries.remove(0).text;
+        doc.send(Request::Backup(vec![text.clone()])).unwrap();
+        assert!(matches!(
+            complete(doc.close(vec![text.clone()])),
+            Err(ClientError::Files(_))
+        ));
+        assert!(!doc.retired);
+        std::fs::rename(&held.0, &tmp.0).unwrap();
+        complete(doc.close(vec![text.clone()])).unwrap();
+        let b = example();
+        let (_, roots) = driver.hub.files.claim(b.repo, b.address).unwrap();
+        assert_eq!(roots[0].entries[0].text, text);
+    }
+}
+
 fn edit(n: u64) -> Request {
     Request::Submit {
         edit: EditId(n),

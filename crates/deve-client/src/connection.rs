@@ -16,7 +16,8 @@ use deve_model::{
     wire::{Bytes, ErrorCode},
 };
 use deve_protocol::client::Client;
-use schedule::{Deck, pause};
+pub(crate) use schedule::Deck;
+use schedule::pause;
 use socket::{Lost, Socket, wait, watch};
 use tokio::{
     io::{AsyncRead, AsyncWrite},

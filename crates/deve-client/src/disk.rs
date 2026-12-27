@@ -75,6 +75,7 @@ pub(crate) struct Status {
     pub requested: u64,
     pub durable: u64,
     pub failed: Option<io::ErrorKind>,
+    pub attempted: u64,
     pub stopped: bool,
 }
 
@@ -199,6 +200,7 @@ impl Disk {
             if s.latest.is_none() {
                 s.latest = Some(batch);
             }
+            s.status.attempted = n;
             s.status.failed = result.err().map(|e| e.kind());
             let retry = s.status.failed.is_some();
             if !retry {
