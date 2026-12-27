@@ -54,6 +54,10 @@ mod cases {
                 desktop_last_frame();
                 Ok(())
             }),
+            Trial::test("made_input_traces", || {
+                made_input_traces();
+                Ok(())
+            }),
             Trial::test("desktop_typing", || {
                 desktop_typing();
                 Ok(())
@@ -94,6 +98,9 @@ mod cases {
     }
 
     fn page() -> (Fixture, Spawner, NodeId, OpId) {
+        page_with("中文")
+    }
+    fn page_with(text: &'static str) -> (Fixture, Spawner, NodeId, OpId) {
         let mut f = Fixture::initialized();
         configure(&f, &f.store, &f.repo.0);
         let device = root(&f).join("device");
@@ -104,7 +111,7 @@ mod cases {
             let host = f.start();
             let (mut p, _) = host.client().await;
             let doc = make(&f, &mut p, 1, NodeKind::Doc, NodeId::ROOT, "page.md", &[]).await;
-            let rev = splice(&f, &mut p, 2, node(doc), doc, (0, 0), "中文").await;
+            let rev = splice(&f, &mut p, 2, node(doc), doc, (0, 0), text).await;
             data = Some((node(doc), rev));
         });
         let (doc, rev) = data.unwrap();
@@ -235,6 +242,42 @@ mod cases {
         close(app);
     }
 
+    fn made_input_traces() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../deve-desktop/traces/made");
+        let mut traces = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect::<Vec<_>>();
+        assert!(!traces.is_empty());
+        if let Some(raw) = std::env::var_os("DEVE_REPLAY") {
+            traces.push(raw.into());
+        }
+        let bad = fs::read_to_string(root.join("ranges.jsonl"))
+            .unwrap()
+            .replace("[4,5]", "[3,5]");
+        {
+            let text = "中a😀be\u{301}文";
+            let (f, p, doc, _) = page_with(text);
+            let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+            wait(&app, Role::TextRun, text);
+            assert!(app.replay(&bad).is_err(), "accepted wrong marked range");
+            close(app);
+        }
+        for path in traces {
+            let lines = fs::read_to_string(&path).unwrap();
+            let text = "中a😀be\u{301}文";
+            let (f, p, doc, _) = page_with(text);
+            let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+            wait(&app, Role::TextRun, text);
+            app.visibility(true, true, 1.);
+            app.replay(&lines)
+                .unwrap_or_else(|e| panic!("{path:?} {e}"));
+            if !app.done() {
+                close(app);
+            }
+        }
+    }
     fn desktop_typing() {
         let (f, p, doc, rev) = page();
         let app = start(options(&f, &p, doc), &Rc::default());

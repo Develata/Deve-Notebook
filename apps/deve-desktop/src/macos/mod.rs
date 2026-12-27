@@ -2,6 +2,8 @@
 mod client;
 mod fonts;
 mod input;
+#[cfg(any(feature = "trace", feature = "testkit"))]
+mod trace;
 use deve_shell::Call;
 use deve_shell::{MENU, MenuAction};
 use input::{missing, plain};
@@ -59,6 +61,8 @@ pub(super) fn exclude(path: &Path) -> Result<(), ()> {
 
 struct State {
     shell: Shell,
+    #[cfg(feature = "trace")]
+    recorder: trace::Recorder,
     bindings: Vec<client::Binding>,
     #[cfg(feature = "testkit")]
     notifications: (usize, usize),
@@ -207,6 +211,8 @@ impl View {
         if let Some(s) = self.ivars().borrow_mut().as_mut() {
             s.quitting |= quit;
             s.shell.handle((s.clock)(), Event::Close);
+            #[cfg(feature = "trace")]
+            s.recorder.action(&s.shell, "quit");
             // Answer the delegate before a synchronous close can complete.
             s.events.waker.wake_by_ref();
         }
@@ -253,6 +259,8 @@ impl View {
         self.dispatch(None, true);
     }
     fn dispatch(&self, event: Option<Event>, from_input: bool) {
+        #[cfg(feature = "trace")]
+        let probe;
         let (redraw, quit, decision, shown, discard, invalidate) = {
             let mut state = self.ivars().borrow_mut();
             let Some(s) = state.as_mut() else { return };
@@ -268,6 +276,14 @@ impl View {
                 s.shell.handle(now, event);
             }
             let result = s.shell.poll(now, &mut Context::from_waker(&s.events.waker));
+            #[cfg(feature = "trace")]
+            {
+                probe = if s.shown {
+                    s.recorder.begin(&mut s.shell)
+                } else {
+                    None
+                };
+            }
             for layer in &mut s.surfaces {
                 if s.shell.idle() {
                     layer.back = None;
@@ -306,6 +322,10 @@ impl View {
                 invalidate,
             )
         };
+        #[cfg(feature = "trace")]
+        if let Some(id) = probe {
+            self.install(id, true);
+        }
         if redraw {
             self.setNeedsDisplay(true);
         }
@@ -448,6 +468,8 @@ impl Application {
         let worker = connection.start()?;
         view.ivars().replace(Some(State {
             shell,
+            #[cfg(feature = "trace")]
+            recorder: trace::Recorder::default(),
             bindings: vec![],
             #[cfg(feature = "testkit")]
             notifications: (0, 0),

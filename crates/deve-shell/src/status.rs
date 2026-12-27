@@ -4,6 +4,8 @@ use deve_editor::{Access, Editor, Reason};
 
 pub const UNCONFIRMED: &str =
     "Undo or redo unconfirmed. Close again to leave without confirmation.";
+#[cfg(feature = "probe")]
+pub const WRONG_FIXTURE: &str = "Recording refused. Open the input method test document.";
 pub const KEPT: &str = "Not saved. Use Edit to insert, copy or discard the first text.";
 pub const COMPOSING: &str = "Composing…";
 pub fn refused(s: &str, count: usize) -> String {

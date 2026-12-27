@@ -6,6 +6,8 @@ pub use commands::{Command, MENU, MenuAction, MenuItem};
 pub use deve_editor::{Direction, Motion, Unit};
 mod field;
 mod ime;
+#[cfg(feature = "probe")]
+mod probe;
 pub use field::{Answer, Call, Control, TargetId};
 mod panel;
 mod pointer;
@@ -258,6 +260,25 @@ impl Shell {
             .composing
             .as_ref()
             .filter(|f| f.marked().is_some());
+        #[cfg(feature = "probe")]
+        let (field, origin) = if let Some(control) = self
+            .input
+            .control
+            .as_ref()
+            .filter(|_| self.input.focus_field || field.is_none())
+        {
+            (
+                Some(&control.field),
+                Some(deve_render::Rect {
+                    x: 40.,
+                    y: 220.,
+                    width: 1.,
+                    height: 24.,
+                }),
+            )
+        } else {
+            (field, origin)
+        };
         self.panel.blink(field.is_none() && self.front && self.lit);
         self.panel.overlay(
             field,
@@ -276,6 +297,20 @@ impl Shell {
     /// Apply input. Poll afterwards to perform pending client work.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.now = now;
+        #[cfg(feature = "probe")]
+        if self.input.focus_field
+            && matches!(
+                event,
+                Event::Close | Event::Command(_) | Event::Mode(_) | Event::Press(..)
+            )
+        {
+            if let Event::Press(x, y, ..) = event
+                && self.panel.inside(x, y)
+            {
+                return;
+            }
+            self.leave_field();
+        }
         if matches!(
             event,
             Event::Close
@@ -439,7 +474,7 @@ impl Shell {
             self.lit = self.idle() || !self.lit;
             self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
             self.panel
-                .blink(self.lit && self.front && self.input.composing.is_none());
+                .blink(self.lit && self.front && !self.composing());
         }
         if self.effect.is_some() {
             return self.effect.take();

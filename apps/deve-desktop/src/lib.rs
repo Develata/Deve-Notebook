@@ -81,3 +81,25 @@ mod tests {
         }
     }
 }
+
+#[cfg(feature = "trace")]
+fn allowed(success: bool, out: &[u8]) -> bool {
+    success && out == b"1\n"
+}
+/// Check the hypervisor flag before any AppKit initialization.
+#[cfg(feature = "trace")]
+pub fn guest() -> bool {
+    std::process::Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output()
+        .is_ok_and(|o| allowed(o.status.success(), &o.stdout))
+}
+#[test]
+#[cfg(feature = "trace")]
+fn vm_only() {
+    assert!(allowed(true, b"1\n"));
+    assert!(!allowed(false, b"1\n"));
+    for s in ["", "0\n", "11\n", " 1\n"] {
+        assert!(!allowed(true, s.as_bytes()));
+    }
+}

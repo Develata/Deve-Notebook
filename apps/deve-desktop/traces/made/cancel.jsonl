@@ -1,0 +1,9 @@
+{"version":1,"system":"made","source":"test","commit":"fixture","origin":"made","field":true,"selection":false}
+{"field":true,"call":{"Mark":["你",{"start":1,"end":1},null]}}
+{"answer":"done","state":["中a😀bé文","中a😀你bé文",[]]}
+{"field":true,"call":{"Mark":["",{"start":0,"end":0},null]}}
+{"answer":"done","state":["中a😀bé文","中a😀bé文",[]]}
+{"field":true,"call":"Key"}
+{"answer":"done","state":["中a😀bé文","中a😀bé文",[]]}
+{"field":true,"call":"HasMark"}
+{"answer":false,"state":["中a😀bé文","中a😀bé文",[]]}

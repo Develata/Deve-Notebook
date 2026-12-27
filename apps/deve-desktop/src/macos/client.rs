@@ -155,13 +155,38 @@ impl TextClient {
             c,
             Call::Insert(..) | Call::Mark(..) | Call::Unmark | Call::Command(_) | Call::Key
         );
+        #[cfg(feature = "trace")]
+        let (quit, scripted);
         let answer = {
             let mut state = view.ivars().borrow_mut();
             let Some(s) = state.as_mut() else {
                 return Answer::None;
             };
-            s.shell.input((s.clock)(), self.ivars().id, c)
+            #[cfg(feature = "trace")]
+            s.recorder.call(&s.shell, self.ivars().id, &c);
+            let result = s.shell.input((s.clock)(), self.ivars().id, c);
+            #[cfg(feature = "trace")]
+            {
+                s.recorder.reply(&s.shell, &result);
+                let act = s.recorder.pending.take();
+                scripted = act.is_some();
+                quit = act.as_deref() == Some("quit");
+                if !quit && let Some(act) = act {
+                    s.shell.probe_act(&act);
+                    s.recorder.action(&s.shell, &act);
+                }
+            }
+            result
         };
+        #[cfg(feature = "trace")]
+        if quit {
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
+        #[cfg(feature = "trace")]
+        if scripted {
+            view.drive(None);
+            return answer;
+        }
         if change {
             view.drive_input();
         }

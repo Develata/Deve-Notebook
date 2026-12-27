@@ -8,6 +8,12 @@ type Observer = Box<dyn Fn(&Request)>;
 pub(super) struct Input {
     #[cfg(feature = "testkit")]
     pub observer: Option<Observer>,
+    #[cfg(feature = "probe")]
+    pub control: Option<Control>,
+    #[cfg(feature = "probe")]
+    pub focus_field: bool,
+    #[cfg(feature = "probe")]
+    pub blocked_field: bool,
     pub id: TargetId,
     pub limit: usize,
     pub composing: Option<Field>,
@@ -22,6 +28,12 @@ impl Default for Input {
         Self {
             #[cfg(feature = "testkit")]
             observer: None,
+            #[cfg(feature = "probe")]
+            control: None,
+            #[cfg(feature = "probe")]
+            focus_field: false,
+            #[cfg(feature = "probe")]
+            blocked_field: false,
             id: TargetId::new(),
             limit: 0,
             composing: None,
@@ -56,8 +68,24 @@ impl Shell {
     pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {
         self.input.observer = Some(Box::new(f));
     }
+    pub(super) fn composing(&self) -> bool {
+        #[cfg(feature = "probe")]
+        if self
+            .input
+            .control
+            .as_ref()
+            .is_some_and(|c| c.field.marked().is_some())
+        {
+            return true;
+        }
+        self.input.composing.is_some()
+    }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
+        #[cfg(feature = "probe")]
+        if self.input.focus_field {
+            return self.input.control.as_ref().unwrap().id();
+        }
         self.input.id
     }
     /// Take the outstanding instruction to forget preedit.
@@ -142,6 +170,10 @@ impl Shell {
     }
     /// Route an input method call to its original target.
     pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
+        #[cfg(feature = "probe")]
+        if self.input.control.as_ref().is_some_and(|c| c.id() == id) {
+            return self.field_call(now, call);
+        }
         if id != self.input.id
             || self.editor.is_none()
             || self.document.is_none()

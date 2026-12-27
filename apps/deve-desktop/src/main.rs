@@ -29,6 +29,10 @@ fn a_link_uses_the_real_sibling() {
 #[cfg(target_os = "macos")]
 fn main() -> ExitCode {
     use deve_desktop::{Application, Options, arguments};
+    #[cfg(feature = "trace")]
+    if !deve_desktop::guest() {
+        return ExitCode::FAILURE;
+    }
     let Some((store, doc)) = arguments(std::env::args_os().skip(1)) else {
         eprintln!("Usage: deve-desktop --store <dir> --doc <id>");
         return ExitCode::from(2);

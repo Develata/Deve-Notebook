@@ -163,7 +163,7 @@ impl Shell {
             reason
         } else if !self.input.refused.is_empty() {
             status::KEPT.into()
-        } else if self.input.composing.is_some() {
+        } else if self.composing() {
             status::COMPOSING.into()
         } else if let Some(reason) = &self.lost {
             status::lost(reason)

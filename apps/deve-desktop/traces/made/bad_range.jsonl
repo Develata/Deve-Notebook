@@ -1,0 +1,5 @@
+{"version":1,"system":"made","source":"test","commit":"fixture","origin":"made","field":false,"selection":false}
+{"field":false,"call":{"Mark":["你",{"start":1,"end":1},null]}}
+{"answer":"done","state":["中a😀bé文","中a😀bé文",[]]}
+{"field":false,"call":{"Insert":["你好",{"start":0,"end":2}]}}
+{"answer":"done","state":["中a😀bé文","中a😀bé文",["你好"]]}

@@ -19,6 +19,7 @@ impl TargetId {
 
 /// Calls in logical window points and UTF-16 ranges, including the key boundary.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "probe", derive(serde::Serialize, serde::Deserialize))]
 pub enum Call {
     /// A new physical key permits input after our own end.
     Key,
@@ -107,7 +108,33 @@ impl Field {
     pub fn marked(&self) -> Option<Span> {
         self.mark.as_ref().map(|m| m.0.clone())
     }
-    fn replace(&mut self, r: Span, word: &str) {
+    #[cfg(feature = "probe")]
+    pub(super) fn interleave(&mut self, act: &str) {
+        let at = match act {
+            "before" => 0,
+            "after" => self.text.len(),
+            _ => self
+                .marked()
+                .map_or(self.head, |m| self.text.ceil_char_boundary(m.start + 1)),
+        };
+        self.text.insert(at, '!');
+        let shift = |p: &mut usize| {
+            if *p > at || (*p == at && act != "after") {
+                *p += 1;
+            }
+        };
+        shift(&mut self.anchor);
+        shift(&mut self.head);
+        if let Some((r, _, a, b)) = &mut self.mark {
+            shift(&mut r.start);
+            shift(&mut r.end);
+            if act == "before" {
+                shift(a);
+                shift(b);
+            }
+        }
+    }
+    pub(super) fn replace(&mut self, r: Span, word: &str) {
         self.head = r.start + word.len();
         self.anchor = self.head;
         self.text.replace_range(r, word);
