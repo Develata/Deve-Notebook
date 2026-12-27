@@ -483,6 +483,13 @@ impl Link {
         };
         let until = self.until;
         let client = self.session(creating_key).await?;
+        // A command of the journal leaves only on a session of the host's key (D116). The
+        // host takes a command from an agent's session too (D150), so it refuses no longer
+        // for every other key.
+        if matches!(entry.form(), Form::Command(_)) && client.host_key() != Some(creating_key) {
+            let refusal = wire::Error::CommandNeedsHostSession(wire::Empty {});
+            return Ok(Heard::Refused(refusal.into()));
+        }
         let mut answer = within(until, client.call(&call)).await?.map(heard);
         drop(call);
         if matches!(answer, Err(Failure::Size)) {
