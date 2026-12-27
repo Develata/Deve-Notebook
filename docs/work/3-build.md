@@ -315,3 +315,11 @@ Both checks failed before the fix. They inject EIO before and after each of the 
 ### One session check
 
 A write to the folder requires the host session. Check once before choosing the engine or the worker. Extend the existing rebound-session test to both attachment commands. The test passed on both sides of the refactor. Returning a different refusal for each new case separately failed the test twice. Both controls were restored and compared. Five product checks and both Clippys passed.
+
+### Publish and recover through the product
+
+The CLI restart tests run 80 publish scenarios. The native volume supplies 16 stops or failures across the eight steps and 20 saves before the swap. The HFS+ image repeats those, adds a stop and a failure between renames, and stops there with each of the same four saves. Two more cases create a new file in the gap, once followed by a kill and once with the host still running. Reopen the store after the last host exits. Check for no open publish, confirm the record against the heads of MAIN, and replay the actual heads of both the document and any candidate. A hash alone cannot show that the named version still gives those bytes.
+
+For a suffix deletion that leaves just `begin\n` of `begin\nend\n`, either newline could have survived. The app appended at the edge of that slide. Preserve the prefix in an `AmbiguousSlide` candidate. With the prefix `begin` alone the insertion and deletion are unambiguous. Both enter. In the 10,000-byte case the 4,000-byte file enters at two seconds and its previous version remains readable. Empty files and 4,096 bytes still have no candidate at 59,999 ms. At 60,000 ms both copies are in candidates and the documents are back on disk.
+
+The two product checks failed with a 59-second wait and a public collision treated like a collision in the private directory. Pointing the published row at its previous heads and a candidate at its base, while retaining the right fingerprints, failed all five replay tests. Both controls were restored exactly. All 111 ordinary cases in `cli_folder` and Clippy for both targets then passed. Its ignored entry point only runs as a child of a test.

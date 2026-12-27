@@ -53,36 +53,57 @@ fn volume(kind: &str, body: impl FnOnce(&Path)) {
     body(&mount);
 }
 
+fn fixtures(mount: &Path) -> impl FnMut() -> Fixture + '_ {
+    let mut index = 0;
+    move || {
+        index += 1;
+        restarts::prepare(Some(&mount.join(index.to_string())))
+    }
+}
+
+#[test]
+fn hfs_kill_and_io_at_every_step() {
+    volume("HFS+", |mount| {
+        restarts::kill_each(restarts::STEPS.into_iter().chain(["Gap"]), fixtures(mount));
+    });
+}
+
+#[test]
+fn hfs_saves_on_both_sides_of_the_gap() {
+    volume("HFS+", |mount| {
+        restarts::save_each(
+            restarts::SAVE_STEPS.into_iter().chain(["Gap"]),
+            fixtures(mount),
+        );
+    });
+}
+
 #[test]
 fn folder_two_renames() {
     volume("HFS+", |mount| {
-        for (index, step) in ["Gap", "Swap", "Durable", "Close", "OldFile", "Occupied"]
-            .into_iter()
-            .enumerate()
-        {
-            let f = with_editor();
-            let host = root(&f);
-            create(&f, "/a.md");
-            edit(&f, "/a.md", 0, 0, "begin\nend\n");
-            stop(host);
-            let dir = mount.join(index.to_string());
-            fs::create_dir(&dir).unwrap();
-            std::os::unix::fs::symlink(&dir, notes(&f)).unwrap();
-            bind(&f, &dir);
+        let mut next = fixtures(mount);
+        for kill in [true, false] {
+            let f = next();
             let worker = Child::start(&f, "fast");
             scan(&f);
             both(&f, "a.md", "begin\nend\n");
-            if step == "Occupied" {
-                fs::write(f.base.path().join("save-Gap"), "new\nbegin\nend\n").unwrap();
+            fs::write(f.base.path().join("save-Gap"), "new\nbegin\nend\n").unwrap();
+            if kill {
                 worker.arm(&f, "Gap", false);
-            } else {
-                fs::write(f.base.path().join("save-Move"), "new\nbegin\nend\n").unwrap();
-                worker.arm(&f, step, false);
             }
             edit(&f, "/a.md", 10, 0, "app\n");
-            worker.hear(if step == "Occupied" { "Gap" } else { step });
-            if step == "Occupied" {
-                assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"new\nbegin\nend\n");
+            if kill {
+                worker.hear("Gap");
+                assert_eq!(
+                    fs::read(notes(&f).join("a.md")).unwrap(),
+                    b"new\nbegin\nend\n"
+                );
+            } else {
+                // Exercise the exclusive rename with the new file still
+                // present, as well as recovery from a kill in that gap.
+                scan(&f);
+                assert!(!f.base.path().join("save-Gap").exists());
+                both(&f, "a.md", "new\nbegin\nend\napp\n");
             }
             drop(worker);
             let host = Child::start(&f, "fast");
@@ -94,6 +115,7 @@ fn folder_two_renames() {
             both(&f, "a.md", "new\nbegin\nend\napp\n");
             authors(&f, "/a.md", 2, 1);
             stop(host);
+            restarts::recorded(&f, &[("a.md", "new\nbegin\nend\napp\n", None)]);
         }
     });
 }
