@@ -399,12 +399,20 @@ upgrade. A peer's answer cannot stand for all peers.
 
 ### Local work and memory
 
-- At capture, copy the target covers and delivery position together.
+- Run capture on a bounded reader worker off the engine thread. Use
+  one [Reader::at_cut](../../crates/deve-ledger/src/store/reader.rs)
+  snapshot for the target covers and delivery position. Return store
+  errors through the closure so the store can stop. Budget the full
+  scan and pinned pages even on a worker.
   At the receiver freeze A likewise and take the IDs in `pending_frames`
   up to the summary limit plus one (overflow forces exact mode).
   Later short reads test membership against the frozen covers even
   after appends. Use current records to avoid redundant requests.
   Release every read transaction before waiting on a peer or credit.
+  The proposed bounded ledger reads need all raw `heads` rows across
+  branches, repository history, position, ordered admissions, frozen
+  membership, current record states, original signed frames by ID and
+  the bounded pending ID list. Keep storage types inside the ledger.
 - [S1 §7](2-s1.md) gives inclusive L membership. For a chain the
   largest position among the **full** tries of K, including each
   member's own position, describes the covered prefix. There is no
@@ -662,11 +670,11 @@ Limit, Copy, Busy, Timeout, Reset, Authority or Store. Send a terminal
 at most once if allowed. Never wait for an answer.
 
 Give all sync **one** place in [P6's engine rotation](2-p6.md).
-Rotate ready peers there, then ready lanes. A visit does one read job
-(capture, row or bounded page) or one writer slice. Queue only the next
-job. Release reads and hot state before network or credit waits. Charge
-capture including the repository scan as a potentially long read. Yield
-scratch walks between pages. No competing writer.
+Rotate ready peers there, then ready lanes. A visit does one bounded read job
+or one writer slice. Queue only the next job. Dispatch §5 capture
+separately, including the repository scan. Never wait on the engine
+thread for that worker. Release reads and hot state before network or
+credit waits. Yield scratch walks between pages. No competing writer.
 
 - **Proposed rotation.** Observe arrivals and cancellations during the
   visit before returning the sync place to the tail. All runnable locals
@@ -857,6 +865,11 @@ For `sync_resume`, also require these real cases.
   use under full duplex, the reverse lane and local edits becoming
   runnable during a writer visit. Withdraw permission at idle, after
   queueing and during a transaction. Check disk and publications.
+- Append during worker capture. Include unaliased branches, repository
+  history, a pending list just over the limit and an original signature.
+  Check frozen membership, error propagation and engine progress while
+  the worker is paused. As a control, read the position after the append
+  with the old heads and detect the skipped admission.
 - Saturate each pending limit. Keep held and rejected originals, deliver
   an unnamed ancestor and a parent, and defer only excess growth on a
   mixed page. Check later pages, both ends after a kill, zero effects
