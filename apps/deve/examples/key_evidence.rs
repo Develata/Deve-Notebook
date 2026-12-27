@@ -17,9 +17,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         [command, path] if command == "open17" || command == "open18" => {
             let options = if command == "open18" {
-                UnlockOptions::AllowLogN18
+                UnlockOptions::ALLOW_LOG_N_18
             } else {
-                UnlockOptions::Standard
+                UnlockOptions::STANDARD
             };
             let bytes = root_file::open(Path::new(path), passphrase, options)?;
             if bytes.as_slice() != payload {

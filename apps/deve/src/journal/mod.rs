@@ -305,6 +305,11 @@ impl<'r> Journal<'r> {
         })
     }
 
+    /// Make what a look found durable, the names that others removed included (D103).
+    pub fn sync(&self) -> Result<(), StateError> {
+        self.entries.sync()
+    }
+
     /// Work on an entry. `patience` is for its lock, in a role that waits.
     pub fn work(&mut self, id: EntryId, role: Role, patience: Patience) -> Work<'_> {
         Work::new(self, id, role, patience)
@@ -450,6 +455,11 @@ impl<'j> Work<'j> {
             recorded: None,
             unsynced: None,
         }
+    }
+
+    /// The role in which it is done.
+    pub fn role(&self) -> Role {
+        self.state.role()
     }
 
     /// The entry, once it was checked, or as it was made.

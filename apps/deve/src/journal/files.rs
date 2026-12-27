@@ -2,6 +2,7 @@
 
 use super::format::ReadError;
 use crate::key_file::{Directory, check_private_file, is_temp_name};
+pub(super) use crate::key_file::{try_lock, wait_lock};
 #[cfg(test)]
 use crate::test_support::{checkpoint, synced};
 use std::{
@@ -10,13 +11,8 @@ use std::{
     io::{self, Write},
     ops::Deref,
     os::unix::fs::{MetadataExt, PermissionsExt},
-    thread,
     time::{Duration, Instant},
 };
-
-/// How often a waiting command looks at the lock again. `flock` has no time limit of
-/// its own.
-const POLL: Duration = Duration::from_millis(20);
 
 /// How long a work waits for the lock of its entry.
 #[derive(Clone, Copy, Debug)]
@@ -55,31 +51,6 @@ impl Deref for Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         let _ = self.0.unlock();
-    }
-}
-
-/// Take the exclusive lock if it is free.
-pub(super) fn try_lock(file: &File) -> io::Result<bool> {
-    match file.try_lock() {
-        Ok(()) => Ok(true),
-        Err(TryLockError::WouldBlock) => Ok(false),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
-}
-
-/// Take the exclusive lock, waiting for it until the deadline. It is tried once in any case,
-/// and never again when that has passed.
-pub(super) fn wait_lock(file: &File, deadline: Instant) -> io::Result<bool> {
-    loop {
-        if try_lock(file)? {
-            return Ok(true);
-        }
-        #[cfg(test)]
-        checkpoint("blocked");
-        thread::sleep(deadline.saturating_duration_since(Instant::now()).min(POLL));
-        if Instant::now() >= deadline {
-            return Ok(false);
-        }
     }
 }
 

@@ -1,4 +1,5 @@
-//! Version 1 of the first request record. Only public fields are stored.
+//! The first request record: version 1, and version 2, which replaces a rejected one and
+//! says which. Only public fields are stored.
 
 use super::InitError;
 use crate::identity_store::Entry;
@@ -6,11 +7,33 @@ use deve_ledger::{
     Descriptor, check_binding, decode_frame, parse_frame, store::codec::RequestKey, verify_op,
 };
 use deve_model::{
-    ActorId, ActorKind, Caps, OpId, Payload, ProposalScope, RepoId, SignerKey,
-    request::record_checksum,
+    ActorId, ActorKind, AuthorEntry, Caps, IntentId, OpId, Payload, ProposalScope, RepoId,
+    SignerKey, request::record_checksum,
 };
 
+/// The place of a recovery record in its chain.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Link {
+    /// Its number, from 1.
+    pub n: u32,
+    /// The SHA-256 of the whole file before it.
+    pub prev: [u8; 32],
+}
+
+/// What a first grant names, after its full check.
+pub(super) struct First {
+    pub person: AuthorEntry,
+    /// Absent in a grant that was made before D121.
+    pub editor: Option<AuthorEntry>,
+    /// The grant's own label, which is the device's.
+    pub label: String,
+    pub grant: OpId,
+    pub intent: IntentId,
+}
+
 pub(super) struct Record {
+    /// `None` for `init.request`.
+    pub link: Option<Link>,
     pub instance: Vec<u8>,
     pub entry: Entry,
 }
@@ -53,7 +76,14 @@ fn put_blob(bytes: &mut Vec<u8>, value: &[u8]) -> Result<(), InitError> {
 impl Record {
     pub(super) fn encode(&self) -> Result<Vec<u8>, InitError> {
         let mut bytes = Vec::new();
-        bytes.extend_from_slice(&1u16.to_be_bytes());
+        match self.link {
+            None => bytes.extend_from_slice(&1u16.to_be_bytes()),
+            Some(Link { n, prev }) => {
+                bytes.extend_from_slice(&2u16.to_be_bytes());
+                bytes.extend_from_slice(&n.to_be_bytes());
+                bytes.extend_from_slice(&prev);
+            }
+        }
         bytes.extend_from_slice(&self.entry.repo().0);
         put_blob(&mut bytes, &self.instance)?;
         bytes.extend_from_slice(&self.entry.key().creating_key.0);
@@ -72,9 +102,14 @@ impl Record {
             return Err(InitError::InitRecordCorrupt);
         }
         let mut read = Reader(fields);
-        if read.fixed::<2>()? != [0, 1] {
-            return Err(InitError::InitRecordCorrupt);
-        }
+        let link = match read.fixed::<2>()? {
+            [0, 1] => None,
+            [0, 2] => Some(Link {
+                n: u32::from_be_bytes(read.fixed()?),
+                prev: read.fixed()?,
+            }),
+            _ => return Err(InitError::InitRecordCorrupt),
+        };
         let repo = RepoId(read.fixed()?);
         let instance = read.blob()?.to_vec();
         let key = RequestKey {
@@ -103,14 +138,14 @@ impl Record {
         if entry.digest() != digest {
             return Err(InitError::InitRecordCorrupt);
         }
-        Ok(Self { entry, instance })
+        Ok(Self {
+            link,
+            instance,
+            entry,
+        })
     }
 
-    pub(super) fn verified(
-        &self,
-        pin: RepoId,
-        descriptor: Descriptor,
-    ) -> Result<(ActorId, OpId), InitError> {
+    pub(super) fn verified(&self, pin: RepoId, descriptor: Descriptor) -> Result<First, InitError> {
         let [frame] = self.entry.frames() else {
             return Err(InitError::InitRecordCorrupt);
         };
@@ -131,12 +166,20 @@ impl Record {
         let Payload::Grant(grant) = op.payload else {
             return Err(InitError::InitRecordCorrupt);
         };
-        let [person] = grant.authors.as_slice() else {
-            return Err(InitError::InitRecordCorrupt);
-        };
+        // One person, at most one external editor, and nobody else (D121).
+        let (mut person, mut editor) = (None, None);
+        for author in grant.authors {
+            let place = match author.kind {
+                ActorKind::Person => &mut person,
+                ActorKind::ExternalEditor => &mut editor,
+                _ => return Err(InitError::InitRecordCorrupt),
+            };
+            if author.actor == ActorId::ROOT || place.replace(author).is_some() {
+                return Err(InitError::InitRecordCorrupt);
+            }
+        }
+        let person = person.ok_or(InitError::InitRecordCorrupt)?;
         if grant.grantee != self.entry.key().creating_key
-            || person.kind != ActorKind::Person
-            || person.actor == ActorId::ROOT
             || !grant.main
             || grant.proposals != ProposalScope::Any
             || grant.caps != Caps(Caps::ALL_V1)
@@ -145,6 +188,12 @@ impl Record {
         {
             return Err(InitError::InitRecordCorrupt);
         }
-        Ok((person.actor, decoded.id))
+        Ok(First {
+            person,
+            editor,
+            label: grant.label,
+            grant: decoded.id,
+            intent: op.intent,
+        })
     }
 }

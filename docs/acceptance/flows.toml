@@ -9,6 +9,8 @@ obligations = [
   { spec = "crates/deve-model/src/code.rs#codes!", kind = "literals" },
   { spec = "docs/work/2.md#Gate map", kind = "table", column = "Gate" },
   { spec = "docs/work/2-p6.md#Scope", kind = "table", column = "#" },
+  { spec = "docs/work/2-p7.md#Codes of the CLI only", kind = "table", column = "Code", surface = "cli" },
+  { spec = "docs/work/2-s2.md#§8 The code list (A4; r2)", kind = "table", column = "Key-file code", surface = "cli" },
 ]
 
 # Existing library and process test bindings
@@ -5703,7 +5705,7 @@ tests = [
 
 [[flows]]
 id = "ledger_author_rule"
-outcome = "Grants in any order give the same live-grant flag and unique author as the ledger at tip, ignoring revoked grants."
+outcome = "Grants in any order give the same live-grant flag and unique author as the ledger at tip, ignoring revoked grants and external editors."
 surface = "library"
 due = "P6"
 spec = "docs/work/2-p6.md#What the engine and the ledger must give (**O8**)"
@@ -5718,6 +5720,9 @@ tests = [
   { binary = "deve-ledger::ledger_seams", test = "author::empty_live_grant_counts_without_an_actor" },
   { binary = "deve-ledger::ledger_seams", test = "author::tip_and_accumulator_agree_through_revocations" },
   { binary = "deve-ledger::ledger_seams", test = "author::skips_revoked_bodies_and_stops_before_later_rows" },
+  { binary = "deve-ledger::ledger_seams", test = "author::every_short_history_matches_the_set" },
+  { binary = "deve-ledger::ledger_seams", test = "author::only_external_editors_are_absent_from_the_default_binding" },
+  { binary = "deve-ledger::ledger_seams", test = "author::an_actor_is_bound_by_its_entry_as_a_person_beside_one_as_an_editor" },
 ]
 
 [[flows]]
@@ -5835,7 +5840,7 @@ tests = [{ binary = "deve::ipc_init", test = "a_changed_device_is_told_what_a_ho
 
 [[flows]]
 id = "ipc_adopt_author"
-outcome = "Adopt mode over IPC reads every page of the key's grants at one version and returns the same author as the ledger's own read, for none, one, repeated and several actors, and with a revocation on another page than its grant."
+outcome = "Adopt mode over IPC reads every page of the key's grants at one version and returns the same author as the ledger's own read, for none, one, repeated and several actors, for one beside an external editor, and with a revocation on another page than its grant. A revocation between two pages is in the next read only."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#`init` and the identity commands (part 6, H8)"
@@ -6232,9 +6237,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "the original receipt where a terminal record exists"
 covers = ["A1", "G25", "D62"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [{ binary = "deve::cli_kills", test = "cli_journal_resend" }]
 
 [[flows]]
 id = "cli_journal_resend_before_commit"
@@ -6244,21 +6249,21 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "a first settlement where no record exists"
 covers = ["A1", "G25", "D62"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [{ binary = "deve::cli_kills", test = "cli_journal_resend_before_commit" }]
 
 [[flows]]
 id = "cli_journal_resend_waiting"
-outcome = "When only a claim survives a lost reply and its dependency has arrived, restarting the real CLI after a path or input change replays the original journaled request for a fresh judgment with exactly one effect on an independent read."
+outcome = "When only a claim survives a lost reply and its dependency has arrived, restarting the real CLI with the root file moved away replays the original journaled revocation for a fresh judgment with exactly one effect on an independent read."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "a fresh judgment where only a claim exists. Every request has exactly one effect."
 covers = ["A1", "G25", "D62"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [{ binary = "deve::cli_grants", test = "cli_journal_resend_waiting" }]
 
 [[flows]]
 id = "cli_journal_commit_error_resend"
@@ -6268,21 +6273,25 @@ due = "P7"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
 quote = "a resend of the original request gives exactly one effect: through a raw IPC client in P6, and through the real CLI's journal in P7"
 covers = ["A1", "G25", "D62"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_commit_error_resend" }]
 
 [[flows]]
 id = "cli_draft_recovery"
-outcome = "After BaseConflict or BaseNotRepresentable, the real CLI keeps the whole input file or writes positional edits to a recovery file and prints the path so the original input can be recovered intact."
+outcome = "After BaseConflict or BaseNotRepresentable, the real CLI names the user's own file while it still holds the text sent, else a copy, or a recovery file for positional edits, and the original input can be recovered from it intact."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "After a `BaseConflict`, and after a `BaseNotRepresentable` refusal, for both input kinds:\n  - the original input can be recovered whole"
 covers = ["A1", "doc.edit"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [
+  { binary = "deve::cli_drafts", test = "cli_draft_recovery" },
+  { binary = "deve::cli_drafts", test = "cli_refused_draft_no_write" },
+  { binary = "deve::cli_drafts", test = "cli_whole_file_or_pipe_survives_refusal_and_retry" },
+]
 
 [[flows]]
 id = "cli_draft_retry"
@@ -6292,9 +6301,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "it can be redone on the new base;"
 covers = ["A1", "doc.edit"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_drafts", test = "cli_draft_retry" }]
 
 [[flows]]
 id = "cli_refused_draft_no_write"
@@ -6304,9 +6313,12 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "nothing was written to the ledger."
 covers = ["A1", "doc.edit"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [
+  { binary = "deve::cli_drafts", test = "cli_refused_draft_no_write" },
+  { binary = "deve::cli_drafts", test = "cli_draft_recovery" },
+]
 
 [[flows]]
 id = "cli_edit_too_many_changes"
@@ -6332,9 +6344,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "**A2, end to end:**\n  1. a real path resolves to the old ID;\n  2. the directory is then replaced at the same path;"
 covers = ["A2", "tree.delete"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_writes", test = "cli_stale_tree_delete" }]
 
 [[flows]]
 id = "cli_ipc_request_parity"
@@ -6344,9 +6356,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "every shared command, through the CLI and through raw IPC with equal input and permissions: the same typed request"
 covers = ["A4"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_parity", test = "cli_ipc_request_parity" }]
 
 [[flows]]
 id = "cli_ipc_error_parity"
@@ -6356,9 +6368,9 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "every shared command, through the CLI and through raw IPC with equal input and permissions: the same typed request, and the same error codes"
 covers = ["A4"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_parity", test = "cli_ipc_error_parity" }]
 
 [[flows]]
 id = "cli_argument_errors"
@@ -6367,10 +6379,10 @@ surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "CLI argument errors and IPC frame errors, each at its own boundary"
-covers = ["A4"]
-state = "planned"
-mode = "automated"
+covers = ["A4", "Usage"]
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_frame", test = "argument_errors" }]
 
 [[flows]]
 id = "ipc_frame_errors"
@@ -6380,21 +6392,21 @@ due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "CLI argument errors and IPC frame errors, each at its own boundary"
 covers = ["A4"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_parity", test = "ipc_frame_errors" }]
 
 [[flows]]
 id = "cli_json_catalog"
-outcome = "Every command on the S2 list supports --json and returns machine-readable output carrying the specified stable codes."
+outcome = "Every command of the P7 command table except deve host, deve recover and deve check supports --json, and its last line is an outcome that carries the stable code when there is one."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "**Commands:** the S2 list, with `--json`."
 covers = ["S2", "--json"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_catalog", test = "cli_json_catalog" }]
 
 [[flows]]
 id = "cli_help_has_no_side_effects"
@@ -6404,9 +6416,12 @@ due = "P7"
 spec = "docs/work/2.md#S2 — Client protocol and command catalog v1"
 quote = "**CLI rules carried from legacy:** `--help` never changes state"
 covers = ["--help"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [
+  { binary = "deve::cli_frame", test = "help_has_no_side_effects" },
+  { binary = "deve::cli_frame", test = "help_makes_nothing_where_nothing_is" },
+]
 
 [[flows]]
 id = "cli_bare_command_hint"
@@ -6416,9 +6431,9 @@ due = "P7"
 spec = "docs/work/2.md#S2 — Client protocol and command catalog v1"
 quote = "a bare `deve` prints a hint"
 covers = ["usage"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_frame", test = "a_bare_command_gives_a_hint" }]
 
 [[flows]]
 id = "cli_journal_list"
@@ -6428,21 +6443,21 @@ due = "P7"
 spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
 quote = "It shows in-flight or orphaned, the method and the creation time"
 covers = ["request-list"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_list" }]
 
 [[flows]]
 id = "cli_journal_abandon_waiting"
-outcome = "When the user abandons a waiting journal entry, a fresh CLI invocation sees it removed and a separate host request still observes the waiting claim."
+outcome = "When the user abandons a waiting journal entry, a fresh CLI invocation sees it removed and a separate host request still observes the waiting claim. --json says with may_still_commit that a resend which was on its way can commit, and it does once its dependency is there."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2-s2.md#1.12 Choices made here, for sign-off"
 quote = "an abandoned `waiting` entry's claim stays on the host"
-covers = ["D51", "request-abandon"]
-state = "planned"
-mode = "automated"
+covers = ["D51", "request-abandon", "RequestWaiting"]
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_abandon_waiting" }]
 
 [[flows]]
 id = "cli_usable_notebook"
@@ -6452,21 +6467,21 @@ due = "P7"
 spec = "docs/work/2.md#Goal and exit"
 quote = "**Usable:** a headless single-machine notebook, driven by the CLI."
 covers = ["usable"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_owner", test = "cli_usable_notebook" }]
 
 [[flows]]
 id = "cli_checkout"
-outcome = "Given a committed version and a new target outside the data directory, checkout writes that version’s files and an independent read confirms the source ledger is unchanged."
+outcome = "Given a committed version and a new target outside the data directory, checkout writes that version to one new file and an independent read confirms the source ledger is unchanged."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "The test checks the output, and that the source ledger is unchanged."
 covers = ["checkout"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_checkout", test = "a_version_goes_to_one_new_file" }]
 
 [[flows]]
 id = "cli_checkout_existing_target"
@@ -6475,10 +6490,10 @@ surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "It refuses an existing target, and any target inside the data directory."
-covers = ["checkout"]
-state = "planned"
-mode = "automated"
+covers = ["checkout", "CheckoutRefused"]
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_checkout", test = "a_target_that_is_there_or_inside_the_data_is_refused" }]
 
 [[flows]]
 id = "cli_checkout_data_dir"
@@ -6487,10 +6502,10 @@ surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
 quote = "It refuses an existing target, and any target inside the data directory."
-covers = ["checkout"]
-state = "planned"
-mode = "automated"
+covers = ["checkout", "CheckoutRefused"]
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_checkout", test = "a_target_that_is_there_or_inside_the_data_is_refused" }]
 
 [[flows]]
 id = "cli_rejected_genesis_recovery"
@@ -6500,21 +6515,681 @@ due = "P7"
 spec = "docs/work/2-p5.md#Not in P5"
 quote = "a separate recovery record bound to the old record's digest is published"
 covers = ["init", "journal"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "pr"
+tests = [{ binary = "deve::cli_genesis", test = "a_rejected_first_request_is_replaced" }]
 
 [[flows]]
 id = "cli_init_two_configurations"
-outcome = "When a second configuration has initialized the store first, running init again with the first configuration's real journal reports InitLedgerNotEmpty, makes no new signature and keeps its record."
+outcome = "When a second configuration has initialized the store first, running init again with the first configuration's frozen request reports InitLedgerNotEmpty, makes no new signature and keeps its record."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2-p6.md#Parts"
 quote = "P4b's case with A's real journal, recovered with zero new signatures"
 covers = ["init", "journal"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_owner", test = "a_frozen_request_of_a_store_that_another_configuration_began" }]
+
+[[flows]]
+id = "cli_state_root"
+outcome = "With --state-dir, --runtime-dir and an inherited umask of 0200, a write leaves files only under those two directories and in the store, the directories 0700 and the CLI's files 0600, and none in the working directory or the account's own state root."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The state root and the places"
+quote = "The root and every directory in it are created 0700 and checked as P4 §A.3 does it"
+covers = ["O2", "K7"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_writes", test = "cli_state_root" }]
+
+[[flows]]
+id = "cli_state_insecure"
+outcome = "A state root that its mode or an ACL entry opens to another user is refused with StateInsecure before a host is contacted."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The state root and the places"
+quote = "The CLI repairs nothing: anything else is `StateInsecure`."
+covers = ["O2", "StateInsecure"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_frame", test = "an_insecure_state_root" }]
+
+[[flows]]
+id = "cli_repository_lookup"
+outcome = "A command takes the pin from the configuration of its store, refuses a contradicting --repo with PinMismatch, and without either answers RepositoryUnknown."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The state root and the places"
+quote = "it must equal the pin if there is one (`PinMismatch`)"
+covers = ["O2", "RepositoryUnknown", "PinMismatch"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_frame", test = "the_repository_of_a_store" }]
+
+[[flows]]
+id = "cli_host_refusals"
+outcome = "A host of another user (the expected UID is injected), of another protocol version, or behind a socket that cannot be opened ends the command with its own code, and no request is sent."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Codes of the CLI only"
+quote = "| the endpoint belongs to another user (`launch`'s `Peer`) |"
+covers = ["O13", "PeerMismatch", "HostIo", "IncompatibleClient"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_frame", test = "a_host_that_cannot_be_used" },
+  { binary = "deve::cli_frame", test = "a_host_of_another_version" },
+]
+
+[[flows]]
+id = "cli_exit_codes"
+outcome = "A committed, a refused, a misspelled and an unanswered command exit with 0, 1, 2 and 3, and the JSON outcome names the same class."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Output, exit codes and waiting"
+quote = "The command left no request in the journal, so running it again cannot repeat an effect."
+covers = ["O4", "Usage", "RequestUnanswered"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_writes", test = "cli_exit_codes" }]
+
+[[flows]]
+id = "cli_deadline"
+outcome = "With --deadline-ms and a host that never answers, the CLI exits with 1 before its request is published and with 3 after it, within the bound."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Output, exit codes and waiting"
+quote = "after it: `DeadlineExceeded`, exit 3, and the entry stays."
+covers = ["O4", "D116", "DeadlineExceeded"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_writes", test = "cli_deadline" },
+  { binary = "deve::cli_frame", test = "the_deadline" },
+  { binary = "deve::cli_faults", test = "a_deadline_that_passes_at_the_files" },
+]
+
+[[flows]]
+id = "cli_path_inputs"
+outcome = "The same literal name reached by --path and by --path-encoded resolves to one node, each refused form gives InvalidPath with no host contacted, and an unknown --id never falls back to a path."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#§7 Names and paths (D48)"
+quote = "Two exclusive inputs, both rooted at `ROOT`"
+covers = ["tree.resolve", "InvalidPath"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_reads", test = "a_node_has_two_spellings_and_an_id" }]
+
+[[flows]]
+id = "cli_name_output"
+outcome = "A name with a newline, ESC or a bidirectional control is printed to people only in its encoded form, and that form pasted back resolves to the same node."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#§7 Names and paths (D48)"
+quote = "Control characters, ESC and bidirectional controls never reach the terminal raw."
+covers = ["tree.list"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_reads", test = "a_name_is_printed_as_a_path_that_leads_back" },
+  { binary = "deve::cli_reads", test = "a_terminal_gets_no_raw_control_character" },
+]
+
+[[flows]]
+id = "cli_read_commands"
+outcome = "History with its filters, anchors, branches, grants and a tree listing over several pages print through the CLI what a raw client reads at the same version."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The commands"
+quote = "The names follow the wire's methods, so that one list serves both."
+covers = ["history.list", "anchor.list", "branch.alias.list", "identity.grants", "tree.list"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_reads", test = "every_listing_is_what_a_raw_client_reads" },
+  { binary = "deve::cli_reads", test = "a_branch_is_found_by_its_name" },
+]
+
+[[flows]]
+id = "cli_checkout_tree"
+outcome = "A tree checkout has its version, then one line per node in ID order with parent IDs and names, and the same bytes when the host pages it differently."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Checkout"
+quote = "So the same version always gives the same file"
+covers = ["checkout", "view.checkout"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_checkout", test = "an_export_is_a_line_for_each_node_and_document_however_the_host_pages" }]
+
+[[flows]]
+id = "cli_checkout_atomic"
+outcome = "A CLI killed while it writes a checkout leaves no file or the whole file under the target's name, and one whose target appears meanwhile leaves nothing of its own there."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Checkout"
+quote = "leaves no file under the target's name, or the whole one, never a part of it"
+covers = ["checkout"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_checkout", test = "a_killed_checkout_leaves_its_target_whole_or_absent" },
+  { binary = "deve::cli_checkout", test = "a_target_that_appears_meanwhile_is_left_alone" },
+]
+
+[[flows]]
+id = "cli_write_commands"
+outcome = "Each tree, anchor, undo, redo and branch write of the CLI has its effect on a fresh read after a reopen, and an undo covers every document its intent changed."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The commands"
+quote = "Every write draws a fresh request ID and intent, and prints both."
+covers = ["doc.create", "dir.create", "doc.edit", "tree.rename", "tree.move", "tree.delete", "tree.restore", "anchor.create", "undo.intent", "redo.ops", "branch.alias.put", "branch.alias.remove"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_writes", test = "cli_write_commands" },
+  { binary = "deve::cli_writes", test = "an_undo_covers_every_document_of_its_intent" },
+]
+
+[[flows]]
+id = "cli_merge_confirmation"
+outcome = "--merge commits on a stated stale base after a typed yes on a terminal and is refused with NeedsConfirmation without one."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#Errata after D52"
+quote = "restriction is enforced at P7's CLI edge"
+covers = ["--merge", "G13", "NeedsConfirmation"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_writes", test = "cli_merge_confirmation" },
+  { binary = "deve::cli_prompt", test = "only_a_typed_yes_confirms" },
+  { binary = "deve::cli_prompt", test = "without_a_terminal_nobody_answers" },
+]
+
+[[flows]]
+id = "cli_journal_rerun_stops"
+outcome = "After a lost reply, running the same create again gives the original receipt and RecoveredPending, and one document exists."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "it stops after the last with `RecoveredPending`, without running the new command"
+covers = ["A1", "RecoveredPending"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_rerun_stops" }]
+
+[[flows]]
+id = "cli_journal_rerun_guard"
+outcome = "While an entry of the same method with the same target or the same named input stays without a terminal receipt, the CLI answers NeedsConfirmation and changes nothing, and --new-action runs it."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "it may be the same user action, and running the new command could repeat its effect"
+covers = ["A1", "NeedsConfirmation", "--new-action"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_journal", test = "cli_journal_rerun_guard" },
+  { binary = "deve::cli_journal", test = "equal_frames_of_two_commands_are_two_actions" },
+  { binary = "deve::cli_grants", test = "two_ways_to_revoke_one_grant_are_two_actions" },
+]
+
+[[flows]]
+id = "cli_journal_own_action"
+outcome = "With an entry that was never sent, a write to another target commits, and one with a missing path fails with its own code; both name that entry, and the host still answers unknown for it."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "The CLI does not ask the host about it, send it or check it, and goes on."
+covers = ["D101"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_own_action" }]
+
+[[flows]]
+id = "cli_journal_result_waits"
+outcome = "After request resend showed an entry's result, the entry is still there, and the re-run of its action gives the result and stops with RecoveredPending, once."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "The entries stay for their own action"
+covers = ["D101", "request-resend"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_result_waits" }]
+
+[[flows]]
+id = "cli_journal_crash_windows"
+outcome = "A CLI killed in any window of S2's crash table leaves a state from which the re-run of its action reaches that row's outcome with one effect."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "what the next command of the same action finds, and what follows"
+covers = ["A1", "G25", "K7"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_kills", test = "cli_journal_crash_windows" },
+  { binary = "deve::cli_kills", test = "a_killed_resend_can_be_run_again" },
+  { binary = "deve::cli_kills", test = "a_killed_abandon_can_be_run_again" },
+  { binary = "deve::cli_kills", test = "a_leftover_file_is_not_an_entry" },
+]
+
+[[flows]]
+id = "cli_journal_order"
+outcome = "request resend --all settles orphaned entries in creation order, also two of one second."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "works on those entries up to step 3, in creation order"
+covers = ["request-resend"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_order" }]
+
+[[flows]]
+id = "cli_journal_in_flight"
+outcome = "While one CLI waits for its answer, request resend and abandon report its entry as in flight and leave it, and a re-run of its action waits, then goes on, or past its bound ends with RequestInFlight and nothing made."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "Then it stops with `RequestInFlight`, and has made nothing."
+covers = ["D101", "RequestInFlight"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_in_flight" }]
+
+[[flows]]
+id = "cli_journal_corrupt_entry"
+outcome = "An entry whose bytes, request ID or file name was changed is reported as JournalCorrupt by request list and resend and never sent, and a write to another target goes on."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "Otherwise the CLI reports `JournalCorrupt` and never sends the entry."
+covers = ["JournalCorrupt"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_journal", test = "cli_journal_corrupt_entry" },
+  { binary = "deve::cli_journal", test = "a_damaged_entry_is_listed_whatever_store_it_names" },
+]
+
+[[flows]]
+id = "cli_journal_foreign_entry"
+outcome = "An entry of a moved store is reported as JournalInstanceMismatch and one of a replaced device key as JournalKeyUnavailable; neither is sent under another identity, a write to another target goes on, and one to the same target asks for confirmation if the device key was replaced."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "An entry is never resent under another key."
+covers = ["JournalInstanceMismatch", "JournalKeyUnavailable"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_journal", test = "an_entry_of_another_key_is_only_sent_under_that_key" },
+  { binary = "deve::cli_journal", test = "an_entry_of_another_place_is_never_sent" },
+]
+
+[[flows]]
+id = "cli_journal_rejected_record"
+outcome = "A rejected receipt with a detail over 64 KiB leaves one record with the entry and the whole detail in the directory of rejected requests before the entry leaves the journal."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "the material and the stable error in one file"
+covers = ["A1", "request.detail"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_rejected_record" }]
+
+[[flows]]
+id = "cli_journal_restored_store"
+outcome = "When the store is restored after request resend showed a result and before the entry's own action was given it, the re-run settles the request again and reports what the restored store then holds, with one effect."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "With nothing, the resend settles once, in the restored history"
+covers = ["A1", "G25"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_restored_store" }]
+
+[[flows]]
+id = "cli_journal_abandon_unknown"
+outcome = "Abandoning an entry of unknown status is refused with NotAbandonable, and the entry stays. Only a command is removed that was made under a key which is not the host's now, or whose author is not the author of the host's session now. In the first case it takes no effect later once the removal is durable, also when the host has that key again. In the second, one that was sent before still commits as long as a grant that is not revoked names its author, and --json says so with may_still_commit."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "the CLI says to resend the entry, since a resend settles once."
+covers = ["D51", "D116", "D128", "D145", "D147", "request-abandon", "NotAbandonable"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_journal", test = "cli_journal_abandon_unknown" },
+  { binary = "deve::cli_journal", test = "a_command_of_an_old_host_key_can_be_given_up" },
+  { binary = "deve::cli_journal", test = "a_command_of_another_author_can_be_given_up" },
+  { binary = "deve::cli_journal", test = "a_command_that_was_given_up_can_still_commit" },
+]
+
+[[flows]]
+id = "cli_journal_result_unprinted"
+outcome = "When standard output closes before the result is written, the CLI exits with 3, the entry stays, and the next run of the same action prints the same receipt."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The result comes before the unlink"
+quote = "So a result is never removed from the journal before it has been written out."
+covers = ["O5"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_journal", test = "cli_journal_result_unprinted" }]
+
+[[flows]]
+id = "cli_init_adopt"
+outcome = "On a new state root with a restored ledger and root file, adopt prints this device's key and author, signs nothing, and a grant to that key lets its host write."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` and the root key"
+quote = "`init --adopt` prints the local one."
+covers = ["init", "G15"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_owner", test = "a_restored_machine_adopts_its_repository" }]
+
+[[flows]]
+id = "cli_adopted_ledger_lost"
+outcome = "After init --adopt, an ordinary init against a missing or empty store answers LedgerLost and never begins a second ledger under that repository's ID."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#The state root and the places"
+quote = "While it is there, create mode without an `init.request` makes no store and freezes no request"
+covers = ["init", "LedgerLost"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_owner", test = "an_adopted_repository_is_never_begun_again" }]
+
+[[flows]]
+id = "cli_card_refused"
+outcome = "When the card is refused, init leaves no request with the host, and the next run shows the card again."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` and the root key"
+quote = "is `CardRefused`, with nothing sent"
+covers = ["init", "G15", "CardRefused"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_owner", test = "a_refused_card_sends_nothing_and_is_shown_again" }]
+
+[[flows]]
+id = "cli_init_resume"
+outcome = "An init killed at any point, or whose reply was lost, is finished by a re-run with the same request and one grant, also when the host settles that request while the card is shown, and the journal never holds it."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` is not in the journal"
+quote = "`init` resumes from it already: status, then the same bytes."
+covers = ["init", "O6"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_owner", test = "a_killed_init_is_finished_by_the_next" },
+  { binary = "deve::cli_owner", test = "an_init_whose_reply_is_lost_is_run_again" },
+  { binary = "deve::cli_owner", test = "a_request_that_settles_while_the_card_is_shown" },
+]
+
+[[flows]]
+id = "cli_grant_revoke"
+outcome = "A grant and its revocation through the CLI allow and then refuse a write by that device, and a revoked device's later grants are listed as a warning. A grant without --caps or --label signs nothing. One that takes the default author of its device away says so before the yes, and under --json with takes_default_author. So does one of an earlier command, with its receipt."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` and the root key"
+quote = "One root-signed `Grant`"
+covers = ["grant", "revoke", "D128", "D145", "D147"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_grants", test = "cli_grant_revoke" },
+  { binary = "deve::cli_grants", test = "later_grants_of_a_revoked_device_are_told_of" },
+  { binary = "deve::cli_grants", test = "a_person_is_shown_what_a_grant_does" },
+  { binary = "deve::cli_grants", test = "a_recovered_grant_says_what_it_takes_away" },
+  { binary = "deve::cli_grants", test = "a_program_is_told_what_a_grant_takes_away" },
+  { binary = "deve", test = "cli::args::govern::tests::what_is_not_said_is_not_signed" },
+]
+
+[[flows]]
+id = "cli_external_editor"
+outcome = "After init, the device's first grant names a person and an external editor, and a write is the person's. A repository whose first grant names the person alone gets an editor by deve grant, and its writes stay the person's. An --author without a kind signs nothing."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` and the root key"
+quote = "**The first grant names two authors** (D121)"
+covers = ["init", "grant", "D121"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_grants", test = "an_editor_leaves_the_commands_to_the_person" },
+  { binary = "deve::cli_grants", test = "a_person_is_shown_what_a_grant_does" },
+  { binary = "deve::cli_owner", test = "a_script_creates_a_repository_without_a_terminal" },
+  { binary = "deve", test = "cli::args::govern::tests::what_is_not_said_is_not_signed" },
+]
+
+[[flows]]
+id = "ipc_default_author_beside_editor"
+outcome = "A device whose grants name a person and an external editor writes as the person through the real host, and a device with only an external editor gets AuthorNotBound."
+surface = "ipc"
+due = "P7"
+spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
+quote = "Another device has the one actor that its grants name beside external editors, which can be an agent."
+covers = ["N9", "D121", "AuthorNotBound"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_writes", test = "a_device_writes_as_its_person_beside_an_external_editor" },
+  { binary = "deve::ipc_writes", test = "ipc_session_author_fixed" },
+]
+
+[[flows]]
+id = "cli_revoke_batch_resume"
+outcome = "A batch revocation, its entry limit lowered for the test, killed between batches and at each file it publishes, is finished by a re-run at the original cut with one chain, which settles a grant to the key left unsent meanwhile and lists it at the end; a second run meanwhile is RequestInFlight."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#6.2 Revoking a device (P4; D50)"
+quote = "It first settles the batches already sent, by their original IDs"
+covers = ["D50", "revoke", "RequestInFlight"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_revoke", test = "cli_revoke_batch_resume" },
+  { binary = "deve::cli_revoke", test = "two_runs_never_continue_one_revocation" },
+  { binary = "deve::cli_revoke", test = "a_later_batch_that_cannot_be_sent_keeps_its_action" },
+]
+
+[[flows]]
+id = "cli_revoke_batch_rejected"
+outcome = "A rejected batch, injected for the test, is reported and ends its action; the next --batch run takes a new cut and revokes the grants still live, also after a kill at any step in between."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#6.2 Revoking a device (P4; D50)"
+quote = "**A rejected batch ends the action**"
+covers = ["D50", "revoke"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_revoke", test = "cli_revoke_batch_rejected" },
+  { binary = "deve::cli_revoke", test = "a_batch_that_the_host_rejects" },
+]
+
+[[flows]]
+id = "cli_revoke_unsent_grant"
+outcome = "A grant whose process died before it was sent is settled and revoked by one run of revoke device of its key; its own re-run gives the result, says that the grant was revoked and makes no second one, and no later request resend gives the device its rights back. A grant made before the store was moved is not passed either: revoke device answers NeedsConfirmation."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#1.8 The CLI's request journal"
+quote = "a revocation must first settle what could still add to the thing it revokes."
+covers = ["grant", "revoke"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_grants", test = "cli_revoke_unsent_grant" },
+  { binary = "deve::cli_grants", test = "a_grant_from_before_the_store_moved_is_not_passed" },
+]
+
+[[flows]]
+id = "cli_revoke_cut_mismatch"
+outcome = "A cut file changed on disk, or a re-run with another reason, is JournalCorrupt and revokes nothing."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#6.2 Revoking a device (P4; D50)"
+quote = "refuses a file that does not match its action as `JournalCorrupt`"
+covers = ["revoke", "JournalCorrupt"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_revoke", test = "cli_revoke_cut_mismatch" }]
+
+[[flows]]
+id = "cli_revocation_draft"
+outcome = "A revocation whose body is over the operation limit is refused before signing, with a durable draft of its inputs."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#6.2 Revoking a device (P4; D50)"
+quote = "It saves the unsigned inputs"
+covers = ["revoke", "BaseNotRepresentable"]
+state = "required"
+lane = "pr"
+heavy = true
+tests = [{ binary = "deve::cli_grants", test = "cli_revocation_draft" }]
+
+[[flows]]
+id = "cli_revocation_too_large"
+outcome = "A device revocation that does not fit one request is refused with RevocationTooLarge, which names the bytes, the limit and the number of grants, and without --batch revokes nothing."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#6.2 Revoking a device (P4; D50)"
+quote = "giving the bytes, the limit and the number of grants. Nothing is sent."
+covers = ["D50", "revoke", "RevocationTooLarge"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve::cli_grants", test = "a_revocation_that_does_not_fit_one_request" }]
+
+[[flows]]
+id = "cli_revocation_lost"
+outcome = "When the store goes back to before a revocation that had its receipt, revoke device ends with RevocationLost and names the grant that is live again, whoever had revoked it, and also when a batch was rejected."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` and the root key"
+quote = "The command then ends with `RevocationLost`, and names the grant."
+covers = ["revoke", "RevocationLost"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_grants", test = "a_revocation_that_the_store_lost_is_told_of" },
+  { binary = "deve::cli_revoke", test = "a_grant_that_somebody_else_revoked_is_named_when_it_is_back" },
+  { binary = "deve::cli_revoke", test = "what_is_lost_comes_before_a_rejection" },
+]
+
+[[flows]]
+id = "cli_root_restore"
+outcome = "A root file restored from a backup or a card opens with the new passphrase and signs a grant, and a card or a backup of another repository is refused."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#`init` and the root key"
+quote = "§A's restores, to a new file with a new passphrase"
+covers = ["G15", "root"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_owner", test = "each_failure_of_a_key_file_has_its_code" },
+  { binary = "deve::cli_grants", test = "a_restored_root_file_signs" },
+]
+
+[[flows]]
+id = "cli_key_file_codes"
+outcome = "Each key-file failure that an input can cause ends the real CLI with its one code of S2 §8, a final symlink and a FIFO as KeyPathRefused apart from plain I/O."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#§8 The code list (A4; r2)"
+quote = "P7 maps each where it arises to `KeyPathRefused`"
+covers = ["RootCiphertextTooLarge", "RootMalformedHeader", "RootWorkFactorAboveCap", "RootWrongPassphraseOrDamaged", "RootDamagedAfterUnwrap", "RootPayloadTooLarge", "RootFileMissing", "UnsafePath", "RootFileConflict", "EmptyPassphrase", "RootPayloadMalformed", "RootPayloadInconsistent", "RootPinMismatch", "IdentityConflict", "IdentityNeedsRestore", "CardMalformed", "CardRepoMismatch", "DeviceKeyInsecureDirectory", "DeviceKeyInsecureFile", "DeviceKeyInvalid", "KeyPathRefused", "KeyFileIo"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::cli_owner", test = "each_failure_of_a_key_file_has_its_code" },
+  { binary = "deve::cli_owner", test = "what_a_root_file_holds_has_its_code" },
+]
+
+[[flows]]
+id = "cli_key_file_faults"
+outcome = "Each key-file error that no input of the CLI can cause has its one code of S2 §8 too. The error itself is injected into the CLI's table of codes, and no command is run: an encryption that does not start, a new file that does not verify, an unlock lock that fails, no random bytes, a device key that cannot be encoded, and a signed operation that does not read back as it was given."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-s2.md#§8 The code list (A4; r2)"
+quote = "Each class, and each error `apps/deve` returns, maps to one code."
+covers = ["RootEncryptFailed", "RootVerificationMismatch", "UnlockLockFailed", "DeviceKeyEncodeFailed", "RandomUnavailable", "SignRefused"]
+state = "required"
+lane = "pr"
+tests = [{ binary = "deve", test = "cli::error::owner::tests::what_no_input_can_cause_has_its_code_too" }]
+
+[[flows]]
+id = "cli_local_refusals"
+outcome = "An unknown branch alias, an unknown entry ID, an unreadable input, a missing terminal, and an I/O error on the journal, on a checkout's target or on a key file each end with their own code and change nothing."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Codes of the CLI only"
+quote = "None is recorded, and none crosses the wire."
+covers = ["O13", "BranchNotFound", "PathNotADocument", "EntryNotFound", "InputUnreadable", "TerminalRequired", "StateIo", "CheckoutIo"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_writes", test = "a_name_that_leads_elsewhere_is_refused" },
+  { binary = "deve::cli_writes", test = "a_wrong_input_contacts_nobody" },
+  { binary = "deve::cli_journal", test = "cli_journal_abandon_unknown" },
+  { binary = "deve::cli_journal", test = "cli_journal_corrupt_entry" },
+  { binary = "deve::cli_checkout", test = "a_target_that_is_there_or_inside_the_data_is_refused" },
+  { binary = "deve::cli_owner", test = "nobody_to_ask_changes_nothing" },
+  { binary = "deve::cli_owner", test = "what_a_root_file_holds_has_its_code" },
+]
+
+[[flows]]
+id = "cli_genesis_recovery_refusals"
+outcome = "Recovery without a record, with a request that is not rejected, on an initialized store, or on a damaged chain gives its own code and publishes nothing. With its output closed it publishes nothing either, and without a configuration it creates no file at all."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#A rejected first genesis"
+quote = "Whatever stops the command before step 6 changes nothing but"
+covers = ["init", "InitNoRecord", "InitNotRejected"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_genesis", test = "a_recovery_that_may_not_be_changes_nothing" },
+  { binary = "deve::cli_genesis", test = "a_recovery_whose_receipt_nobody_gets_publishes_nothing" },
+]
+
+[[flows]]
+id = "cli_genesis_recovery_kill"
+outcome = "A recovery killed at any point of its table leaves a chain from which init and the next recovery behave as the table says."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#A rejected first genesis"
+quote = "**After a kill:**"
+covers = ["init", "journal"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_genesis", test = "a_killed_recovery_leaves_a_chain_to_go_on_from" }]
+
+[[flows]]
+id = "cli_size_and_memory"
+outcome = "An observation: the product binary's size with and without owner, and the CLI's peak memory when it sends a 16 MiB edit, are recorded."
+surface = "cli"
+due = "P7"
+spec = "docs/work/2-p7.md#Scope"
+quote = "The binary's growth from `owner`; the build without it"
+covers = ["Q5"]
+kind = "observation"
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
+external = { artifact = "evidence/{source_sha}/p7/{os}/cli_size_and_memory.json", fields = ["source_sha", "toolchain", "os", "binary_identity", "command", "size_with_owner", "size_without_owner", "cli_peak"] }
 
 # P8 — Phase exit
 
