@@ -408,6 +408,53 @@ fn long_covers_agree() {
     }
 }
 
+/// Reverts of many controls at once, of reverts too, on branches and in random
+/// orders: one cascade reaches a control through several of its listers. All
+/// modes give the reference's output after every event.
+#[test]
+fn nested_batch_reverts_agree() {
+    let mut repeats = 0;
+    for seed in 0..48 {
+        let cfg = TextUndoConfig {
+            text: TextHistoryConfig {
+                replicas: 2 + seed as usize % 3,
+                steps: 60,
+                ..TextHistoryConfig::default()
+            },
+            control_percent: 65,
+            revert_percent: 70,
+            max_revert_targets: 6,
+            ..TextUndoConfig::default()
+        };
+        let events = text_undo_history(&mut Rng::new(0xd114_5000 + seed), &cfg);
+        let lists: BTreeMap<OpId, &[OpId]> = events
+            .iter()
+            .filter_map(|e| match &e.op {
+                TextOp::Revert { targets } => Some((e.id, targets.as_slice())),
+                _ => None,
+            })
+            .collect();
+        // Reverts whose list, or the lists in it, name a control twice.
+        repeats += lists
+            .values()
+            .filter(|list| {
+                let below = list.iter().filter_map(|t| lists.get(t)).copied().flatten();
+                let mut named: Vec<OpId> = list.iter().chain(below).copied().collect();
+                named.sort_unstable();
+                named.windows(2).any(|w| w[0] == w[1])
+            })
+            .count();
+        let random = random_delivery_order(&events, &mut Rng::new(seed + 1));
+        let creation: Vec<usize> = (0..events.len()).collect();
+        let want = compare_undo(&events, &creation);
+        assert_eq!(compare_undo(&events, &random), want);
+        for order in [creation, random] {
+            compare_checked(&events, &order, 64);
+        }
+    }
+    assert!(repeats > 100, "{repeats}");
+}
+
 /// The sequence that needs every part of D114 at once: an undo of 65
 /// inserts, cancelled, in force again and cancelled again, and a concurrent
 /// insert of the same intent that arrives at every place. If that is before

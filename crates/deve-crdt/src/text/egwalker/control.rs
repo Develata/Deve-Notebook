@@ -77,6 +77,7 @@
 
 use super::store::{Kind, Store};
 use crate::replay::Step;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BinaryHeap};
 
 /// Counts of one version, by event index (module docs).
@@ -96,10 +97,16 @@ pub(super) struct Flip {
     pub(super) undone: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many control ops the cascades queued.
+    static QUEUED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The cascade's bookkeeping.
 #[derive(Default)]
 struct Cascade {
-    /// Control ops whose count changed, still to visit, by index.
+    /// Control ops whose count changed, still to visit, by index, each once.
     heap: BinaryHeap<u32>,
     /// Every control op whose count changed: effective before the cascade.
     before: BTreeMap<u32, bool>,
@@ -141,10 +148,6 @@ pub(super) fn propagate(
     let mut cascade = Cascade::default();
     contribute(kind, list.iter().copied(), on, counts, &mut cascade)?;
     while let Some(t) = cascade.heap.pop() {
-        // Duplicates are adjacent in a max-heap of equal keys.
-        while cascade.heap.peek() == Some(&t) {
-            cascade.heap.pop();
-        }
         let was = cascade.was_effective(t)?;
         let now = counts.get(t)? == 0;
         if was != now {
@@ -197,8 +200,14 @@ fn contribute(
                 }
             }
             Kind::Revert => {
-                cascade.before.entry(t).or_insert(old == 0);
-                cascade.heap.push(t);
+                // Queued once, however many of its listers change: they are
+                // all handled before `t` is (module docs).
+                if let Entry::Vacant(first) = cascade.before.entry(t) {
+                    first.insert(old == 0);
+                    cascade.heap.push(t);
+                    #[cfg(test)]
+                    QUEUED.set(QUEUED.get() + 1);
+                }
             }
             Kind::Insert | Kind::Delete => return Err("control contribute: primary source"),
         }
@@ -209,6 +218,8 @@ fn contribute(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::{EgWalkerText, TextReplica};
+    use deve_model::{ActorId, Frontier, IntentId, IntentKey, OpId, TextEvent, TextOp};
 
     struct Flat(Vec<u32>);
 
@@ -219,6 +230,57 @@ mod tests {
         fn set(&mut self, i: u32, value: u32) -> Step<()> {
             self.0[i as usize] = value;
             Ok(())
+        }
+    }
+
+    /// `k` undos of one insert, `k` reverts that each list all of them, and
+    /// one revert of all the reverts. The last one's two cascades read each
+    /// undo in `k` lists and queue it once: `2k` pushes each, not `k² + k`. Every
+    /// list entry is still counted.
+    #[test]
+    fn each_target_is_queued_once() {
+        for k in [4, 8, 16, 32] {
+            let mut text = EgWalkerText::new();
+            let mut id = 0;
+            let mut apply = |parents: &[OpId], op: TextOp| {
+                id += 1;
+                let event = TextEvent {
+                    id: OpId::from_u64(id),
+                    author: ActorId::from_u64(1),
+                    intent: IntentId::from_u64(id),
+                    text_parents: parents.iter().copied().collect::<Frontier>(),
+                    auth_deps: Frontier::root(),
+                    op,
+                };
+                let before = (QUEUED.get(), text.stats().control_edges);
+                text.apply(&event).unwrap();
+                let queued = QUEUED.get() - before.0;
+                (event.id, queued, text.stats().control_edges - before.1)
+            };
+            let insert = TextOp::Insert {
+                pos: 0,
+                text: "x".to_owned(),
+            };
+            let (first, ..) = apply(&[], insert);
+            let target = IntentKey {
+                author: ActorId::from_u64(1),
+                intent: IntentId::from_u64(1),
+            };
+            let undos: Vec<OpId> = (0..k)
+                .map(|_| apply(&[first], TextOp::Undo { target }).0)
+                .collect();
+            let revert = |targets: &[OpId]| TextOp::Revert {
+                targets: targets.to_vec(),
+            };
+            let reverts: Vec<OpId> = (0..k).map(|_| apply(&undos, revert(&undos)).0).collect();
+            let (_, queued, entries) = apply(&reverts, revert(&reverts));
+            // The move to the parents advances `k - 1` reverts, one cascade
+            // of `k` undos each. In the two cascades of the event itself all
+            // undos turn on and read their one insert.
+            let advanced = k * (k - 1);
+            assert_eq!(queued, advanced + 2 * 2 * k, "{k}");
+            assert_eq!(entries, advanced + 2 * (k * k + k) + 2 * k, "{k}");
+            text.check_invariants().unwrap();
         }
     }
 
