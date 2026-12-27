@@ -3,7 +3,6 @@
 
 use super::*;
 use ActorKind::*;
-use std::collections::BTreeSet;
 
 fn authorize(
     e: &mut Engine,

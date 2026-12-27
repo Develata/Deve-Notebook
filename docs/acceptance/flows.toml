@@ -2366,7 +2366,7 @@ external = { artifact = "evidence/{source_sha}/p5-6/product_features_empty_inver
 
 [[flows]]
 id = "product_features_deve"
-outcome = "For default and no-default deve features the product check exits 0 with deve's own testkit, the test seams of host::Env, absent on normal and build edges."
+outcome = "For default and no-default deve features the product check exits 0 with deve's own testkit, the test seams of host::Env, absent on normal and build edges. The deve tests also type-check without default features."
 surface = "external"
 due = "P6"
 spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)"

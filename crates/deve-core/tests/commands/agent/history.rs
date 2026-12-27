@@ -1,7 +1,7 @@
 //! Derive binds and signing decisions solely from the input statements,
 //! the held keys and the clock. Compare with fresh and delayed commands.
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 struct Statement {
     id: OpId,
@@ -28,12 +28,8 @@ fn issue(
     }
 }
 
-// Expiration affects signing only. At bind, ignore revoked grants for
-// uniqueness but keep them (and other keys) for the all-agent check.
-fn author(history: &[Statement], device: &str, held: bool) -> Option<ActorId> {
-    if !held {
-        return None;
-    }
+// Expiration affects signing only. Ignore revoked grants for uniqueness.
+fn default_author(history: &[Statement], device: &str) -> Option<ActorId> {
     let actors: BTreeSet<_> = history
         .iter()
         .filter(|g| !g.revoked && g.device == device)
@@ -43,12 +39,38 @@ fn author(history: &[Statement], device: &str, held: bool) -> Option<ActorId> {
     if actors.len() != 1 {
         return None;
     }
-    let who = *actors.first().unwrap();
-    history
+    actors.first().copied()
+}
+
+// The kind check also considers other keys and revoked grants.
+fn disqualifies(g: &Statement, who: ActorId) -> bool {
+    g.authors
         .iter()
-        .flat_map(|g| &g.authors)
-        .all(|&(id, kind)| id != who || kind == Agent)
-        .then_some(who)
+        .any(|&(id, kind)| id == who && kind != Agent)
+}
+
+fn author(history: &[Statement], device: &str, held: bool) -> Option<ActorId> {
+    if !held {
+        return None;
+    }
+    let who = default_author(history, device)?;
+    (!history.iter().any(|g| disqualifies(g, who))).then_some(who)
+}
+
+// Count only a two-author grant that alone rules out the unique default.
+// Grants reach the ledger sorted by actor ID, whatever order we issued.
+fn decisive_position(history: &[Statement], device: &str) -> Option<&'static str> {
+    let who = default_author(history, device)?;
+    let mut bad = history.iter().filter(|g| disqualifies(g, who));
+    let only = bad.next()?;
+    if bad.next().is_some() || only.authors.len() != 2 {
+        return None;
+    }
+    Some(if only.authors.iter().any(|&(id, _)| id < who) {
+        "second author decides"
+    } else {
+        "first author decides"
+    })
 }
 
 // All test grants cover tree creation on main. They have no parents,
@@ -80,6 +102,11 @@ fn actor_at(n: usize) -> ActorId {
     ActorId::from_u64(50 + n as u64)
 }
 
+// External editors sort on both sides of the six actors (50 to 55).
+fn editor(n: usize) -> (ActorId, ActorKind) {
+    (ActorId::from_u64([49, 60, 61][n]), ExternalEditor)
+}
+
 fn random_grant(
     engine: &mut Engine,
     device: &'static str,
@@ -107,7 +134,7 @@ fn random_grant(
         authors.push(if pick(3) == 0 {
             (actor_at((a + 1 + pick(5)) % 6), KINDS[pick(KINDS.len())])
         } else {
-            (actor_at(10 + pick(3)), ExternalEditor)
+            editor(pick(3))
         });
     }
     let lease = match pick(5) {
@@ -152,7 +179,7 @@ impl Model {
                     e,
                     690 + i as u64,
                     d,
-                    vec![(actor_at(i), Agent), (actor_at(10 + i), ExternalEditor)],
+                    vec![(actor_at(i), Agent), editor(i)],
                     if i == 0 { 2 } else { 0 },
                 )
             })
@@ -213,8 +240,8 @@ impl Model {
 pub(super) fn compare() {
     let mut counts = BTreeMap::new();
     let mut count = |what: &'static str| *counts.entry(what).or_insert(0usize) += 1;
-    // Keep the 576 commands but reset twice as often. A mixed-kind grant
-    // permanently disqualifies its actor, even after revocation.
+    // Use short histories so some actors stay eligible. A single non-agent
+    // entry rules out that actor forever, even if the grant is revoked.
     for seed in 1..=24_u64 {
         let db = Db::host();
         let mut e = db.engine();
@@ -238,11 +265,18 @@ pub(super) fn compare() {
             model.change(&mut e, i, step, &mut pick);
             bound.removed |= !model.present[i];
             for (j, device) in KEYS.into_iter().enumerate() {
+                let expected = model.current(j);
                 assert_eq!(
                     e.open_session(key(device)).unwrap().author(),
-                    model.current(j),
+                    expected,
                     "fresh {seed} {step} {device}"
                 );
+                if model.present[j]
+                    && expected.is_none()
+                    && let Some(position) = decisive_position(&model.history, device)
+                {
+                    count(position);
+                }
             }
             let now = model.current(i);
             let who = bound.author.or(now).unwrap_or(actor("P"));
@@ -298,6 +332,8 @@ pub(super) fn compare() {
         "committed",
         "expired at boundary while bound",
         "multiple eligible grants",
+        "first author decides",
+        "second author decides",
         "removed",
         "committed after return",
         "unheld at bind",
