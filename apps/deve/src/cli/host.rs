@@ -90,7 +90,11 @@ impl host::Hooks for Spawned {
 }
 
 /// Serve a store until a signal, or until it is idle if it was spawned.
-pub(super) fn serve(config: host::Config) -> Result<(), Said> {
+pub(super) fn serve(
+    mut config: host::Config,
+    memory: Option<&std::ffi::OsStr>,
+) -> Result<(), Said> {
+    host::size::configure(&mut config, memory).map_err(|e| format!("deve host: {e}"))?;
     let mut env = host::Env::product().map_err(|e| format!("deve host: runtime: {e}"))?;
     if config.spawned {
         env.pipe = Some(Box::new(io::stdout()));

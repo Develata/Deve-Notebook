@@ -10,6 +10,7 @@ mod receipt;
 mod serve;
 mod settle;
 mod signals;
+pub(crate) mod size;
 mod stream;
 #[cfg(test)]
 #[path = "../../tests/common/grant.rs"]
@@ -53,6 +54,7 @@ pub use versions::{
 
 /// D137 (1). Check the host high water through the final reads in run A.
 const VIEW_BYTES: u64 = 72 << 20;
+const REPLICA_BYTES: u64 = 96 << 20;
 
 /// Inputs fixed for one host lifetime.
 #[derive(Clone)]
@@ -83,6 +85,9 @@ pub struct Config {
     /// estimate. At zero every write reloads its document from the log. A
     /// default of 96 MiB follows D137 (1).
     pub replica_budget: u64,
+    /// Local redb cache budget in bytes.
+    pub cache_bytes: usize,
+    memory: Option<size::Allowance>,
     /// Enable idle shutdown.
     pub spawned: bool,
     /// Continuous time without connections or work.
@@ -104,7 +109,9 @@ impl Config {
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
             view_budget: VIEW_BYTES,
-            replica_budget: 96 << 20,
+            replica_budget: REPLICA_BYTES,
+            cache_bytes: Options::default().cache_bytes,
+            memory: None,
             spawned: false,
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),

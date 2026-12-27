@@ -112,6 +112,25 @@ impl Log {
         }
         Ok(log)
     }
+    pub(super) fn memory(&self, config: &super::Config) {
+        let Some(a) = config.memory else { return };
+        let mut sink = self.0.lock().expect("host log");
+        if a.below_min {
+            let _ = sink.line(format_args!("cgroup below 128 MB, using minimum sizes"));
+        }
+        let _ = sink.line(format_args!(
+            "memory bytes={} source={} views={} replicas={} redb={} connections={} connection_bytes={}",
+            a.bytes, a.source, config.view_budget, config.replica_budget, config.cache_bytes,
+            config.limits.connections, config.limits.connection_bytes
+        ));
+        let v = config.reads.versions;
+        let m = config.missing;
+        let _ = sink.line(format_args!(
+            "memory versions={} version_bytes={} missing={} missing_bytes={}",
+            v.entries, v.bytes, m.entries, m.bytes
+        ));
+    }
+
     pub(super) fn event(&self, event: Event) {
         use Event::*;
         let mut sink = self.0.lock().expect("host log");
