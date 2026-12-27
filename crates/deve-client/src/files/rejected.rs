@@ -28,6 +28,10 @@ fn filename(key: SignerKey, id: RequestId, sum: &[u8]) -> String {
 pub struct Record(PathBuf);
 
 impl Record {
+    pub(super) fn from_path(path: &Path) -> Option<Self> {
+        named(path.file_name()?.to_str()?).then(|| Self(path.to_owned()))
+    }
+
     /// Location of the record in the private directory.
     pub fn path(&self) -> &Path {
         &self.0

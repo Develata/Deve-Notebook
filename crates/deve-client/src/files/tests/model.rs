@@ -188,3 +188,63 @@ fn a_replacement_offers_one_complete_generation_or_an_empty_file_disappears() {
         assert_eq!(end.len(), old.len() + usize::from(!expected.is_empty()));
     }
 }
+
+// Exercise the public reader on real file images. The same directory
+// image can result from several cuts, including cuts in a temporary file.
+#[test]
+fn the_overview_offers_each_text_once_at_every_takeover_cut() {
+    let mut cuts = 0;
+    let mut distinct = Vec::new();
+    let mut check = |disk: &Disk| {
+        cuts += 1;
+        if distinct.contains(disk) {
+            return;
+        }
+        let tmp = Scratch::new();
+        let files = Files::open(&tmp.0).unwrap();
+        let b = example();
+        let stem = prefix(b.repo, b.address);
+        for (file, backup) in disk {
+            let path = files.path().join(format!("{stem}{}.bak", hex(file)));
+            let mut bytes = vec![];
+            backup.write_with(&mut bytes, &backup.takes).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let page = files.overview().unwrap();
+        assert!(page.unreadable.is_empty() && !page.more);
+        let saved = files.saved(b.repo, b.address).unwrap();
+        if disk.is_empty() || disk.values().any(|backup| backup.entries.is_empty()) {
+            assert!(page.documents.is_empty());
+            assert!(saved.texts.is_empty());
+        } else {
+            let [row] = page.documents.as_slice() else {
+                panic!("expected one document")
+            };
+            assert_eq!(row.texts.len(), 2, "duplicate or lost word in {disk:?}");
+            assert!(row.texts.iter().all(|t| t.perhaps && t.come == 1));
+            assert_eq!(words(&saved.texts), ["a", "b"]);
+        }
+        distinct.push(disk.clone());
+    };
+    for committed in [false, true] {
+        let first = Model {
+            stable: initial(),
+            committed,
+            ..Default::default()
+        };
+        first.run([5; 16], None, |one| {
+            check(&one);
+            let second = Model {
+                stable: one,
+                committed,
+                ..Default::default()
+            };
+            second.run([6; 16], None, |two| check(&two));
+        });
+    }
+    assert!(cuts > 1000);
+    println!(
+        "checked {cuts} cuts in {} distinct file images",
+        distinct.len()
+    );
+}

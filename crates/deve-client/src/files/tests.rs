@@ -70,6 +70,10 @@ fn one_claim_per_window_even_while_the_first_is_taking_over() {
         first.takes,
         BTreeSet::from([[1; 16], [2; 16], [3; 16], [9; 16]])
     );
+    // The new window owns its sources even before the first save.
+    let page = files.overview().unwrap();
+    assert!(page.documents[0].open);
+    assert_eq!(page.documents[0].texts.len(), 2);
     let (mut second, none) = files.claim(b.repo, b.address).unwrap();
     assert!(none.is_empty());
     second.save(&text("c")).unwrap();
@@ -94,6 +98,25 @@ fn one_claim_per_window_even_while_the_first_is_taking_over() {
     let saved = files.saved(b.repo, b.address).unwrap();
     assert_eq!(words(&saved.texts), ["c"]);
     assert!(saved.texts[0].perhaps);
+}
+
+#[test]
+fn another_window_still_has_the_document_open_without_a_backup_of_its_own() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let (mut first, _) = files.claim(b.repo, b.address).unwrap();
+    let (second, _) = files.claim(b.repo, b.address).unwrap();
+    first.save(&text("a")).unwrap();
+    drop(first);
+    // The remaining window has not published anything. The start page
+    // must still defer to it when it finds the first window's text.
+    let page = files.overview().unwrap();
+    assert_eq!(page.documents.len(), 1);
+    assert_eq!(page.documents[0].texts.len(), 1);
+    assert!(page.documents[0].open);
+    drop(second);
+    assert!(!files.overview().unwrap().documents[0].open);
 }
 
 #[test]
@@ -207,6 +230,15 @@ fn contradictory_ownership_never_silently_discards_words() {
     let saved = files.saved(target.repo, target.address).unwrap();
     assert_eq!(words(&saved.texts), ["c"]);
     assert_eq!(saved.unreadable.len(), 2);
+    let page = files.overview().unwrap();
+    assert_eq!(page.documents[0].texts.len(), 1);
+    assert_eq!(
+        page.unreadable,
+        [
+            (a.clone(), io::ErrorKind::InvalidData),
+            (b.clone(), io::ErrorKind::InvalidData),
+        ]
+    );
     let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
     let result = window.save_using(
         &joined(roots),

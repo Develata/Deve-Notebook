@@ -1,10 +1,12 @@
 //! The private directory is shared by the application's windows. Its
 //! advisory lock is held through the last write, even during shutdown.
 mod commands;
+mod overview;
 mod rejected;
 mod replace;
 pub(crate) use commands::CommandStore;
 pub use commands::TreeCommands;
+pub use overview::{Overview, Refusal, SavedDocument, TextSize};
 pub(crate) use rejected::Writing;
 pub use rejected::{Record, RejectedRequest};
 
@@ -56,8 +58,23 @@ pub struct Files(Arc<Directory>);
 struct Directory {
     home: PathBuf,
     _lock: File,
-    active: Mutex<BTreeSet<FileId>>,
+    active: Mutex<Claims>,
     trees: Mutex<BTreeSet<RepoId>>,
+}
+
+// A window can be live before its first publication or after removing
+// an empty backup. Keep its address until drop, independently of which
+// predecessors are still waiting to be retired.
+#[derive(Default)]
+struct Claims {
+    windows: BTreeMap<FileId, (RepoId, Address)>,
+    predecessors: BTreeSet<FileId>,
+}
+
+impl Claims {
+    fn contains(&self, id: &FileId) -> bool {
+        self.windows.contains_key(id) || self.predecessors.contains(id)
+    }
 }
 
 fn sync_file(file: &File) -> io::Result<()> {
@@ -134,6 +151,13 @@ pub(crate) fn prefix(repo: RepoId, at: Address) -> String {
     format!("{}-{}-{}-", hex(&repo.0), hex(&at.branch.0), hex(&at.doc.0))
 }
 
+fn temporary(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .and_then(|s| s.strip_prefix(".client-")?.strip_suffix(".tmp"))
+        .and_then(id)
+        .is_some()
+}
+
 pub(super) struct Temp {
     pub file: File,
     path: Option<PathBuf>,
@@ -188,13 +212,7 @@ impl Files {
         for entry in fs::read_dir(&home)? {
             let entry = entry?;
             let name = entry.file_name();
-            if name
-                .to_str()
-                .and_then(|s| s.strip_prefix(".client-")?.strip_suffix(".tmp"))
-                .and_then(id)
-                .is_some()
-                && entry.file_type()?.is_file()
-            {
+            if temporary(&name) && entry.file_type()?.is_file() {
                 fs::remove_file(entry.path())?;
             }
         }
@@ -234,7 +252,7 @@ impl Files {
         &self,
         repo: RepoId,
         at: Address,
-        claiming: Option<&BTreeSet<FileId>>,
+        claiming: Option<&Claims>,
         mut load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Result<Inventory, FileError> {
         // A writer may have replaced an entire generation between
@@ -256,7 +274,7 @@ impl Files {
         &self,
         repo: RepoId,
         at: Address,
-        claiming: Option<&BTreeSet<FileId>>,
+        claiming: Option<&Claims>,
         load: &mut impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Result<Inventory, FileError> {
         let prefix = prefix(repo, at);
@@ -336,10 +354,11 @@ impl Files {
             }
         }
         let id = random().map_err(io::Error::other)?;
-        if files.takes.contains(&id) || !active.insert(id) {
+        if files.takes.contains(&id) || active.contains(&id) {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        active.extend(&files.found);
+        active.windows.insert(id, (repo, at));
+        active.predecessors.extend(&files.found);
         Ok((
             Window {
                 files: self.clone(),
@@ -440,7 +459,7 @@ impl Window {
         if !self.found.is_empty() {
             let mut active = self.files.0.active.lock().unwrap();
             for old in self.found.drain(..) {
-                active.remove(&old);
+                active.predecessors.remove(&old);
             }
             self.takes.clear();
         }
@@ -450,7 +469,7 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         self.retire();
-        self.files.0.active.lock().unwrap().remove(&self.id);
+        self.files.0.active.lock().unwrap().windows.remove(&self.id);
     }
 }
 

@@ -7,7 +7,7 @@ use deve_model::{
 
 const REPO: RepoId = RepoId([9; 32]);
 
-fn sample(id: u8, repo: RepoId, command: TreeCommand) -> (TreeEntry, Vec<u8>) {
+pub(in crate::files) fn sample(id: u8, repo: RepoId, command: TreeCommand) -> (TreeEntry, Vec<u8>) {
     let author = ActorId([1; 32]);
     let branch = BranchId::MAIN;
     let base = CommandBase {

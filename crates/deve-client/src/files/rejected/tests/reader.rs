@@ -117,6 +117,15 @@ fn reads_the_existing_edit_undo_tree_paged_and_conflict_files() {
         assert_eq!(kept.code, code);
         assert_eq!(kept.request, bytes);
         assert_eq!(kept.receipt, r);
+        let page = files.overview().unwrap();
+        let [row] = page.rejected.as_slice() else {
+            panic!("missing rejection for {method:?}");
+        };
+        assert_eq!(row.record, record);
+        assert_eq!(
+            (row.repo, row.method, row.node, row.code),
+            (kept.repo, method, kept.node, code)
+        );
         files.dispose(&record).unwrap();
     }
 }
