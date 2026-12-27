@@ -24,7 +24,8 @@ that depends on an earlier one and wait to show it. It skips versions
 it cannot read and looks again after an upgrade. You see when a
 transfer is queued, a change is waiting or a version was skipped.
 When space for waiting changes runs out, the receiver still takes
-repairs. The sender keeps deferred changes and tries again.
+repairs. New edits can still arrive while earlier changes wait.
+The sender keeps deferred changes for the next comparison.
 
 ## One person with four devices
 
@@ -119,7 +120,8 @@ rounds, manifests and archive receipts for [epochs v2](epochs-v2.md).
 
 In **one committed source read**, take the covers of §2 and the local
 delivery position `(generation, n₀, fpₙ₀)`. Freeze S by its covers.
-Finish §§2–5 for this cut before advancing to that position. A concurrent
+Check the end of §§2–5 for this cut before scanning from that position.
+Only Done certifies the recorded prefix (§7). A concurrent
 append belongs to the suffix even if its height is smaller than every
 height just sent.
 
@@ -592,21 +594,23 @@ No in-session retries. Zero counts close empty sequences explicitly.
      End even if a later page succeeds. Release page storage in either
      case. For larger plans await Ready before each further page.
 5. **Finish.** → `End(pages,slots,bytes)` must match Plan and actual counts,
-   including zeros. With no deferral, recheck source heads locally for
-   the cut. Return ← `Done(position,states,headGap?)` citing End.
-   Only a matching Done advances the source. Drop the plan and release
-   comparison scratch after its last lane. Retain the position until
-   the next Done.
-   * On any deferral require ← `Incomplete(position)` citing End. Keep
-     the previous position, if any. Report a pending limit locally.
-     Start no new live plan. Finish the reverse cut or its outstanding
-     row so a short direction cannot repeatedly interrupt a longer one.
-     The endpoint issuing Incomplete also originates those reverse
-     plans and stops starting rows before sending it. Ordered delivery
-     identifies any outstanding plan. Both initial cuts must still run.
-     After both replies retire the link. Reconnect automatically with
-     capped backoff and compare from the ledgers. A permanent gap can
-     repeat, so retain backoff across such reconnects.
+   including zeros. Recheck source heads locally for the cut. Release
+   the plan and, after the last lane using it, comparison scratch.
+   * If all plans on this lane through this End have no deferrals,
+     return ← `Done(position,states,headGap?)` citing End. Only a
+     matching Done advances the contiguous recorded prefix.
+   * Otherwise return ← `Incomplete(position)` citing End, including
+     after later clean plans. Remember one bit per lane until a new
+     comparison. Keep the last covered position, if any. Report the
+     pending limit. A Recorded for a later page cannot fill the gap.
+   * Both replies move the **scan** through the named position. Follow
+     from there even after an incomplete initial cut. Leave the other
+     lane running, including any queue ticket, grant or unfinished cut.
+     Do not retain a list of holes. Schedule a fresh comparison on a
+     later connection with capped backoff, even if no more edits arrive.
+     Keep following meanwhile. For a planned retry let both current
+     units finish, including queued pages, before closing. Keep backoff
+     across repeated gaps. A support change still requires §1 recovery.
 6. **Follow.** Read §1's next batch of rows and go straight to Transfer,
    exact only. At tip, wait on the already registered watch, rechecking
    the latest value before sleeping. Coalesce wakes. Wake on
@@ -640,7 +644,8 @@ Forget remote reports after this unit. Only §4's E volunteers pending IDs.
 every interleaving each lane's matched Done implies §5's record cover.
 Concurrent writes can only grow R. Each first admission is in the cut
 or one later numbered commit. By §1 induction no Done skips a row, even
-an all-filtered one. A commit between finding tip and sleeping changes
+an all-filtered one. After a hole the scan can pass it but that lane
+cannot issue Done again on this connection. A commit between finding tip and sleeping changes
 the watched value and stays observable. Registering afterwards could
 miss the last wake forever. Progress needs fair service, sufficient
 resources, timely delivery and a suffix retained until read.
@@ -872,8 +877,9 @@ For `sync_resume`, also require these real cases.
   with the old heads and detect the skipped admission.
 - Saturate each pending limit. Keep held and rejected originals, deliver
   an unnamed ancestor and a parent, and defer only excess growth on a
-  mixed page. Check later pages, both ends after a kill, zero effects
-  of withheld trials, no skipped positions and progress on reoffer.
+  mixed page. Keep following across a version gap, with the reverse
+  lane queued. Check later pages, both ends after a kill, zero durable
+  effects of deferral, no false completion and progress on reoffer.
 
 These checks leave deployment, authentication, G4 export, remote mode,
 A6 under continuous edits and all five product obligations open.

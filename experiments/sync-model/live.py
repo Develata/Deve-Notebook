@@ -101,6 +101,7 @@ class Follow:
         self.log, self.sink, self.limit = log, sink, limit
         self.binding = context(log.peer), context(sink)
         self.cursor = None
+        self.incomplete = False
         # One indivisible read in this sequential model.
         self.target = log.tip
         self.active = Delta(log.peer, sink, limit)
@@ -118,7 +119,9 @@ class Follow:
         source = self.log.peer
         keys = []
         size = 0
-        end = self.cursor
+        # After a checked End, target is the scan position. The covered
+        # cursor stays behind if any plan on this lane had a hole.
+        end = self.target
         # Check even at tip (or ahead) for eviction and prefix mismatch.
         for _ in range(max(1, self.log.tip.number - end.number)):
             row = self.log.after(end)
@@ -129,7 +132,7 @@ class Follow:
             total = size + sum(source.kept[k].op.weight for k in eligible)
             # A single oversized commit gets a multi-page plan of its own.
             if len(keys) + len(eligible) > self.limit.items or total > self.limit.payload:
-                if end != self.cursor:
+                if end != self.target:
                     break
                 keys = eligible
                 end = position
@@ -137,7 +140,7 @@ class Follow:
             keys.extend(eligible)
             size = total
             end = position
-        if end != self.cursor:
+        if end != self.target:
             self.target = end
             # Exact offers avoid echoing bodies, including a peer's own edits.
             self.active = Transfer(source, self.sink, self.limit, keys, set())
@@ -145,9 +148,11 @@ class Follow:
 
     def finish(self, transfer):
         self.check()
-        if transfer is None or transfer is not self.active or not transfer.done:
+        if transfer is None or transfer is not self.active or not transfer.scanned:
             raise Stop("incomplete or stale transfer")
-        self.cursor = self.target
+        self.incomplete |= not transfer.done
+        if not self.incomplete:
+            self.cursor = self.target
         self.active = None
 
 

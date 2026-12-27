@@ -224,20 +224,24 @@ slice. The judge checks remaining records and bytes for new unadmitted
 frames before writing anything. A no-room report leaves a hole, and
 the rest of the slice can still repair the pool. The transaction event
 lists stored or duplicate IDs, possibly none. Each withheld event
-reports a slot of that same
-turn. Its page gets Deferred and its unit gets Incomplete instead of
-a completion. The other direction drains its current unit. Reset
-indicates an automatic fresh comparison to the caller. The model has
+reports a slot of that same turn. Its page gets Deferred. This lane
+returns Incomplete for this and every later plan until reconnect.
+Both directions keep following. Tests drive the later reconnect
+explicitly. The model has
 no timer, no real capacity holds and no speculative storage. It
 does not implement the ledger interface needed for this in production.
 
 [test_pending.py](test_pending.py) fills 1,024 slots or 32 MiB and
 offers the last parent. Both refused it under the old rule. It also
 takes 2,000 usable frames in eight slices of up to 256 at capacity
-(previously 2,000), sends an unnamed ancestor, checks both quotas, keeps a permanent rejection on reopen, and exercises
+(previously 2,000), sends an unnamed ancestor, checks both quotas,
+keeps a permanent rejection on reopen, and exercises
 a duplicate and a bad copy. With a version gap a mixed page skips a
-slot, repairs a later one and preserves the reverse transfer. A live
-pass cannot advance over a hole. Check recovery with new comparisons,
+slot, repairs a later one and preserves the reverse transfer. At a full
+pool a later edit in another document arrives without repeating
+the deferred body. Release a stalled place after Incomplete and check
+the queued reverse upload finishes. The scan passes a hole while the
+covered prefix stays put. Check recovery with new comparisons,
 including after upgrade. On a second pair both directions lack a
 required version and both quotas are zero. Stop after every prefix
 of that trace and check no stored child, cursor advance or retained

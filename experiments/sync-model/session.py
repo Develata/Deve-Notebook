@@ -75,8 +75,6 @@ class Session:
         self.window = window
         self.slice_frames = slice_frames
         self.turn = 0
-        self.draining = False
-        self.finished = set()
         self.follow = ()
         self.lanes = tuple(self._credited(i) for i in range(2))
 
@@ -102,8 +100,6 @@ class Session:
         while True:
             x = link.active
             if x is None:
-                if self.draining:
-                    return
                 x = link.next_commit()
                 if x is None:
                     yield None
@@ -150,13 +146,12 @@ class Session:
             if not x.scanned:
                 raise Stop("short transfer")
             yield "end", len(pages)
-            if x.incomplete:
-                self.draining = True
-                yield "incomplete", link.target
-                return
             link.finish(x)
             del x, pages
-            yield "done", link.cursor
+            if link.incomplete:
+                yield "incomplete", link.target
+            else:
+                yield "done", link.cursor
 
     def _credited(self, i):
         windows = {False: Window(self.window), True: Window(self.window)}
@@ -191,17 +186,9 @@ class Session:
             for _ in self.lanes:
                 i = self.turn
                 self.turn = 1 - i
-                try:
-                    event = next(self.lanes[i])
-                except StopIteration:
-                    self.finished.add(i)
-                    continue
+                event = next(self.lanes[i])
                 if event is not None:
                     return event
-            if len(self.finished) == len(self.lanes):
-                # Neither lane starts a new unit after Incomplete. Let
-                # the other's cut/current row finish before reconnecting.
-                raise Reset("deferred pending record")
             return None
         except Stop:
             self.close("abort")

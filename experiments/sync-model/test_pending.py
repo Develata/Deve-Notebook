@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from delta import Transfer
 from exchange import Limit, Stop
-from live import Delivery, Reset
+from live import Delivery
 from pending import Pending
 from replica import Copy, Op, Outcome, Replica
 from session import Session
@@ -156,22 +156,61 @@ def start(logs):
 
 @patch("discovery.token_bytes", bytes)
 class MixedPlan(unittest.TestCase):
+    def test_version_gap_at_full_pool_keeps_sharing_other_documents(self):
+        left = Delivery(peer(Op(1, rules=2), Op(2, auth=(1,), rules=3),
+                             versions=(1, 2, 3)))
+        right = Delivery(peer(Op(9, auth=(8,)), versions=(1, 3)), pending=Pending(1, 1))
+        s = start((left, right))
+        first = list(events_until_idle(s))
+        self.assertEqual([e.value for e in first if e.kind == "withheld"], [2])
+        left.commit(Copy(Op(7, target="other")))
+        later = list(events_until_idle(s))
+        self.assertIn(7, right.peer.heights)
+        self.assertFalse(any(e.kind in ("cut", "withheld") for e in later))
+        self.assertFalse(any(e.lane == 0 and e.kind == "done" for e in first + later))
+        self.assertIsNone(s.follow[0].cursor)
+        self.assertEqual(right.peer.pending, {9})
+        self.assertNotIn(2, right.peer.kept)
+        s.close()
+
+    def test_incomplete_keeps_reverse_queue_and_its_grant(self):
+        left = Delivery(peer(Op(1, rules=2), Op(2, auth=(1,), rules=3),
+                             versions=(1, 2, 3)))
+        right = Delivery(peer(Op(3, weight=65537), versions=(1, 3)), pending=Pending(0, 0))
+        for holder in (10, 11):
+            left.places.join(holder, None)
+            self.assertTrue(left.places.ask(holder))
+        s = Session(left, right, Limit(256, 2 << 20), part=65536,
+                    window=2 << 20, slice_frames=256)
+        events = [(e.lane, e.kind) for e in events_until_idle(s)]
+        self.assertLess(events.index((1, "queued")), events.index((0, "incomplete")))
+        self.assertIn(s.ticket, left.places.waiting)
+        left.places.leave(10)
+        self.assertIn(s.ticket, left.places.active)
+        resumed = [(e.lane, e.kind) for e in events_until_idle(s)]
+        self.assertIn((1, "done"), resumed)
+        self.assertIn(3, left.peer.heights)
+        self.assertNotIn(2, right.peer.kept)
+        self.assertIsNone(s.follow[0].cursor)
+        s.close()
+        left.places.leave(11)
+        self.assertFalse(left.places.live)
+
     def test_skip_the_unusable_slot_without_confirmation_and_finish_reverse(self):
         logs = interrupted_pair()
         left, right = logs
         session = start(logs)
         events = []
-        with self.assertRaisesRegex(Reset, "deferred"):
-            for e in events_until_idle(session):
-                events.append(e)
-                self.assertLessEqual(len(right.peer.pending), 1)
-                if e.kind == "incomplete":
-                    self.assertIsNone(session.follow[0].cursor)
-                    self.assertFalse(session.follow[0].active.done)
-                    self.assertNotIn(2, right.peer.kept)
-                    self.assertFalse(right.peer.pending)
-                    self.assertEqual(right.rows[1][1], (3, 4, 5))
-                    self.assertIsNone(session.follow[1].cursor)
+        for e in events_until_idle(session):
+            events.append(e)
+            self.assertLessEqual(len(right.peer.pending), 1)
+            if e.kind == "incomplete" and e.value.number == 0:
+                self.assertIsNone(session.follow[0].cursor)
+                self.assertTrue(session.follow[0].incomplete)
+                self.assertNotIn(2, right.peer.kept)
+                self.assertFalse(right.peer.pending)
+                self.assertEqual(right.rows[1][1], (3, 4, 5))
+                self.assertIsNone(session.follow[1].cursor)
         kinds = [(e.lane, e.kind) for e in events]
         self.assertNotIn((0, "done"), kinds)
         self.assertIn((0, "deferred"), kinds)
@@ -184,9 +223,10 @@ class MixedPlan(unittest.TestCase):
         self.assertIn((1, "done"), kinds)
         self.assertLess(kinds.index((0, "incomplete")), kinds.index((1, "done")))
         self.assertEqual([e.value for e in events if e.kind == "withheld"], [2])
-        self.assertFalse(any(log.places.live or log.places.active for log in logs))
-        self.assertEqual([e.lane for e in events if e.kind == "plan"], [0, 1])
+        self.assertTrue(all(log.places.live and not log.places.active for log in logs))
+        self.assertEqual([e.lane for e in events if e.kind == "cut"], [0, 1])
         self.assertTrue(right.peer.kept.keys() <= left.peer.kept.keys())
+        session.close()
 
         # A fresh comparison can now store the deferred body. It is
         # recorded but stays parked until a further comparison on upgrade.
@@ -214,17 +254,18 @@ class MixedPlan(unittest.TestCase):
         self.assertEqual(previous, left.tip)
         left.commit(Copy(Op(2, auth=(1,), rules=3)), Copy(Op(3)))
         trace = []
-        with self.assertRaisesRegex(Reset, "deferred"):
-            for e in events_until_idle(session):
-                trace.append(e)
-                if e.kind == "withheld":
-                    left.commit(Copy(Op(4)))
+        for e in events_until_idle(session):
+            trace.append(e)
+            if e.kind == "withheld":
+                left.commit(Copy(Op(4)))
         self.assertEqual([e.value for e in trace if e.kind == "deferred"],
                          [(0, (True, False))])
-        self.assertFalse(any(e.lane == 0 and e.kind in ("recorded", "done") for e in trace))
+        self.assertFalse(any(e.lane == 0 and e.kind == "done" for e in trace))
+        self.assertEqual([e.value.number for e in trace if e.kind == "incomplete"], [1, 2])
         self.assertEqual(link.cursor, previous)
-        self.assertEqual(right.peer.heights.keys(), {3})
+        self.assertEqual(right.peer.heights.keys(), {3, 4})
         self.assertEqual(left.tip.number, 2)
+        session.close()
         right.peer.upgrade((1, 2, 3))
         fresh = start((left, right))
         trace = list(events_until_idle(fresh))
@@ -242,9 +283,7 @@ class MixedPlan(unittest.TestCase):
                                      pending=Pending(0, 0)))
             return logs
 
-        events = []
-        with self.assertRaisesRegex(Reset, "deferred"):
-            events.extend(events_until_idle(start(pair())))
+        events = list(events_until_idle(start(pair())))
         for kind in ("withheld", "deferred", "incomplete"):
             self.assertEqual([e.lane for e in events if e.kind == kind], [0, 1])
         self.assertFalse(any(e.kind in ("recorded", "done") for e in events))
