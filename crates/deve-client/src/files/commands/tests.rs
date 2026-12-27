@@ -243,3 +243,5 @@ fn publication_and_acknowledgement_follow_the_directory_barriers() {
         assert!(calls[0].is_file() && calls[1].is_dir());
     }
 }
+
+mod model;

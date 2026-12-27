@@ -21,9 +21,10 @@ async fn abandon(t: &mut Tree, id: RequestId) -> TreeEntry {
 fn lost_final_status_keeps_abandonment_and_unknown_never_resends() {
     run(async {
         let mut f = Fixture::initialized();
+        let drop_send = AtomicBool::new(true);
         let drop_status = AtomicBool::new(true);
         let (front, traffic) = behind(&mut f, move |s| match method(s).as_str() {
-            "doc.create" => Fate::Cut,
+            "doc.create" if drop_send.swap(false, Ordering::Relaxed) => Fate::Cut,
             "request.status" if drop_status.swap(false, Ordering::Relaxed) => Fate::Cut,
             _ => Fate::Pass,
         });
