@@ -180,9 +180,9 @@ What `P` holds then (the states that ADR 0022 §3 asks for), with or without a s
 Everything in `old/` leaves the disk by this procedure and by no other. In this order:
 
 1. **The file has one name.** Otherwise somebody can still open it by the other, and it stays.
-2. **Nobody has it open.** Linux says so with a write lease, macOS with a list of the processes. **That list leaves out the processes of other users,** without an error, so on macOS it is an answer only for a file that no other user may write. After "one name" and "nobody" none can come back: the name is random, and nothing else touches `.deve/`.
+2. **Nobody has it open.** Linux says so with a write lease, macOS with a list of the processes. **That list leaves out the processes of other users,** without an error, so on macOS it is an answer only for a file that no other user may write, and step 4 has the last word. After "one name" and "nobody" none can come back: the name is random, and nothing else touches `.deve/`.
 3. **Its bytes, read now, are a text that the row expects, whole.** If they are not, the text is [taken in](3-intake.md) as an edit of the version in the row, and the row then expects these bytes. That goes also for an empty file, and for one that has only the beginning of an expected text: it was whole when it left `new/`, so somebody wrote that.
-4. **It is deleted,** `old/` is made durable, and then the row goes.
+4. **It is deleted,** `old/` is made durable, and then the row goes. **On macOS the deletion itself is refused while anybody has the file open,** root included, also after the ten minutes below (`AT_NODELETEBUSY`, [tried](../../experiments/projection-trials/RESULTS.md#a-file-that-is-open-while-it-is-replaced) on APFS and HFS+). The file and its row stay then.
 
 **A row whose file is not there** is the same procedure from step 4 on: `old/` is made durable, and the row goes. A crash between the deletion and the last transaction leaves this, and a restore of the store.
 
@@ -192,8 +192,11 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 | It cannot be asked, or the answer was wrong at `attach` (overlayfs) | **10 minutes** after it was displaced |
 | The host may not ask for this file, because it belongs to another user. Or, on macOS, others may write it: by the rights of its group or of all, or by an ACL | the same 10 minutes |
 
-- **The ten minutes protect** a save that was under way at the swap, and a program that keeps the file open and writes again within them. **They do not protect** one that writes later than that: its text is lost, without a sign. The model reproduces this limit. Each editor that was tried opens the file for the save and closes it. A program that appends to a log does not, and one that maps the file may not.
-- **On macOS a program of root's is not seen** ([tried](../../experiments/projection-trials/RESULTS.md#a-file-that-is-open-while-it-is-replaced)), whatever the rights say. If one keeps a document open and writes into it after the swap, that text can be lost.
+- **The ten minutes protect** a save that was under way at the swap, and a program that keeps the file open and writes again within them. **They do not protect** one that writes later than that: its text is lost, without a sign, except on macOS as long as it keeps the file open. The model reproduces this limit. Each editor that was tried opens the file for the save and closes it. A program that appends to a log does not, and one that maps the file may not.
+- **On macOS a gap of milliseconds is left.** The list never names a program of root's, and once it missed one of the same user. If such a program writes after step 3 and lets go before step 4, nothing refuses the deletion. The host looks at the file's size and times once more, which shows most such writes. It does not show one through a mapping on HFS+ (tried), or one after that look. Such a text is lost.
+- *Proposed on 2026-12-27:*
+  - **The kernel is asked before the text is read.** The host gives the old file a second name in `new/` and deletes that name with the same flag. If that is refused, somebody has the file open. This closes the gap (tried on APFS and HFS+), and for old files it takes the place of the list and of the ten minutes for what others may write. After a crash the second name goes when `new/` is emptied at the start. The file keeps its name in `old/`, which is durable before the row exists.
+  - **`attach` tries the refusal too.** macOS 15 does not know the flag and answers `EINVAL` (read), so no old file would ever go there. Such a folder counts as one that cannot be asked: ten minutes, and a deletion without the flag.
 
 ### The disk it costs
 
@@ -251,6 +254,6 @@ The model walks through every order of the steps above, each as an action of its
 - What `fsync` or `F_FULLFSYNC` has confirmed survives a loss of power (read).
 - After a loss of power, a program's change of a name has not overtaken what happened to that name before (inferred from journaling file systems). The host's own two renames do not rely on it: there is an `fsync` between them.
 - The store's transactions are durable when they return (S1).
-- **No other program writes into `.deve/`, or gives a file there a second name.** Reading is harmless. A backup tool that makes hard links of the old files would break it: somebody could open such a link after the host has looked, and what is written there would go with the file. And the answer to "who has it open?" is right where `attach` found it so, but for [programs of other users on macOS](#how-an-old-file-goes).
+- **No other program writes into `.deve/`, or gives a file there a second name.** Reading is harmless. A backup tool that makes hard links of the old files would break it: somebody could open such a link after the host has looked, and what is written there would go with the file. And the answer to "who has it open?" is right where `attach` found it so, but for [the programs that macOS does not name](#how-an-old-file-goes).
 
 **Before a text is taken in,** the host makes the file and its directory durable itself. Otherwise the record could say more than the disk holds, and after a loss of power the old text would come back looking like an edit.

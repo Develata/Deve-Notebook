@@ -32,6 +32,7 @@ python3 editors.py target/release/projection-trials out/editors       # editors 
 ./watcher-gaps.sh target/release/projection-trials EMPTY_DIRECTORY    # what the watcher does not say
 python3 mapped-mtime.py EMPTY_DIRECTORY
 python3 -I pids.py                                                    # macOS: whose processes are named
+python3 -I busy-unlink.py EMPTY_DIRECTORY                             # macOS: deleting a file that is held
 target/release/projection-trials burst EMPTY_DIRECTORY 20000
 sh identity.sh                                                        # inode, birth time, locks; needs Docker
 sh locks.sh                                                           # a lock on a file just made; needs Docker
@@ -136,8 +137,21 @@ Another process opened `P` before the exchange and wrote after it.
 
 - A write to a file whose last name is gone succeeds, and is lost silently.
 - On APFS a mapped write without `msync` moved the mtime at `munmap` or at the end of the process (`mapped-mtime.py`).
-- **"Is it open elsewhere?"** On macOS `proc_listpidspath` said yes while the file was held or mapped and no afterwards, in every case. On Linux a write lease (`F_SETLEASE`) gave the same answers on ext4 and tmpfs. On overlayfs it said **no** for a file that was only mapped, although the mapping still wrote to it. On the shared folder it fails with `EINVAL`.
-- **On macOS the processes of other users are not named,** and no error says so (`pids.py`, 2026-12-27, as an ordinary user). Every process uses its own program file. Asked about that file, the system named 0 of 127 processes of root, 0 of 63 of other users, and 568 of 723 of the same user. A second run looked at those of the same user that were not named: all that still ran were `/bin/sh`, which starts another program file in its place. *Inferred:* the same holds for a document that such a process has open.
+- **"Is it open elsewhere?"** On macOS `proc_listpidspath` said yes while the file was held or mapped and no afterwards, in every case of these trials. A test of the product's missed a holder of the same user once, on HFS+ in a full run (Codex, `461059880`). On Linux a write lease (`F_SETLEASE`) gave the same answers on ext4 and tmpfs. On overlayfs it said **no** for a file that was only mapped, although the mapping still wrote to it. On the shared folder it fails with `EINVAL`.
+- **On macOS the processes of other users are not named,** and no error says so (`pids.py`, 2026-12-27, as an ordinary user). Every process uses its own program file. Asked about that file, the system named 0 of 127 processes of root, 0 of 63 of other users, and 568 of 723 of the same user. A second run looked at those of the same user that were not named: all that still ran were `/bin/sh`, which starts another program file in its place. *Inferred:* the same holds for a document that such a process has open. For a program of root's this was tried since, below.
+- **macOS can refuse to delete a file that is held:** `unlinkat` with `AT_NODELETEBUSY` (`busy-unlink.py`, 2026-12-27, macOS 27.3, APFS and HFS+ alike):
+
+  | Who holds the file | Named by the list | Deletion with the flag |
+  |---|---|---|
+  | a process of the same user, by a descriptor or by a mapping alone | yes | `EBUSY` |
+  | nobody yet: the descriptor is under way over a socket | **no** | `EBUSY` |
+  | a program of root's (`top`, with its output in the file) | **no** | `EBUSY` |
+  | nobody any more | no | deleted |
+
+  - **A write just before the deletion:** the host reads, a holder writes and lets go, the host looks at size, times, inode and number of names again. The look showed it for `write()` on both, and for a mapping on APFS. **For a mapping on HFS+ it did not,** not even after an `fsync`, and the deletion went through.
+  - **Asking without deleting:** a second name (`link`), deleted with the flag, gives `EBUSY` while the file is held in any of these ways, and otherwise goes. The file keeps its inode, and its ctime moves.
+  - **The flag is new.** In Apple's source `unlinkat` takes it in `xnu-12377.1.9` (macOS 26.0), and in `xnu-11417.140.69` (macOS 15.6) it answers `EINVAL` (read).
+  - **A write lease as on Linux is not open to us:** `F_SETLEASE` answers `EPERM`, since it asks for a private entitlement of Apple's (read).
 
 How long a slot must be kept follows from this: until the system says that nobody has the file open, where it can be asked and is right, and for a fixed time everywhere else.
 
