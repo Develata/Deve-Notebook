@@ -898,8 +898,8 @@ fn answers_agree_on_a_sign_in_what_cannot_be_drawn() {
         "אבג![a\u{fffc} \u{2069}](a.png)12 ",
     ] {
         for state in [ExternalState::Failed, ExternalState::Blocked] {
-            for width in [0.0, 300.0] {
-                let mut pane = pane(text, Preview, width);
+            for (mode, width) in [(Live, 0.0), (Live, 300.0), (Preview, 0.0), (Preview, 300.0)] {
+                let mut pane = pane(text, mode, width);
                 assert_eq!(pane.answer(&[state]), 1);
                 pane.update(Scroll::Keep);
                 check(&pane, true);
