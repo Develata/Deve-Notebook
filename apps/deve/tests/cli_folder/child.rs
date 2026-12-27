@@ -121,6 +121,9 @@ impl Hooks for Tools {
             _ => Ok(true),
         }
     }
+    fn folder_overflow(&self) -> bool {
+        self.mode == "miss" && fs::remove_file(self.base.join("overflow")).is_ok()
+    }
     fn folder_scan(&self, now: u64) {
         if matches!(self.mode.as_str(), "miss" | "fail" | "idle") {
             send(&format!("scan {now}"));

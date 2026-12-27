@@ -317,6 +317,10 @@ impl Worker {
                 retry = self.now().now.saturating_add(30_000);
             }
             let time = self.now();
+            #[cfg(feature = "testkit")]
+            if self.hooks.folder_overflow() {
+                Watch::lost_batch(&mut run);
+            }
             if run.due(&self.writer, time) {
                 if watch.is_none() && time.now >= retry && matches!(events, Ok(true)) {
                     watch = Watch::start(run.root()).ok();

@@ -180,6 +180,11 @@ pub trait Hooks: Send + Sync {
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     fn folder_scan(&self, _now: u64) {}
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn folder_overflow(&self) -> bool {
+        false
+    }
 
     /// A test can block here until its observer has inspected the state.
     fn reached(&self, point: Point);

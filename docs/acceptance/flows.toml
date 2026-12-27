@@ -9574,7 +9574,7 @@ tests = [{ binary = "deve::cli_folder", test = "product::image::a_same_tick_rewr
 
 [[flows]]
 id = "folder_missed_event"
-outcome = "A scan recovers a missed save exactly once under the external editor."
+outcome = "A watcher loss signal requests an immediate scan. A missed save is recovered exactly once under the external editor."
 surface = "cli"
 due = "M6"
 spec = "docs/work/3-host.md#Watcher and scan"
@@ -9584,6 +9584,7 @@ state = "required"
 lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::events::folder_missed_event" },
+    { binary = "deve::cli_folder", test = "product::events::lost_batch_requests_a_scan_before_the_periodic_deadline" },
     { binary = "deve::cli_folder", test = "product::events::real_event_updates_an_idle_host_without_a_scan_request" },
 ]
 

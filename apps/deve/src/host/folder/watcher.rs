@@ -65,13 +65,30 @@ impl Watch {
     }
     pub fn drain(&self, run: &mut Run<'_>) -> bool {
         let failed = self.failed.load(Ordering::Acquire);
-        if failed || self.overflow.swap(false, Ordering::AcqRel) {
-            run.request(false);
-        }
+        Self::rescan(run, failed, &self.overflow);
         for path in self.events.try_iter().take(CAPACITY) {
             run.hint(&path);
         }
         !failed
+    }
+
+    fn rescan(run: &mut Run<'_>, failed: bool, overflow: &AtomicBool) {
+        if failed || overflow.swap(false, Ordering::AcqRel) {
+            run.request(false);
+        }
+    }
+
+    #[cfg(feature = "testkit")]
+    pub(super) fn lost_batch(run: &mut Run<'_>) {
+        let overflow = AtomicBool::new(false);
+        let (send, _events) = mpsc::sync_channel(CAPACITY);
+        enqueue(
+            Ok(Event::new(notify::EventKind::Any).set_flag(notify::event::Flag::Rescan)),
+            &send,
+            &overflow,
+            &AtomicBool::new(false),
+        );
+        Self::rescan(run, false, &overflow);
     }
 }
 fn config() -> Config {

@@ -37,6 +37,21 @@ fn no_event(mode: &str, period: u64) {
 }
 
 #[test]
+fn lost_batch_requests_a_scan_before_the_periodic_deadline() {
+    let f = prepared();
+    let mut worker = Child::start(&f, "miss");
+    ordinary_scan(&f);
+    worker.tick(1);
+    fs::write(notes(&f).join("a.md"), "begin\nnew\nend\n").unwrap();
+    fs::write(f.base.path().join("overflow"), "").unwrap();
+    worker.hear("scan 1");
+    worker.tick(2_001);
+    worker.hear("scan 2001");
+    assert_eq!(text(&f, "/a.md"), "begin\nnew\nend\n");
+    authors(&f, "/a.md", 1, 1);
+}
+
+#[test]
 fn folder_missed_event() {
     no_event("miss", 300_000);
 }
