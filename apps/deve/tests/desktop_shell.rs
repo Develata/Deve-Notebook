@@ -34,10 +34,14 @@ fn at(doc: OpId) -> Address {
 }
 
 fn window(f: &Fixture, doc: OpId) -> (Shell, JoinHandle<()>) {
+    let (app, task) = connected(f);
+    (Shell::new(app, at(doc), vec![]).unwrap(), task)
+}
+
+fn connected(f: &Fixture) -> (deve_client::Client, JoinHandle<()>) {
     let path = f.socket();
     let files = Files::open(f.base.path().join("client")).unwrap();
     let (app, driver) = client(f.repo, f.instance(), files).unwrap();
-    let shell = Shell::new(app, at(doc), vec![]).unwrap();
     let task = tokio::spawn(driver.run(move |repo, store| {
         let path = path.clone();
         async move {
@@ -60,7 +64,7 @@ fn window(f: &Fixture, doc: OpId) -> (Shell, JoinHandle<()>) {
             }
         }
     }));
-    (shell, task)
+    (app, task)
 }
 
 fn read(s: &mut Shell) -> (String, String) {
@@ -655,6 +659,33 @@ fn pointer_lost_front_releases_held_text() {
     })
 }
 #[test]
+fn pointer_stops_on_mode_change_and_session_end() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
+        until(&mut s, |_, m| m == "Saved").await;
+        for end in [false, true] {
+            s.handle(0, Event::Press(41., 50., 1, false));
+            s.handle(0, Event::Drag(88., 800.));
+            assert_eq!(s.next_wake(), Some(32));
+            if end {
+                app.shutdown();
+                until(&mut s, |_, m| m.contains("ClientShutdown")).await;
+            } else {
+                s.handle(0, Event::Mode(Mode::Source));
+            }
+            s.handle(0, Event::Drag(88., 800.));
+            assert_eq!(s.next_wake(), Some(10000));
+        }
+        close(&mut s, task).await;
+    })
+}
+
+#[test]
 fn pointer_preview_focus_and_edge_timer() {
     run(async {
         let f = Fixture::initialized();
@@ -715,17 +746,31 @@ fn clipboard_waits_for_the_same_selection_and_version() {
             assert_eq!(read(&mut s).0, text);
             if i == 1 {
                 s.handle(0, Event::Command(Edge(Back, false)));
+                s.handle(0, Event::Command(Move(Motion::Right, true)));
+                assert!(s.enabled(Cut));
             }
             if i == 2 {
                 splice(&f, &mut author, 3, node(doc), last, (8, 0), "!").await;
                 until(&mut s, |t, _| t.ends_with('!')).await;
             }
+            let before = read(&mut s).0;
             s.handle(0, Event::Taken(id, i != 0));
-            assert_eq!(read(&mut s).0.is_empty(), i == 3);
+            assert_eq!(read(&mut s).0, if i == 3 { "" } else { &before });
         }
         let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
             panic!()
         };
+        s.handle(0, Event::Mode(Mode::Preview));
+        s.handle(0, Event::Pasted(id, Some("blocked".into())));
+        s.handle(0, Event::Mode(Mode::Source));
+        assert_eq!(read(&mut s).0, "");
+        let Some(Effect::Read(old)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        let Some(Effect::Read(id)) = clipboard(&mut s, Paste) else {
+            panic!()
+        };
+        s.handle(0, Event::Pasted(old, Some("wrong".into())));
         s.handle(0, Event::Pasted(id, Some("plain".into())));
         assert_eq!(read(&mut s).0, "plain");
         until(&mut s, |_, m| m == "Saved").await;
@@ -777,6 +822,37 @@ fn leave_drains_following_batch_and_takes_final_backup() {
             assert_eq!(read(&mut s).0, if count == 1 { "b" } else { "abb" });
             close(&mut s, task).await;
         }
+    })
+}
+
+#[test]
+fn leave_after_a_failed_send_skips_the_wait_but_keeps_the_text() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Insert("word".into()));
+        // The client now rejects Submit but accepts Backup. End the batch
+        // before polling the terminal notification.
+        app.shutdown();
+        s.handle(0, Event::Front(false));
+        assert!(read(&mut s).1.contains("Not saved"));
+        assert!(!s.enabled(Paste));
+        s.handle(0, Event::Close);
+        assert_eq!(s.next_wake(), Some(10000));
+        assert_eq!(decision(&mut s, 0).await, Effect::Quit);
+        task.await.unwrap();
+        drop(s);
+        drop(app);
+        let saved = Files::open(f.base.path().join("client"))
+            .unwrap()
+            .saved(f.repo, at(doc))
+            .unwrap();
+        assert_eq!(saved.texts[0].words[0].come, "word");
     })
 }
 
@@ -999,32 +1075,36 @@ fn accepted_letters_survive_random_closes() {
             task.await.unwrap();
             drop(s);
             slow.store(false, Ordering::SeqCst);
-            let (mut s, task) = window(&front, doc);
-            until(&mut s, |_, m| m == "Saved" || m.contains("Not saved")).await;
-            let actual = read(&mut s).0;
-            close(&mut s, task).await;
-            drop(s);
-            let saved = Files::open(front.base.path().join("client"))
-                .unwrap()
-                .saved(f.repo, at(doc))
-                .unwrap();
+            // Offline inspection marks everything "perhaps". Only opening
+            // against the host can tell which records really have the mark.
+            let (app, task) = connected(&front);
+            let mut opening = app.open(at(doc), true).unwrap();
+            let start = opening.start().await.unwrap();
+            let actual = start.text.to_string();
             if !delayed {
                 assert_eq!(expected, actual);
-                assert!(saved.texts.is_empty());
+                assert!(start.earlier.is_empty());
             }
             for ch in expected.chars() {
-                let kept = saved
-                    .texts
-                    .iter()
-                    .find(|k| k.words.iter().any(|w| w.come.contains(ch)));
-                assert!(
-                    actual.contains(ch) || kept.is_some(),
-                    "round {round}, missing {ch}"
-                );
-                if actual.contains(ch) {
-                    assert!(kept.is_none_or(|k| k.perhaps));
+                let mut copies = 0;
+                for kept in &start.earlier {
+                    for word in &kept.words {
+                        let count = word.come.matches(ch).count();
+                        if count != 0 && actual.contains(ch) {
+                            assert!(kept.perhaps, "round {round}, unmarked {ch}");
+                        }
+                        copies += count;
+                    }
                 }
+                let present = actual.matches(ch).count();
+                assert!(
+                    present <= 1 && copies <= 1 && present + copies >= 1,
+                    "round {round}, {ch}: {present}/{copies}"
+                );
             }
+            opening.close(start.earlier).await.unwrap();
+            app.shutdown();
+            task.await.unwrap();
         }
     })
 }
