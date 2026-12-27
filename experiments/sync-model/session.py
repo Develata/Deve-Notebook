@@ -174,6 +174,12 @@ class Session:
             credit.consume(n)
             yield Step(i, "credit", (reply, n))
 
+    def at_tip(self):
+        # Recheck wakes even before the next poll of an idle link.
+        return bool(self.follow) and all(
+            f.active is None and f.target == f.log.tip for f in self.follow
+        )
+
     def step(self):
         """Return None if both directions are at tip or waiting for a grant."""
         if not self.lanes:
@@ -188,7 +194,12 @@ class Session:
                 self.turn = 1 - i
                 event = next(self.lanes[i])
                 if event is not None:
+                    for log in self.logs:
+                        log.places.idle.pop(self.ticket, None)
                     return event
+            if self.at_tip():
+                for log in self.logs:
+                    log.places.idle.setdefault(self.ticket, self)
             return None
         except Stop:
             self.close("abort")

@@ -66,12 +66,18 @@ class Places:
         self.followers = followers
         self.places = places
         self.live = {}  # Attempt -> session, even while at tip.
+        self.idle = {}  # In order of becoming idle, independent of polling.
         self.active = set()
         self.waiting = deque()
 
     def join(self, ticket, session):
-        if ticket in self.live or len(self.live) >= self.followers:
+        if ticket in self.live:
             raise Stop("busy")
+        if len(self.live) >= self.followers:
+            oldest = next((s for s in self.idle.values() if s.at_tip()), None)
+            if oldest is None:
+                raise Stop("busy")
+            oldest.close("stop")
         self.live[ticket] = session
 
     def ask(self, ticket):
@@ -97,3 +103,4 @@ class Places:
         elif ticket in self.waiting:
             self.waiting.remove(ticket)
         self.live.pop(ticket, None)
+        self.idle.pop(ticket, None)

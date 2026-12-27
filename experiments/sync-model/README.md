@@ -185,6 +185,9 @@ Under 24 MiB with both places reserved, the last row fails.
 [test_turns.py](test_turns.py) checks six links to one hub, loss
 during a part and in the queue, progress in the opposite direction,
 handoff after a page, stale tickets, idle use and overflow.
+At capacity retire the longest idle connection, excluding pending
+wakes, queued uploads and unfinished comparisons. Repeated polling
+does not refresh idle order. The previous unconditional Busy failed.
 Two stalled grants allow a 65,536-byte plan through while 65,537
 bytes queue even when divided into two small pages. It repeats
 all 720 arrival orders with either active peer releasing first and

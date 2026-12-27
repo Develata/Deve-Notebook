@@ -741,9 +741,14 @@ four followers without shared pages, 18.25 MiB with both places in use,
 places even if free. Retain the follower charge until the last
 owner releases it, including jobs left after disconnect. A failed
 second endpoint releases the first. Release by attempt, so a delayed
-close cannot cancel its
-successor. Idle connections still count toward six. There is no
-fairness promise for an excluded connection.
+close cannot cancel its successor.
+At capacity offer the place occupied by the longest idle connection
+to the authority procedure. Retire it before reuse. Idle starts when
+both lanes wait at the tip with no queued work, outstanding credit,
+grant or pending wake. Recheck at handoff. Polling does not reset idle
+time. If all six are working there is no spare place. The displaced
+peer sees Stop if possible and backs off before comparing again.
+There is no fairness promise for an excluded connection.
 
 Each **receiver** runs one FIFO for plans above 64 KiB. Give each
 connection attempt at most one ticket, held or waiting. At the tip,
@@ -866,7 +871,8 @@ when implementing the [Phase 5 gates](../roadmap.md).
 For `sync_resume`, also require these real cases.
 
 - Connect six followers, keep two busy, stall or drop a holder and a
-  waiter, reject a seventh and let it retry. Check page handoff, bounded
+  waiter. Try a seventh with everyone busy, then with several idle.
+  Check Busy, longest-idle retirement, retry, page handoff, bounded
   use under full duplex, the reverse lane and local edits becoming
   runnable during a writer visit. Withdraw permission at idle, after
   queueing and during a transaction. Check disk and publications.

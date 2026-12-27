@@ -156,19 +156,45 @@ class SharedReceiver(unittest.TestCase):
         hub = Delivery(Replica())
         self.assertEqual((hub.places.followers, hub.places.places), (6, 2))
         sessions = [link(Delivery(Replica()), hub) for _ in range(6)]
-        for s in sessions:
-            self.assertFalse(any(e.kind == "ready" for e in events_until_idle(s)))
-        self.assertFalse(hub.places.active or hub.places.waiting)
         leaf = Delivery(Replica())
+        # No finished comparison yet. No connection is idle.
         with self.assertRaisesRegex(Stop, "busy"):
             link(leaf, hub)
         self.assertFalse(leaf.places.live)
-        sessions[0].close()
+        for s in reversed(sessions):
+            self.assertFalse(any(e.kind == "ready" for e in events_until_idle(s)))
+        self.assertFalse(hub.places.active or hub.places.waiting)
+        # The longest idle resumes work. Its next oldest neighbour
+        # has a pending wake, even though nobody polled it yet.
+        sessions[5].logs[0].commit(Copy(Op(5)))
+        reach(sessions[5], "plan")
+        sessions[4].logs[0].commit(Copy(Op(4)))
         replacement = link(leaf, hub)
+        self.assertFalse(sessions[3].lanes)
+        self.assertTrue(all(s.lanes for s in sessions if s is not sessions[3]))
+        self.assertFalse(sessions[3].logs[0].places.live)
         leaf.commit(Copy(Op(1)))
         self.assertIn("recorded", {e.kind for e in events_until_idle(replacement)})
         self.assertEqual(hub.peer.heads(), {1})
         self.assertEqual(len(hub.places.live), 6)
+
+    def test_idle_order_is_independent_of_join_order_and_polling(self):
+        hub = Delivery(Replica())
+        sessions = [link(Delivery(Replica()), hub) for _ in range(6)]
+        for i in (3, 1, 5, 4, 0, 2, 3):
+            list(events_until_idle(sessions[i]))
+        link(Delivery(Replica()), hub)
+        self.assertFalse(sessions[3].lanes)
+        self.assertEqual(len(hub.places.live), 6)
+
+    def test_queued_upload_is_not_idle(self):
+        hub = Delivery(Replica(), places=turns.Places(2, 1))
+        holder, queued = [link(Delivery(peer(Op(i, weight=65537))), hub) for i in (1, 2)]
+        reach(holder, "ready")
+        list(events_until_idle(queued))
+        with self.assertRaisesRegex(Stop, "busy"):
+            link(Delivery(Replica()), hub)
+        self.assertIn(queued.ticket, hub.places.waiting)
 
     def test_six_links_with_one_stalled_and_one_waiter_lost(self):
         hub = Delivery(peer(Op(50)))
