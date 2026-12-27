@@ -15,12 +15,13 @@
 | `Revision` numbers and what they stand for (heads, fingerprint, cursor) | this crate, per document |
 | `RequestId` per `EditId`, `IntentId` per `StepId` | this crate, per document, drawn from the system's random source |
 | The `OpId` of each answered undo, which a redo names | this crate, per document, copied from the receipt |
-| The bytes and digest of a request, the key they were made for, every resend | this crate, in memory, until S2 calls the request settled |
+| The [tree and its commands](#the-tree), including unseen ends | this crate, under [6b](6b.md#who-owns-what) |
+| The bytes and digest of an editor request, the key they were made for, every resend | this crate, in memory, until S2 calls the request settled |
 | Subscriptions, cursors, credit | the subscription and its last cursor: this crate. Numbering, staging and credit: `deve-protocol::client`, as today |
 | The backup file and the rejected records | this crate, in a private directory that the application names and keeps out of system backups |
 | Reaching a host, starting one, proving who the peer is | the application, through a **connector** |
 
-**Not here:** windows, the outbox and signing, finding or starting a host, socket paths, the file tree, looking a document up by its path (it is opened by `DocId` and `BranchId`), history and review surfaces.
+**Not here:** windows, the outbox and signing, finding or starting a host, socket paths, looking a document up by its path (it is opened by `DocId` and `BranchId`), history and review surfaces.
 
 **The connector** is one async function of the application. It gets the repository and the store, and gives a `deve-protocol` client after its `hello`, or a code with `Later` or `Final`. With either it says whether a host reported damage meanwhile, as `launch::start_after` does. That client refuses any other repository or store by itself. On the desktop it can wrap `launch`, which needs the `hello` itself to know that the host lives. On other platforms it is another transport or a host in the same process. Only the connector may start a host, and never after HTTP 503.
 
@@ -28,8 +29,8 @@
 
 - **One future owns the socket.** The application runs it on any tokio runtime with a clock. `deve-protocol`'s client has one call outstanding, and dropping a call drops the connection. So nothing cancels a call, `Abandon` included, with two exceptions: "try now" on a call that is overdue (below), and the end of the application. Only the wait for a push is given up, through `event_or`.
 - **An acknowledgement can hang inside `event_or`,** which sends those it owes first and does not look at its `stop` meanwhile. So the driver has to show since when one has been waiting. That is an addition to `deve-protocol::client` (O5).
-- **The calls of several documents take turns,** one call each. While one waits, no push is offered to any of them.
-- **Each document has a disk thread of its own for its backups,** and one more thread writes the rejected records of all. So a backup waits for one write of its own file at most, and the bound of S2 §1.7, one interval plus two local writes per window, holds with several windows. It never waits for the connection or for a record. That is at most five threads.
+- **Documents and the tree take turns,** one call each. While one waits, no push is offered to any of them.
+- **Each document has a disk thread of its own for its backups,** and one more thread writes the rejected records of all. So a backup waits for one write of its own file at most, and the bound of S2 §1.7, one interval plus two local writes per window, holds with several windows. It never waits for the connection or for a record. Tree files have one further worker from the first tree opening until shutdown, including after the tree closes. At most six disk threads if four documents then open.
 - **A `Submit` waits** until every backup before it, or a newer one, is on the disk (duty 6). Of several backups that wait, only the newest is written. If a write fails, the editor is told `Paused`, and it is tried again.
 - **The shell never blocks.** It takes `HostEvent`s from a queue, one per document, and hands over the editor's requests before it takes the next event. So a `Submit` names the last event taken. The heads of that revision and of all in the queue are kept.
 - **Of the connection's state only the newest is kept** in the queue, so a connection that comes and goes does not fill it.
@@ -41,7 +42,7 @@
 |---|---|---|
 | **Connecting:** the connector works | `Paused` | connected: Settling. `Later`: Waiting. `Final`, or the second report of damage: Ended |
 | **Waiting:** 100 ms, doubled up to 10 s | `Paused` with the last code | the time is over, or the shell says "try now", but never within 10 s of a drop by "try now": Connecting |
-| **Settling:** the open requests, then the stream, per document | `Paused` | each document goes to Up on its own. A loss: Waiting |
+| **Settling:** the open requests, then the stream, per document or tree | `Paused` | each document goes to Up on its own. A loss: Waiting |
 | **Up** | `ReadWrite`, or `ReadOnly` if the session has no author | a loss after 10 s of Up: Connecting, and the pause begins at 100 ms again. An earlier loss: Waiting |
 | **Ended** | `Closed` with the code. What was typed is in drafts and in the backup. | only opening again |
 
@@ -57,7 +58,7 @@
   - **If only a new connection can help** (`AuthorNotBound`), it drops the connection too, but lets a call that is not overdue end first.
   - **After such a drop** the connector is called again after 10 s, and no further click shortens that. This limits the rate, no more: a host that hangs keeps every dropped connection, so its 12 places can still fill up.
 - **An author who appears later** is seen only by a new connection, since a session keeps its author (D69). So `AuthorNotBound` is not tried again on the same one, and "try now" makes a new one, also with that edit in flight.
-- **When the last document is closed** and no request is open that a resend could settle, the connection closes, so that the host's idle exit can count.
+- **When the last stream is closed** and no request is open that a resend could settle, the connection closes, so that the host's idle exit can count.
 
 ## A request after a loss, a restart or a lost answer
 
@@ -82,21 +83,118 @@ These are one case for the client: it holds bytes without a receipt and does not
 - **A document has one edit in flight,** but it can have more open requests, since giving an edit up does not settle it. They are sent in order, but one that was given up holds no later one back.
 - **The size of a request is computed before it is queued.** One over S2's 16 MiB is not sent. It is `RequestTooLarge` here, as it would be from the host: `Paused` with the code until the user gives it up (`6a-editor.md`, the table of answers). A single character can meet this, since a base of 524,288 heads takes the 16 MiB by itself.
 - **When the connection's allowance for bytes is full,** the next request waits under `Paused` with a code of this crate. It says that nothing more can be sent until an open request is settled or the application ends. Requests that were given up and cannot be settled count too, for example under `AuthorNotBound`, and closing their document does not free them. So the queue has no promise to move on. Requests that wait get room in the order in which they came.
-- **A slow answer** is no loss (O2). After 10 s without one **every document of the connection** is told `Paused`, not only its own, since no other call or push gets through. An acknowledgement and the opening of a stream count as calls. The client goes on waiting on the same connection until the user says "try now". The protocol client allows it: its read deadline begins with the first byte of a message (`transport/tracker.rs`).
+- **A slow answer** is no loss (O2). After 10 s without one **every stream of the connection** is told `Paused`, not only its own, since no other call or push gets through. An acknowledgement and the opening of a stream count as calls. The client goes on waiting on the same connection until the user says "try now". The protocol client allows it: its read deadline begins with the first byte of a message (`transport/tracker.rs`).
 - **Closing a document or the application** waits for the disk, never for the host.
 
 ## Streams
 
-- One subscription per document, resumed from the last cursor whose whole snapshot or commit was put into the shell's queue. Each asks for the smallest window, `window_min_bytes` (2 MiB), also when it is the only one. Two of 4 MiB would fill the connection's 8 MiB, and a third document could not open.
+- One subscription per document or tree, resumed from the last cursor whose whole snapshot or commit was put into the shell's queue. Each asks for the smallest window, `window_min_bytes` (2 MiB), also when it is the only one. Two of 4 MiB would fill the connection's 8 MiB, and a third document could not open.
 - `CursorInvalid` or a `stream.reset`: a new `stream.open`. The old text stays until the new snapshot is complete. The time for a snapshot (30 s, the editor's start value) runs over all attempts and stops only under `Paused`.
 - **A second reset or expiry,** with no complete snapshot in between, is answered with the pauses of Waiting, and only the first one at once.
   - A document that is Up stays so meanwhile. The time for a snapshot runs on in these pauses, and ends the loop.
   - One that is Settling is `Paused`, so that time stands still. There the loop has no end of its own. The user can close the document.
 - `ResourceExhausted:Versions` passes: `Paused` with the code, and tried again with the pauses of Waiting, without an end of its own. The user can close the document.
-- A fifth document is refused by this crate itself, with a code of its own (O1). So `ResourceExhausted:Subscriptions` from the host means that the numbering is used up, and the client makes a new connection. So does `AssemblyLimit` of the connection when the client has no upload open there: the upload numbers are used up.
+- Four documents fit, or three and one tree. A fifth stream is refused by this crate itself, with a code of its own (O1). So `ResourceExhausted:Subscriptions` from the host means that the numbering is used up, and the client makes a new connection. So does `AssemblyLimit` of the connection when the client has no upload open there: the upload numbers are used up.
 - `FrontierRefExpired` while heads are paged: what is staged goes, and the last text stays. The subscription is closed first, and then a new one is opened, since the old one keeps its window until then.
 - `SnapshotTooLarge` for a new snapshot too is `Closed` for this document alone: the next one would be as large.
 - A version of more than 64 heads is paged with `frontier.heads` before it is installed. A `frontier_ref` is never kept over a connection.
+
+## The tree
+
+[D152, desktop contract](6b.md#commands-of-the-tree) extends the original 6a scope.
+One `Client::tree(branch)` at a time uses the document connection. Its `Tree` belongs
+to the shell. `try_next`, `poll_next` (latest waker) and `next` work from opening.
+A `Snapshot` makes the tree available, a `Changed` installs one commit. `Access`
+keeps only the latest state. `Closed` ends the stream. The shell can learn about
+commands even while the first snapshot waits. `close` waits for local work already
+handed over, never for the host. Dropping the handle neither cancels commands nor
+confirms that any result was shown.
+
+The handle indexes nodes by ID and children by parent and ID, trash included.
+`ROOT` and `TRASH` are implicit. Names can repeat. The shell orders the children.
+A move changes just that node and its old and new links. Take the whole event
+before exposing any of it, even if a parent comes last. A reset or invalid cursor
+leaves the old tree in place through the last part and heads of its replacement.
+Resume from the last complete event queued. Only taking a version changes the
+base used by `submit`, even on commits with no changes to this scope.
+
+`submit` returns a fresh request ID immediately. Each action gets a fresh intent.
+It captures the taken heads, author, key and arguments. Missing IDs, invalid wire
+fields, a second action on one open target, no author, a pause, an oversized
+request or a full queue are local errors. No file is made. A create has no
+target until its receipt. No guessed ID or dependent action. The host decides
+conflicts, rights, placement and cycles at the recorded base, per S2 §2.5.
+A `Given` event means the file is durable. A local failure is reported separately
+from a host refusal. `abandon` asks to stop waiting. Its event frees the row and
+warns that the command may still take effect. An end carries the command and
+either the node ID, the refusal code, an unknown outcome or D156's qualified
+negative. Only `shown(id)` after presentation acknowledges an end.
+
+### One file per tree command
+
+The locked directory above holds `<repo hex>-<request ID hex>.tree`. One worker
+per repository owns its files, in creation order across branches. Only summaries
+wait in memory. `Files::commands(repo)` reads one file at a time without a host.
+It gives the identity, branch, action with its arguments and state, and lists
+unreadable paths. Check the name, fields, version, exact length, request digest
+and checksum. Leave an unreadable or future file alone. The CLI uses other files.
+
+| Field in order | Encoding, big endian |
+|---|---|
+| Version | u16, 1 |
+| Sequence | u64, one above the last still present, from 1, never wrap |
+| Repository, store | 32 bytes, then u64 length and the raw instance bytes |
+| Creating key, request ID, digest | 32, 16 and 32 bytes |
+| Request | u64 length, then exactly the canonical RequestV1 including repository, method, author, branch, base, intent and the action's IDs and name where applicable |
+| State | u8. 0 open, 1 abandoned, 2 done plus node ID (32 bytes), 3 refused plus code (u64 length and UTF-8), 4 unknown, 5 not carried out as far as Deve knows |
+| Checksum | SHA-256 of all preceding bytes |
+
+### Transitions
+
+Only a matching repository, instance and key permit a call. The protocol checks
+repository, key, request ID and digest on both direct and status receipts.
+A create needs one op and its ID in the detail. The other four return the
+target ID, even on “already achieved”. A receipt never edits the visible tree.
+
+| State | Event | What follows |
+|---|---|---|
+| Publishing | File and directory synced | Open, report Given. Before that no call |
+| Publishing | Disk error | Report failure. No send |
+| Open | First send on an uninterrupted connection | Send recorded bytes, one command at a time in order |
+| Open | Restart or connection loss | Status first. On unknown send the identical request before the tree stream opens or resumes |
+| Open | No author or connection paused | Wait. Never substitute a new author |
+| Open | Passing error without a record | Stay open, retry with growing pauses as for edits |
+| Open | Abandon | Stop new sends, publish abandoned, report it. A pending call may still answer |
+| Abandoned | Next connection, same store and key | Ask status once. Loss leaves it abandoned for the next connection. Never send |
+| Abandoned | Unknown from that question | End with “not carried out as far as Deve knows”. It may still be in the host queue (D156) |
+| Open or abandoned | Other store or key | No question or send. End unknown, it may be in the tree |
+| Open or abandoned | Matching commit | Publish done |
+| Open or abandoned | Rejected or RequestConflict | Publish the full rejected record first, then refused with the code. No resend |
+| Open or abandoned | Contradictory evidence or DigestMismatch | Report the problem and keep the material. No inference of success or refusal |
+| End | Opening or publication | Report it, possibly again after a crash. No more host calls for it |
+| End | Shown | Remove the command and sync the directory. Rejected records still require explicit disposal |
+
+All other events leave the file alone. Recovery precedes the tree subscription.
+Edits and commands share the reservation, status, upload and rejected record
+paths. One socket turn is still one call. At shutdown finish local publications
+and leave unresolved files for the next opening.
+
+### Crash points
+
+| Last step reached | Recovery |
+|---|---|
+| Creating, writing or syncing the temporary file | Ignore temporary names. The old file, if any, still governs |
+| Rename before directory sync | Either complete generation may remain. Sync the directory before relying on it |
+| Given, before send or before commit | Ask status. Only an open command can go again |
+| Host committed, answer lost | Status supplies the end and the created ID even if the node has moved |
+| During record, or after record before end | Recover by status. Restart detail at page zero. The same record has the same name |
+| Durable abandonment | Only the final status question remains |
+| Durable end before showing or during removal | Tell the same end again if present. Only an acknowledged end can be absent |
+
+At most 64 open or publishing commands per repository. Abandoned and ended
+commands take no such place. Unseen results and abandoned files can accumulate.
+Only the current send consumes the shared allowance. Snapshot, queue, retry and
+stream limits apply as above.
 
 ## Files
 
@@ -130,12 +228,14 @@ Worst cases derived from today's `HostLimits`, not measured (D68).
 |---|---|
 | Per connection: codec buffers, grown by the largest message so far | 9 MiB in, 4.125 MiB out |
 | Per connection: one message while it is decoded | no number yet. The host's 9 MiB are proved for its own input. A test here counts the largest push. |
-| Per connection: one snapshot, and per stream one commit, while it is put together | 32 MiB each (`snapshot_bytes`), beside the old text |
+| Per connection: one snapshot, and per stream one commit, while it is put together | 32 MiB each (`snapshot_bytes`), beside the old text or tree |
 | Per connection: pushes held behind a version of more than 64 heads | 8 MiB, the sum of the windows |
-| Per connection: the bytes of all open requests, those of closed documents included | 16 MiB together. That is the largest request S2 allows, so one that is alone fits. Those that cannot be settled keep their part. |
+| Per connection: admitted edits, including those of closed documents, and the current tree request | 16 MiB together. That is the largest request S2 allows, so one that is alone fits. Those that cannot be settled keep their part. |
 | Per document: a `Submit` that waits for that | the edit as the editor gave it, 1 MiB of inserted text |
-| Per document: events the shell has not taken | 8 MiB, plus the one that passed it |
-| Per document: versions | 32 bytes per head, for the last event taken and each in the queue |
+| Tree: installed nodes | one name and one ID entry and parent link per node, proportional to the current tree |
+| Tree: commands | 64 submissions with shared bases, one file read or written at a time, plus a summary per surviving file |
+| Per stream: events the shell has not taken | 8 MiB, plus the one that passed it |
+| Per stream: versions | 32 bytes per head, for the last event taken and each in the queue |
 | Per connection: one fingerprint | a copy of the heads and 4 bytes: 16 MiB and 4 bytes for 524,288 heads. The host can name no version over 32 MiB of IDs. |
 | Per document: steps and answered undos | 24 and 32 bytes each, for the session |
 | Per document: backups | the one being written and the newest one waiting; their size is in `6a-editor.md`, "What a crash can lose" |
