@@ -1717,6 +1717,25 @@ once in the development profile (seeds plus 1 and plus 23). An earlier run of th
 found a caret at -0.000002, so the test allows 0.01 at the left edge. The heavy
 versions have not run, and nothing of this has run on Linux.
 
+**`heavy_answers`, 2026-12-27.** With these repairs merged (`5161f5b35`) 17 of the 18
+heavy library checks passed in release on macOS, by the report of the session that
+merges. `heavy_answers` failed. What it says of a U+FFFC came with `cc7814189`, after
+the last heavy run (`39e691bb9`), so this was its first one in 150,000 cases. Other
+seeds found two more cases.
+
+| Case | Wrong | Now |
+|---|---|---|
+| A U+FFFC at the end of a diagram that cannot be drawn | The code: `beside` named the diagram, so the word step took the character for an object. A committed test had asked for that, against the rule for the object of a U+FFFC | `beside` has no object there, and `hit` has it as before. The test of all answers was wrong too where the character is the whole source, or stands in the text in place of an image |
+| A U+2069 in the text of an image that is not shown, among Hebrew | The code: it ended the isolation, and what follows the image stood among its words | Signs for the direction are left out of that text |
+| A blank of no width at the end of a row | The test: it compared sums of widths exactly, and they were 0.000001 apart | It allows 0.01 |
+
+Each has a test that failed before. All 15 planted defects were caught. On `162a1c156`
+eight runs of 150,000 cases passed in release on macOS: the seed of the suite, the
+seeds `0x6a1041`, `0x6a1042`, `0x6a1044` and `0x6a1045`, and three (`0x6a1043`,
+`0x6a1046`, `0x6a1047`) with five more pieces in the random pages, diagrams and images
+with these signs. Those pieces are not in the suite. The other heavy checks have not
+run on this code, and nothing of it has run on Linux.
+
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a
 positive column count. Its first cell has a row even when empty. A
