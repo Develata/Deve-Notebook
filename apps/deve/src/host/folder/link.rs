@@ -35,6 +35,7 @@ pub(in crate::host) struct Snapshot {
     pub since: Option<u64>,
     pub watcher: bool,
     pub code: Option<ErrorCode>,
+    pub deveignore_line: Option<u64>,
     pub progress: Arc<Progress>,
 }
 

@@ -8,13 +8,15 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 pub(in crate::folder) struct Rules(Gitignore);
 
 impl Rules {
-    pub(in crate::folder) fn parse(text: &str) -> Result<Self, ignore::Error> {
+    pub(in crate::folder) fn parse(text: &str) -> Result<Self, (Option<u64>, ignore::Error)> {
         // Never look for a file in a parent, nor read a .gitignore.
         let mut builder = GitignoreBuilder::new("");
-        for line in text.trim_start_matches('\u{feff}').lines() {
-            builder.add_line(None, line)?;
+        for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+            builder
+                .add_line(None, line)
+                .map_err(|e| (Some(index as u64 + 1), e))?;
         }
-        builder.build().map(Self)
+        builder.build().map(Self).map_err(|e| (None, e))
     }
 
     /// Relative to the root of the folder. A negation cannot re-open a

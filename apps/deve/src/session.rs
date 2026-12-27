@@ -156,6 +156,14 @@ fn explained(error: &wire::Error<'_>) -> String {
             "a folder is attached to this store. Detach it first".into()
         }
         wire::Error::FolderInUse(_) => "this folder is in use".into(),
+        wire::Error::FolderIo(wire::FolderIssue {
+            deveignore_line: Some(line),
+        })
+        | wire::Error::NotUtf8(wire::FolderIssue {
+            deveignore_line: Some(line),
+        }) => {
+            format!("check .deveignore line {line}")
+        }
         wire::Error::FolderUnsupported(trial) => format!(
             "{} does not support {}",
             String::from_utf8_lossy(&trial.filesystem.0),

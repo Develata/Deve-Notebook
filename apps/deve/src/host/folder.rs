@@ -79,6 +79,9 @@ pub(super) fn run(
                     .code
                     .and_then(|c| ErrorCode::from_name(c.name()))
                     .or_else(|| snapshot.and_then(|s| s.code)),
+                deveignore_line: snapshot
+                    .filter(|_| s.code.is_none())
+                    .and_then(|s| s.deveignore_line),
                 scanning: snapshot.is_some_and(|s| s.scanning),
                 watcher: snapshot.is_some_and(|s| s.watcher),
                 since: snapshot.and_then(|s| s.since),
@@ -113,6 +116,16 @@ pub(super) fn run(
 
 fn describe(e: Fault) -> Error<'static> {
     match e {
+        Fault::Ignore { code, line } => {
+            let issue = FolderIssue {
+                deveignore_line: Some(line),
+            };
+            if code == Code::NotUtf8 {
+                Error::NotUtf8(issue)
+            } else {
+                Error::FolderIo(issue)
+            }
+        }
         Fault::MissingAuthor { device, author } => Error::FolderAuthorMissing(FolderGrant {
             device: Some(device),
             author,
@@ -139,7 +152,9 @@ fn refusal(code: Code) -> Error<'static> {
         Code::LowSpace => Error::LowSpace(Empty {}),
         Code::OldFilesFull => Error::OldFilesFull(Empty {}),
         Code::PathBlocked => Error::PathBlocked(Empty {}),
-        Code::NotUtf8 => Error::NotUtf8(Empty {}),
+        Code::NotUtf8 => Error::NotUtf8(FolderIssue {
+            deveignore_line: None,
+        }),
         Code::FileTooLarge => Error::FileTooLarge(Empty {}),
         Code::KeptFull => Error::KeptFull(Empty {}),
         Code::Ignored => Error::Ignored(Empty {}),
@@ -160,6 +175,8 @@ fn refusal(code: Code) -> Error<'static> {
         }),
         Code::ClockUnavailable => Error::ClockUnavailable(Empty {}),
         Code::NoFolder => Error::NoFolder(Empty {}),
-        _ => Error::FolderIo(Empty {}),
+        _ => Error::FolderIo(FolderIssue {
+            deveignore_line: None,
+        }),
     }
 }

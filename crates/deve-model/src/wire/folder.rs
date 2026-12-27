@@ -32,6 +32,10 @@ object! { FolderGrant {
     author: Option<ActorId>,
 } }
 
+object! { FolderIssue {
+    deveignore_line: Option<u64>,
+} }
+
 object! { FolderTrial {
     filesystem: Bytes,
     operation: Bytes,
@@ -56,6 +60,7 @@ object! { FolderStatusResult {
     identity: bool,
     can_ask: bool,
     code: Option<ErrorCode>,
+    deveignore_line: Option<u64>,
     scanning: bool,
     watcher: bool,
     since: Option<u64>,

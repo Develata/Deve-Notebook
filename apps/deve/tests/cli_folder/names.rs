@@ -508,3 +508,66 @@ fn an_outside_change_of_case_or_unicode_spelling_is_still_a_rename() {
         stop(host);
     }
 }
+
+#[test]
+fn a_bad_ignore_pattern_reports_the_file_and_line() {
+    bad_ignore(b"# comment\r\n\r\n{a\r\n", 3, "FolderIo");
+}
+
+#[test]
+fn invalid_utf8_in_ignore_rules_reports_the_file_and_line() {
+    bad_ignore(b"ok.md\n\xff\n", 2, "NotUtf8");
+}
+
+fn bad_ignore(bytes: &[u8], line: u64, code: &str) {
+    let f = folder();
+    let host = root(&f);
+    let doc = create(&f, "/a.md");
+    edit(&f, "/a.md", 0, 0, "start");
+    scan(&f);
+    stop(host);
+    let ignore = notes(&f).join(".deveignore");
+    fs::write(&ignore, bytes).unwrap();
+    fs::write(notes(&f).join("a.md"), "changed").unwrap();
+    let host = root(&f);
+    let (exit, _, error) = said(ask(&f, &["folder", "scan"], &["--full"]));
+    let at = format!(".deveignore line {line}");
+    assert_eq!(exit, 1, "{error}");
+    assert!(error.contains(code) && error.contains(&at), "{error}");
+    let current = status(&f);
+    assert!(current.contains(code) && current.contains(&at), "{current}");
+    let summary = done(ask(&f, &["repo", "status"], &[]));
+    assert!(summary.contains(code) && summary.contains(&at), "{summary}");
+    let (exit, message) =
+        common::cli::last_line(ask(&f, &["folder", "scan"], &["--full", "--json"]));
+    assert_eq!(exit, 1, "{message}");
+    assert_eq!(message["error"]["code"], code);
+    assert_eq!(
+        message["error"]["detail"]["deveignore_line"],
+        line.to_string(),
+        "{message}"
+    );
+    let state = common::cli::result(ask(&f, &["folder", "status"], &[]));
+    assert_eq!(state["deveignore_line"], line.to_string(), "{state}");
+    assert_eq!(text(&f, "/a.md"), "start");
+    assert_eq!(fs::read(notes(&f).join("a.md")).unwrap(), b"changed");
+    done(ask(&f, &["folder", "detach"], &[]));
+    let (exit, _, error) = said(ask(
+        &f,
+        &["folder", "attach"],
+        &[notes(&f).to_str().unwrap(), "--yes"],
+    ));
+    assert_eq!(exit, 1, "{error}");
+    assert!(error.contains(code) && error.contains(&at), "{error}");
+    fs::write(&ignore, b"# repaired\n").unwrap();
+    super::attach::attach(&f, &notes(&f));
+    scan(&f);
+    assert!(!status(&f).contains(&at));
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    assert_eq!(resolve(&f, "/a.md"), doc);
+    both(&f, "a.md", "changed");
+    authors(&f, "/a.md", 1, 1);
+    stop(host);
+}

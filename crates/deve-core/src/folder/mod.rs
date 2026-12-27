@@ -67,6 +67,14 @@ pub enum Error {
     /// The named operation is unavailable here.
     #[error("{0}")]
     Code(Code),
+    /// A particular line prevented loading the folder's ignore rules.
+    #[error("{code} in .deveignore line {line}")]
+    Ignore {
+        /// NotUtf8 for invalid bytes, FolderIo for pattern syntax.
+        code: Code,
+        /// Physical line, starting at one.
+        line: u64,
+    },
     /// The folder's filesystem did not complete an operation.
     #[error("FolderIo: {0}")]
     Io(#[from] std::io::Error),
@@ -103,7 +111,7 @@ impl Error {
     /// Stable spelling on the CLI and wire.
     pub fn code(&self) -> Code {
         match self {
-            Self::Code(code) => *code,
+            Self::Code(code) | Self::Ignore { code, .. } => *code,
             Self::Rejected(_) | Self::Store(deve_ledger::store::StoreError::FolderRefused(_)) => {
                 Code::BuilderDefect
             }

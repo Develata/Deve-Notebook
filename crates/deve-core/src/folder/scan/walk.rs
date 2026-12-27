@@ -13,11 +13,23 @@ pub(super) fn rules(fs: &impl Files) -> Result<Rules> {
         None => String::new(),
         Some(stat) if stat.kind == Kind::File => {
             let (_, bytes) = fs.read(path, intake::MAX_FILE)?;
-            String::from_utf8(bytes).map_err(|_| Error::Code(Code::NotUtf8))?
+            String::from_utf8(bytes).map_err(|error| {
+                let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
+                Error::Ignore {
+                    code: Code::NotUtf8,
+                    line: 1 + valid.iter().filter(|&&byte| byte == b'\n').count() as u64,
+                }
+            })?
         }
         Some(_) => return Err(BLOCKED),
     };
-    Rules::parse(&text).map_err(|e| Error::Io(std::io::Error::other(e)))
+    Rules::parse(&text).map_err(|(at, e)| match at {
+        Some(line) => Error::Ignore {
+            code: Code::FolderIo,
+            line,
+        },
+        None => Error::Io(std::io::Error::other(e)),
+    })
 }
 
 #[derive(Default)]

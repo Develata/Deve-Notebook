@@ -92,10 +92,10 @@ impl Worker {
         }
     }
 
-    fn ready(&mut self, fault: Option<Code>) {
+    fn ready(&mut self, fault: Option<&Error<'static>>) {
         for (id, ticket) in std::mem::take(&mut self.scans) {
             let answer = match fault {
-                Some(code) => Err(super::refusal(code)),
+                Some(error) => Err(error.clone()),
                 None => Ok(Reply::FolderScan(Empty {})),
             };
             self.send(id, ticket, answer);
@@ -104,14 +104,21 @@ impl Worker {
 
     fn update(
         &self,
-        code: Option<Code>,
+        fault: Option<&folder::Error>,
         watcher: bool,
         scanning: bool,
         progress: Option<Progress>,
     ) {
         let previous = self.mailbox.state.borrow().clone();
-        let code = code.and_then(|c| ErrorCode::from_name(c.name()));
-        let since = if previous.code == code && previous.scanning == scanning {
+        let code = fault.and_then(|e| ErrorCode::from_name(e.code().name()));
+        let deveignore_line = match fault {
+            Some(folder::Error::Ignore { line, .. }) => Some(*line),
+            _ => None,
+        };
+        let since = if previous.code == code
+            && previous.deveignore_line == deveignore_line
+            && previous.scanning == scanning
+        {
             previous.since
         } else {
             (self.clock)()
@@ -121,6 +128,7 @@ impl Worker {
             since,
             watcher,
             code,
+            deveignore_line,
             progress: progress.map_or_else(|| previous.progress.clone(), Arc::new),
         }));
     }
@@ -145,8 +153,8 @@ impl Worker {
                 }
                 Err(error) => {
                     let fault = error.code();
-                    self.update(Some(fault), false, false, None);
-                    self.ready(Some(fault));
+                    self.update(Some(&error), false, false, None);
+                    self.ready(Some(&super::describe(error)));
                     // Detached: no scan clock and no retry of a missing
                     // binding. A busy lock, in contrast, can be released.
                     let received = if fault == Code::NoFolder {
@@ -184,13 +192,9 @@ impl Worker {
                 Request::Detach => {
                     let id = Directory::detach(&mut self.writer);
                     if id.is_ok() {
-                        self.ready(Some(Code::NoFolder));
-                        self.update(
-                            Some(Code::NoFolder),
-                            false,
-                            false,
-                            Some(Progress::default()),
-                        );
+                        let stopped = folder::Error::Code(Code::NoFolder);
+                        self.ready(Some(&super::refusal(Code::NoFolder)));
+                        self.update(Some(&stopped), false, false, Some(Progress::default()));
                     }
                     id.map(|id| Reply::FolderDetach(FolderDetached { id }))
                 }
@@ -288,18 +292,19 @@ impl Worker {
                 let outcome = run.scan(&mut self.writer, &self.store, time, watching);
                 let fault = match outcome {
                     Err(folder::Error::Store(e)) if !e.is_folder_error() => return Err(e.into()),
-                    Err(e) => Some(e.code()),
+                    Err(e) => Some(e),
                     Ok(()) => None,
                 };
                 let progress = run.progress();
+                let warning = folder::Error::Code(Code::WatcherFailed);
                 self.update(
-                    fault.or_else(|| (!watching).then_some(Code::WatcherFailed)),
+                    fault.as_ref().or_else(|| (!watching).then_some(&warning)),
                     watching,
                     false,
                     Some(progress),
                 );
                 if fault.is_some() || !run.pending() {
-                    self.ready(fault);
+                    self.ready(fault.map(super::describe).as_ref());
                 }
                 #[cfg(feature = "testkit")]
                 self.hooks.folder_scan(time.now);
@@ -329,7 +334,7 @@ impl Worker {
             Request::Attach(_) => Err(folder::Error::Code(Code::FolderAlreadyAttached)),
             Request::Scan(scan) => {
                 if self.scans.len() >= 32 {
-                    self.send(conn, ticket, Err(Error::FolderIo(Empty {})));
+                    self.send(conn, ticket, Err(super::refusal(Code::FolderIo)));
                 } else {
                     self.scans.push((conn, ticket));
                     run.request(scan.full);

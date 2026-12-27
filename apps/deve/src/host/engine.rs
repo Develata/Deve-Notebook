@@ -414,8 +414,11 @@ impl Writer {
                 Err(&Error::CommandNeedsHostSession(Empty {})),
             ));
         }
+        let failed = Error::FolderIo(FolderIssue {
+            deveignore_line: None,
+        });
         if !self.folder_thread(true) {
-            return Some(answer(ticket, Err(&Error::FolderIo(Empty {}))));
+            return Some(answer(ticket, Err(&failed)));
         }
         match self.link.as_ref().unwrap().submit(c.conn, ticket, request) {
             Ok(()) => {
@@ -423,7 +426,7 @@ impl Writer {
                 self.pending.insert(c.conn);
                 None
             }
-            Err(ticket) => Some(answer(ticket, Err(&Error::FolderIo(Empty {})))),
+            Err(ticket) => Some(answer(ticket, Err(&failed))),
         }
     }
 
