@@ -253,10 +253,22 @@ impl<S: Scratch> Lane<S> {
                     (
                         Step::Plan,
                         Body::Plan {
-                            position, pages, ..
+                            position,
+                            pages,
+                            slots,
+                            skipped_versions,
+                            ..
                         },
                     ) => {
-                        require(self.follow || self.search.work || *pages == 0)?;
+                        if !self.follow {
+                            require(self.search.missing != 0 || *pages == 0)?;
+                            // Negatives are distinct and outside the closure of positives.
+                            // Even a recorded or deferred original occupies an offer slot.
+                            require(
+                                *slots >= self.search.missing
+                                    || skipped_versions.0.iter().any(|&b| b != 0),
+                            )?;
+                        }
                         let old = self.position.as_ref().ok_or(Abort::Protocol)?;
                         require(if self.follow {
                             position.generation == old.generation && position.number > old.number

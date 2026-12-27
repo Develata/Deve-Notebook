@@ -122,9 +122,10 @@ def judge(texts, inferred):
         nt = int(d["targets"])
         need(int(d["heads"]) == rest, "dir heads"); need(nt <= rest and (nt > 0 or rest == 0), "dir")
         seen, entries, neg, prev = set(), {}, False, None
+        missing = 0
 
         def paged(method, key):
-            nonlocal neg
+            nonlocal neg, missing
             off, tot, previd, all_ids = 0, None, None, []
             while True:
                 _, p = nxt(S, method); m = last["m"]
@@ -137,7 +138,9 @@ def judge(texts, inferred):
                 need(off <= tot, "total")
                 yield p, off, tot
                 _, a = nxt(R, "Have", cite=m)
-                neg |= not all(bits(a["mask"], len(p["ids"])))
+                absent = bits(a["mask"], len(p["ids"])).count(False)
+                missing += absent
+                neg |= absent > 0
                 if off == tot:
                     entries[p.get("target")] = all_ids
                     return
@@ -205,6 +208,7 @@ def judge(texts, inferred):
             at = p["position"]
             P, L, Z = int(p["pages"]), int(p["slots"]), int(p["bytes"])
             need(follow or work or P == 0, "offers without work")
+            need(follow or L >= missing or any(un(p["skipped_versions"])), "missing offers")
             need(P <= L and (L + N - 1) // N <= P and 70 * L <= Z <= P * W, "plan")
             got = sz = 0; ids = set()
             for k in range(P):

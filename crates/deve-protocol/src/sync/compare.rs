@@ -16,7 +16,7 @@ pub(super) struct Search {
     last: Option<OpId>,
     rounds: u64,
     probes: u64,
-    pub work: bool,
+    pub missing: u64,
     negative: bool,
     pub exact: bool,
 }
@@ -151,9 +151,10 @@ impl Search {
             }
             (Step::Have(_, n), Body::Have { mask }) => {
                 bits(mask, *n)?;
-                self.negative |= (0..*n).any(|i| !bit(mask, i));
+                let absent = (0..*n).filter(|&i| !bit(mask, i)).count() as u64;
+                self.missing = add(self.missing, absent)?;
+                self.negative |= absent != 0;
                 if self.target.is_some() {
-                    self.work = self.negative;
                     self.directory()
                 } else {
                     if self.offset == 0 {
@@ -186,7 +187,7 @@ impl Search {
             }
             (Step::Hint(_), Body::Hint { summary }) => {
                 self.exact = matches!(summary, Summary::Exact);
-                require(self.work || self.exact)?;
+                require(self.missing != 0 || self.exact)?;
                 Ok(Step::Plan)
             }
             _ => Err(Abort::Protocol),

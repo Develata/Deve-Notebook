@@ -19,6 +19,41 @@ use proptest::prelude::*;
 use std::{collections::BTreeSet, future::poll_fn};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+#[test]
+fn missing_answers_need_offers() {
+    let mut v = course(Dialler, 70, false, true, true, 0);
+    // A deferred original counts too.
+    complete(&v).unwrap();
+    if let Have { mask } = data(&mut v[6]) {
+        mask.0[0] = 0;
+    }
+    assert!(matches!(walk(&v[..10]), Err(Abort::Protocol)));
+    if let Plan {
+        skipped_versions, ..
+    } = data(&mut v[9])
+    {
+        skipped_versions.0[0] = 4;
+    }
+    complete(&v).unwrap();
+    if let Have { mask } = data(&mut v[6]) {
+        mask.0[0] = 1;
+    }
+    if let Plan {
+        pages,
+        slots,
+        bytes,
+        skipped_versions,
+        ..
+    } = data(&mut v[9])
+    {
+        *pages = 0;
+        *slots = 0;
+        *bytes = 0;
+        skipped_versions.0[0] = 0;
+    }
+    assert!(matches!(walk(&v[..10]), Err(Abort::Protocol)));
+}
+
 const BIND: Digest = [8; 32];
 const REPO: RepoId = RepoId([9; 32]);
 const URI: &str = "ws://localhost/sync";

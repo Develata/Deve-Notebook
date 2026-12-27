@@ -17,6 +17,7 @@ The peer catalogue is independent of the local endpoint.
 control frames. Supply each validated `Push` and its sender to `Lane::receive`. Use `Lane::send`
 at local handoff. False leaves the message unsent. Both endpoints account for both directions.
 Take the latest `credit` after staging, ahead of more data, including midway through a page.
+The 5-4 driver checks that `skipped_versions` is disjoint from the receiver’s own supported rules.
 The driver coordinates both Hello and Cut barriers, authority, clocks, terminal priority and lane rotation.
 Discard both lanes on any error, terminal or transport loss. A short exchange conveys no completion.
 
