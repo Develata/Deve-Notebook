@@ -189,6 +189,65 @@ fn trace_create(
 }
 
 #[test]
+fn publication_and_init_checkpoints() {
+    fixtures(2, 1);
+    let dir = TempDir::new().unwrap();
+    let p = Paths::new(dir.path());
+    let publication = test_support::traced(|| {
+        crate::device::DeviceKey::open_or_create(&dir.path().join("other")).unwrap();
+    });
+    let init = test_support::traced(|| {
+        created(p.create().unwrap());
+    });
+    assert_eq!(publication, ["temp-created", "linked", "directory-synced"]);
+    assert_eq!(
+        init,
+        [
+            "config-directory",
+            "parent-synced",
+            "init-lock",
+            "temp-created",
+            "linked",
+            "directory-synced",
+            "device-published",
+            "directory-synced",
+            "temp-created",
+            "generating",
+            "parent-synced",
+            "deriving",
+            "linked",
+            "directory-synced",
+            "root-published",
+            "temp-created",
+            "linked",
+            "directory-synced",
+            "pin-published",
+            "temp-created",
+            "linked",
+            "directory-synced",
+            "store-directory",
+            "parent-synced",
+            "store-open",
+            "root-signature",
+            "temp-created",
+            "linked",
+            "directory-synced",
+            "record-published",
+            "card-returned",
+            "directory-synced",
+            "record-synced",
+            "settled"
+        ]
+    );
+    let other = dir.path().join("other");
+    assert!(test_support::is_durable(
+        &other,
+        &other.join("device.key"),
+        true
+    ));
+}
+
+#[test]
 fn durable_record_card_and_identical_retry() {
     fixtures(2, 1);
     let dir = TempDir::new().unwrap();
