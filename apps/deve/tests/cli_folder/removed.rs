@@ -33,7 +33,7 @@ fn folder_deleted_outside() {
     assert_eq!(resolve(&f, "/returned.md"), a);
     both(&f, "returned.md", "/one.md");
     stop(host);
-    let mut host = Child::start(&f, "miss");
+    let mut host = Child::after(&f, "miss", 30_000);
     host.hear("scan 0");
     edit(&f, "/pending.md", 11, 0, " changed");
     fs::remove_file(notes(&f).join("pending.md")).unwrap();

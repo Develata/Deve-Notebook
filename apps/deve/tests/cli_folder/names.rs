@@ -706,7 +706,7 @@ fn unreadable_ignore_waits_for_saves_but_keeps_publishing() {
     scan(&f);
     stop(host);
     fs::write(&ignore, b"c.md\n").unwrap();
-    let mut host = Child::start(&f, "miss");
+    let mut host = Child::after(&f, "miss", 30_000);
     host.hear("scan 0");
     scan(&f);
     assert!(status(&f).contains("Ignored"));

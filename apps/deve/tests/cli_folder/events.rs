@@ -305,7 +305,7 @@ fn an_in_place_writer_does_not_prevent_a_different_file_from_following_main() {
     create(&f, "/b.md");
     scan(&f);
     stop(host);
-    let mut worker = Child::start(&f, "miss");
+    let mut worker = Child::after(&f, "miss", 30_000);
     worker.hear("scan 0");
     let busy = f.base.path().join("busy");
     fs::write(&busy, []).unwrap();
@@ -397,7 +397,7 @@ fn a_changing_new_file_waits_while_a_stable_import_and_an_edit_finish() {
     create(&f, "/b.md");
     scan(&f);
     stop(host);
-    let mut worker = Child::start(&f, "miss");
+    let mut worker = Child::after(&f, "miss", 30_000);
     worker.hear("scan 0");
     let busy = f.base.path().join("busy");
     fs::write(notes(&f).join("a.md"), "busy").unwrap();
@@ -441,7 +441,7 @@ fn unreadable_markers_retry_without_a_choice_and_block_the_pending_publish() {
         let host = root(&f);
         scan(&f);
         stop(host);
-        let mut child = Child::start(&f, "miss");
+        let mut child = Child::after(&f, "miss", 30_000);
         child.hear("scan 0");
         let marker = notes(&f).join(relative);
         let before = fs::read(&marker).unwrap();

@@ -228,7 +228,7 @@ fn folder_ambiguous() {
     }
     scan(&f);
     stop(host);
-    let mut worker = Child::start(&f, "miss");
+    let mut worker = Child::after(&f, "miss", 30_000);
     worker.hear("scan 0");
     edit(&f, "/other.md", 2, 0, "x");
     for name in ["alone.md", "other.md"] {

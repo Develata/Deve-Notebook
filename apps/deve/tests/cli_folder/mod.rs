@@ -162,7 +162,10 @@ fn both(f: &Fixture, name: &str, content: &str) {
 }
 
 fn authors(f: &Fixture, path: &str, person: usize, external: usize) {
-    let history = past(f, path);
+    check_authors(&past(f, path), person, external);
+}
+
+fn check_authors(history: &str, person: usize, external: usize) {
     // Replacing one range can produce a delete and an insert.
     // Count user actions by intent, preserving the author of each.
     let mut intents = std::collections::BTreeMap::new();
