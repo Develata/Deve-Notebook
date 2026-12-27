@@ -105,7 +105,7 @@ These are one case for the client: it holds bytes without a receipt and does not
 **The backup file,** one per document: version, repository, store, branch, document, the host's key, the IDs of the files it took over, then every `Kept` in order with its mark, `RequestId` and digest, and a SHA-256 over all of it. It is replaced as a whole: temporary file, fsync, rename, fsync of the directory. An empty backup removes the file.
 
 - **At opening** a document takes over every intact file of its kind that no living one has. One registry in the process gives them out, one opening at a time. A file that another intact file names is ignored, but it is taken over too.
-  1. The new file names the intact files found, the ignored ones, and every name in their lists. It is on the disk before anything goes.
+  1. The new file names the intact files taken over, including those ignored, and the ancestry named by their intact roots. It never adopts a list from a rejected ownership cycle. It is on the disk before anything goes.
   2. Only the covered intact files are unlinked, and the directory is fsynced.
   3. Only then may the new file drop the names, or go when it is empty.
 

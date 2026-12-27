@@ -321,7 +321,7 @@ fn inventory(
     path: impl Fn(FileId) -> PathBuf,
 ) -> Inventory {
     let mut found: Vec<_> = valid.keys().copied().collect();
-    let mut takes: BTreeSet<_> = valid
+    let takes: BTreeSet<_> = valid
         .values()
         .flat_map(|b| b.takes.iter().copied())
         .collect();
@@ -340,6 +340,9 @@ fn inventory(
         }
         true
     });
+    // A crash can leave this list as the next opening's proof of
+    // ownership. Never promote names from a rejected cycle into it.
+    let mut takes = covered;
     takes.extend(&found);
     Inventory {
         roots,

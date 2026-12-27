@@ -164,6 +164,15 @@ fn contradictory_ownership_never_silently_discards_words() {
     assert_eq!(words(&saved.texts), ["c"]);
     assert_eq!(saved.unreadable.len(), 2);
     let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
+    let result = window.save_using(
+        &joined(roots),
+        |_| (),
+        File::sync_all,
+        |_| Err(io::ErrorKind::StorageFull.into()),
+    );
+    assert!(result.is_err());
+    drop(window);
+    let (mut window, roots) = files.claim(target.repo, target.address).unwrap();
     window.save(&joined(roots)).unwrap();
     assert!(a.exists() && b.exists());
 }
