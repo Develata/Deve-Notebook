@@ -75,13 +75,24 @@ impl Lane {
         if let Some(i) = self.writes.iter().position(|w| w.ready(*upload)) {
             // Earlier requests that were given up can be blocked, or
             // waiting for a retry. They must not hold a later edit back.
-            if let Some(result) = self.writes[i].turn(socket, &d.records, upload).await? {
-                let work = self.writes.remove(i).item.work;
-                let edit = work.edit;
-                d.hub.orders.lock().unwrap().settle(work);
-                if let Some(doc) = &mut self.live {
-                    doc.settled(edit, result);
+            let edit = self.writes[i].item.work.edit;
+            let result = match self.writes[i].turn(socket, &d.records, upload).await {
+                Ok(None) => return Ok(true),
+                Ok(Some(result)) => {
+                    let work = self.writes.remove(i).item.work;
+                    d.hub.orders.lock().unwrap().settle(work);
+                    result
                 }
+                Err(Lost::Contradiction) => {
+                    if *upload == Some(self.writes[i].item.work.ticket.id) {
+                        *upload = None;
+                    }
+                    self.writes[i].invalidate()
+                }
+                Err(lost) => return Err(lost),
+            };
+            if let Some(doc) = &mut self.live {
+                doc.settled(edit, result);
             }
             return Ok(true);
         }

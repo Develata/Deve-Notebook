@@ -1,6 +1,6 @@
 //! A request can outlive both its editor's interest and the window.
 //! Its bytes are charged until the terminal evidence is complete.
-use super::socket::{Round, Socket};
+use super::socket::{Lost, Round, Socket};
 use crate::{
     disk::Records,
     files::Writing,
@@ -29,6 +29,7 @@ enum Phase {
     Ops(Pages),
     Detail(Box<Writing>, Code),
     Held(ErrorCode),
+    Invalid,
     Conflict,
     Unknown,
 }
@@ -55,7 +56,10 @@ impl Open {
     }
 
     pub fn hello(&mut self, key: SignerKey) {
-        if matches!(self.phase, Phase::Conflict | Phase::Unknown) {
+        if matches!(
+            self.phase,
+            Phase::Conflict | Phase::Unknown | Phase::Invalid
+        ) {
             return;
         }
         let blocked = match self.phase {
@@ -89,8 +93,17 @@ impl Open {
         matches!(self.phase, Phase::Held(ErrorCode::AuthorNotBound))
     }
     pub fn held(&self) -> bool {
-        matches!(self.phase, Phase::Held(_))
+        matches!(self.phase, Phase::Held(_) | Phase::Invalid)
     }
+    /// A contradiction ends the editor's wait but proves no settlement
+    /// under S2. Retain the charge without replaying the request.
+    pub fn invalidate(&mut self) -> Settled {
+        self.phase = Phase::Invalid;
+        self.retry = None;
+        self.paused = None;
+        self.unknown("ClientProtocol")
+    }
+
     pub fn status_first(&self) -> bool {
         matches!(self.phase, Phase::Status | Phase::Conflict | Phase::Unknown)
     }
@@ -171,7 +184,7 @@ impl Open {
                     Ok(Reply::RequestDetail(RequestDetailResult {
                         content: DetailPage::Ops(ops),
                     })) => {
-                        pages.add(ops)?;
+                        pages.add(ops).map_err(|_| Lost::Contradiction)?;
                         return self.committed(pages);
                     }
                     Err(code) => return Ok(self.page_error(code)),
@@ -184,6 +197,9 @@ impl Open {
                     Ok(Reply::RequestDetail(RequestDetailResult {
                         content: DetailPage::Detail(b),
                     })) => {
+                        if !writing.expects(&b.0) {
+                            return Err(Lost::Contradiction);
+                        }
                         let io = record(writer, move |files| writing.append(files, &b.0)).await;
                         return Ok(self.written(io, Some(reason)));
                     }
@@ -191,7 +207,7 @@ impl Open {
                     _ => return Err(Failure::Protocol.into()),
                 }
             }
-            Phase::Held(_) => unreachable!("not runnable"),
+            Phase::Held(_) | Phase::Invalid => unreachable!("not runnable"),
             Phase::Conflict => Next::RecordConflict,
             Phase::Unknown => Next::Unknown,
         };
@@ -200,7 +216,9 @@ impl Open {
         match next {
             Next::Status => self.phase = Phase::Status,
             Next::Send => self.phase = Phase::Send,
-            Next::Committed(r) => return self.committed(Pages::new(*r)?),
+            Next::Committed(r) => {
+                return self.committed(Pages::new(*r).map_err(|_| Lost::Contradiction)?);
+            }
             Next::Record(_) | Next::RecordConflict => {
                 let (key, digest) = work.identity();
                 let id = work.ticket.id;
@@ -220,10 +238,10 @@ impl Open {
                 .await;
                 return Ok(self.written(io, reason));
             }
-            Next::Unknown => return Ok(Some(self.unknown())),
+            Next::Unknown => return Ok(Some(self.unknown("HostKeyChanged"))),
             Next::Hold(code) => self.hold(code),
             Next::Retry(code) => return Ok(self.later(code.name(), Phase::Send)),
-            Next::Invalid => return Err(Failure::Protocol.into()),
+            Next::Invalid => return Err(Lost::Contradiction),
         }
         Ok(None)
     }
@@ -259,15 +277,17 @@ impl Open {
             self.phase = Phase::Ops(pages);
             Ok(None)
         } else {
-            let proof = pages.finish(&self.item.work)?;
+            let proof = pages
+                .finish(&self.item.work)
+                .map_err(|_| Lost::Contradiction)?;
             Ok(Some(Settled::Committed(Box::new(proof))))
         }
     }
 
-    fn unknown(&self) -> Settled {
+    fn unknown(&self, code: &str) -> Settled {
         Settled::Event(HostEvent::Unknown {
             edit: self.item.work.edit,
-            code: "HostKeyChanged".into(),
+            code: code.into(),
         })
     }
 
@@ -295,7 +315,7 @@ impl Open {
                     code,
                     then: Then::Draft,
                 }),
-                None => self.unknown(),
+                None => self.unknown("HostKeyChanged"),
             }),
         }
     }

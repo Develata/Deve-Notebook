@@ -77,6 +77,7 @@ These are one case for the client: it holds bytes without a receipt and does not
 `waiting` is no row here: it is an answer about signed entries, and a command never waits (S2 §1.5).
 
 - **The price of another key:** an undo or redo without an answer leaves no text behind. If the old host never did it, it is lost, and the user presses again.
+- **A decoded contradiction** in a correlated receipt, its pages or the inclusion or history proof ends that edit with `Unknown(ClientProtocol)`. The editor keeps the marked draft. During recovery a contradictory status leaves the text marked. Until settlement is proved, keep the bytes charged under S2 without replay or further status calls. The shared driver opts into `isolate_edit_errors`. Ordinary protocol sessions stay strict. Undecodable replies and wrong call IDs still end the connection.
 - **An error without a record** (`6a-editor.md`, the table of answers): `Paused` with the code, and the same bytes again with the pauses of Waiting, unless they would fail again.
 - **A document has one edit in flight,** but it can have more open requests, since giving an edit up does not settle it. They are sent in order, but one that was given up holds no later one back.
 - **The size of a request is computed before it is queued.** One over S2's 16 MiB is not sent. It is `RequestTooLarge` here, as it would be from the host: `Paused` with the code until the user gives it up (`6a-editor.md`, the table of answers). A single character can meet this, since a base of 524,288 heads takes the 16 MiB by itself.

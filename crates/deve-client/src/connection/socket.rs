@@ -17,6 +17,7 @@ use tokio::{
 };
 
 pub(super) enum Lost {
+    Contradiction,
     Connection { code: Code, damage: bool },
     Drop,
     Stop,
@@ -24,6 +25,9 @@ pub(super) enum Lost {
 
 impl From<Failure> for Lost {
     fn from(f: Failure) -> Self {
+        if matches!(f, Failure::Contradiction) {
+            return Self::Contradiction;
+        }
         let damage = ends(Err(&f)) == Some(true);
         let code = match &f {
             _ if damage => ErrorCode::StoreCorrupt.name(),
@@ -160,6 +164,7 @@ pub(super) struct Socket<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     pub fn new(hub: Arc<Hub>, mut client: Client<S>) -> Self {
+        client.isolate_edit_errors();
         let clock = client.call_clock();
         let peer = Peer {
             key: client.host_key().expect("checked hello"),
