@@ -1,10 +1,10 @@
-//! Local controls. The live binding is determined once on startup.
+//! Local controls. The live binding can change between host replies.
 //! Retiring a different prefix never requires decoding those values.
 use super::{Code, Error, Result, bridge::Writer, jobs};
 use crate::Engine;
 use deve_ledger::store::{
     self,
-    folder::{Folder, Strategy, Token},
+    folder::{Strategy, Token},
 };
 use deve_model::ActorId;
 
@@ -56,16 +56,8 @@ impl Controls {
         if let Some(fault) = self.fault {
             return Err(Error::Code(fault));
         }
-        let id = self
-            .active
-            .first()
-            .copied()
-            .ok_or(Error::Code(Code::NoFolder))?;
-        let row = writer
-            .reader()
-            .folder(|v| v.get::<Folder>(id))?
-            .filter(|r| r.attached)
-            .ok_or(Error::Stale)?;
+        // The worker may be between the commit and its reply.
+        let (id, row) = jobs::attached(writer)?;
         let code = if let Some(halt) = row.halt {
             Some(super::binding::halted(halt).code())
         } else {
@@ -88,6 +80,9 @@ impl Controls {
 
     /// Remove detached records, preserving ledger edits and global evidence.
     pub fn forget(&mut self, engine: &mut Engine, id: Token, yes: bool) -> Result<()> {
+        // A worker can have committed an attach before it could send
+        // the reply. Never authorize retirement from a cached prefix.
+        *self = Self::open(engine)?;
         jobs::forget(engine, &self.active, id, yes, self.fault.is_some())?;
         if self.fault.is_some() {
             *self = Self::open(engine)?

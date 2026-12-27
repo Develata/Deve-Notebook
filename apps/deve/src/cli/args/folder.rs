@@ -5,6 +5,8 @@ use deve_model::wire::{Bytes, FolderCopy, FolderMarkId};
 
 #[derive(Debug, Eq, PartialEq)]
 pub enum Action {
+    /// End an active binding, preserving records and files.
+    Detach,
     /// Force a scan, optionally reading unchanged files as well.
     Scan(bool),
     /// Change the recorded location after a move on disk.
@@ -91,7 +93,20 @@ pub(super) fn extend(folder: Clap) -> Clap {
                 .value_parser(mark),
         )
     };
+    let directory = || {
+        Arg::new("directory")
+            .value_name("DIR")
+            .required(true)
+            .value_parser(value_parser!(PathBuf))
+    };
     folder
+        .subcommand(
+            at_host("attach")
+                .about("Preview and bind a Markdown folder")
+                .arg(directory())
+                .arg(flag("yes").help("Confirm the first scan without prompting")),
+        )
+        .subcommand(at_host("detach").about("Stop scans and leave files and records in place"))
         .subcommand(
             at_host("scan")
                 .about("Scan and wait for the observed saves")
@@ -100,12 +115,7 @@ pub(super) fn extend(folder: Clap) -> Clap {
         .subcommand(
             at_host("move")
                 .about("Find this folder after moving it")
-                .arg(
-                    Arg::new("directory")
-                        .value_name("DIR")
-                        .required(true)
-                        .value_parser(value_parser!(PathBuf)),
-                ),
+                .arg(directory()),
         )
         .subcommand(choose("resume").about("Take the contents of the files"))
         .subcommand(
@@ -156,6 +166,7 @@ pub(super) fn parse(name: &str, args: &ArgMatches) -> Action {
     let item = child.map_or(args, |(_, a)| a);
     let doc = || item.get_one("document").copied();
     match (name, child.map(|(s, _)| s)) {
+        ("detach", _) => Action::Detach,
         ("scan", _) => Action::Scan(item.get_flag("full")),
         ("move", _) => Action::Move(required(item, "directory")),
         ("resume", _) => Action::Resume(doc(), item.get_flag("yes")),

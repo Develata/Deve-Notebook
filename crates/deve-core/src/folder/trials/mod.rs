@@ -49,6 +49,10 @@ pub(super) fn lock<F: Files>(
         .hold(&name, Hold::NewLock)
         .map_err(|e| unsupported(files, "lock", e))?;
     wait(Duration::from_secs(1));
+    // Model a volume that forgot the first lock. Use a second
+    // real handle so the complete host refusal is exercised.
+    #[cfg(feature = "testkit")]
+    let first = super::probe::at("LockLost").ok().map(|()| first);
     let second = files.hold(&name, Hold::Lock);
     drop(first);
     let cleanup = files.remove(&name, false);

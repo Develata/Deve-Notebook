@@ -6,6 +6,37 @@ pub const FOLDER_ROWS: usize = 32;
 /// Maximum bytes of content in one folder reply, before encoding.
 pub const FOLDER_BYTES: usize = 65_536;
 
+object! { FolderAttach {
+    path: Bytes,
+    yes: bool,
+    expected: Option<[u8;32]>,
+} }
+
+object! { FolderAttachment {
+    id: Option<[u8;16]>,
+    incoming: u64,
+    outgoing: u64,
+    equal: u64,
+    blocked: u64,
+    missing: u64,
+    identity: bool,
+    stamp: [u8;32],
+} }
+
+object! { FolderDetached {
+    id: [u8;16],
+} }
+
+object! { FolderGrant {
+    device: Option<SignerKey>,
+    author: Option<ActorId>,
+} }
+
+object! { FolderTrial {
+    filesystem: Bytes,
+    operation: Bytes,
+} }
+
 object! { FolderForget {
     id: [u8;16],
     yes: bool,

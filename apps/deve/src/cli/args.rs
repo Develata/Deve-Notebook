@@ -47,6 +47,8 @@ pub enum Command {
         /// Its repository.
         repo: RepoId,
     },
+    /// Try a local folder, then bind it after confirmation.
+    Attach(Box<Common>, PathBuf, bool),
     /// Ask the store's host.
     AtHost(Box<Common>, Ask),
     /// Have the store's host write.
@@ -225,6 +227,13 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
         (group, args) => {
             let (name, args) = args.subcommand().unwrap_or(("", args));
             // What stands in the line comes first: an `InvalidPath` needs no store.
+            if (group, name) == ("folder", "attach") {
+                return Ok(Command::Attach(
+                    Box::new(common(args, store)?),
+                    required(args, "directory"),
+                    args.get_flag("yes"),
+                ));
+            }
             if group == "request" {
                 let request = write::request(name, args);
                 return Ok(Command::Request(Box::new(common(args, store)?), request));

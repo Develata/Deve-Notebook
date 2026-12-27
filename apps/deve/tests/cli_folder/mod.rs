@@ -181,6 +181,7 @@ fn authors(f: &Fixture, path: &str, person: usize, external: usize) {
     assert_eq!(intents.len(), person + external, "{history}");
 }
 
+mod attach;
 mod child;
 mod commands;
 mod events;

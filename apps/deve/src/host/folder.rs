@@ -15,6 +15,8 @@ mod worker;
 pub(super) use link::{Answer, Link};
 
 pub(super) enum Request {
+    Attach(FolderAttach),
+    Detach,
     Scan(FolderScan),
     Resume(FolderTarget),
     Restore(FolderTarget),
@@ -109,10 +111,31 @@ pub(super) fn run(
     }
 }
 
+fn describe(e: Fault) -> Error<'static> {
+    match e {
+        Fault::MissingAuthor { device, author } => Error::FolderAuthorMissing(FolderGrant {
+            device: Some(device),
+            author,
+        }),
+        Fault::Unsupported {
+            filesystem,
+            operation,
+            ..
+        } => Error::FolderUnsupported(FolderTrial {
+            filesystem: Bytes(filesystem.into_bytes()),
+            operation: Bytes(operation.as_bytes().to_vec()),
+        }),
+        _ => refusal(e.code()),
+    }
+}
+
 fn refusal(code: Code) -> Error<'static> {
     match code {
         Code::FolderBoundElsewhere => Error::FolderBoundElsewhere(Empty {}),
-        Code::FolderUnsupported => Error::FolderUnsupported(Empty {}),
+        Code::FolderUnsupported => Error::FolderUnsupported(FolderTrial {
+            filesystem: Bytes(Vec::new()),
+            operation: Bytes(Vec::new()),
+        }),
         Code::LowSpace => Error::LowSpace(Empty {}),
         Code::OldFilesFull => Error::OldFilesFull(Empty {}),
         Code::PathBlocked => Error::PathBlocked(Empty {}),
@@ -131,7 +154,11 @@ fn refusal(code: Code) -> Error<'static> {
         Code::FolderInUse => Error::FolderInUse(Empty {}),
         Code::FolderHalted => Error::FolderHalted(Empty {}),
         Code::FolderRestored => Error::FolderRestored(Empty {}),
-        Code::FolderAuthorMissing => Error::FolderAuthorMissing(Empty {}),
+        Code::FolderAuthorMissing => Error::FolderAuthorMissing(FolderGrant {
+            device: None,
+            author: None,
+        }),
+        Code::ClockUnavailable => Error::ClockUnavailable(Empty {}),
         Code::NoFolder => Error::NoFolder(Empty {}),
         _ => Error::FolderIo(Empty {}),
     }

@@ -1,4 +1,7 @@
 //! Local folder controls use the host connection but never a request ID.
+mod attach;
+pub(super) use attach::attach;
+
 use super::{
     Found,
     entry::hex,
@@ -346,6 +349,7 @@ pub(super) async fn control(
             return content(client, out, what, target, found).await;
         }
         Action::Clear(id) => Call::FolderMarkClear(id),
+        Action::Detach => Call::FolderDetach(Empty {}),
         Action::Scan(full) => Call::FolderScan(FolderScan { full }),
         Action::Discard(copy) => Call::FolderDiscard(copy),
         Action::Move(path) => {
@@ -367,6 +371,16 @@ pub(super) async fn control(
     };
     found.in_time()?;
     match client.call(&call).await.map_err(CallError::from)? {
+        Response::Result(Reply::FolderDetach(detached)) => {
+            out.people(|p| {
+                writeln!(
+                    p,
+                    "Detached folder {}. Files and records retained.",
+                    hex(&detached.id)
+                )
+            })?;
+            Ok(Some(Box::new(detached)))
+        }
         Response::Result(
             Reply::FolderResume(done)
             | Reply::FolderRestore(done)

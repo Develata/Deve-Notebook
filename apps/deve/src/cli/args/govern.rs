@@ -56,6 +56,26 @@ pub struct Granted {
     pub label: String,
 }
 
+impl Granted {
+    /// The narrow grant offered when attaching a device without
+    /// an editor. It never grants a second person or permission to undo.
+    pub fn editor(device: SignerKey, actor: Option<ActorId>) -> Self {
+        Self {
+            device,
+            authors: vec![Named {
+                actor,
+                kind: ActorKind::ExternalEditor,
+                label: None,
+            }],
+            main: true,
+            proposals: ProposalScope::Any,
+            caps: Caps(Caps::TEXT | Caps::TREE),
+            lease: 0,
+            label: "folder-editor".into(),
+        }
+    }
+}
+
 /// An author of a grant.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Named {

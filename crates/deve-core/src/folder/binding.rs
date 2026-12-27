@@ -166,11 +166,23 @@ fn write_run(fs: &impl Files, run: Token) -> Result<()> {
 }
 
 impl<'a, F: Files> Bound<'a, F> {
+    #[cfg(any(test, feature = "testkit"))]
     pub fn attach(
         fs: &'a F,
         writer: &mut impl Writer,
         wait: impl FnOnce(Duration),
     ) -> Result<Self> {
+        Self::attach_when(fs, writer, wait, |_, _| Ok(true))?.ok_or(Error::Stale)
+    }
+
+    // Try the actual volume and obtain the lock before the preview.
+    // Never keep a lock or an engine job while somebody is deciding.
+    pub fn attach_when<W: Writer>(
+        fs: &'a F,
+        writer: &mut W,
+        wait: impl FnOnce(Duration),
+        accept: impl FnOnce(&Self, &mut W) -> Result<bool>,
+    ) -> Result<Option<Self>> {
         if writer.reader().folder(|r| r.attached())?.is_some() {
             return Err(Error::Code(Code::FolderAlreadyAttached));
         }
@@ -195,7 +207,16 @@ impl<'a, F: Files> Bound<'a, F> {
         if existing.is_none() && previous.is_some() {
             return Err(BOUND);
         }
-        let author = jobs::author(writer, previous.as_ref().map(|r| r.author))?;
+        let expected = previous.as_ref().map(|r| r.author);
+        let author = match jobs::author(writer, expected) {
+            Err(Error::Code(Code::FolderAuthorMissing)) => {
+                return Err(Error::MissingAuthor {
+                    device: owner.device,
+                    author: expected,
+                });
+            }
+            result => result?,
+        };
         let temp = PathBuf::from(format!(".deve-{}", hex(&id)));
         let work = if existing.is_none() {
             fs.mkdir(&temp, 0o700)?;
@@ -209,8 +230,12 @@ impl<'a, F: Files> Bound<'a, F> {
                 fs.sync(Path::new(""), true)?;
                 durable(fs, &work.join("folder.json"), owner.marker(id).as_bytes())?;
                 durable(fs, &work.join(".gitignore"), b"*\n")?;
+                #[cfg(feature = "testkit")]
+                super::probe::at("Marker")?;
             }
             let lock = trials::lock(fs, work, u128::from_be_bytes(fs.token()?), wait)?;
+            #[cfg(feature = "testkit")]
+            super::probe::at("AttachLock")?;
             if existing.is_some() && owner.read(fs)? != id {
                 return Err(BOUND);
             }
@@ -232,78 +257,94 @@ impl<'a, F: Files> Bound<'a, F> {
             }
             private_dirs(fs, work)?;
             let trial = trials::probe(fs, work, u128::from_be_bytes(fs.token()?))?;
-            let _ = fs.ignore_sync(work);
+            #[cfg(feature = "testkit")]
+            super::probe::at("Trials")?;
             fs.sync(work, true)?;
             if !fs.root_here()? {
                 return Err(BOUND);
             }
-            let run = if let Some(row) = &previous {
-                row.run
-            } else {
-                let next = fs.token()?;
-                if work == temp {
-                    durable(fs, &work.join("run"), hex(&next).as_bytes())?
-                } else {
-                    write_run(fs, next)?
-                }
-                next
+            let run = match &previous {
+                Some(row) => row.run,
+                None => fs.token()?,
             };
-            if work == temp {
-                fs.rename(work, admin, Move::Exclusive)?;
-                fs.sync(Path::new(""), true)?;
-            }
             Ok((lock, trial, run, false))
         };
-        let (lock, trial, run, restored) = match prepare() {
-            Ok(result) => result,
-            Err(error) => {
-                // This name was created by us, exclusively. Never clean up
-                // an existing binding or a directory from another attempt.
-                if work == temp {
-                    for name in ["run", "lock", ".gitignore", "folder.json"] {
-                        let _ = fs.remove(&temp.join(name), false);
-                    }
-                    for name in ["new", "old"] {
-                        let _ = fs.remove(&temp.join(name), true);
-                    }
-                    let _ = fs.remove(&temp, true);
-                }
-                return Err(error);
+        let prepared = prepare();
+        let mut installed = false;
+        let try_binding = || -> Result<Option<Self>> {
+            let (lock, trial, run, restored) = prepared?;
+            let row = Folder {
+                attached: true,
+                path,
+                root: root.id,
+                strategy: if trial.exchange {
+                    Strategy::Exchange
+                } else {
+                    Strategy::TwoRenames
+                },
+                can_ask: trial.can_ask,
+                identity: trial.identity,
+                author,
+                halt: if restored {
+                    Some(Halt::Restored)
+                } else {
+                    previous.as_ref().and_then(|r| r.halt)
+                },
+                answer: previous.as_ref().map_or(Answer::None, |r| r.answer),
+                run,
+                next: previous.as_ref().and_then(|r| r.next),
+            };
+            let rotate = previous.is_some() && !restored;
+            let mut active = Self {
+                fs,
+                id,
+                row,
+                _lock: lock,
+            };
+            if !accept(&active, writer)? {
+                return Ok(None);
             }
+            if !fs.root_here()? || (existing.is_some() && owner.read(fs)? != id) {
+                return Err(BOUND);
+            }
+            if !restored {
+                let _ = fs.ignore_sync(work);
+                if work == temp {
+                    durable(fs, &work.join("run"), hex(&run).as_bytes())?;
+                    #[cfg(feature = "testkit")]
+                    super::probe::at("InitialRun")?;
+                    fs.rename(work, admin, Move::Exclusive)?;
+                    installed = true;
+                    #[cfg(feature = "testkit")]
+                    super::probe::at("Install")?;
+                    fs.sync(Path::new(""), true)?;
+                } else if previous.is_none() {
+                    write_run(fs, run)?;
+                }
+            }
+            #[cfg(feature = "testkit")]
+            super::probe::at("BeforeBinding")?;
+            jobs::replace(writer, id, previous, active.row.clone(), true)?;
+            #[cfg(feature = "testkit")]
+            super::probe::at("Binding")?;
+            if rotate {
+                active.rotate(writer, None)?
+            }
+            Ok(Some(active))
         };
-        let row = Folder {
-            attached: true,
-            path,
-            root: root.id,
-            strategy: if trial.exchange {
-                Strategy::Exchange
-            } else {
-                Strategy::TwoRenames
-            },
-            can_ask: trial.can_ask,
-            identity: trial.identity,
-            author,
-            halt: if restored {
-                Some(Halt::Restored)
-            } else {
-                previous.as_ref().and_then(|r| r.halt)
-            },
-            answer: previous.as_ref().map_or(Answer::None, |r| r.answer),
-            run,
-            next: previous.as_ref().and_then(|r| r.next),
-        };
-        let rotate = previous.is_some() && !restored;
-        jobs::replace(writer, id, previous, row.clone(), true)?;
-        let mut active = Self {
-            fs,
-            id,
-            row,
-            _lock: lock,
-        };
-        if rotate {
-            active.rotate(writer, None)?
+        let result = try_binding();
+        if !installed && work == temp {
+            // Only the exclusive, still private trial directory belongs
+            // to this attempt. Never remove the installed marker.
+            for name in ["run", "lock", ".gitignore", "folder.json"] {
+                let _ = fs.remove(&temp.join(name), false);
+            }
+            for name in ["new", "old"] {
+                let _ = fs.remove(&temp.join(name), true);
+            }
+            let _ = fs.remove(&temp, true);
         }
-        Ok(active)
+        result
     }
 
     pub fn start(fs: &'a F, writer: &mut impl Writer, wait: impl FnOnce(Duration)) -> Result<Self> {

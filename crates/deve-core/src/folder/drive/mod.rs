@@ -92,13 +92,58 @@ pub struct Progress {
 }
 
 impl Directory {
+    /// An explicit host path. Never resolve a relative path under the
+    /// host's own working directory.
+    pub fn open(path: &[u8], stop: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Self> {
+        let path = Path::new(OsStr::from_bytes(path));
+        if !path.is_absolute() {
+            return Err(Error::Code(Code::PathBlocked));
+        }
+        Ok(Self(Disk::open(path)?.until(stop)))
+    }
+
+    /// Trial and preview the folder under its own lock. A confirmation
+    /// of another observation returns a new preview, without binding.
+    pub fn attach(
+        &self,
+        writer: &mut Connection,
+        yes: bool,
+        expected: Option<[u8; 32]>,
+        wait: impl FnOnce(Duration),
+    ) -> Result<(super::Preview, Option<Run<'_>>)> {
+        let mut preview = None;
+        let bound = Bound::attach_when(&self.0, writer, wait, |folder, writer| {
+            let offer = folder.preview(writer)?;
+            let confirmed = yes && expected.is_none_or(|s| s == offer.stamp);
+            preview = Some(offer);
+            Ok(confirmed)
+        })?;
+        Ok((
+            preview.ok_or(Error::Stale)?,
+            bound.map(|bound| Run {
+                bound,
+                plan: Schedule::default(),
+            }),
+        ))
+    }
+
+    /// Leave every record and file in place, even if the folder is
+    /// currently offline. Called after the last step of a run.
+    pub fn detach(writer: &mut Connection) -> Result<[u8; 16]> {
+        jobs::detach(writer)
+    }
+
     /// Update only a moved binding that still carries our marker.
     pub fn moved(
         writer: &mut Connection,
         path: Vec<u8>,
         wait: impl FnOnce(Duration),
     ) -> Result<()> {
-        let fs = Disk::open(Path::new(OsStr::from_bytes(&path)))?;
+        let path = Path::new(OsStr::from_bytes(&path));
+        if !path.is_absolute() {
+            return Err(Error::Code(Code::PathBlocked));
+        }
+        let fs = Disk::open(path)?;
         Bound::moved(&fs, writer, wait)
     }
 
@@ -135,6 +180,10 @@ impl Directory {
 }
 
 impl Run<'_> {
+    /// The binding for this run.
+    pub fn id(&self) -> [u8; 16] {
+        self.bound.id
+    }
     /// Watch only this absolute path.
     pub fn root(&self) -> &Path {
         Path::new(OsStr::from_bytes(&self.bound.row.path))

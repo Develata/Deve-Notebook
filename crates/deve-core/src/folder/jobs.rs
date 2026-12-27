@@ -95,9 +95,8 @@ pub(super) fn detach(writer: &mut impl Writer) -> Result<Token> {
     Ok(id)
 }
 
-/// The worker already knows the active ID, even while waiting for a
-/// filesystem lock. Do not depend on any value being readable to forget
-/// a different ID. The single folder worker serializes attach and forget.
+/// The caller reads active IDs on this same turn of the engine. A
+/// damaged value on a different prefix does not prevent retirement.
 pub(super) fn forget(
     writer: &mut impl Writer,
     active: &[Token],

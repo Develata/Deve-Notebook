@@ -421,7 +421,9 @@ fn line(method: Method, params: &Value, splices: &Path) -> Result<Line, &'static
         }
         M::EntrySubmit => return Err("the root key signs it: see `signed_grant`"),
         M::RepoStatus => "repo status",
-        M::FolderStatus
+        M::FolderAttach
+        | M::FolderDetach
+        | M::FolderStatus
         | M::FolderProblems
         | M::FolderScan
         | M::FolderResume

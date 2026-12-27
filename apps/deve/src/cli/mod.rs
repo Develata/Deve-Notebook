@@ -101,6 +101,11 @@ fn execute(env: Env, invocation: Invocation, began: Instant) -> Outcome {
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Check { store, repo } => own_texts(env, host::check(&store, repo)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
+        Command::Attach(common, path, yes) => {
+            at_host(env, form, *common, async |found, link, output| {
+                within(found.until, folder::attach(found, link, output, path, yes)).await?
+            })
+        }
         Command::AtHost(common, ask) => at_host(env, form, *common, async |found, link, output| {
             read_at(found, link, output, ask).await
         }),

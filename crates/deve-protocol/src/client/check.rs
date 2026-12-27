@@ -219,7 +219,9 @@ impl Expected {
                         .all(|a| a.state != InclusionState::Unknown || !a.visible)
             }
             Reply::FolderStatus(s) => s.path.0.starts_with(b"/") && !s.path.0.contains(&0),
-            Reply::FolderForget(_)
+            Reply::FolderAttach(_)
+            | Reply::FolderDetach(_)
+            | Reply::FolderForget(_)
             | Reply::FolderScan(_)
             | Reply::FolderResume(_)
             | Reply::FolderRestore(_)
@@ -328,6 +330,8 @@ impl Expected {
                 matches!(
                     self.original,
                     Method::Command(_)
+                        | Method::FolderAttach
+                        | Method::FolderDetach
                         | Method::FolderForget
                         | Method::FolderScan
                         | Method::FolderResume
@@ -337,6 +341,7 @@ impl Expected {
                         | Method::FolderMarkClear
                 )
             }
+            Error::ClockUnavailable(_) if method == Method::FolderAttach => true,
             Error::AuthorNotBound(_)
             | Error::ClockUnavailable(_)
             | Error::SignRefused(_)
@@ -369,6 +374,8 @@ impl Expected {
                 matches!(
                     method,
                     Method::FolderStatus
+                        | Method::FolderAttach
+                        | Method::FolderDetach
                         | Method::FolderForget
                         | Method::FolderScan
                         | Method::FolderResume

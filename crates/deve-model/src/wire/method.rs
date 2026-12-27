@@ -121,6 +121,8 @@ methods! {
     Hello => ("hello", Hello<'a>, HelloResult, Ordinary),
     SessionBind => ("session.bind", SessionBind, SessionBindResult, Bind),
     RepoStatus => ("repo.status", Empty, RepoStatusResult, Ordinary),
+    FolderAttach => ("folder.attach", FolderAttach, FolderAttachment, Write),
+    FolderDetach => ("folder.detach", Empty, FolderDetached, Write),
     FolderStatus => ("folder.status", Empty, FolderStatusResult, Ordinary),
     FolderScan => ("folder.scan", FolderScan, Empty, Write),
     FolderResume => ("folder.resume", FolderTarget, Empty, Write),

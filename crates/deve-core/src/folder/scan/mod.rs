@@ -1,5 +1,7 @@
 //! The whole-folder name pass. File reads and the choice of pairings
 //! end before one atomic writer job. The text pass follows that job.
+mod attach;
+pub use attach::Preview;
 mod catalog;
 mod commit;
 mod incoming;

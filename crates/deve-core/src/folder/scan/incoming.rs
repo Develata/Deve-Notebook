@@ -37,17 +37,22 @@ pub(super) fn mark(record: &Record, kind: Kind) -> Option<Mark> {
     })
 }
 
-impl<F: Files> Pass<'_, F> {
-    pub fn prepare(&mut self) -> Result<names::Scan> {
-        let mut homes = Homes::new();
-        for &id in &self.tree.live {
-            if !self.catalog.rows.contains_key(&id) && !self.catalog.opens.contains_key(&id) {
-                let node = &self.tree.nodes[&id];
-                if let Some(name) = proposals(id, node.kind, &node.at.name, false).next() {
-                    homes.entry((node.at.parent, name, node.kind)).or_insert(id);
-                }
+pub(super) fn homes(tree: &Tree, catalog: &Catalog) -> Homes {
+    let mut homes = Homes::new();
+    for &id in &tree.live {
+        if !catalog.rows.contains_key(&id) && !catalog.opens.contains_key(&id) {
+            let node = &tree.nodes[&id];
+            if let Some(name) = proposals(id, node.kind, &node.at.name, false).next() {
+                homes.entry((node.at.parent, name, node.kind)).or_insert(id);
             }
         }
+    }
+    homes
+}
+
+impl<F: Files> Pass<'_, F> {
+    pub fn prepare(&mut self) -> Result<names::Scan> {
+        let homes = homes(self.tree, self.catalog);
         let necessary = self.walk.necessary(self.pairs);
         let mut owner = BTreeMap::new();
         for (i, entry) in self.walk.listing.entries.iter().enumerate() {

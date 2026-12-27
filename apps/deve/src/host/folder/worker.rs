@@ -8,7 +8,7 @@ use super::{
 use deve_core::folder::{self, Clock, Connection, Directory, Progress, Run};
 use deve_model::{
     code::Code,
-    wire::{Empty, Error, ErrorCode, Reply},
+    wire::{Empty, Error, ErrorCode, FolderAttachment, FolderDetached, Reply},
 };
 use deve_protocol::server::Ticket;
 use std::{
@@ -88,7 +88,7 @@ impl Worker {
             Err(folder::Error::Store(e)) if !e.is_folder_error() => {
                 let _ = self.mailbox.engine.send(Job::FolderFailed(e));
             }
-            result => self.send(conn, ticket, result.map_err(|e| super::refusal(e.code()))),
+            result => self.send(conn, ticket, result.map_err(super::describe)),
         }
     }
 
@@ -130,62 +130,140 @@ impl Worker {
     }
 
     pub fn run(&mut self) {
+        let mut attach = None;
         while !self.stopped() {
-            let fault = match self.open() {
-                Ok(Some(Task {
-                    conn,
-                    ticket,
-                    request: Request::Move(request),
-                })) => {
-                    let result =
-                        Directory::moved(&mut self.writer, request.path.0, std::thread::sleep)
-                            .map(|()| Reply::FolderMove(Empty {}));
-                    self.reply(conn, ticket, result);
-                    continue;
-                }
-                Ok(_) => return,
+            let open = match attach.take() {
+                Some(task) => self.attach(task),
+                None => self.open(),
+            };
+            let (task, fault) = match open {
+                Ok(Some(task)) => (task, None),
+                Ok(None) => return,
                 Err(folder::Error::Store(e)) if !e.is_folder_error() => {
                     let _ = self.mailbox.engine.send(Job::FolderFailed(e));
                     return;
                 }
-                Err(error) => error.code(),
-            };
-            self.update(Some(fault), false, false, None);
-            self.ready(Some(fault));
-            // Library commands still work while detached or waiting for
-            // another process to release the folder.
-            let task = if fault == Code::NoFolder {
-                self.mailbox.rx.recv_timeout(Duration::from_millis(500))
-            } else {
-                self.mailbox.rx.recv_timeout(Duration::from_secs(1))
-            };
-            match task {
-                Ok(Task {
-                    conn,
-                    ticket,
-                    request,
-                }) => {
-                    let result = match request {
-                        Request::Move(request) => {
-                            Directory::moved(&mut self.writer, request.path.0, std::thread::sleep)
-                                .map(|()| Reply::FolderMove(Empty {}))
-                        }
-                        Request::Scan(_) | Request::Resume(_) | Request::Restore(_) => {
-                            Err(folder::Error::Code(fault))
-                        }
-                        request => self.review.run(conn, &mut self.writer, None, request),
+                Err(error) => {
+                    let fault = error.code();
+                    self.update(Some(fault), false, false, None);
+                    self.ready(Some(fault));
+                    // Detached: no scan clock and no retry of a missing
+                    // binding. A busy lock, in contrast, can be released.
+                    let received = if fault == Code::NoFolder {
+                        self.mailbox
+                            .rx
+                            .recv()
+                            .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+                    } else {
+                        self.mailbox.rx.recv_timeout(Duration::from_secs(1))
                     };
-                    self.reply(conn, ticket, result);
+                    match received {
+                        Ok(task) => (task, Some(fault)),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    }
                 }
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            };
+            let Task {
+                conn,
+                ticket,
+                request,
+            } = task;
+            let result = match request {
+                Request::Attach(_) if fault == Some(Code::NoFolder) => {
+                    attach = Some(Task {
+                        conn,
+                        ticket,
+                        request,
+                    });
+                    continue;
+                }
+                Request::Attach(_) => Err(folder::Error::Code(
+                    fault.unwrap_or(Code::FolderAlreadyAttached),
+                )),
+                Request::Detach => {
+                    let id = Directory::detach(&mut self.writer);
+                    if id.is_ok() {
+                        self.ready(Some(Code::NoFolder));
+                        self.update(
+                            Some(Code::NoFolder),
+                            false,
+                            false,
+                            Some(Progress::default()),
+                        );
+                    }
+                    id.map(|id| Reply::FolderDetach(FolderDetached { id }))
+                }
+                Request::Move(request) => {
+                    Directory::moved(&mut self.writer, request.path.0, std::thread::sleep)
+                        .map(|()| Reply::FolderMove(Empty {}))
+                }
+                Request::Scan(_) | Request::Resume(_) | Request::Restore(_) => {
+                    Err(folder::Error::Code(fault.unwrap_or(Code::NoFolder)))
+                }
+                request => self.review.run(conn, &mut self.writer, None, request),
+            };
+            self.reply(conn, ticket, result);
+        }
+    }
+
+    fn attach(&mut self, task: Task) -> Done<Option<Task>> {
+        let Task {
+            conn,
+            ticket,
+            request: Request::Attach(request),
+        } = task
+        else {
+            unreachable!("only a new binding opens a different directory")
+        };
+        self.update(None, false, true, Some(Progress::default()));
+        let disk = match Directory::open(&request.path.0, self.stop.clone()) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.reply(conn, ticket, Err(e));
+                return self.open();
             }
+        };
+        let attempt = disk.attach(
+            &mut self.writer,
+            request.yes,
+            request.expected,
+            std::thread::sleep,
+        );
+        let (preview, run) = match attempt {
+            Ok(binding) => binding,
+            Err(e) => {
+                self.reply(conn, ticket, Err(e));
+                return self.open();
+            }
+        };
+        self.reply(
+            conn,
+            ticket,
+            Ok(Reply::FolderAttach(FolderAttachment {
+                id: run.as_ref().map(Run::id),
+                incoming: preview.incoming,
+                outgoing: preview.outgoing,
+                equal: preview.equal,
+                blocked: preview.blocked,
+                missing: preview.missing,
+                identity: preview.identity,
+                stamp: preview.stamp,
+            })),
+        );
+        match run {
+            Some(run) => self.work(run),
+            None => self.open(),
         }
     }
 
     fn open(&mut self) -> Done<Option<Task>> {
         let dir = Directory::current(&mut self.writer, self.stop.clone())?;
-        let mut run = dir.start(&mut self.writer, std::thread::sleep)?;
+        let run = dir.start(&mut self.writer, std::thread::sleep)?;
+        self.work(run)
+    }
+
+    fn work(&mut self, mut run: Run<'_>) -> Done<Option<Task>> {
         let mut watch = None;
         let mut retry = 0;
         #[cfg(feature = "testkit")]
@@ -227,7 +305,9 @@ impl Worker {
                 self.hooks.folder_scan(time.now);
             }
             match self.mailbox.rx.recv_timeout(Duration::from_millis(100)) {
-                Ok(task) if matches!(&task.request, Request::Move(_)) => return Ok(Some(task)),
+                Ok(task) if matches!(&task.request, Request::Move(_) | Request::Detach) => {
+                    return Ok(Some(task));
+                }
                 Ok(task) => self.command(&mut run, task),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -246,6 +326,7 @@ impl Worker {
         }: Task,
     ) {
         let result = match request {
+            Request::Attach(_) => Err(folder::Error::Code(Code::FolderAlreadyAttached)),
             Request::Scan(scan) => {
                 if self.scans.len() >= 32 {
                     self.send(conn, ticket, Err(Error::FolderIo(Empty {})));

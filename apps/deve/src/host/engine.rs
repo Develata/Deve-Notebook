@@ -457,7 +457,7 @@ impl Writer {
             }
         }
     }
-    fn run(&mut self) {
+    fn refresh_binding(&mut self) {
         match deve_core::folder::Controls::open(&self.engine) {
             Ok(folders) => {
                 self.folders = Some(folders);
@@ -468,6 +468,10 @@ impl Writer {
                 self.stop_for_failure();
             }
         }
+    }
+
+    fn run(&mut self) {
+        self.refresh_binding();
         loop {
             while let Ok(job) = self.rx.try_recv() {
                 if !self.receive(job) {
@@ -590,6 +594,17 @@ impl Writer {
                 }
             }
             Job::FolderReply(id, ticket, result) => {
+                // An attach may have installed its row even if a later
+                // operation failed or the requesting client left.
+                if !self.closing
+                    && self.failure.is_none()
+                    && matches!(
+                        ticket.method(),
+                        Some(Method::FolderAttach | Method::FolderDetach)
+                    )
+                {
+                    self.refresh_binding();
+                }
                 if self.pending.remove(&id)
                     && let Some(client) = self
                         .ring

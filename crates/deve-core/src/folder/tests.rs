@@ -319,7 +319,7 @@ fn attach_checks_the_grant_before_io_and_again_on_the_job() {
     let fs = files::faults::Faults::new();
     assert!(matches!(
         binding::Bound::attach(&fs, &mut no_grant, |_| {}),
-        Err(Error::Code(Code::FolderAuthorMissing))
+        Err(Error::MissingAuthor {device,author: None}) if device == no_grant.signer.public_key()
     ));
     use super::files::Files;
     assert!(fs.list(std::path::Path::new("")).unwrap().is_empty());

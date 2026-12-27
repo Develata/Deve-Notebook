@@ -35,6 +35,8 @@ mod scan;
 pub use drive::{Clock, Directory, Problem, Progress, Run, Unknown};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use library::{Note, Page, Proposal};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use scan::Preview;
 mod state;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod trials;
@@ -78,6 +80,14 @@ pub enum Error {
         /// OS failure.
         source: std::io::Error,
     },
+    /// An older repository needs an explicit grant from its root.
+    #[error("FolderAuthorMissing")]
+    MissingAuthor {
+        /// Local signing key. Never supplied by the attaching client.
+        device: deve_model::SignerKey,
+        /// A returning folder must keep the recorded actor.
+        author: Option<deve_model::ActorId>,
+    },
     /// A detached prefix contains old names or unfinished work.
     #[error("NeedsConfirmation")]
     Confirm(deve_ledger::store::folder::Inventory),
@@ -99,6 +109,7 @@ impl Error {
             }
             Self::Io(_) | Self::Stale => Code::FolderIo,
             Self::Unsupported { .. } => Code::FolderUnsupported,
+            Self::MissingAuthor { .. } => Code::FolderAuthorMissing,
             Self::Confirm(_) => Code::NeedsConfirmation,
             Self::Store(deve_ledger::store::StoreError::FolderCorrupt(_)) => Code::FolderCorrupt,
             Self::Store(deve_ledger::store::StoreError::FolderVersionUnsupported(_)) => {

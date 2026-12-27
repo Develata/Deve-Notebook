@@ -121,6 +121,8 @@ impl Link {
     }
     pub fn finish(self) {
         self.stop();
+        // Wake a detached worker waiting for the next command.
+        drop(self.queue);
         // Shutdown never waits indefinitely for a filesystem call.
         let _ = self.done.recv_timeout(Duration::from_secs(5));
     }

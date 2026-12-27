@@ -140,3 +140,50 @@ fn a_failed_second_rename_reports_the_missing_file_and_keeps_the_receipt() {
         stop(host);
     });
 }
+
+#[test]
+fn folder_attach_refused() {
+    volume("ExFAT", |mount| {
+        let f = with_editor();
+        let dir = mount.join("notes");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("keep.md"), "mine").unwrap();
+        let inventory = || {
+            fs::read_dir(&dir)
+                .unwrap()
+                .map(Result::unwrap)
+                .map(|e| {
+                    (
+                        e.file_name(),
+                        if e.path().is_file() {
+                            Some(fs::read(e.path()).unwrap())
+                        } else {
+                            None
+                        },
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = inventory();
+        let host = root(&f);
+        let (exit, _, err) = said(ask(
+            &f,
+            &["folder", "attach"],
+            &[dir.to_str().unwrap(), "--yes"],
+        ));
+        assert_eq!(exit, 1, "{err}");
+        assert!(
+            err.contains("FolderUnsupported")
+                && err.contains("exfat")
+                && (err.contains("rename") || err.contains("sync") || err.contains("lock")),
+            "{err}"
+        );
+        assert_eq!(inventory(), before, "{err}");
+        assert_eq!(fs::read(dir.join("keep.md")).unwrap(), b"mine");
+        stop(host);
+        let host = root(&f);
+        failure(&f, &["folder", "status"], &[], "NoFolder");
+        assert_eq!(inventory(), before, "{err}");
+        stop(host);
+    });
+}

@@ -90,6 +90,10 @@ impl Host for Connection {
             Call::RequestDetail(d) => Job::RequestDetail(self.conn, ticket, d),
             Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
             Call::RepoStatus(_) => Job::Status(self.conn, ticket),
+            Call::FolderAttach(item) => {
+                Job::Folder(self.conn, ticket, super::folder::Request::Attach(item))
+            }
+            Call::FolderDetach(_) => Job::Folder(self.conn, ticket, super::folder::Request::Detach),
             Call::FolderStatus(_) => Job::Folder(self.conn, ticket, super::folder::Request::Status),
             Call::FolderScan(item) => {
                 Job::Folder(self.conn, ticket, super::folder::Request::Scan(item))
