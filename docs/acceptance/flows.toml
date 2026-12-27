@@ -9121,7 +9121,7 @@ tests = [{ binary = "deve::cli_folder", test = "product::restarts::folder_cut_sh
 
 [[flows]]
 id = "folder_stale_buffer"
-outcome = "A stale save retains independent edits with a mark, and competing changes go to a candidate."
+outcome = "A stale save retains independent insertions from saves and publishes with Kept marks. Competing changes go to a candidate."
 surface = "cli"
 due = "M3"
 spec = "docs/work/3-intake.md#Which version it is an edit of"

@@ -276,10 +276,10 @@ impl Save<'_> {
                     piece.value.len() >= trace && gained.iter().any(|s| s.shares(&piece.value))
                 };
                 if lost || after {
-                    let kind = if self.held[at] == Source::Save {
-                        Kind::SavedOver
-                    } else if at < best.at && !after {
+                    let kind = if at < best.at && !after {
                         Kind::Kept
+                    } else if self.held[at] == Source::Save {
+                        Kind::SavedOver
                     } else {
                         Kind::TakenBack
                     };

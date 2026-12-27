@@ -391,3 +391,13 @@ Two product checks found writes to a file that should have stayed frozen.
 - While detached, edit `one/c.md` and rename `one` to `two` in the ledger. The rule `two/c.md` applied on reattachment, but one publish had already happened. A child can keep the same parent ID and leaf while the parent's rename changes the full path. Check the current path even for a retained name.
 
 Both cases now keep the file unchanged until the rule goes. Check the document, its author and the saved bytes after restart. A test with a controlled clock reproduced a retry deadline hiding a new exclusion, first at the same path and then during a parent rename. Resolve the child's full path before skipping a retry. A new exclusion also supersedes the old error when recording this pass. Removing the rule takes effect on that scan. Controls allowing the early writes and retaining the earlier error failed all three checks. Keeping the exclusion past its removal or skipping the new status after a parent move also failed. Restored each control byte for byte. Both product scenarios also passed independently in fresh repositories.
+
+### Follow-up on retained passages
+
+A saved insertion that survives an edit of an older base is Kept. The test
+`a_saved_piece_surviving_an_older_base_is_kept` failed with SavedOver for
+the saved insertion next to a retained app insertion. The comparison with
+13,800 histories (seed 4242) then had no mark differences. One decision
+differed. The model slid already placed edits again, shrinking the first
+range from [0, 2] to [0, 0] in case 8715. With the original slide ranges,
+every decision agreed. In 160 cases both asked for different reasons.
