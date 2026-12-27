@@ -181,7 +181,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 | O5 | Markdown 解析器 | comrak；实时渲染依赖精确的源码位置，优先 1.0 稳定版（0.59 有段首引用定义导致的行号偏移） |
 | O8 | 浏览器用户的签名方式 | 见 §7 |
 | 规则版本 | Op v1 表达不了的需求各进哪个版本，包括随文档数变宽的锚点 | [审计](research/2026-12-22-architecture-audit/README.md) §1；Phase 3 不需要新版本（D125），其余未定 |
-| Phase 4 | 图片等非 Markdown 文件是否入账本：在带 adoption receipt 的规则版本冻结之前定；Phase 3 不入账（D125）；512 MB 不是放弃它的理由（D158） | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
+| Phase 5 | 图片等附件不入账本，由账本之外的内置模块在设备间同步【定 D160】；模块的规格与 ADR 在两台设备能同步正文之后写 | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
 | Phase 4 | 部分采纳的规格（设计已由 D96 确定）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
 | Phase 6a | 连续输入多少文字合成一个 op | [审计](research/2026-12-22-architecture-audit/README.md) §6 |
 | L2、L3、L5 | 见决策日志 | 待所有者确认（L1 由 D43 以收窄形式接受，L4 由 D18 取代，L6 由 D19 批准） |
