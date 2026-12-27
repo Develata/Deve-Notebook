@@ -1,7 +1,7 @@
 # Phase 5 draft: who may sync
 
 - **Status:** 2026-12-27, revised after two reviews by Codex. Unsigned, with [four questions](#questions-for-the-owner). Nothing is built.
-- **For** [5-sync.md](5-sync.md) §7, on `codex/sync-delta`. **From** [B5](1b-b5.md) §B, [ADR 0024](../adr/0024-remote-client-mode.md), [S2](2-s2.md) §2.6.
+- **For** [5-sync.md](5-sync.md) §7, in the same directory. **From** [B5](1b-b5.md) §B, [ADR 0024](../adr/0024-remote-client-mode.md), [S2](2-s2.md) §2.6.
 
 ## Who is a member
 
@@ -63,7 +63,7 @@ The new device shows its key, a server by `deve join` (to be built), the only wa
 - **A stranger learns** the listener's key, and whether it has the repository asked for. It can store nothing.
 - **A former member** learns the revocations of its grants, with names, keys and rights in the grants before them. If a member dials it, it also sees that member's live grants, which can be newer. It can store only what the root signed.
 - **Members** can store anything, down to 256 MB of free space (A5).
-- **Steps 1 and 2** cost 5 seconds, one signature and two checks at most. The first grant that the root did not sign ends them (provisional numbers).
+- **Steps 1 and 2** cost 5 seconds, one signature and two checks at most. The first grant that the root did not sign ends them. Step 3 ends after 30 seconds, and then nothing of it is stored (provisional numbers).
 
 ## What §7 has to provide
 

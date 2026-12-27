@@ -47,10 +47,13 @@ a confirmed change.
 
 | Question | Recommendation | Cost and alternative |
 |---|---|---|
-| How many devices can stay connected, and what happens to the next one? | Six. For a seventh, retire the longest idle connection. If all six are working, the newcomer sees Busy and retries later. | An idle device may need to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers. |
+| How many devices can stay connected, and what happens to the next one? | Six. For a seventh, retire the longest idle connection. If all six are working, the newcomer sees Busy and retries later. | An idle device may need to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers, and a large exchange of grants would need 2 MiB of its own. |
 
 ### Decided by the integration session for this draft
 
+- A large exchange of grants and revocations borrows both receive
+  places for at most 30 s (§7). This came after the reviews and is in
+  no model.
 - Use one duplex connection. A long catch-up can run alongside edits
   going the other way.
 - In the ordinary writer slice, report no room only for excess pending growth.
@@ -757,7 +760,9 @@ Before Open, step 3 of [Who may sync](5-sync-authority.md) can need up
 to 4 MiB for grants and revocations. Above 64 KiB it takes one ticket
 in the same FIFO and waits at the front until both places are free.
 Each op is checked as it comes, so only what the root signed can hold
-them. Large transfers wait meanwhile. The allowance stays as it is.
+them. Large transfers wait meanwhile, for at most 30 s (provisional). Then
+the exchange ends and nothing of it is stored. The allowance stays
+as it is. Neither the model nor a review covers this paragraph.
 
 **Candidate fairness argument.** Leave out such an exchange,
 which comes at most once per connection. Once queued, at most three other
