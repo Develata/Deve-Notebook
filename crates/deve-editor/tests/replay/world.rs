@@ -180,7 +180,8 @@ pub struct World {
     pane: Option<Pane>,
     /// The user holds the pointer down, and what others do waits until then.
     down: bool,
-    until: u64,
+    /// When the first press ends that has held what waits now, or would hold it.
+    until: Option<u64>,
     flight: Option<Typed>,
     queue: VecDeque<Typed>,
     /// The parts of the drafts: perhaps in the document, and not in it.
@@ -247,7 +248,7 @@ impl World {
             #[cfg(feature = "layout")]
             pane: None,
             down: false,
-            until: 0,
+            until: None,
             flight: None,
             queue: VecDeque::new(),
             drafts: Vec::new(),
@@ -412,7 +413,7 @@ impl World {
         match a % 8 {
             0 | 1 if self.down => return self.release(),
             2 if self.down => {
-                let left = self.until.saturating_sub(self.now);
+                let left = self.until.unwrap_or(self.now).saturating_sub(self.now);
                 return self.pass(left.saturating_sub(u64::from(b % 2)));
             }
             _ => {}
@@ -432,9 +433,10 @@ impl World {
         let view = &pane.view;
         let press = |editor: &mut Editor, now| editor.pointer(now, view, &stamp, point, action);
         self.session.call(press).unwrap();
-        let waits = self.session.life() != Life::InFlight && self.waits();
-        if action != Pointer::Drag && !waits {
-            self.until = self.now + HOLD;
+        let waits = self.taken_in() != self.seen_up_to();
+        if action != Pointer::Drag {
+            let until = self.until.filter(|_| waits);
+            self.until = until.or(Some(self.now + HOLD));
         }
         (self.down, self.session.held_back) = (true, true);
         self.follow = None;
@@ -461,7 +463,7 @@ impl World {
 
     /// Whether the pointer keeps back what others do.
     fn holds(&self) -> bool {
-        self.down && self.now < self.until
+        self.down && self.until.is_some_and(|until| self.now < until)
     }
 
     /// The user stops typing.
@@ -1468,6 +1470,10 @@ impl World {
         let first = self.session.editor.pending().next();
         let flight_step = first.filter(|edit| edit.in_flight).map(|edit| edit.step);
         let held = self.holds();
+        if !held && self.taken_in() == self.seen_up_to() {
+            // The presses before this have nothing to do with what comes now.
+            self.until = None;
+        }
         let step = act(&mut self.session);
         let waits = self.session.editor.waits_for_snapshot();
         self.see_pointer();

@@ -104,8 +104,10 @@ pub(super) struct State {
     sides: Option<(Affinity, Affinity)>,
     x: Option<f32>,
     drag: Option<Drag>,
-    /// How long others' changes wait for the end of the drag.
-    until: u64,
+    /// How long others' changes wait for the end of the drag. It stays after a
+    /// release as long as what waited for this press waits. None if no press has
+    /// held that.
+    until: Option<u64>,
     search: Option<Search>,
 }
 
@@ -138,7 +140,7 @@ impl State {
             sides: None,
             x: None,
             drag: None,
-            until: 0,
+            until: None,
             search: None,
         })
     }
@@ -250,7 +252,17 @@ impl Editor {
     /// How long others' changes wait, if the user holds the pointer down.
     pub(super) fn pointer_until(&self) -> Option<u64> {
         let state = self.visual.as_ref()?;
-        state.drag.map(|_| state.until)
+        state.drag.and(state.until)
+    }
+
+    /// Something begins to wait. A press that is over by now does not hold it.
+    pub(super) fn forget_press(&mut self) {
+        let holds = self.pointer_until().is_some_and(|until| until > self.now);
+        if let Some(state) = &mut self.visual
+            && !holds
+        {
+            state.until = None;
+        }
     }
 
     pub(super) fn forget_affinity(&mut self) {
@@ -405,7 +417,8 @@ impl Editor {
 
     /// Place or extend the selection at a point in the pane. A press holds
     /// reveal until release, and what others change too, but for 10 seconds at
-    /// most. A new command or press interrupts an earlier drag.
+    /// most, which another press does not begin again for what waits already. A
+    /// new command or press interrupts an earlier drag.
     pub fn pointer(
         &mut self,
         now: u64,
@@ -469,14 +482,14 @@ impl Editor {
             }
         };
         self.select_visual(now, to, affinities, None, Some(drag));
-        // What waits for the pointer already does not wait longer for one more
-        // press.
-        let waits = self.flight.is_none() && !self.held.is_identity();
+        // What has waited for one press does not wait longer for another one, also
+        // if it waits for the edit in flight as well.
+        let waits = self.head != self.revision;
         if action != Pointer::Drag
-            && !waits
             && let Some(state) = &mut self.visual
+            && !(waits && state.until.is_some())
         {
-            state.until = self.now.saturating_add(HOLD);
+            state.until = Some(self.now.saturating_add(HOLD));
         }
         Ok(())
     }

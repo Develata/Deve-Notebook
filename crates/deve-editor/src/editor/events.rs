@@ -115,6 +115,10 @@ impl Editor {
         if is_free && !self.has_room(report.len_after(), 0) {
             return Err(ChangeError::TooLong);
         }
+        #[cfg(feature = "layout")]
+        if self.head == self.revision {
+            self.forget_press();
+        }
         self.held = match answer {
             Some(answer) => self.absorb(&answer, &report)?,
             None => report,
