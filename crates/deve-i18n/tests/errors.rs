@@ -30,6 +30,12 @@ fn every_wire_code_has_a_decision() {
                     BindNotAllowed | PageCursorInvalidWaitingExpired => unreachable!(),
                     // The desktop opens and targets nodes by ID, never by path.
                     InvalidPath | PathNotFound | PathNotADirectory | AmbiguousPath => unreachable!(),
+                    // The desktop calls no `folder.*` method. `deve folder` reports these.
+                    FolderCorrupt | FolderVersionUnsupported | FolderBoundElsewhere | FolderUnsupported
+                    | FolderHalted | FolderInUse | FolderAlreadyAttached | FolderRestored | FolderIo
+                    | LowSpace | FolderAuthorMissing | OldFilesFull | PathBlocked | NotUtf8
+                    | FileTooLarge | KeptFull | Ignored | HardLinked | WatcherFailed | NoFolder
+                    | NeedsConfirmation => unreachable!(),
                 }
             }
         };
@@ -84,6 +90,9 @@ fn every_wire_code_has_a_decision() {
         StoreCorrupt,
         StoreIo,
         CounterOverflow,
+        CapacityExceeded,
+        TooManyChanges,
+        BaseNotRepresentable,
         StoreStopped,
     );
 }
