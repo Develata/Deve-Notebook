@@ -7114,7 +7114,7 @@ tests = [
 
 [[flows]]
 id = "cli_key_file_faults"
-outcome = "An injected fault of a library, of the system or of the account's own directory, which no input of the CLI can cause, has its one code of S2 §8 too: an encryption that does not start, a new file or a signature that does not verify, an unlock lock that fails, no random bytes, and a device key that cannot be encoded."
+outcome = "Each key-file error that no input of the CLI can cause has its one code of S2 §8 too. The error itself is injected into the CLI's table of codes, and no command is run: an encryption that does not start, a new file that does not verify, an unlock lock that fails, no random bytes, a device key that cannot be encoded, and a signed operation that does not read back as it was given."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2-s2.md#§8 The code list (A4; r2)"
