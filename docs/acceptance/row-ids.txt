@@ -603,7 +603,7 @@ store_resend required
 store_trial_first_cause required
 sync_adoption planned
 sync_agreement planned
-sync_credit planned
+sync_credit required
 sync_grants planned
 sync_hint planned
 sync_join planned
@@ -615,7 +615,7 @@ sync_scratch planned
 sync_session planned
 sync_tls planned
 sync_upgrade planned
-sync_wire planned
+sync_wire required
 sync_withdraw planned
 test_bench_wire required
 workspace_without_similar required

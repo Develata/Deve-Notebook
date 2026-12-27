@@ -7,6 +7,7 @@ fn peer_vectors() {
     assert_eq!(VECTORS.lines().count(), 24);
     for text in VECTORS.lines() {
         let push = Push::parse(text).unwrap();
+        assert!(deve_model::json::incoming(text).is_err());
         assert_eq!(push.to_json(), text);
         assert_eq!(push.encoded_len(), text.len());
         for bad in [
@@ -24,7 +25,7 @@ fn peer_vectors() {
 
 #[test]
 fn bloom_uses_all_allocated_bits_like_core() {
-    let text=VECTORS.lines().nth(9).unwrap().replace("fwA=","//8=");
+    let text = VECTORS.lines().nth(9).unwrap().replace("fwA=", "//8=");
     assert!(Push::parse(&text).is_ok());
 }
 

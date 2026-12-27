@@ -8488,9 +8488,14 @@ due = "5-2"
 spec = "docs/work/5.md#Wire and progress"
 quote = "Reject escapes, extra and duplicate fields."
 covers = ["A5", "deve.sync.v1"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve-protocol::sync_wire", test = "sync_wire" },
+  { binary = "deve-protocol", test = "sync::tests::local_rejects_peer_upgrade" },
+  { binary = "deve-model::sync_vectors", test = "peer_vectors" },
+  { binary = "deve-model::sync_vectors", test = "peer_limits" },
+]
 
 [[flows]]
 id = "sync_credit"
@@ -8500,9 +8505,12 @@ due = "5-2"
 spec = "docs/work/5.md#After Open"
 quote = "Credit through a staged message immediately, also mid-page."
 covers = ["A5", "Credit"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve-protocol::sync_wire", test = "sync_credit" },
+  { binary = "deve-protocol::sync_wire", test = "independent_byte_accounting" },
+]
 
 [[flows]]
 id = "sync_rotation"
