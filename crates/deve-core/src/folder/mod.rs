@@ -40,6 +40,8 @@ pub use scan::Preview;
 mod state;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod trials;
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod walk;
 
 type Digest = [u8; 32];
 

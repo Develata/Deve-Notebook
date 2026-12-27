@@ -23,12 +23,14 @@ pub(in crate::folder) struct Power {
     pub bytes: Bytes,
 }
 
+type BeforeCall = RefCell<Option<(usize, Box<dyn FnOnce()>)>>;
 type Before = RefCell<Option<(PathBuf, Box<dyn FnOnce(&Disk)>)>>;
 
 pub(in crate::folder) struct Faults {
     pub cannot_ask: bool,
     before_rename: Before,
     before_read: Before,
+    pub before_call: BeforeCall,
     pub at_transfer: RefCell<Option<Box<dyn FnMut()>>>,
     pub opened: Cell<Option<bool>>,
     pub space: Cell<Option<(bool, u64)>>,
@@ -81,6 +83,7 @@ impl Faults {
             cannot_ask: false,
             before_rename: Default::default(),
             before_read: Default::default(),
+            before_call: Default::default(),
             at_transfer: Default::default(),
             opened: Default::default(),
             space: Default::default(),
@@ -106,6 +109,15 @@ impl Faults {
     ) -> io::Result<T> {
         self.calls.borrow_mut().push((what, path.to_owned()));
         let n = Some(self.calls.borrow().len());
+        if self
+            .before_call
+            .borrow()
+            .as_ref()
+            .is_some_and(|(at, _)| Some(*at) == n)
+        {
+            let (_, act) = self.before_call.take().unwrap();
+            act();
+        }
         if self.fail.get() == n {
             return Err(io::Error::from_raw_os_error(libc::EIO));
         }
