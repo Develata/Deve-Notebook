@@ -139,8 +139,10 @@ impl Submission {
             ticket: self.ticket,
             edit: self.edit,
             step: self.step,
-            plan: Arc::new(plan),
-            wide: self.point.heads.len() > 64,
+            frozen: Frozen {
+                plan: Arc::new(plan),
+                wide: self.point.heads.len() > 64,
+            },
         }
     }
 }
@@ -149,11 +151,23 @@ pub(crate) struct Material {
     pub ticket: Arc<Ticket>,
     pub edit: EditId,
     pub step: StepId,
+    pub frozen: Frozen,
+}
+
+/// A command's canonical bytes and wire identity, independent of
+/// whichever handle submitted it.
+pub(crate) struct Frozen {
     pub plan: Arc<UploadPlan>,
     pub wide: bool,
 }
 
-impl Material {
+impl Frozen {
+    pub fn id(&self) -> deve_model::wire::RequestId {
+        let Identity::Write { request_id, .. } = self.plan.identity() else {
+            unreachable!()
+        };
+        request_id
+    }
     pub fn identity(&self) -> (SignerKey, Digest) {
         let Identity::Write {
             creating_key,
@@ -168,7 +182,7 @@ impl Material {
 
     pub fn status(&self) -> RequestStatus {
         RequestStatus {
-            request_id: self.ticket.id,
+            request_id: self.id(),
             digest: self.identity().1,
         }
     }
@@ -181,7 +195,7 @@ impl Material {
         let (creating_key, digest) = self.identity();
         Call::Command(CommandCall {
             creating_key,
-            request_id: self.ticket.id,
+            request_id: self.id(),
             digest,
             repo: request.repo,
             method_version: 1,
@@ -215,6 +229,9 @@ impl Item<Submission> {
 #[derive(Default)]
 pub(crate) struct Orders {
     used: usize,
+    // One active tree command. Count the edit waiters ahead of it so a
+    // steady stream of small submissions cannot starve a wide command.
+    before_tree: Option<usize>,
     waiting: VecDeque<Item<Submission>>,
     pub ready: VecDeque<Item<Submission>>,
 }
@@ -224,8 +241,7 @@ impl Orders {
         if item.work.size > limit() {
             return Err(deve_model::wire::ErrorCode::RequestTooLarge);
         }
-        if self.waiting.is_empty() && item.work.size <= limit() - self.used {
-            self.used += item.work.size;
+        if self.before_tree.is_none() && self.waiting.is_empty() && self.reserve(item.work.size) {
             self.ready.push_back(item);
             Ok(true)
         } else {
@@ -235,11 +251,17 @@ impl Orders {
     }
 
     pub fn next(&mut self) -> Option<Item<Submission>> {
-        let item = self
-            .waiting
-            .pop_front_if(|s| s.work.size <= limit() - self.used)?;
-        self.used += item.work.size;
-        Some(item)
+        if self.before_tree == Some(0) {
+            return None;
+        }
+        let size = self.waiting.front()?.work.size;
+        if !self.reserve(size) {
+            return None;
+        }
+        if let Some(n) = &mut self.before_tree {
+            *n -= 1;
+        }
+        self.waiting.pop_front()
     }
 
     #[cfg(test)]
@@ -248,12 +270,46 @@ impl Orders {
     }
 
     pub fn settle(&mut self, work: Material) {
-        self.used -= work.plan.bytes().len();
+        self.release(work.frozen.plan.bytes().len());
+    }
+
+    fn reserve(&mut self, size: usize) -> bool {
+        if size > limit() - self.used {
+            return false;
+        }
+        self.used += size;
+        true
+    }
+
+    pub fn tree(&mut self, size: usize) -> bool {
+        if *self.before_tree.get_or_insert(self.waiting.len()) == 0 && self.reserve(size) {
+            self.before_tree = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn release_tree(&mut self, charged: usize) {
+        self.before_tree = None;
+        self.release(charged);
+    }
+
+    fn release(&mut self, size: usize) {
+        self.used -= size;
     }
 
     /// An edit still waiting for its first byte of allowance has never
     /// been a request. Only this case can withdraw an unsent edit.
     pub fn withdraw(&mut self, owner: u64) {
+        if let Some(n) = &mut self.before_tree {
+            *n = self
+                .waiting
+                .iter()
+                .take(*n)
+                .filter(|s| s.owner != owner)
+                .count();
+        }
         self.waiting.retain(|s| s.owner != owner);
     }
 }

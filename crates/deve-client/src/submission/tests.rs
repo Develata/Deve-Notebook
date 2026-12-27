@@ -71,9 +71,9 @@ fn a_largest_base_is_sized_before_admission_and_a_largest_request_fits_alone() {
     assert!(orders.waiting.is_empty());
     assert!(orders.admit(write(1, &point, len)).unwrap());
     let fits = orders.ready.pop_front().unwrap().freeze();
-    assert_eq!(fits.work.plan.bytes().len(), 16 << 20);
+    assert_eq!(fits.work.frozen.plan.bytes().len(), 16 << 20);
     assert_eq!(orders.used, limit());
-    assert!(fits.work.wide);
+    assert!(fits.work.frozen.wide);
     assert!(!orders.admit(write(2, &version(0), 1)).unwrap());
     orders.withdraw(1);
     assert_eq!(orders.used, limit());
@@ -104,7 +104,7 @@ fn a_small_edit_never_jumps_a_waiting_one_and_close_frees_no_admitted_bytes() {
     assert_eq!(orders.used, limit() - n);
     assert!(orders.next().is_none());
     let first = orders.ready.pop_front().unwrap().freeze();
-    assert!(!first.work.wide);
+    assert!(!first.work.frozen.wide);
     orders.settle(first.work);
     let second = orders.next().unwrap();
     assert_eq!(second.owner, 2);
@@ -133,11 +133,11 @@ fn exact_request_identity_bytes_undo_and_redo_follow_one_opening() {
     let ticket = ids.request(EditId(1)).unwrap();
     let s = make(change(1, edit), &mut ids).unwrap().freeze();
     assert_eq!(s.step, StepId(1));
-    assert_eq!(s.status().request_id, ticket.id);
-    assert!(!s.wide);
+    assert_eq!(s.frozen.status().request_id, ticket.id);
+    assert!(!s.frozen.wide);
     let intent = ids.target(StepId(1)).unwrap();
     let check = |s: &Material| {
-        let Call::Command(c) = s.direct() else {
+        let Call::Command(c) = s.frozen.direct() else {
             panic!()
         };
         assert_eq!(
@@ -148,13 +148,13 @@ fn exact_request_identity_bytes_undo_and_redo_follow_one_opening() {
             repo: b.repo,
             form: RequestForm::Command(c.command.clone()),
         };
-        assert_eq!(canonical.encode(), s.plan.bytes());
-        assert_eq!(canonical.digest(), s.status().digest);
-        assert_eq!(c.digest, s.status().digest);
+        assert_eq!(canonical.encode(), s.frozen.plan.bytes());
+        assert_eq!(canonical.digest(), s.frozen.status().digest);
+        assert_eq!(c.digest, s.frozen.status().digest);
         assert_eq!(c.command.author(), who().author);
     };
     check(&s);
-    let Call::Command(c) = s.direct() else {
+    let Call::Command(c) = s.frozen.direct() else {
         panic!()
     };
     let Command::DocEdit {
@@ -183,7 +183,7 @@ fn exact_request_identity_bytes_undo_and_redo_follow_one_opening() {
         .unwrap()
         .freeze();
     check(&undo);
-    let Call::Command(c) = undo.direct() else {
+    let Call::Command(c) = undo.frozen.direct() else {
         panic!()
     };
     assert!(
@@ -195,7 +195,7 @@ fn exact_request_identity_bytes_undo_and_redo_follow_one_opening() {
     ids.answered(StepId(2), target);
     let redo = make(redo, &mut ids).unwrap().freeze();
     check(&redo);
-    let Call::Command(c) = redo.direct() else {
+    let Call::Command(c) = redo.frozen.direct() else {
         panic!()
     };
     assert!(
@@ -232,4 +232,30 @@ fn a_waiting_edit_is_bounded_also_across_splices() {
     };
     assert!(make(0).is_ok());
     assert!(make(1).is_err());
+}
+
+#[test]
+fn one_allowance_and_wait_order_for_edits_and_the_tree() {
+    let point = version(0);
+    let mut orders = Orders::default();
+    assert!(orders.admit(write(1, &point, 7)).unwrap());
+    let old = orders.ready.pop_front().unwrap().freeze();
+    assert!(!orders.tree(limit()));
+    assert!(!orders.admit(write(2, &point, 8)).unwrap());
+    orders.settle(old.work);
+    assert!(orders.next().is_none());
+    assert!(orders.tree(limit()));
+    assert_eq!(orders.charged(), limit());
+    assert!(orders.next().is_none());
+    assert!(!orders.admit(write(3, &point, 1)).unwrap());
+    orders.release_tree(limit());
+    assert!(!orders.tree(limit()));
+    orders.withdraw(2);
+    let third = orders.next().unwrap().freeze();
+    assert_eq!(third.owner, 3);
+    assert!(!orders.tree(limit()));
+    orders.settle(third.work);
+    assert!(orders.tree(limit()));
+    orders.release_tree(limit());
+    assert_eq!(orders.charged(), 0);
 }

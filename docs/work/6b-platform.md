@@ -153,7 +153,7 @@ Everything here is in the module `macos` of `apps/deve-desktop`. It decides noth
 
 ### Rows
 
-They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146), and each becomes `required` with its own. Surface `desktop`, lane `macos` and kind `gate`, unless the row says otherwise. `F` is the [flow](6b.md#the-first-version).
+They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146), and each becomes `required` with its own. Surface `desktop`, lane `macos` and kind `gate`, unless the row says otherwise. The two `client_tree_*` rows start as required on the shared client's IPC surface. They leave the desktop checks to 6b-4. `F` is the [flow](6b.md#the-first-version).
 
 | Row | F | Promise | Due |
 |---|---|---|---|
@@ -169,6 +169,8 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_saved` | F4 | The window says "saved" only when the host has settled every edit, a deletion included. | 6b-2 |
 | `desktop_leave` | F9 | Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. If the disk refuses, the document stays open and says so. | 6b-2 |
 | `desktop_text_client_trace` | F6 | Replaying a recorded trace of an input method in a field gives the text and the answers of the trace. | 6b-3 |
+| `client_tree_follows` (`ipc`, `pr`) | F2 | Two clients and the CLI change the tree at the same time, and at rest each client's tree is that of view.get, the trash included. | 6b-4 |
+| `client_tree_command_once` (`ipc`, `pr`) | F2 | A command of the tree whose answer was lost, because the host or the client was killed, has one effect, and the client tells its end after it is back. | 6b-4 |
 | `desktop_tree` | F2 | Create, rename, move, delete and put back work from the tree, and changes by others appear in it. | 6b-4 |
 | `desktop_tree_resend` | F2 | A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end. | 6b-4 |
 | `desktop_tabs` | F3 | With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others. | 6b-4 |

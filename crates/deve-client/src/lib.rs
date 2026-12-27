@@ -11,12 +11,14 @@ mod proof;
 mod seal;
 mod shell;
 mod submission;
+mod tree;
+pub use tree::{Tree, TreeCommand, TreeEntry, TreeEvent, TreeState};
 
 pub use connection::{Attempt, ConnectError};
 pub use shell::{Client, Document, Driver, Waiting, client};
 
 use deve_model::{BranchId, DocId};
-pub use files::{FileError, Files, Record, Saved};
+pub use files::{FileError, Files, Record, Saved, TreeCommands};
 
 /// Which document to open. Opening this address twice creates two sessions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,7 +33,7 @@ pub struct Address {
 /// go through its event queue, including a permanent loss of access.
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    /// The four windows share the connection's 8 MiB of stream credit.
+    /// The four streams share the connection's 8 MiB of stream credit.
     #[error("ClientDocumentLimit")]
     Limit,
     /// A request did not belong to this session or its last event.

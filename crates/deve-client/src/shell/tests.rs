@@ -229,13 +229,13 @@ fn a_failed_digest_rewrite_after_close_keeps_the_in_flight_warning() {
     let disk = Arc::downgrade(&item.disk);
     *item.disk.before_write.lock().unwrap() = Some(Box::new(move |file| {
         // Send after the final text was prepared, before it reaches disk.
-        if work.ticket.sent.set(work.identity()).is_ok() {
+        if work.ticket.sent.set(work.frozen.identity()).is_ok() {
             disk.upgrade().unwrap().sent();
             Ok(())
         } else {
             assert_eq!(
                 file.entries[0].request,
-                Some((work.ticket.id, Some(work.identity().1)))
+                Some((work.ticket.id, Some(work.frozen.identity().1)))
             );
             Err(io::ErrorKind::StorageFull.into())
         }
@@ -469,7 +469,7 @@ fn newest_access_and_only_the_taken_base() {
     let item = driver.hub.orders.lock().unwrap().ready.pop_front().unwrap();
     let item = item.freeze();
     assert_eq!(Arc::strong_count(doc.point.as_ref().unwrap()), references);
-    let Call::Command(call) = item.work.direct() else {
+    let Call::Command(call) = item.work.frozen.direct() else {
         panic!()
     };
     let Command::DocEdit { base, .. } = call.command.command() else {

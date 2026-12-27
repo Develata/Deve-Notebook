@@ -2,7 +2,7 @@
 //! from an unchecked count, even in a file with an intact checksum.
 
 use super::*;
-use crate::seal::{Sealed, checked};
+use crate::seal::{Input, Sealed, checked};
 use deve_editor::Swap;
 use deve_model::{BranchId, NodeId};
 use std::io::{self, Write};
@@ -58,33 +58,7 @@ impl Backup {
     }
 }
 
-struct Input<'a>(&'a [u8]);
-
-impl<'a> Input<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, tail) = self.0.split_at_checked(n)?;
-        self.0 = tail;
-        Some(head)
-    }
-
-    fn fixed<const N: usize>(&mut self) -> Option<[u8; N]> {
-        self.take(N)?.try_into().ok()
-    }
-
-    fn count(&mut self, minimum: usize) -> Option<usize> {
-        let n = usize::try_from(u64::from_be_bytes(self.fixed()?)).ok()?;
-        (n <= self.0.len() / minimum).then_some(n)
-    }
-
-    fn blob(&mut self) -> Option<&'a [u8]> {
-        let n = self.count(1)?;
-        self.take(n)
-    }
-
-    fn string(&mut self) -> Option<String> {
-        Some(str::from_utf8(self.blob()?).ok()?.to_owned())
-    }
-
+impl Input<'_> {
     fn backup(&mut self) -> Option<Backup> {
         let repo = RepoId(self.fixed()?);
         let store = Bytes(self.blob()?.to_vec());

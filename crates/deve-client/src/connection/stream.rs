@@ -1,6 +1,8 @@
 //! The last whole version offered to the shell is the only resume
 //! point. Never carry a subscription or a frontier reference across hello.
+mod endpoint;
 mod install;
+pub(super) use endpoint::Endpoint;
 #[cfg(test)]
 mod tests;
 
@@ -28,7 +30,7 @@ use tokio::{
 const SNAPSHOT: Duration = Duration::from_secs(30);
 
 pub(super) struct Stream {
-    pub port: Arc<Port>,
+    pub port: Endpoint,
     pub up: bool,
     pub subscription: Option<u32>,
     pub closing: Option<u32>,
@@ -48,6 +50,10 @@ pub(super) struct Stream {
 
 impl Stream {
     pub fn new(port: Arc<Port>) -> Self {
+        Self::open(Endpoint::Document(port))
+    }
+
+    pub fn open(port: Endpoint) -> Self {
         Self {
             port,
             up: false,
@@ -81,7 +87,7 @@ impl Stream {
     }
 
     pub fn settled(&mut self, edit: EditId, answer: Settled) {
-        if self.port.request() != Some(edit) {
+        if self.port.document().and_then(Port::request) != Some(edit) {
             return;
         }
         self.proof = None;
@@ -94,8 +100,10 @@ impl Stream {
 
     pub fn access(&self, peer: Peer, blocked: Option<Code>) {
         let access = if let Some(code) = blocked.or_else(|| self.paused.clone()) {
-            if self.point.is_none() {
-                self.port.waiting(crate::Waiting::Host(code.clone()));
+            if self.point.is_none()
+                && let Some(port) = self.port.document()
+            {
+                port.waiting(crate::Waiting::Host(code.clone()));
             }
             Access::Paused(code)
         } else if !self.up {
@@ -105,7 +113,7 @@ impl Stream {
         } else {
             Access::ReadOnly(ErrorCode::AuthorNotBound.name().into())
         };
-        self.port.access(Some(peer), access);
+        self.port.access(peer, access);
     }
 
     pub fn staging(&self) -> bool {
@@ -158,7 +166,7 @@ impl Stream {
     /// when the next turn will be a write or a call for a different file.
     pub fn update(&mut self) {
         self.retry.take_if(|at| *at <= Instant::now());
-        if let Some(edit) = self.port.resync() {
+        if let Some(edit) = self.port.document().and_then(Port::resync) {
             if let Some(p) = &mut self.proof
                 && Some(p.edit) == edit
             {
@@ -172,10 +180,11 @@ impl Stream {
             self.port.end("SnapshotTimeout".into());
             return;
         }
-        if !self.port.full()
+        if let Some(doc) = self.port.document()
+            && !doc.full()
             && let Some(event) = self.terminal.take()
         {
-            self.port.push(Message::new(event, None, 0));
+            doc.push(Message::new(event, None, 0));
         }
         if self.port.full() {
             self.detach();
@@ -203,9 +212,10 @@ impl Stream {
         }
         if self.subscription.is_none() {
             if self.point.is_none()
+                && let Some(doc) = self.port.document()
                 && !self
                     .opening
-                    .ready(&self.port, hub.repo, &hub.store, socket.peer.key)
+                    .ready(doc, hub.repo, &hub.store, socket.peer.key)
             {
                 match self.opening.step(socket).await? {
                     Err(code) => self.later(code),
@@ -226,8 +236,7 @@ impl Stream {
         &mut self,
         socket: &mut Socket<S>,
     ) -> Round<()> {
-        let branch = self.port.address.branch;
-        let scope = Scope::Doc(self.port.address.doc);
+        let (branch, scope) = self.port.address();
         let window_bytes = socket.limits.window_min_bytes;
         let call = match &self.point {
             Some(point) if self.snapshot.is_none() => Call::StreamResume(StreamResume {

@@ -3,7 +3,16 @@
 use crate::identity::Point;
 use deve_editor::{EditId, HostEvent, NameRun, StepId};
 use deve_model::OpId;
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
+use tokio::{
+    sync::{Notify, futures::OwnedNotified},
+    time::{Duration, Instant},
+};
 
 const LIMIT: usize = 8 << 20;
 
@@ -73,29 +82,101 @@ impl Message {
     }
 }
 
+/// Only the socket reads this clock. Slow calls suspend every stream.
 #[derive(Default)]
-pub(super) struct Queue {
-    events: VecDeque<Message>,
+pub(crate) struct Activity {
+    elapsed: Duration,
+    running: Option<Instant>,
+}
+
+impl Activity {
+    pub fn tick(&mut self, paused: bool) {
+        let now = Instant::now();
+        if let Some(start) = self.running.take() {
+            self.elapsed += now - start;
+        }
+        if !paused {
+            self.running = Some(now);
+        }
+    }
+
+    pub fn elapsed(&self) -> (Duration, bool) {
+        (self.elapsed, self.running.is_some())
+    }
+}
+
+pub(crate) type Waiter = Option<(Pin<Box<OwnedNotified>>, Waker)>;
+
+pub(crate) trait Inbox {
+    type Event;
+    fn take_event(&mut self) -> Option<Self::Event>;
+    fn waiter(&mut self) -> (&Arc<Notify>, &mut Waiter);
+
+    fn poll_event(&mut self, cx: &mut Context<'_>) -> Poll<Option<Self::Event>> {
+        // One wake can be in the waiter and one more in Notify.
+        // Consume both and arm again. Yield under continuous churn.
+        for _ in 0..3 {
+            if let Some(event) = self.take_event() {
+                return Poll::Ready(Some(event));
+            }
+            // Notify keeps a permit for arrivals between try_next and
+            // registration. Reuse one pinned waiter across notifications.
+            let (ready, slot) = self.waiter();
+            let (waiter, shell) = slot.get_or_insert_with(|| {
+                (Box::pin(ready.clone().notified_owned()), cx.waker().clone())
+            });
+            shell.clone_from(cx.waker());
+            if waiter.as_mut().poll(cx).is_pending() {
+                return Poll::Pending;
+            }
+            waiter.as_mut().set(ready.clone().notified_owned());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+pub(crate) trait Queued {
+    fn bytes(&self) -> usize;
+}
+
+impl Queued for Message {
+    fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+pub(crate) struct Queue<T> {
+    events: VecDeque<T>,
     bytes: usize,
 }
 
-impl Queue {
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self {
+            events: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+}
+
+impl<T: Queued> Queue<T> {
     pub fn full(&self) -> bool {
         self.bytes > LIMIT
     }
 
-    pub fn push(&mut self, msg: Message) {
+    pub fn push(&mut self, msg: T) {
         assert!(
             !self.full(),
             "suspend the subscription at the crossing event"
         );
-        self.bytes += msg.bytes;
+        self.bytes += msg.bytes();
         self.events.push_back(msg);
     }
 
-    pub fn pop(&mut self) -> Option<Message> {
+    pub fn pop(&mut self) -> Option<T> {
         let msg = self.events.pop_front()?;
-        self.bytes -= msg.bytes;
+        self.bytes -= msg.bytes();
         Some(msg)
     }
 }

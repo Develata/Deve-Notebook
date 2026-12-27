@@ -23,6 +23,15 @@ impl Staged {
 }
 
 impl Stream {
+    fn installed(&mut self) {
+        self.up = true;
+        self.paused = None;
+        self.faults = Pause::default();
+        self.resets = Pause::default();
+        self.too_large = false;
+        self.snapshot = None;
+    }
+
     pub(super) async fn install<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         socket: &mut Socket<S>,
@@ -39,8 +48,23 @@ impl Stream {
                 return Ok(true);
             }
             let ids = s.heads.take().unwrap().finish()?;
+            if let Endpoint::Tree(port) = &self.port {
+                let port = port.clone();
+                let mut stage = self.staged.take().unwrap();
+                let frame = crate::tree::Frame::take(&mut stage.raw, ids, self.point.as_deref())?;
+                self.installed();
+                self.point = Some(frame.point.clone());
+                self.access(socket.peer, None);
+                port.push(frame);
+                socket.ack(&stage.raw).await?;
+                return Ok(true);
+            }
             s.frame = Some(Delivery::take(&mut s.raw, ids, self.point.as_deref())?);
         }
+        let Endpoint::Document(port) = &self.port else {
+            return Ok(false);
+        };
+        let port = port.clone();
         let frame = self.staged.as_ref().and_then(|s| s.frame.as_ref());
         let Some(point) = frame.map(|f| &f.point).or(self.point.as_ref()) else {
             return Ok(false);
@@ -50,7 +74,7 @@ impl Stream {
         let mut undo = None;
         if let Some(p) = &mut self.proof
             && p.pending()
-            && Some(p.edit) == self.port.request()
+            && Some(p.edit) == port.request()
         {
             let at = if point.heads.len() <= 64 {
                 At::Frontier(point.heads.iter().copied().collect())
@@ -65,7 +89,7 @@ impl Stream {
                 self.snapshot(None);
                 return Ok(true);
             };
-            if let Some(call) = p.call(self.port.address, &point, at) {
+            if let Some(call) = p.call(port.address, &point, at) {
                 let failure = match socket.call(&call).await {
                     Ok(Ok(Reply::ViewInclusion(r))) => {
                         p.inclusion(&point, r).err().map(|_| "ClientProtocol")
@@ -103,22 +127,17 @@ impl Stream {
         }
         if let Some(mut stage) = self.staged.take() {
             let frame = stage.frame.take().unwrap();
-            self.up = true;
-            self.paused = None;
-            self.faults = Pause::default();
-            self.resets = Pause::default();
-            self.too_large = false;
-            self.snapshot = None;
+            self.installed();
             self.reference = Some(stage.raw.version.frontier_ref);
             if let Some(previous) = self.point.replace(point.clone()) {
                 let mut msg = frame.deliver(&previous, answer);
                 msg.undo = undo;
-                self.port.push(msg);
+                port.push(msg);
             } else {
                 let mut start = frame.first()?;
                 start.earlier = std::mem::take(&mut self.opening.earlier);
                 self.access(socket.peer, None);
-                self.port.start(start, point);
+                port.start(start, point);
             }
             // The cursor has crossed the queue boundary even if the
             // acknowledgement itself now loses the connection.
@@ -128,7 +147,7 @@ impl Stream {
         if let Some(answer) = answer {
             let mut msg = Delivery::at_head(&point, answer);
             msg.undo = undo;
-            self.port.push(msg);
+            port.push(msg);
             return Ok(true);
         }
         Ok(false)
