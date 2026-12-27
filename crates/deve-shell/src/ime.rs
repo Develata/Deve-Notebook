@@ -222,6 +222,9 @@ impl Shell {
                 ) {
                     return Answer::None;
                 }
+                if !word.is_empty() {
+                    scroll = commands::bring(self.editor.as_mut().unwrap()).unwrap_or(Scroll::Keep);
+                }
                 self.input.exact =
                     (self.input.composing.as_ref().unwrap().text != word).then_some(word);
             }

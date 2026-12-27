@@ -520,6 +520,37 @@ fn late(s: &mut Shell) {
     assert_eq!(read(s), before);
 }
 #[test]
+fn composition_candidate_rect() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, long_text()).await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Scroll(0., 3000.));
+        assert!(s.offset().unwrap().0 > 500.);
+        mark(&mut s, "ni");
+        let Answer::Rect(r, Some(span)) = ime(&mut s, Call::Rect(Some(0..2))) else {
+            panic!("no candidate rectangle");
+        };
+        assert_eq!(span, 0..2);
+        let frame = s.panels()[PanelId::Field as usize].frame.unwrap();
+        assert!(r.y >= frame.y && r.y < frame.y + frame.height);
+        assert!(s.caret().is_some());
+        // The first part of a long preedit has scrolled out of the field.
+        let word = "a".repeat(5000);
+        ime(&mut s, Call::Mark(word, 5000..5000, None));
+        let Answer::Rect(end, _) = ime(&mut s, Call::Rect(None)) else {
+            panic!("no preedit caret");
+        };
+        assert_eq!(ime(&mut s, Call::At(end.x, end.y)), Answer::Index(5000));
+        ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
 fn composition_focus_and_late_calls() {
     run(async {
         let f = Fixture::initialized();
