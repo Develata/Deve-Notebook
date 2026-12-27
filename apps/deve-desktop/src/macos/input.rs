@@ -76,12 +76,39 @@ pub(super) fn menu(view: &View) -> Retained<NSMenu> {
     bar
 }
 
+// UTF8String may be null for unpaired surrogates from another app.
+fn text(s: &NSString) -> String {
+    let mut units = vec![0; s.length()];
+    if !units.is_empty() {
+        // SAFETY: the buffer holds exactly the requested number of UTF-16 units.
+        unsafe {
+            s.getCharacters_range(NonNull::from(&mut units[0]), NSRange::new(0, units.len()));
+        }
+    }
+    String::from_utf16_lossy(&units)
+}
+
 pub(super) fn plain(s: &AnyObject) -> Option<String> {
     if let Some(a) = s.downcast_ref::<NSAttributedString>() {
-        Some(a.string().to_string())
+        Some(text(&a.string()))
     } else {
-        s.downcast_ref::<NSString>().map(ToString::to_string)
+        s.downcast_ref::<NSString>().map(text)
     }
+}
+
+#[test]
+fn broken_surrogate_is_replaced() {
+    use objc2::AnyThread;
+    let mut units = [0x61, 0xd83d, 0x62, 0, 0xd83d, 0xde00];
+    // SAFETY: the array covers the entire range and is copied by NSString.
+    let s = unsafe {
+        NSString::initWithCharacters_length(
+            NSString::alloc(),
+            NonNull::from(&mut units[0]),
+            units.len(),
+        )
+    };
+    assert_eq!(plain(&s).as_deref(), Some("a�b\0😀"));
 }
 
 pub(super) fn missing() -> NSRange {
@@ -97,5 +124,6 @@ pub(super) fn read(board: &NSPasteboard) -> Option<String> {
     // SAFETY: immutable AppKit string type constant.
     board
         .stringForType(unsafe { NSPasteboardTypeString })
-        .map(|s| s.to_string())
+        .as_deref()
+        .map(text)
 }
