@@ -1,4 +1,23 @@
 use super::*;
+
+#[test]
+fn two_target_digest() {
+    // python3 -B experiments/sync-model/rust_fixture.py --digest
+    let target = |suffix| {
+        let mut key = [suffix; 33];
+        key[..2].copy_from_slice(&[2, 0xa5]);
+        key
+    };
+    let covers = Covers::from([
+        (target(2), Ids::from([OpId([7; 32])])),
+        (target(1), Ids::from([OpId([9; 32]), OpId([3; 32])])),
+    ]);
+    assert_eq!(
+        crate::support::hex(&digests(&covers)[0xa5]),
+        "4561f02b93e8686361ad142b61e6c9073c0ac2da181443310deb8da5737674f4"
+    );
+}
+
 type Graph = BTreeMap<OpId, Vec<OpId>>;
 
 fn run(graph: &Graph, heads: Ids, admitted: &Ids) -> Search {

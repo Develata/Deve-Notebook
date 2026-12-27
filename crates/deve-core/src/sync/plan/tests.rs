@@ -3,6 +3,51 @@ use crate::support::World;
 use crate::sync::tests::{capture, create, put};
 
 #[test]
+fn inclusive_hint_limits() {
+    let w = World::build();
+    let (_dir, mut s) = create(Default::default());
+    put(&mut s, &w, &["tX", "n3"]);
+    for (bitmap, exceptions) in [(3, 2), (3, 1), (2, 2)] {
+        let cut = Cut::capture(
+            &s.reader(),
+            Limits {
+                bitmap,
+                exceptions,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let hint = cut.hint(&Frontier::root()).unwrap();
+        if bitmap == 2 {
+            assert!(cut.pending.is_none() && hint.is_none());
+        } else {
+            let bloom = hint.unwrap();
+            assert_eq!(bloom.bits.len(), 3);
+            assert_eq!(bloom.exceptions.is_some(), exceptions == 2);
+            assert!(bloom.contains(w.id("tX")) && bloom.contains(w.id("n3")));
+        }
+    }
+}
+
+#[test]
+fn inclusive_page_bytes() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0"]);
+    let total = capture(&a, 2).plan(&capture(&b, 2)).unwrap().totals().1 as usize;
+    for (bytes, pages) in [(total - 1, 2), (total, 1)] {
+        let limits = Limits {
+            bytes,
+            ..Default::default()
+        };
+        let ca = Cut::capture(&a.reader(), limits).unwrap();
+        let cb = Cut::capture(&b.reader(), limits).unwrap();
+        assert_eq!(ca.plan(&cb).unwrap().pages.len(), pages);
+    }
+}
+
+#[test]
 fn map_sizes_salt_and_fallback() {
     assert_eq!(
         positions([0; 16], OpId([0; 32]), 10).collect::<Vec<_>>(),

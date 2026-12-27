@@ -5,6 +5,7 @@ SYNC_EXPORT=1 cargo test -q -p deve-core --lib rust_fixture -- --nocapture |
     python3 -B experiments/sync-model/rust_fixture.py
 
 The first command prints writers.txt, the second prints expected.json.
+Use --digest instead of --schedule for the two-target group vector.
 Typing uses real body hashes in place of chronological IDs. Sorting work
 and each parent's list by those bytes changes which arm reaches the FIFO
 budget first, hence K, residual size and sometimes the probe count.
@@ -77,8 +78,23 @@ def counts(writers, rows):
     return cost(source, sink)
 
 
+def group_vector():
+    """§7 production domain and S1 keys, independent of symbolic model IDs."""
+    from hashlib import sha256
+
+    digest = sha256(b"deve.sync.heads\0\xa5")
+    for suffix, ids in [(1, (3, 9)), (2, (7,))]:
+        digest.update(bytes([2, 0xa5]) + bytes([suffix]) * 31)
+        digest.update(len(ids).to_bytes(8, "big"))
+        for head in ids:
+            digest.update(bytes([head]) * 32)
+    return digest.hexdigest()
+
+
 if __name__ == "__main__":
-    if "--schedule" in sys.argv:
+    if "--digest" in sys.argv:
+        print(group_vector())
+    elif "--schedule" in sys.argv:
         for writers in (2, 5):
             print("".join(o.author for o in typing(writers, writers)))
     else:
