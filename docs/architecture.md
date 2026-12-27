@@ -84,6 +84,7 @@ deve-core            仓库引擎：物化、分支/锚点/提案/审阅/撤销�
 deve-ledger          Op 编码、签名、校验；DAG 查询；redb 热层；归档段
 deve-crdt            纯算法：Eg-walker 回放 + FugueMax 排序；move-op 目录树
 deve-model           ID、Op、Frontier、命令与事件类型；无 IO，可编译到 wasm
+deve-i18n            所有客户端与服务器可用的中英文界面文案和格式化；无 IO，无运行时依赖【定 ADR 0023】
 ──────────────
 deve-editor          平台无关的编辑器模型：文本视图、选区、组字协议、撤销接线、排版接口
 deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；cosmic-text 排版，tiny-skia 光栅
