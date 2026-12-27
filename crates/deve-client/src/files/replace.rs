@@ -53,7 +53,7 @@ impl Window {
     }
 
     pub(super) fn save_with(&mut self, backup: &Backup, after: impl FnMut(Step)) -> io::Result<()> {
-        self.save_using(backup, after, fs::File::sync_all, sync)
+        self.save_using(backup, after, super::sync_file, sync)
     }
 
     pub(super) fn save_using(

@@ -361,6 +361,14 @@ records separately.
 
 ### Review regressions
 
+- On Unix, `both_publishers_sync_the_file_then_its_directory` observes
+  successful syncs in `Window::save` and `Files::record`. Omitting
+  the file or directory call in either publisher failed the test
+  separately. This checks call order and descriptor types, not power loss.
+- The shell controls also caught a wake after success, removal of the
+  first-unknown warning, and accepting submit after shutdown or after
+  taking the host's `Closed`.
+
 - In `shell/tests.rs`, close on a missing directory fails without retirement. Repair and retry once. Both failure and cancellation gave zero wakes before the guard. Tests check the latest poller alone wakes, recovery restores write access and success is silent. In `client_peer/backup.rs`, type before the timer, shut down and accept the last backup. Reopen the directory with a new client on success and after repair. Persistent failure leaves the text in the editor. A dropped window below its fence releases both its lane and its byte charge.
 - `files/tests.rs` injects failed file and directory syncs, repeated disappearances, a future format and an interrupted takeover beside an ownership cycle. The old paths survived after excluding rejected ancestry. Removing either sync or retiring before the close fence failed its control. Denying a read of either file after publication and before unlink now blocks takeover only. Before the fix the claim succeeded.
 - `client_peer/records.rs`, `delivery.rs` and the protocol client tests distinguish contradictory receipts, short detail pages and incorrect proof versions from undecodable socket input. `connection/write.rs` holds a real worker and injects the deadline signal before or after shutdown. Both windows pause on a slow write. A timely write now publishes before the wait ends. Previously shutdown left it immediately. This does not simulate a kernel hang or a power cut.

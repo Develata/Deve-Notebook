@@ -56,9 +56,16 @@ struct Directory {
     active: Mutex<BTreeSet<FileId>>,
 }
 
+fn sync_file(file: &File) -> io::Result<()> {
+    file.sync_all()?;
+    #[cfg(all(test, unix))]
+    tests::SYNCS.with_borrow_mut(|calls| calls.push(file.metadata().unwrap().file_type()));
+    Ok(())
+}
+
 fn sync(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    File::open(path)?.sync_all()?;
+    sync_file(&File::open(path)?)?;
     #[cfg(not(unix))]
     let _ = path; // Directory flush is still open on Windows.
     Ok(())

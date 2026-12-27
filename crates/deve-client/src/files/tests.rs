@@ -295,6 +295,32 @@ fn publication_requires_file_then_directory_sync() {
     }
 }
 
+#[cfg(unix)]
+thread_local! {
+    pub(super) static SYNCS: std::cell::RefCell<Vec<fs::FileType>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(unix)]
+#[test]
+fn both_publishers_sync_the_file_then_its_directory() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    let (mut window, _) = files.claim(b.repo, b.address).unwrap();
+    let check = || {
+        let calls = SYNCS.take();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].is_file() && calls[1].is_dir());
+    };
+    SYNCS.take();
+    window.save(&b).unwrap();
+    check();
+    files
+        .record(b.key, [2; 16], [3; 32], b"material", None)
+        .unwrap();
+    check();
+}
+
 #[test]
 fn even_an_existing_directory_has_to_force_its_parent() {
     let tmp = Scratch::new();
