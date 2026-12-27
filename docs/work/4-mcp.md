@@ -161,6 +161,7 @@ Negative controls: random request IDs (the second row fails), `n` never advanced
 - Step 1. At bind and at the writer's cut, each failed lookup reports its code and entry ID once per current host log. A new log or rollover clears that set. P6 excludes names, paths and key material. The [agent guide](../guide/agents.md#connect) explains how to match an ID to an entry. Lookup still stops at the first matching key. A failure does not change the reply or block a later candidate.
 - Step 1. A journal command stranded by a host key change is refused locally, even if the host could now bind that key as an agent.
 - Step 1. The host key keeps its own session even if copied under an agent name. MCP refuses that key.
+- Step 1. For `mcp_agent_author`, the command test compares 24 seeded histories of 24 writes each with the grants as issued. It checks fresh binds and delayed writes across changes to the key set, mixed author kinds, multiple grants, revocations and exact lease boundaries. It checks the chosen grant on a commit and distinguishes a recorded signing refusal from a session refusal that leaves no receipt.
 - Step 2. Accept the CLI store options and pin the agent key across reconnects. Never follow an alias.
 - Step 2. List children as documents or directories. A read by ID can give empty text for a missing node or a directory.
 - Step 2. Lines start at one. The limit counts KiB. Repeat the query with a checksummed cursor holding the version and offset. Reject a conflicting version.

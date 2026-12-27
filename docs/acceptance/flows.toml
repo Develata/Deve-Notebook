@@ -8415,6 +8415,7 @@ tests = [
   { binary = "deve::ipc_writes", test = "agents::revocation_or_a_person_grant_beats_a_queued_write" },
   { binary = "deve-core::commands", test = "agent::the_agent_signs_its_own_command_and_never_an_alias" },
   { binary = "deve-core::commands", test = "agent::every_grant_including_a_revoked_grant_to_another_key_counts_for_kind" },
+  { binary = "deve-core::commands", test = "agent::random_grants_rebinds_and_delayed_commands_match_the_plain_model" },
   { binary = "deve::mcp", test = "recovery::next_call_rebinds_but_never_under_a_replacement_key" },
 ]
 
