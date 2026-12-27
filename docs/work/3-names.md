@@ -13,7 +13,7 @@ Three rules carry the rest:
 
 ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letters, and that is not ignored.
 
-- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan. A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document (D151). If `.deveignore` cannot be read at all, no scan is made until it can, so saves outside wait and publishes go on.
+- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan. A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document (D151). If `.deveignore` cannot be read at all, outside saves wait. After startup nothing is published until one complete scan has read the rules and established which files to leave alone. If the rules later become unreadable, only files already known to be active can be published. New paths, moves and refills wait.
   - The rule for the dot covers `.git`, `.obsidian`, and the files that editors and `sed` make for a moment (`.a.md.swp`, `.#a.md`, `.!PID!a.md`).
   - `.gitignore` itself is not read: what git should not store is often what a notebook should.
 - **A symbolic link** is not followed and is no document.
