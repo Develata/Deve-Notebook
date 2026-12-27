@@ -1,0 +1,215 @@
+//! Giving up frees a row but is neither a cancellation nor an answer.
+use super::*;
+use std::sync::Mutex;
+
+async fn abandon(t: &mut Tree, id: RequestId) -> TreeEntry {
+    t.abandon(id).unwrap();
+    for _ in 0..32 {
+        match event(t).await {
+            TreeEvent::Abandoned(r) if r.id == id => {
+                assert_eq!(r.state, TreeState::Abandoned);
+                return *r;
+            }
+            TreeEvent::Access(_) | TreeEvent::Changed(_) => (),
+            other => panic!("before abandon {other:?}"),
+        }
+    }
+    panic!("no abandon");
+}
+
+#[test]
+fn lost_final_status_keeps_abandonment_and_unknown_never_resends() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let drop_status = AtomicBool::new(true);
+        let (front, traffic) = behind(&mut f, move |s| match method(s).as_str() {
+            "doc.create" => Fate::Cut,
+            "request.status" if drop_status.swap(false, Ordering::Relaxed) => Fate::Cut,
+            _ => Fate::Pass,
+        });
+        let host = f.start();
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let id = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "open"))
+            .unwrap();
+        given(&mut t, id).await;
+        app.attempting(2).await;
+        let entry = abandon(&mut t, id).await;
+        assert_eq!(app.files.commands(f.repo).unwrap().entries, [entry.clone()]);
+        app.allow(1);
+        app.attempting(3).await;
+        t.close().await.unwrap();
+        assert_eq!(app.files.commands(f.repo).unwrap().entries, [entry.clone()]);
+        drop(t);
+        app.stop().await;
+
+        let app = Shell::new(&front);
+        let mut t = app.client.tree(BranchId::MAIN).unwrap();
+        for _ in 0..16 {
+            match event(&mut t).await {
+                TreeEvent::Access(_) => continue,
+                TreeEvent::Abandoned(r) => {
+                    assert_eq!(*r, entry);
+                    break;
+                }
+                other => panic!("first durable state {other:?}"),
+            }
+        }
+        let end = ended(&mut t, id).await;
+        assert_eq!(end.state, TreeState::NotCarriedOut);
+        assert_eq!(app.files.commands(f.repo).unwrap().entries, [end]);
+        t.shown(id).unwrap();
+        t.close().await.unwrap();
+        assert!(app.files.commands(f.repo).unwrap().entries.is_empty());
+        app.stop().await;
+        assert!(read_tree(&mut peer(&host).await).await.nodes.is_empty());
+        let methods = traffic.methods();
+        assert_eq!(methods.iter().filter(|m| *m == "doc.create").count(), 1);
+        assert_eq!(methods.iter().filter(|m| *m == "request.status").count(), 2);
+    });
+}
+
+#[test]
+fn a_late_answer_still_wins_and_the_row_is_free_in_the_meantime() {
+    run(async {
+        let f = Fixture::initialized();
+        let doc = prepare(&f).await.doc;
+        let (reached, held) = oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        let host = faulted(&f, move |run| {
+            let reached = Cell::new(Some(reached));
+            observe(
+                Cut::BeforeCommit,
+                move || {
+                    if let Some(ready) = reached.take() {
+                        ready.send(()).unwrap();
+                        wait.recv_timeout(common::WAIT).unwrap();
+                    }
+                },
+                run,
+            )
+        });
+        let app = Shell::new(&f);
+        let mut t = open(&app).await;
+        let first = t
+            .submit(Action::Rename {
+                node: doc,
+                name: "first".into(),
+            })
+            .unwrap();
+        given(&mut t, first).await;
+        held.await.unwrap();
+        let other = Action::Rename {
+            node: doc,
+            name: "second".into(),
+        };
+        assert_eq!(
+            t.submit(other.clone()).unwrap_err().as_str(),
+            "ClientCommandPending"
+        );
+        let abandoned = abandon(&mut t, first).await;
+        assert_eq!(app.files.commands(f.repo).unwrap().entries, [abandoned]);
+        let second = t.submit(other).unwrap();
+        given(&mut t, second).await;
+        release.send(()).unwrap();
+        assert_eq!(ended(&mut t, first).await.state, TreeState::Done(doc));
+        assert_eq!(
+            ended(&mut t, second).await.state,
+            TreeState::Refused("NodeChanged:name".into())
+        );
+        assert_eq!(app.files.rejected().unwrap().len(), 1);
+        t.shown(first).unwrap();
+        t.shown(second).unwrap();
+        take_until(&mut t, |t| t.node(doc).unwrap().name == "first").await;
+        agrees(&t, &mut peer(&host).await).await;
+        assert_eq!(app.attempts(), 1);
+        t.close().await.unwrap();
+        app.stop().await;
+    });
+}
+
+#[test]
+fn a_lost_refusal_gets_a_record_before_its_end_even_after_giving_up() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let (front, traffic) = behind(&mut f, |s| {
+            if method(s) == "doc.create" {
+                Fate::Lose
+            } else {
+                Fate::Pass
+            }
+        });
+        let host = f.start();
+        let mut p = peer(&host).await;
+        make_doc(&f, &mut p, "").await;
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let id = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "one.md"))
+            .unwrap();
+        given(&mut t, id).await;
+        app.attempting(2).await;
+        abandon(&mut t, id).await;
+        app.allow(1);
+        assert_eq!(
+            ended(&mut t, id).await.state,
+            TreeState::Refused("NameExists".into())
+        );
+        assert_eq!(app.files.rejected().unwrap().len(), 1);
+        t.shown(id).unwrap();
+        t.close().await.unwrap();
+        assert!(app.files.commands(f.repo).unwrap().entries.is_empty());
+        app.stop().await;
+        assert_eq!(
+            traffic
+                .methods()
+                .iter()
+                .filter(|m| *m == "doc.create")
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
+fn an_unknown_already_on_the_way_is_not_the_final_question() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let (reached, held) = oneshot::channel();
+        let wait_for_status = Mutex::new(Some(reached));
+        let (release, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let (front, traffic) = behind(&mut f, move |s| {
+            match method(s).as_str() {
+                "doc.create" => return Fate::Cut,
+                "request.status" => {
+                    if let Some(tx) = wait_for_status.lock().unwrap().take() {
+                        tx.send(()).unwrap();
+                        wait.lock().unwrap().recv_timeout(common::WAIT).unwrap();
+                    }
+                }
+                _ => (),
+            }
+            Fate::Pass
+        });
+        let _host = f.start();
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let id = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "open"))
+            .unwrap();
+        given(&mut t, id).await;
+        app.allow(1);
+        held.await.unwrap();
+        let abandoned = abandon(&mut t, id).await;
+        release.send(()).unwrap();
+        super::recovery::resumed(&mut t).await;
+        assert_eq!(app.files.commands(f.repo).unwrap().entries, [abandoned]);
+        let methods = traffic.methods();
+        assert_eq!(methods.iter().filter(|m| *m == "request.status").count(), 1);
+        assert_eq!(methods.iter().filter(|m| *m == "doc.create").count(), 1);
+        t.close().await.unwrap();
+        app.stop().await;
+    });
+}

@@ -1,5 +1,8 @@
 //! Compare the shell's last taken tree to a separate read of the host.
+mod abandon;
 mod actions;
+mod namespace;
+mod recovery;
 use super::*;
 use common::{
     relay::{self, Fate, behind, method},
