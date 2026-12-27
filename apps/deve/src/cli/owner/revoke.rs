@@ -191,7 +191,7 @@ impl Govern<'_, '_> {
                     })?;
                     run
                 }
-                None => match self.begin(device, reason).await? {
+                None => match self.begin(&signer, limit, device, reason).await? {
                     Ok(run) => run,
                     Err(nothing) => break nothing,
                 },
@@ -212,9 +212,12 @@ impl Govern<'_, '_> {
     }
 
     /// Take a new cut, and record it. `Err`: there is nothing to revoke, so there is no
-    /// action.
+    /// action. Nor is there one at a cut where no revocation can be sent: with enough heads
+    /// the next run could not even ask the host for it.
     async fn begin(
         &mut self,
+        signer: &RootSigner<'_>,
+        limit: u64,
         device: SignerKey,
         reason: RevocationReason,
     ) -> Result<Result<CutRun, Revoked>, End> {
@@ -228,6 +231,7 @@ impl Govern<'_, '_> {
         let (store, instance) = (self.store()?, self.found.place.real());
         let creating_key = store.key();
         let begun = batch::begin(&store, instance, creating_key, action);
+        let begun = begun.and_then(|record| record.can_begin(signer, limit).map(|()| record));
         let ActionRecord { heads, grants, .. } = begun.map_err(|error| self.unsigned(error))?;
         if grants.is_empty() {
             return Ok(Err(Revoked::new(heads, grants, Vec::new())));
@@ -284,8 +288,8 @@ impl Govern<'_, '_> {
         self.output.table(revoked.table().value());
         loop {
             // What was sent already has its own entry. Its result comes first, whatever it
-            // is, also one that this very run could not get when it looked at the journal,
-            // and nothing is signed for it again.
+            // is, also if the host refused it when this very run looked at the journal, and
+            // nothing is signed for it again.
             if let Some((index, id)) = self.sent(&record, &run)? {
                 for before in &mut revoked.parts[..index] {
                     before.state = COMMITTED;
@@ -303,7 +307,7 @@ impl Govern<'_, '_> {
             drop(store);
             let progress = match progress {
                 Ok(progress) => progress,
-                // This action never sent anything, and no run could at its cut.
+                // This action never sent anything. The host took more when its cut was made.
                 Err(
                     error @ (EntryError::BaseNotRepresentable(_)
                     | EntryError::RevocationTooLarge { .. }),
