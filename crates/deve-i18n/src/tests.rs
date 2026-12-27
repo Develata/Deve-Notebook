@@ -106,3 +106,23 @@ fn print_catalogues() {
         }
     }
 }
+
+#[test]
+fn locale_follows_the_setting_then_the_first_supported_language() {
+    use Locale::*;
+    for name in ["zh-Hans-CN", "zh_CN.UTF-8", "zh-CN", "ZH-hAnS", "zh-SG"] {
+        assert_eq!(Locale::choose(None, &["fr-FR", name, "en"]), ZhCn, "{name}");
+        assert_eq!(Locale::choose(Some(En), &[name]), En);
+        assert_eq!(Locale::choose(None, &["en_GB", name]), En);
+    }
+    assert_eq!(Locale::choose(None, &[]), En);
+    assert_eq!(Locale::choose(Some(ZhCn), &["en-US"]), ZhCn);
+    assert_eq!(Locale::choose(None, &["ja", "de"]), En);
+}
+
+#[test]
+fn traditional_chinese_does_not_select_simplified() {
+    for name in ["zh-Hant", "zh-TW", "zh-Hant-CN", "zh_HK", "zh", "zh-CNish"] {
+        assert_eq!(Locale::choose(None, &[name]), Locale::En, "{name}");
+    }
+}

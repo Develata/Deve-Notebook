@@ -52,3 +52,33 @@ include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 
 #[cfg(test)]
 mod tests;
+
+impl Locale {
+    /// Use a fixed preference, or the first supported system language in order.
+    /// With no match the interface is in English.
+    pub fn choose(setting: Option<Self>, system: &[&str]) -> Self {
+        setting
+            .or_else(|| system.iter().find_map(|name| Self::supported(name)))
+            .unwrap_or(Self::En)
+    }
+
+    fn supported(name: &str) -> Option<Self> {
+        // POSIX locales can append a codeset, e.g. zh_CN.UTF-8.
+        let mut parts = name.split('.').next()?.split(['-', '_']);
+        let language = parts.next()?;
+        if language.eq_ignore_ascii_case("en") {
+            return Some(Self::En);
+        }
+        if !language.eq_ignore_ascii_case("zh") {
+            return None;
+        }
+        // The only Chinese catalogue uses simplified characters. Never assume
+        // that readers of zh-Hant, zh-TW or an unspecified script want those.
+        // An explicit script takes precedence over a region.
+        let script_or_region = parts.next()?;
+        ["Hans", "CN", "SG"]
+            .iter()
+            .any(|tag| script_or_region.eq_ignore_ascii_case(tag))
+            .then_some(Self::ZhCn)
+    }
+}
