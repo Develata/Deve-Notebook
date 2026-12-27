@@ -44,7 +44,7 @@ struct State {
     shell: Shell,
     fonts: fonts::Faces,
     events: Events,
-    surfaces: Surfaces,
+    surfaces: [Surfaces; 3],
     clock: Box<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
@@ -61,7 +61,7 @@ impl State {
             .shell
             .next_wake()
             .into_iter()
-            .chain(self.surfaces.retry)
+            .chain(self.surfaces.iter().filter_map(|s| s.retry))
             .min();
         self.events.schedule(view, now, next);
     }
@@ -161,7 +161,9 @@ impl View {
             let Some(s) = state.as_mut() else { return };
             s.visible = visible;
             if !visible {
-                s.surfaces.hide();
+                for layer in &mut s.surfaces {
+                    layer.hide();
+                }
             }
             s.size = size;
             s.scale = scale;
@@ -185,11 +187,11 @@ impl View {
                 s.shell.handle(now, event);
             }
             let result = s.shell.poll(now, &mut Context::from_waker(&s.events.waker));
-            if s.shell.idle() {
-                s.surfaces.back = None;
-            }
-            if s.surfaces.retry.is_some_and(|due| due <= now) {
-                s.surfaces.retry = None;
+            for layer in &mut s.surfaces {
+                if s.shell.idle() {
+                    layer.back = None;
+                }
+                layer.retry.take_if(|due| *due <= now);
             }
             s.schedule(self, now);
             let quit = s.quitting;
@@ -203,7 +205,7 @@ impl View {
                 s.quitting = false;
             }
             (
-                s.visible && s.shell.marked() && s.surfaces.retry.is_none(),
+                s.visible && s.shell.marked() && s.surfaces.iter().all(|l| l.retry.is_none()),
                 quit,
                 result,
                 s.shown,
@@ -242,8 +244,10 @@ impl View {
             60
         };
         let retry_at = now.saturating_add(1000u64.div_ceil(hz as u64));
-        s.surfaces
-            .show(&layer, &mut s.shell, s.size, s.scale, retry_at);
+        for (i, surface) in s.surfaces.iter_mut().enumerate() {
+            let id = s.shell.panels()[i].id;
+            surface.show(&layer, &mut s.shell, id, s.scale, retry_at);
+        }
         s.schedule(self, now);
     }
 }
@@ -334,7 +338,7 @@ impl Application {
             shell,
             fonts,
             events: Events::new(&view),
-            surfaces: Surfaces::new(),
+            surfaces: std::array::from_fn(|_| Surfaces::new()),
             clock: Box::new(clock),
             shown,
             visible: false,
@@ -414,7 +418,7 @@ impl Application {
         let state = self.view.ivars().borrow();
         let s = state.as_ref().unwrap();
         (
-            usize::from(s.surfaces.front.is_some()) + usize::from(s.surfaces.back.is_some()),
+            usize::from(s.surfaces[0].front.is_some()) + usize::from(s.surfaces[0].back.is_some()),
             s.events.deadline(),
             s.calls,
         )
@@ -445,21 +449,24 @@ impl Application {
         }
         let state = self.view.ivars().borrow();
         let s = &state.as_ref().unwrap().surfaces;
-        let held = Held(s.front.iter().chain(&s.back).cloned().collect());
+        let held = Held(
+            s.iter()
+                .flat_map(|l| l.front.iter().chain(&l.back))
+                .cloned()
+                .collect(),
+        );
         for buffer in &held.0 {
             buffer.increment_use_count();
         }
         held
     }
-    /// Snapshot of the last presentation, including padding.
+    /// Snapshot of the last status panel.
+    pub fn status_pixels(&self) -> Option<Vec<u8>> {
+        self.view.ivars().borrow().as_ref()?.surfaces[2].sample()
+    }
+    /// Snapshot of the last body presentation, including padding.
     pub fn pixels(&self) -> Option<Vec<u8>> {
-        self.view
-            .ivars()
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .surfaces
-            .sample()
+        self.view.ivars().borrow().as_ref().unwrap().surfaces[0].sample()
     }
 }
 impl Drop for Application {

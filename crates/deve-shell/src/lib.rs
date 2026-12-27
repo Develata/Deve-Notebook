@@ -9,6 +9,7 @@ use deve_editor::{Editor, HostEvent, Request};
 use deve_render::{Delta, Limits, Resources, Scroll, raster};
 pub use deve_render::{Font, FontError};
 use panel::Panel;
+pub use panel::{LayerInfo, ModeChoice as Mode, PanelId};
 use std::{
     pin::Pin,
     task::{Context, Poll},
@@ -20,6 +21,8 @@ pub enum Event {
     Resize(f32, f32, f32),
     /// Positive towards the end of the document.
     Scroll(f32, f32),
+    /// Change the presentation of this opening.
+    Mode(Mode),
     /// The next scheduled call.
     Wake,
     /// Cancel an opening, close, or retry a failed close.
@@ -99,11 +102,15 @@ impl Shell {
     }
     /// A mark survives drawing until the platform hands the picture over.
     pub fn marked(&self) -> bool {
-        self.panel.dirty()
+        self.panels().iter().any(|p| p.dirty)
+    }
+    /// Panel placements and changes in stacking order.
+    pub fn panels(&self) -> &[LayerInfo] {
+        &self.panel.layers
     }
     /// Acknowledge the last successful draw.
-    pub fn presented(&mut self) {
-        self.panel.presented()
+    pub fn presented(&mut self, id: PanelId) {
+        self.panel.presented(id)
     }
     /// The vertical position and its upper bound, in points.
     pub fn offset(&self) -> Option<(f32, f32)> {
@@ -128,8 +135,13 @@ impl Shell {
         self.panel.glyphs(frame(&mut self.editor))
     }
     /// The full visible height, with width including any row padding.
-    pub fn draw(&mut self, pixels: &mut [u8], width: u32) -> Result<(), raster::Error> {
-        self.panel.draw(frame(&mut self.editor), pixels, width)
+    pub fn draw(
+        &mut self,
+        id: PanelId,
+        pixels: &mut [u8],
+        width: u32,
+    ) -> Result<(), raster::Error> {
+        self.panel.draw(frame(&mut self.editor), id, pixels, width)
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
@@ -170,6 +182,10 @@ impl Shell {
                     return;
                 };
                 Scroll::By(delta)
+            }
+            Event::Mode(mode) => {
+                self.panel.mode = mode;
+                Scroll::Keep
             }
             Event::Wake => return,
             Event::Close => {

@@ -9,8 +9,7 @@ const BAR: f32 = 30.;
 const PAPER: Color = [252, 250, 246, 255];
 const SECONDARY: Color = [104, 99, 90, 255];
 
-fn style(mode: Mode) -> Settings {
-    let bar = mode == Mode::Source;
+fn style(mode: Mode, bar: bool) -> Settings {
     let length = |x| Length::new(x).unwrap();
     let face = |size, line, weight| Type::new("System", size, line, weight).unwrap();
     let link = [45, 91, 122, 255];
@@ -69,6 +68,61 @@ fn style(mode: Mode) -> Settings {
     }
 }
 
+/// Presentation of the document.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ModeChoice {
+    /// Render except at the selection.
+    #[default]
+    Live,
+    /// Markdown.
+    Source,
+    /// Read only.
+    Preview,
+    /// Source followed by a preview.
+    Split,
+}
+/// Back to front. Disappearing layers are marked too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelId {
+    /// Main document.
+    Body,
+    /// Right pane.
+    Right,
+    /// Status.
+    Status,
+}
+/// Placement in window points and outstanding damage.
+#[derive(Clone, Copy)]
+pub struct LayerInfo {
+    /// Stable slot.
+    pub id: PanelId,
+    /// None releases the surfaces.
+    pub frame: Option<Rect>,
+    /// Needs a new presentation.
+    pub dirty: bool,
+    drawn: bool,
+}
+impl LayerInfo {
+    fn new(id: PanelId) -> Self {
+        Self {
+            id,
+            frame: None,
+            dirty: false,
+            drawn: false,
+        }
+    }
+    fn mark(&mut self) {
+        self.dirty = true;
+        self.drawn = false;
+    }
+    fn place(&mut self, frame: Option<Rect>) {
+        if self.frame != frame {
+            self.frame = frame;
+            self.mark();
+        }
+    }
+}
+
 struct Page {
     view: View,
     report: Report,
@@ -89,12 +143,12 @@ pub(super) struct Panel {
     resources: Resources,
     size: Size,
     scale: f32,
-    style: Settings,
+    pub mode: ModeChoice,
+    right: Option<Page>,
+    pub layers: [LayerInfo; 3],
     body: Option<Page>,
     status: Document,
     bar: Page,
-    dirty: bool,
-    drawn: bool,
 }
 
 fn update(
@@ -130,7 +184,7 @@ fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
         &mut view,
         &doc,
         res,
-        &style(Mode::Source),
+        &style(Mode::Source, true),
         Size::new(width, BAR).unwrap(),
         0,
         Scroll::Keep,
@@ -142,17 +196,19 @@ impl Panel {
     pub fn new(mut resources: Resources, initial: String) -> Self {
         let size = Size::new(960., 640.).unwrap();
         let (status, bar) = label(initial, size.width(), &mut resources);
-        Self {
+        let mut panel = Self {
             resources,
             size,
             scale: 1.,
-            style: style(Mode::Live),
+            mode: ModeChoice::Live,
+            right: None,
+            layers: [PanelId::Body, PanelId::Right, PanelId::Status].map(LayerInfo::new),
             body: None,
             status,
             bar,
-            dirty: true,
-            drawn: false,
-        }
+        };
+        panel.place();
+        panel
     }
     pub fn resize(&mut self, width: f32, height: f32, scale: f32) {
         if let Some(size) = Size::new(width.max(640.), height.max(400.))
@@ -166,27 +222,42 @@ impl Panel {
                 size.width(),
                 &mut self.resources,
             );
-            self.mark();
+            self.place();
+            self.layers[PanelId::Status as usize].mark();
         }
     }
-    pub fn mark(&mut self) {
-        self.dirty = true;
-        self.drawn = false;
+    fn place(&mut self) {
+        let v = self.viewport();
+        let body = Rect {
+            x: 0.,
+            y: TOP,
+            width: v.width(),
+            height: v.height(),
+        };
+        self.layers[0].place(Some(body));
+        self.layers[1].place((self.mode == ModeChoice::Split).then_some(Rect {
+            x: v.width(),
+            ..body
+        }));
+        self.layers[2].place(Some(Rect {
+            x: 0.,
+            y: self.size.height() - BAR,
+            width: self.size.width(),
+            height: BAR,
+        }));
     }
-    pub fn dirty(&self) -> bool {
-        self.dirty
-    }
-    pub fn presented(&mut self) {
-        if self.drawn {
-            self.dirty = false;
-            self.drawn = false;
+    pub fn presented(&mut self, id: PanelId) {
+        let layer = &mut self.layers[id as usize];
+        if layer.drawn || layer.frame.is_none() {
+            layer.dirty = false;
+            layer.drawn = false;
         }
     }
     pub fn say(&mut self, s: String) {
         if self.status.text() != s {
             self.resources.forget(self.status.id());
             (self.status, self.bar) = label(s, self.size.width(), &mut self.resources);
-            self.mark();
+            self.layers[2].mark();
         }
     }
     pub fn offset(&self) -> Option<(f32, f32)> {
@@ -197,44 +268,87 @@ impl Panel {
         ))
     }
     fn viewport(&self) -> Size {
-        Size::new(self.size.width(), self.size.height() - TOP - BAR).unwrap()
+        Size::new(
+            self.size.width()
+                / if self.mode == ModeChoice::Split {
+                    2.
+                } else {
+                    1.
+                },
+            self.size.height() - TOP - BAR,
+        )
+        .unwrap()
     }
     pub fn refresh(&mut self, doc: Option<&Document>, now: u64, scroll: Scroll, advance: bool) {
-        self.mark();
+        self.place();
+        self.layers[0].mark();
         let Some(doc) = doc else {
             self.body = None;
+            self.right = None;
             return;
         };
-        let mut view = match self.body.take() {
-            Some(page) if page.report.stamp.document() == doc.id() => {
-                let mut view = page.view;
-                if advance && page.report.stamp.revision() == doc.revision() {
-                    view.advance(doc, &mut self.resources, 32)
-                        .expect("same revision");
-                }
-                view
-            }
-            _ => View::new(doc),
-        };
         let size = self.viewport();
-        let report = update(
-            &mut view,
-            doc,
-            &mut self.resources,
-            &self.style,
-            size,
-            now,
-            scroll,
-        );
-        self.body = Some(Page { view, report });
+        let mode = match self.mode {
+            ModeChoice::Live => Mode::Live,
+            ModeChoice::Source | ModeChoice::Split => Mode::Source,
+            ModeChoice::Preview => Mode::Preview,
+        };
+        let mut show = |slot: &mut Option<Page>, mode, scroll| {
+            let mut view = match slot.take() {
+                Some(page) if page.report.stamp.document() == doc.id() => {
+                    let mut view = page.view;
+                    if advance && page.report.stamp.revision() == doc.revision() {
+                        view.advance(doc, &mut self.resources, 32)
+                            .expect("same revision");
+                    }
+                    view
+                }
+                _ => View::new(doc),
+            };
+            let report = update(
+                &mut view,
+                doc,
+                &mut self.resources,
+                &style(mode, false),
+                size,
+                now,
+                scroll,
+            );
+            *slot = Some(Page { view, report });
+        };
+        show(&mut self.body, mode, scroll);
+        if self.mode == ModeChoice::Split {
+            // The public correspondence is a source place, even when
+            // two blocks have different heights or hide their markers.
+            let follow = self
+                .body
+                .as_ref()
+                .and_then(|p| p.layout(doc).lines().next())
+                .map_or(Scroll::Keep, |l| Scroll::To {
+                    at: Pos {
+                        offset: l.range.start,
+                        affinity: Affinity::After,
+                    },
+                    align: Align::Start,
+                });
+            show(&mut self.right, Mode::Preview, follow);
+            self.layers[1].mark();
+        } else {
+            self.right = None;
+        }
     }
     pub fn due(&self, now: u64) -> Option<u64> {
-        let page = self.body.as_ref()?;
-        if page.work() {
-            Some(now)
-        } else {
-            page.report.next_update.map(|t| t.0)
-        }
+        self.body
+            .iter()
+            .chain(&self.right)
+            .filter_map(|p| {
+                if p.work() {
+                    Some(now)
+                } else {
+                    p.report.next_update.map(|t| t.0)
+                }
+            })
+            .min()
     }
 
     pub fn tree(&self, doc: Option<&Document>) -> TreeUpdate {
@@ -310,12 +424,15 @@ impl Panel {
     }
 
     pub fn lines<'a>(&'a self, doc: Option<&'a Document>) -> impl Iterator<Item = &'a str> {
-        doc.zip(self.body.as_ref())
-            .into_iter()
+        self.body
+            .iter()
+            .chain(&self.right)
+            .filter_map(move |page| doc.map(|d| (d, page)))
             .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
     }
 
     pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
+        self.layers[2].mark();
         self.resources = Resources::new(fonts, Limits::default())?;
         (self.status, self.bar) = label(
             self.status.text().to_owned(),
@@ -337,13 +454,16 @@ impl Panel {
     pub fn draw(
         &mut self,
         doc: Option<&Document>,
+        id: PanelId,
         pixels: &mut [u8],
         width: u32,
     ) -> Result<(), raster::Error> {
         let scale = self.scale;
-        let height = (self.size.height() * scale).round() as u32;
+        let layer = &mut self.layers[id as usize];
+        let frame = layer.frame.ok_or(raster::Error::Surface)?;
+        let height = (frame.height * scale).round() as u32;
         let stride = width as usize * 4;
-        if width < (self.size.width() * scale).round() as u32
+        if width < (frame.width * scale).round() as u32
             || stride.checked_mul(height as usize) != Some(pixels.len())
             || height < 3
         {
@@ -352,9 +472,6 @@ impl Panel {
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(&PAPER);
         }
-        let top = (TOP * scale).round() as usize * stride;
-        let bar = (BAR * scale).round() as usize * stride;
-        let (body, status) = pixels.split_at_mut(pixels.len() - bar);
         let mut paint = |layout: Layout<'_>, pixels: &mut [u8]| {
             let mut list = DisplayList::default();
             layout.paint(&mut list);
@@ -373,11 +490,22 @@ impl Panel {
             }
             Ok::<_, raster::Error>(())
         };
-        if let (Some(doc), Some(page)) = (doc, &self.body) {
-            paint(page.layout(doc), &mut body[top..])?;
+        match id {
+            PanelId::Status => paint(self.bar.layout(&self.status), pixels)?,
+            _ => {
+                if let (Some(doc), Some(page)) = (
+                    doc,
+                    if id == PanelId::Body {
+                        &self.body
+                    } else {
+                        &self.right
+                    },
+                ) {
+                    paint(page.layout(doc), pixels)?;
+                }
+            }
         }
-        paint(self.bar.layout(&self.status), status)?;
-        self.drawn = true;
+        layer.drawn = true;
         Ok(())
     }
 }
@@ -409,16 +537,17 @@ mod tests {
     #[test]
     fn only_presenting_the_current_frame_clears_damage() {
         let mut p = panel();
-        let mut pixels = vec![0; 960 * 640 * 4];
-        p.draw(None, &mut pixels, 960).unwrap();
-        assert!(p.dirty());
+        let mut pixels = vec![0; 960 * 30 * 4];
+        p.draw(None, PanelId::Status, &mut pixels, 960).unwrap();
+        p.presented(PanelId::Body);
+        assert!(p.layers[2].dirty);
         p.say("Loading…".into());
-        p.presented();
-        assert!(p.dirty());
-        p.draw(None, &mut pixels, 960).unwrap();
-        assert!(pixels.chunks_exact(4).any(|c| c != PAPER));
-        p.presented();
-        assert!(!p.dirty());
+        p.presented(PanelId::Status);
+        assert!(p.layers[2].dirty);
+        p.draw(None, PanelId::Status, &mut pixels, 960).unwrap();
+        p.presented(PanelId::Status);
+        assert!(!p.layers[2].dirty);
+        assert!(p.layers[0].dirty);
     }
 
     #[test]

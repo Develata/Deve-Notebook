@@ -132,9 +132,7 @@ fn live_changes_reconnect_read_only_and_idle() {
         shell.handle(0, Event::Resize(640., 400., 1.));
         assert_eq!(shell.next_wake(), Some(10_000));
         shell.poll(10_000, &mut cx);
-        let mut pixels = vec![0; 640 * 400 * 4];
-        shell.draw(&mut pixels, 640).unwrap();
-        shell.presented();
+        display(&mut shell);
         shell.poll(11_000, &mut cx);
         assert_eq!(shell.next_wake(), None);
         assert!(!shell.marked());
@@ -295,5 +293,55 @@ fn disk_and_text_waits_cancel_and_backup_survives_a_refused_close() {
         let saved = Files::open(home).unwrap().saved(f.repo, at(doc)).unwrap();
         assert_eq!(saved.texts.len(), 1);
         assert_eq!(saved.texts[0].words[0].come, "previous");
+    });
+}
+
+fn display(shell: &mut Shell) {
+    for p in shell.panels().to_vec() {
+        if !p.dirty {
+            continue;
+        }
+        if let Some(r) = p.frame {
+            let w = r.width.round() as u32;
+            let mut pixels = vec![0; w as usize * r.height.round() as usize * 4];
+            shell.draw(p.id, &mut pixels, w).unwrap();
+        }
+        shell.presented(p.id);
+    }
+}
+#[test]
+fn each_mode_finishes_and_the_last_frame_wins() {
+    use deve_shell::{Mode::*, PanelId};
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "**body**").await;
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |t, _| !t.is_empty()).await;
+        shell.handle(0, Event::Mode(Split));
+        let mut pixels = vec![0; 480 * 572 * 4];
+        for id in [PanelId::Body, PanelId::Right] {
+            shell.draw(id, &mut pixels, 480).unwrap();
+        }
+        splice(&f, &mut author, 3, node(doc), last, (8, 0), "!").await;
+        until(&mut shell, |t, _| t.ends_with('!')).await;
+        for id in [PanelId::Body, PanelId::Right] {
+            shell.presented(id);
+            assert!(shell.panels()[id as usize].dirty);
+        }
+        assert_eq!(shell.lines().collect::<Vec<_>>(), ["**body**!", "body!"]);
+        shell.draw(PanelId::Body, &mut pixels, 480).unwrap();
+        for (i, m) in [Preview, Live, Source, Split].into_iter().enumerate() {
+            let now = i as u64 * 11000;
+            shell.handle(now, Event::Mode(m));
+            shell.presented(PanelId::Body);
+            assert!(shell.marked());
+            shell.poll(now + 10000, &mut Context::from_waker(Waker::noop()));
+            display(&mut shell);
+            assert!(!shell.marked());
+            assert_eq!(shell.next_wake(), None);
+        }
+        close(&mut shell, task).await;
     });
 }

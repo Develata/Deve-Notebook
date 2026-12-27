@@ -1,4 +1,4 @@
-use deve_shell::Shell;
+use deve_shell::{PanelId, Shell};
 use objc2::{rc::Retained, runtime::AnyObject};
 use objc2_core_foundation::*;
 use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
@@ -48,7 +48,13 @@ impl Drop for Lock<'_> {
     }
 }
 
-fn paint(surface: &IOSurfaceRef, shell: &mut Shell, width: usize, height: usize) -> bool {
+fn paint(
+    id: PanelId,
+    surface: &IOSurfaceRef,
+    shell: &mut Shell,
+    width: usize,
+    height: usize,
+) -> bool {
     let stride = width * 4;
     let Some(len) = stride.checked_mul(height) else {
         return false;
@@ -69,7 +75,7 @@ fn paint(surface: &IOSurfaceRef, shell: &mut Shell, width: usize, height: usize)
     // the main thread owns this back buffer and the server has released it.
     let bytes =
         unsafe { std::slice::from_raw_parts_mut(surface.base_address().as_ptr().cast(), len) };
-    shell.draw(bytes, width as u32).is_ok()
+    shell.draw(id, bytes, width as u32).is_ok()
 }
 
 pub(super) struct Surfaces {
@@ -106,13 +112,21 @@ impl Surfaces {
         &mut self,
         root: &CALayer,
         shell: &mut Shell,
-        size: CGSize,
+        id: PanelId,
         scale: f64,
         retry_at: u64,
     ) {
-        if !shell.marked() {
+        let panel = shell.panels()[id as usize];
+        if !panel.dirty {
             return;
         }
+        let Some(rect) = panel.frame else {
+            self.hide();
+            shell.presented(id);
+            return;
+        };
+        let origin = CGPoint::new(rect.x.into(), rect.y.into());
+        let size = CGSize::new(rect.width.into(), rect.height.into());
         let extent = |n: f64| ((n / 64.).ceil() * 64. * scale).ceil() as usize;
         let width = extent(size.width).next_multiple_of(16);
         let height = extent(size.height);
@@ -129,14 +143,14 @@ impl Surfaces {
             self.back = allocate(width, height);
         }
         let Some(buffer) = &self.back else { return };
-        if !paint(buffer, shell, width, visible) {
+        if !paint(id, buffer, shell, width, visible) {
             return;
         }
         transaction(|| {
             if self.layer.superlayer().is_none() {
                 root.addSublayer(&self.layer);
             }
-            self.layer.setFrame(CGRect::new(CGPoint::new(0., 0.), size));
+            self.layer.setFrame(CGRect::new(origin, size));
             self.layer.setContentsScale(scale);
             let part = CGSize::new(
                 (size.width * scale).round() / width as f64,
@@ -156,7 +170,7 @@ impl Surfaces {
             self.back = None;
         }
         self.retry = None;
-        shell.presented();
+        shell.presented(id);
     }
 
     pub fn sample(&self) -> Option<Vec<u8>> {

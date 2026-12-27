@@ -159,15 +159,14 @@ mod cases {
             let pixels = app.pixels().expect("presentation");
             assert!(app.flipped());
             assert_eq!(&pixels[..4], &[252, 250, 246, 255]);
-            let footer = 639 * 960 * 4;
-            assert_eq!(&pixels[footer..footer + 4], &[244, 241, 235, 255]);
+            assert_eq!(&app.status_pixels().unwrap()[..4], &[244, 241, 235, 255]);
             assert_eq!(app.glyphs(), 2);
             common::async_test(async {
                 splice(&f, &mut peer(&f).await, 3, doc, rev, (0, 0), "!").await;
             });
             wait(&app, Role::TextRun, "!中文");
             app.display();
-            assert!(app.pixels().unwrap()[..footer] != pixels[..footer]);
+            assert!(app.pixels().unwrap() != pixels);
             assert_eq!(spawner.pids().len(), 1);
             close(app);
         }
