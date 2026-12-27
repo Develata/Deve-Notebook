@@ -1,6 +1,6 @@
 # From a file saved outside to an edit: which diff, and against which version
 
-**Result.** Three choices for Phase 3's spec (`docs/work/3-intake.md`), approved by the owner (D125).
+**Result.** Three choices for Phase 3's spec (`docs/work/3-intake.md`), approved by the owner (D125, amended by D151).
 
 1. **The diff compares lines first, then the characters inside the lines that differ.** Diff v1 (`docs/work/2-p5.md`, 6b) gives up on two saves that people make: changing all line breaks of a long file, and indenting 2,000 lines. It then replaces the whole text, and every character loses its identity and its author. Lines first keeps all of them, with no second search algorithm: the same search runs over lines and then over characters.
 2. **Nothing in a saved file says which version its writer had loaded.** The rule takes the nearest of the versions that lay in the file. Taking always the last one undid the host's own edits in every such history. The rule undid one in 0.3 % and asked in 5 %.
@@ -9,7 +9,7 @@
 
 *Revised on 2026-12-25 after three reviews.* The first: `diffs.py` found more changes than needed where a line break was replaced by a longer run of them, and `bases.py` is new. The second: a version counts as the last one if only saves lie between them, and that comes before the question which is nearest, in the text as it always did in the script; a deletion that comes back is measured on the characters; [three more small cases](#small-cases); and the limit of the comparison of breaks has a check. The third: a change of breaks alone is the smallest up to a distance of 10,000 in each gap, where before the work of the save cut in at about a third of that; and the marks are taken from the document after the save, not from the saved text alone.
 
-*Revised on 2026-12-27,* after the review of Phase 3's first code: [the work](#the-work) has two budgets in place of one, reading is not counted, a version that cannot be the nearest is not compared, and there are more small cases. No share in the tables below changed. The same day, after two random walks over the code of M3 (seeds 19 and 2006) lost a passage without a mark: [several writers in one publish](#several-writers-in-one-publish), with `marks.py`.
+*Revised on 2026-12-27,* after the review of Phase 3's first code: [the work](#the-work) has two budgets in place of one, reading is not counted, a version that cannot be the nearest is not compared, and there are more small cases (D151). No share in the tables below changed. The same day, after two random walks over the code of M3 (seeds 19 and 2006) lost a passage without a mark: [several writers in one publish](#several-writers-in-one-publish), with `marks.py`.
 
 The scripts are models in Python. Nothing here is product code, and no times are given (D68): work is counted in steps of the search.
 
@@ -163,7 +163,7 @@ The list then has 256 versions, as typing in the app makes them: 20 to 60 charac
 
 In the histories above each version came by one edit. So none of them shows what happens when the host enters the save of an old file and publishes it together with edits of the app. Then the program that made the save goes on with its buffer. `marks.py` has the two walks in which a passage went without a mark, all small histories of this kind, and random ones, under five ways to cut what came side by side:
 
-- **whole:** not at all, as the rule was.
+- **whole:** not at all, as the rule was before D151.
 - **writers:** at the borders between writers. The host does not store them, so this is only a measure.
 - **insertions:** at every border between insertions.
 - **the rule:** an insertion of 24 bytes or more alone, shorter neighbours together.
@@ -208,12 +208,12 @@ In the histories above each version came by one edit. So none of them shows what
 - **What it costs:** more marks where a publish brought several insertions and the writer deletes a good part of them. The same histories look at older versions a little more often, and more of them are asked: 31.0 % in place of 30.2 %, and 67.5 % in place of 68.2 % come out right. Where each version came by one edit there are none: the 88,992 small histories have 60,791 marks before and after, the 12,000 random ones of `bases.py` 10,687, and every share is the same.
 - **The work:** hardly more. On a list of 256 publishes with typing and passages side by side there are 374 pieces in English and 389 in Chinese in place of 255, and the older versions take the same number of steps. In the random histories older versions are compared a little more often. The mean rises by 333 steps at most, from 5,960 to 6,293 of the 10⁷.
 - **What is left:** the hole in the third kind. Short insertions of two writers count as one piece, and what stays of the program's own shows it. It takes 24 bytes in a row from short saves of old files that stand side by side. The one silent history of the first kind is the same: the app wrote 20 bytes into the middle of the save's text, and what was left of that on each side was shorter than 24.
-- **The one silent history of the second kind is another thing.** The program's next save has a paragraph of its own where the app's passage of 65 bytes stood. The diff found 59 of its letters in that paragraph, more than 24 of them in a row in `N`, but with other text between them in the saved one. An insertion does not end a run, here and in the code of M3. If it did, this one would have a mark (tried in a copy of the script, on 400 histories of each of the 15 kinds that keep the whole list: 3 more marks in all). It is not in the rule.
+- **The one silent history of the second kind is another thing.** The program's next save has a paragraph of its own where the app's passage of 65 bytes stood. The diff found 59 of its letters in that paragraph, more than 24 of them in a row in `N`, but with other text between them in the saved one. An insertion does not end a run, here and in the code of M3. If it did, this one would have a mark (tried in a copy of the script, on 400 histories of each of the 15 kinds that keep the whole list: 3 more marks in all, and no save more or less was asked). The spec says that it ends one, and [the script does not have it](#where-the-script-differs-from-the-spec).
 - **What shows that a version is impossible** is looked for in the pieces after the cut. Looked for in the whole runs, 5 of 3,200 histories came out otherwise (the same copy): asked with the cut, and not without it.
 - **A deletion that the writer never saw** came back in part without a mark in up to 5.5 % of the first three kinds, by at most 8 bytes in a row, with the old cut and the new one alike.
 - **These histories are made to hit the case,** so the shares say nothing about how common it is.
 
-**Another way, computed and not in the spec: the version of such a save on the document's list too.** Today it is on that of the old file only. In the first three kinds the app's text is then taken back in 69.5 %, 71.8 % and 25.5 %, and almost nothing comes out right. With the version on both lists 92.8 %, 94.5 % and 93.0 % come out right, since the program's own version is the nearest. The price: a writer who had loaded the publish and cuts 30 % or more of it is asked in 43.0 % in place of 31.0 %. It would change what the list is, "the versions that the file has held".
+**Another way, computed, not in the spec and not decided: the version of such a save on the document's list too.** Today it is on that of the old file only. In the first three kinds the app's text is then taken back in 69.5 %, 71.8 % and 25.5 %, and almost nothing comes out right. With the version on both lists 92.8 %, 94.5 % and 93.0 % come out right, since the program's own version is the nearest. The price: a writer who had loaded the publish and cuts 30 % or more of it is asked in 43.0 % in place of 31.0 %. It would change what the list is, "the versions that the file has held".
 
 ### Where the script differs from the spec
 
@@ -222,6 +222,7 @@ In the histories above each version came by one edit. So none of them shows what
 | Point 1: any text that the notebook has | The text of `MAIN` only. The rest is in the model of a publish, and so is that the list has only versions that the file held |
 | Pieces are looked for only near the changes | In the whole text. That both give the same count is a check of its own, on 20,000 random pairs (`near`) |
 | Of the versions that left the list the record keeps the oldest, so nobody knows who brought what came after it | It has them all, and asks only if the app's is taken back |
+| A run of 24 bytes ends where the save inserts something | Only where it deletes. In [6,000 random histories](#several-writers-in-one-publish) that is 3 marks fewer |
 | Candidates | "Asked" is the end |
 | A mark has the range of its piece, and neighbours with one reason share one | `decide` returns the pieces, and `marks_of` joins them |
 

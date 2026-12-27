@@ -1,6 +1,6 @@
 # Phase 3 spec: how a file saved outside becomes an edit
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 two amendments (D151): [several writers in one publish](#several-writers-in-one-publish) and [the work of one save](#the-work-of-one-save). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md), also on where the script differs from this text; when a text is taken is in no model); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
 
 `E` is the text that was read, from `P` or from an old file. `N` is the version that its record or row names. `MAIN` is the document's main version now.
@@ -37,9 +37,9 @@ A program may have loaded an older version than `N` and then save over it. In th
 
 **The record keeps the list of the versions that the file has held,** each with who brought it: the host's publish, or a save. One leaves only when there are more than 256, the oldest first. The record then keeps the oldest version that it has dropped, so that it knows of the gap. **No version is on the list that was not in the file,** also not after a crash ([3-publish.md](3-publish.md#after-a-crash-or-a-failed-call)): such a one could come out as the nearest, and the save would take back an edit that its writer never saw. The other way round one can be missing, [after a loss of power](3-publish.md#after-a-crash-or-a-failed-call): then a save is asked more often than it has to be. For an old file its row has the list of its time.
 
-A **piece** is a run of text that came to the file, or went from it, between two versions of the list. **What came is cut further** ([proposed](#several-writers-in-one-publish)), since one publish can bring text of several writers: an insertion (one op) of 24 bytes or more is a piece of its own, and shorter ones that stand side by side are one piece together.
+A **piece** is a run of text that came to the file, or went from it, between two versions of the list. **What came is cut further** ([why](#several-writers-in-one-publish)), since one publish can bring text of several writers: an insertion (one op) of 24 bytes or more is a piece of its own, and shorter ones that stand side by side are one piece together.
 
-- `E` **shows** a piece that came if the diff against `N` keeps the whole of it or 24 bytes in a row.
+- `E` **shows** a piece that came if the diff against `N` keeps the whole of it or 24 bytes in a row. A run ends at a character of the piece that the save deletes, and where the save inserts something between two that it keeps. What the app had put between them before does not end it.
 - `E` **takes back** a piece that came if it does not show it. It takes back one that went if it has the whole of it once more than `N`, or 24 bytes of it that `N` has not. Places that overlap count each.
 
 ### The rule
@@ -61,16 +61,16 @@ A **piece** is a run of text that came to the file, or went from it, between two
 | A change could lie elsewhere at the same cost, and `MAIN` has changed that range | The places give different texts ([ambiguous](#what-counts-as-ambiguous)) |
 | The edit inserts, at a place that `MAIN` changed since that version, a text that `MAIN` has gained there | It would stand twice |
 | The list was cut, `E` shows none of the pieces that are on it, and `E` takes back something that came or went between the dropped version and the list | The writer may have a version that the host no longer knows |
-| The work of the save is used up; as [proposed](#the-work-of-one-save), only that for the older versions | The result would be a guess |
+| The [work for the older versions](#the-work-of-one-save) is used up | The result would be a guess |
 
 - **"Touches"** is S2's rule for a stale agent (Q9, §2.2), with the same code. What is deleted has to be there still, and side by side; the gap of an insertion has to be a gap still.
-- **Every save that takes something back gets a mark,** whichever version was chosen. **What counts is the document after the save,** not only what `E` shows: the app may have deleted meanwhile what `E` still has. So a piece that came is taken back too if neither all that `MAIN` had of it nor 24 bytes in a row are left there, and one that went, if 24 bytes of it are there anew. "In a row" is meant in the document after the save: two insertions with an edit of the app's between them are no run.
+- **Every save that takes something back gets a mark,** whichever version was chosen. **What counts is the document after the save,** not only what `E` shows: the app may have deleted meanwhile what `E` still has. So a piece that came is taken back too if neither all that `MAIN` had of it nor 24 bytes in a row are left there, and one that went, if 24 bytes of it are there anew. "In a row" is meant for a piece that came as [above](#what-can-be-known-about-a-writer), and for one that went in the document after the save: two insertions with an edit of the app's between them are no run.
 - **No piece that came goes from `MAIN` without a mark:** so in all 88,992 small histories and in 12,000 random ones, where each version came by one edit, and in all 110,136 small ones with a save and the app in one publish, of which 3,774 failed before. In 0.1 % of the random ones a deletion came back in part, by too little to show. **In larger histories a piece of short insertions can hide one that goes** ([below](#several-writers-in-one-publish)).
 - **What was in the file before the list begins** is no piece. If it goes, the history has it and there is no mark.
 
 #### Several writers in one publish
 
-*Proposed on 2026-12-27, for the owner to confirm. D125 signed the mark with all that came side by side as one piece.*
+*Decided on 2026-12-27 (D151). D125 had signed the mark with all that came side by side as one piece.*
 
 A save that landed in an old file has no version on the document's list. It is entered, and published together with what the app wrote meanwhile. The program that made it goes on with its own buffer and saves again: its own text is there, and the app's beside it is not. If all that came side by side were one piece, the program's own text would show it, and the app's would go without a mark. Two random walks over the code of M3 found that. So what came is cut at the borders between ops, which the record of each character has already: nothing more is stored.
 
@@ -84,15 +84,14 @@ A save that landed in an old file has no version on the document's list. It is e
 | Marks for 100 saves that came out right, where the writer cuts 30 % or more of what came | 118 | 155 |
 | Asked, the same writer | 30.2 % | 31.0 % |
 
-- **What is left** is the third row. A border between ops is not one between writers: the host does not store which op came from a save. Where short insertions of a program and of the app stand side by side, they are one piece. If 24 bytes in a row of the program's own stay, what was typed in the app beside them can go without a mark. That takes two or more short saves into old files before one publish, or one save that the app has typed into. How much can go so has no bound. It is in the history.
-- **The alternative, for the owner to choose: a mark also when 24 bytes in a row of such a piece go.** Then what goes without one is shorter than 24 bytes, as with a deletion that comes back; in the third row it is 1.0 %, by at most 15 bytes. The price: whoever corrects in an editor what was typed in the app gets twice as many marks where nothing was lost, 76 for 100 saves in place of 37.
-- **Not taken: each insertion alone, however short.** In the same histories that gives four times as many marks, and 12 % of the saves are asked in place of 7 %.
+- **What is left** is the third row. A border between ops is not one between writers: the host does not store which op came from a save. Where short insertions of a program and of the app stand side by side, they are one piece. If 24 bytes in a row of the program's own stay, what was typed in the app beside them can go without a mark. That takes two or more short saves into old files before one publish, or one save that the app has typed into. How much can go so has no bound. It is in the history, and the owner has accepted that.
+- **Not taken:** a mark also when 24 bytes in a row of such a piece go, which doubles the marks for whoever corrects in an editor what was typed in the app; and each insertion alone, however short, which gives them four times as many, and asks about 12 % of their saves in place of 7 %.
 - **What went is not cut.** A deletion that comes back has a mark from 24 bytes in a row on, whoever made it.
 - **Pieces of one version that stand side by side and have one reason get one mark.**
 
 #### The work of one save
 
-*Proposed on 2026-12-27, for the owner to confirm. D125 signed one budget of 10⁷ steps for each save, which counted the older texts that are read as well, and asked when it was used up. With it a list of 72 versions of 100,000 characters was asked for its length alone, and so was every section of 5,000 characters that was written anew outside.*
+*Decided on 2026-12-27 (D151). D125 had signed one budget of 10⁷ steps for each save, which counted the older texts that are read as well, and asked when it was used up. With it a list of 72 versions of 100,000 characters was asked for its length alone, and so was every section of 5,000 characters that was written anew outside.*
 
 - **The comparison with `N`** may take 10⁷ steps of the search. Beyond that the diff [replaces the rest of a block whole](#which-diff), and nothing is asked: what is entered is still the saved text. If only CR and LF differ, it has bounds of its own.
 - **All older versions together** may take another 10⁷. Beyond that: asked.

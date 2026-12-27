@@ -1,6 +1,6 @@
 # Phase 3 spec: names, directories, and files that are not documents
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 the rule for a bad line in `.deveignore` (D151). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the tables "Names", "Which file it is" and "How editors save" of the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)); [the model of names](../research/2026-12-25-projection-names/README.md), for [what a scan finds](#what-a-scan-finds), [a file is gone](#a-file-is-gone) and [what the ledger does](#what-the-ledger-does-to-the-folder). The rest of this file has not been modelled.
 
 Three rules carry the rest:
@@ -13,7 +13,7 @@ Three rules carry the rest:
 
 ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letters, and that is not ignored.
 
-- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan. *Proposed on 2026-12-27:* a line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document. If `.deveignore` cannot be read at all, no scan is made until it can, so saves outside wait and publishes go on.
+- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan. A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document (D151). If `.deveignore` cannot be read at all, no scan is made until it can, so saves outside wait and publishes go on.
   - The rule for the dot covers `.git`, `.obsidian`, and the files that editors and `sed` make for a moment (`.a.md.swp`, `.#a.md`, `.!PID!a.md`).
   - `.gitignore` itself is not read: what git should not store is often what a notebook should.
 - **A symbolic link** is not followed and is no document.
