@@ -279,7 +279,7 @@ fn a_label_has_the_pixels_of_a_document() {
         "ab \u{5d0}\u{5d1} 12 \u{5d2} cd",
         "\u{5d0}\u{5d1} ab, \u{5d2}!",
     ] {
-        for scale in [1.0, 2.0] {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
             let (pane, out, left) = page(&res, text, Mode::Preview);
             let (width, height) = ((1000.0 * scale) as u32, (40.0 * scale) as u32);
             let mut pixels = [(); 2].map(|()| vec![0; (width * height * 4) as usize]);
@@ -348,7 +348,8 @@ fn a_bad_target_is_refused_and_nothing_is_drawn() {
         let result = draw(&mut res, bytes, width, 1.0, zero);
         assert_eq!(result, (Err(Error::Surface), false));
     }
-    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+    // From 2¹⁰⁰ on a letter can be larger than any number.
+    for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX, 1.3e30] {
         let result = draw(&mut res, 1600, 20, scale, zero);
         assert_eq!(result, (Err(Error::Scale), false));
     }

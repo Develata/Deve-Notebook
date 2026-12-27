@@ -34,12 +34,22 @@ pub enum Error {
     /// Invalid pixel dimensions or byte count.
     #[error("empty or unrepresentable surface, or a wrong number of bytes")]
     Surface,
-    /// An invalid scale.
-    #[error("the scale must be positive and the scaled viewport finite")]
+    /// A scale that is not greater than 0, or greater than 2¹⁰⁰.
+    #[error("the scale must be greater than 0 and at most 2^100")]
     Scale,
     /// Different fonts from those of the layout.
     #[error("the list and the glyph store use different resources")]
     Resources,
+}
+
+/// From here on a letter could have places that are no numbers, and nothing would
+/// be drawn. Its size is below 2¹⁴, its outline reaches 2¹¹ times as far at most,
+/// and tiny-skia draws up to 2¹²⁶.
+const MOST_SCALE: f32 = (1_u128 << 100) as f32;
+
+fn check(scale: f32) -> Result<(), Error> {
+    let fits = scale > 0.0 && scale <= MOST_SCALE;
+    fits.then_some(()).ok_or(Error::Scale)
 }
 
 /// Draws one layer, clipped to the viewport and the surface. A host draws its
@@ -66,11 +76,9 @@ pub fn draw(list: &DisplayList, res: &mut Resources, target: Target<'_>) -> Resu
     {
         return Err(Error::Resources);
     }
+    check(scale)?;
     let w = list.viewport().width() * scale;
     let h = list.viewport().height() * scale;
-    if scale <= 0.0 || !scale.is_finite() || !w.is_finite() || !h.is_finite() {
-        return Err(Error::Scale);
-    }
     let surface = surface(pixels, width, height)?;
     if w == 0.0 || h == 0.0 {
         return Ok(());
@@ -145,9 +153,7 @@ pub fn label(
     if !Arc::ptr_eq(&label.book, &res.fonts.book) {
         return Err(Error::Resources);
     }
-    if scale <= 0.0 || !scale.is_finite() {
-        return Err(Error::Scale);
-    }
+    check(scale)?;
     let mut canvas = Canvas {
         surface: surface(pixels, width, height)?,
         clip: Clip::new([width, height], [width as f32, height as f32]),
