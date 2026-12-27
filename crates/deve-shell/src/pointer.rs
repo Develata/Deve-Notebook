@@ -2,7 +2,7 @@ use super::*;
 use deve_editor::Pointer;
 use deve_render::{Point, Rect};
 
-impl Shell {
+impl Opening {
     pub(super) fn release(&mut self) {
         self.edge = None;
         if let Some(editor) = &mut self.editor {

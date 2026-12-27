@@ -93,8 +93,12 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
-    input: ime::Input,
     client: Client,
+    active: Opening,
+}
+
+struct Opening {
+    input: ime::Input,
     document: Option<Document>,
     closing: Option<Closing>,
     leave_by: Option<u64>,
@@ -148,13 +152,145 @@ impl Shell {
     pub fn new(client: Client, address: Address, fonts: Vec<Font>) -> Result<Self, Error> {
         let resources = Resources::new(fonts, Limits::default())?;
         let document = client.open(address, true)?;
+        Ok(Self {
+            client,
+            active: Opening::new(document, resources),
+        })
+    }
+    /// Apply window input.
+    pub fn handle(&mut self, now: u64, event: Event) {
+        self.active.handle(now, event)
+    }
+    /// Drain client work before returning a platform effect.
+    pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
+        let effect = self.active.poll(now, cx);
+        if effect == Some(Effect::Quit) {
+            self.client.shutdown();
+        }
+        effect
+    }
+    /// Inspect outgoing requests for tests.
+    #[cfg(feature = "testkit")]
+    pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {
+        self.active.observe_handoff(f)
+    }
+    /// Availability for both the menu and execution.
+    pub fn enabled(&self, c: Command) -> bool {
+        self.active.enabled(c)
+    }
+    /// Validation and action dispatch use the same availability.
+    pub fn menu(&self, index: usize) -> Option<Event> {
+        self.active.menu(index)
+    }
+    /// Identity for this document opening.
+    pub fn target(&self) -> TargetId {
+        self.active.target()
+    }
+    /// Take the outstanding instruction to forget preedit.
+    pub fn take_discard(&mut self) -> Option<TargetId> {
+        self.active.take_discard()
+    }
+    /// Texts outside the document, oldest first.
+    pub fn refused(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.active.refused()
+    }
+    /// Route an input method call to its original target.
+    pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
+        self.active.input(now, id, call)
+    }
+    #[cfg(feature = "probe")]
+    /// Exact source for the fixture guard and for comparing replay steps.
+    pub fn source(&self) -> Option<String> {
+        self.active.source()
+    }
+    #[cfg(feature = "probe")]
+    /// Return the independent field identity and its visible contents.
+    pub fn probe_field(&self) -> Option<(TargetId, &str)> {
+        self.active.probe_field()
+    }
+    #[cfg(feature = "probe")]
+    /// Stop recording on the wrong document.
+    pub fn wrong_fixture(&mut self) {
+        self.active.wrong_fixture()
+    }
+    #[cfg(feature = "probe")]
+    /// Begin beside the emoji or over the following two grapheme clusters.
+    pub fn prepare_probe(
+        &mut self,
+        fixture: &str,
+        field: bool,
+        selection: bool,
+    ) -> Option<TargetId> {
+        self.active.prepare_probe(fixture, field, selection)
+    }
+    #[cfg(feature = "probe")]
+    /// Interleave one external action with calls from the target's client.
+    pub fn probe_act(&mut self, act: &str) -> bool {
+        self.active.probe_act(act)
+    }
+    /// A mark survives drawing until the platform hands the picture over.
+    pub fn marked(&self) -> bool {
+        self.active.marked()
+    }
+    /// Panel placements and changes in stacking order.
+    pub fn panels(&self) -> &[LayerInfo] {
+        self.active.panels()
+    }
+    /// Acknowledge exactly the placement drawn or removed by the platform.
+    pub fn presented(&mut self, picture: LayerInfo) {
+        self.active.presented(picture)
+    }
+    /// The vertical position and its upper bound, in points.
+    pub fn offset(&self) -> Option<(f32, f32)> {
+        self.active.offset()
+    }
+    /// A window, its visible lines and its status.
+    pub fn accessibility(&mut self) -> TreeUpdate {
+        self.active.accessibility()
+    }
+    /// Text on screen for platform font fallback.
+    pub fn lines(&mut self) -> impl Iterator<Item = &str> {
+        self.active.lines()
+    }
+    /// Rebuild with additional font faces while holding the current line.
+    pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
+        self.active.set_fonts(fonts)
+    }
+    /// Number of displayed body glyphs.
+    #[cfg(feature = "testkit")]
+    pub fn glyphs(&mut self) -> usize {
+        self.active.glyphs()
+    }
+    /// The full visible height, with width including any row padding.
+    pub fn draw(
+        &mut self,
+        id: PanelId,
+        pixels: &mut [u8],
+        width: u32,
+    ) -> Result<(), raster::Error> {
+        self.active.draw(id, pixels, width)
+    }
+    /// Earliest absolute deadline on the caller's millisecond clock.
+    pub fn next_wake(&self) -> Option<u64> {
+        self.active.next_wake()
+    }
+    /// Drop any spare surface when idle.
+    pub fn idle(&self) -> bool {
+        self.active.idle()
+    }
+    /// Insertion point in window coordinates, also during a blink.
+    pub fn caret(&self) -> Option<deve_render::Rect> {
+        self.active.caret()
+    }
+}
+impl Opening {
+    fn new(document: Document, resources: Resources) -> Self {
         let panel = Panel::new(
             resources,
             status::opening(deve_client::Waiting::Host("Connecting".into())),
         );
-        Ok(Self {
+        Self {
             input: ime::Input::default(),
-            client,
             document: Some(document),
             panel,
             editor: None,
@@ -175,7 +311,7 @@ impl Shell {
             lit: true,
             now: 0,
             idle_at: None,
-        })
+        }
     }
     /// A mark survives drawing until the platform hands the picture over.
     pub fn marked(&self) -> bool {
@@ -442,7 +578,7 @@ impl Shell {
             // replace an earlier backup with an empty one.
             self.document.take();
             self.stopped = true;
-            self.client.shutdown();
+
             self.effect = Some(Effect::Quit);
             return;
         };
@@ -493,7 +629,7 @@ impl Shell {
             self.closing = None;
             if result.is_ok() {
                 self.stopped = true;
-                self.client.shutdown();
+
                 return Some(Effect::Quit);
             }
             self.document = Some(document);

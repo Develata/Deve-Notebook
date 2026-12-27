@@ -2,7 +2,7 @@
 use super::*;
 use deve_editor::{Access, Pos, Selection, Splice};
 
-impl Shell {
+impl Opening {
     /// Exact source for the fixture guard and for comparing replay steps.
     pub fn source(&self) -> Option<String> {
         self.editor.as_ref().map(|e| e.view().to_string())

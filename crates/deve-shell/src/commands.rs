@@ -79,7 +79,7 @@ fn session_explains_a_lock_even_without_a_picture() {
     assert!(status::retry(&e).contains("Updates stopped (StoreCorrupt)"));
 }
 
-impl Shell {
+impl Opening {
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
         let Some(e) = &self.editor else { return false };
@@ -425,7 +425,7 @@ pub const MENU: &[MenuItem] = &[
     ("View", "Split", "", MenuAction::View(Mode::Split)),
 ];
 
-impl Shell {
+impl Opening {
     /// Validation and action dispatch use the same availability.
     pub fn menu(&self, index: usize) -> Option<Event> {
         Some(match MENU.get(index)?.3 {
