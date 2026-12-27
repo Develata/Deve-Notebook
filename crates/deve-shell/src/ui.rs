@@ -20,12 +20,21 @@ pub enum KeyPress {
     Right,
     /// Press a control.
     Enter,
+    /// Change tab, backwards if true.
+    Cycle(bool),
+    /// Close the front tab.
+    Close,
+    /// Open the chosen document, in a new tab if true.
+    Open(bool),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Label,
     Sidebar,
     Row(Id),
+    Tab(Id),
+    Close,
+    Cancel,
 }
 #[derive(Clone, PartialEq)]
 pub(super) struct Widget {
@@ -87,6 +96,7 @@ impl Shell {
             msg::tree::sidebar(lang),
             [78., 4., 32., 30.],
         )];
+        self.tab_widgets(&mut list);
         if self.side.visible {
             list.push(Widget::new(
                 Action::Label,
@@ -120,7 +130,7 @@ impl Shell {
             self.focus = self.side.chosen.map(Action::Row).or(Some(Action::Sidebar));
         }
     }
-    fn focus_control(&mut self, action: Option<Action>) {
+    pub(super) fn focus_control(&mut self, action: Option<Action>) {
         if action.is_some() {
             self.active.release();
             self.active.end_input();
@@ -131,6 +141,9 @@ impl Shell {
     }
     fn activate(&mut self, a: Action) {
         match a {
+            Action::Tab(id) => self.open_tab(id, true),
+            Action::Close => self.close_tab(self.doc),
+            Action::Cancel => self.cancel(),
             Action::Sidebar => {
                 self.side.visible = !self.side.visible;
                 self.active.panel.sidebar = self.side.visible;
@@ -138,6 +151,10 @@ impl Shell {
             }
             Action::Row(id) if self.tree.as_ref().and_then(|t| t.node(id)).is_some() => {
                 self.side.choose(id);
+                if self.tree.as_ref().unwrap().node(id).unwrap().kind == NodeKind::Doc {
+                    self.open_tab(id, self.tabs.command_click);
+                    return;
+                }
                 self.focus_control(Some(a));
             }
             _ => {}
@@ -146,7 +163,20 @@ impl Shell {
     fn key(&mut self, k: KeyPress) {
         match k {
             KeyPress::Sidebar => self.activate(Action::Sidebar),
-            KeyPress::Escape => self.focus_control(None),
+            KeyPress::Cycle(back) => self.cycle(back),
+            KeyPress::Close => self.close_tab(self.doc),
+            KeyPress::Open(new) => {
+                if let Some(id) = self.side.chosen {
+                    self.tabs.command_click = new;
+                    self.activate(Action::Row(id));
+                    self.tabs.command_click = false;
+                }
+            }
+            KeyPress::Escape => {
+                self.cancel();
+                self.held = None;
+                self.focus_control(None)
+            }
             KeyPress::Tab(back) => {
                 let actions: Vec<_> = self
                     .active
@@ -186,7 +216,18 @@ impl Shell {
             Event::Wheel(x, y, dy) if self.side.visible && x < 264. && y >= 38. => {
                 self.side.scroll(dy, self.rows())
             }
-            Event::Press(x, y, ..) => {
+            Event::Middle(x, y) => {
+                if let Some(w) = self.active.panel.widgets.iter().find(|w| w.hit(x, y)) {
+                    match w.action {
+                        Action::Tab(id) => self.close_tab(id),
+                        Action::Close => self.close_tab(self.doc),
+                        _ => {}
+                    }
+                }
+            }
+            Event::Wheel(_, y, dy) if y < 38. => self.scroll_tabs(dy < 0.),
+            Event::Press(x, y, ..) | Event::CommandPress(x, y) => {
+                self.tabs.command_click = matches!(event, Event::CommandPress(..));
                 if let Some(w) = self.active.panel.widgets.iter().find(|w| w.hit(x, y)) {
                     self.held = Some(w.action);
                     self.focus_control(Some(w.action));
@@ -200,6 +241,7 @@ impl Shell {
             Event::Release if self.held.is_some() => {
                 let a = self.held.take().unwrap();
                 self.activate(a);
+                self.tabs.command_click = false;
             }
             Event::Insert(_) | Event::Command(_) if self.focus.is_some() => {}
             _ => return false,

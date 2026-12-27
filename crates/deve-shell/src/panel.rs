@@ -126,7 +126,9 @@ impl LayerInfo {
         }
     }
     fn mark(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
+        // A stale presentation can belong to a different opening.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.generation = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.dirty = true;
         self.drawn = false;
     }
@@ -171,7 +173,7 @@ impl Page {
 }
 
 pub(super) struct Panel {
-    resources: Resources,
+    pub resources: super::Shared,
     size: Size,
     scale: f32,
     pub mode: ModeChoice,
@@ -262,7 +264,7 @@ fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
 }
 
 impl Panel {
-    pub fn new(resources: Resources, initial: String) -> Self {
+    pub fn new(resources: super::Shared, initial: String) -> Self {
         let size = Size::new(960., 640.).unwrap();
 
         let mut panel = Self {
@@ -303,6 +305,20 @@ impl Panel {
         };
         panel.place();
         panel
+    }
+    pub fn width(&self) -> f32 {
+        self.size.width()
+    }
+    pub fn dimensions(&self) -> (f32, f32, f32) {
+        (self.width(), self.height(), self.scale)
+    }
+    pub fn top(&self, d: &Document) -> Option<usize> {
+        Some(self.body.as_ref()?.layout(d).lines().next()?.range.start)
+    }
+    pub fn invalidate(&mut self) {
+        for layer in &mut self.layers {
+            layer.mark()
+        }
     }
     pub fn resize(&mut self, width: f32, height: f32, scale: f32) {
         if let Some(size) = Size::new(width.max(640.), height.max(400.))
@@ -458,13 +474,13 @@ impl Panel {
                     .as_ref()
                     .is_some_and(|(s, ..)| s.revision() == doc.revision())
             {
-                view.advance(doc, &mut self.resources, 32)
+                view.advance(doc, &mut self.resources.borrow_mut(), 32)
                     .expect("same revision");
             }
             let report = update(
                 &mut view,
                 doc,
-                &mut self.resources,
+                &mut self.resources.borrow_mut(),
                 &self.styles[match mode {
                     Mode::Live => 0,
                     Mode::Source => 1,
@@ -581,7 +597,8 @@ impl Panel {
             match command(editor, &page.view, &page.report.stamp) {
                 Err(VisualError::Query(QueryError::NotLaidOut(need))) => {
                     let f = editor.frame().map_err(|_| QueryError::NoSuchPlace)?;
-                    page.view.prepare(f.document, &mut self.resources, &need)?;
+                    page.view
+                        .prepare(f.document, &mut self.resources.borrow_mut(), &need)?;
                 }
                 Err(VisualError::Stale(_)) if stale.as_ref() != Some(&page.report.stamp) => {
                     stale = Some(page.report.stamp.clone());
@@ -706,7 +723,7 @@ impl Panel {
                 p.mark();
             }
         }
-        self.resources = Resources::new(fonts, Limits::default())?;
+        *self.resources.borrow_mut() = Resources::new(fonts, Limits::default())?;
         self.refusal_line(None);
         Ok(())
     }
@@ -741,7 +758,7 @@ impl Panel {
                 &PAPER
             });
         }
-        let mut paint = |page: &Page, pixels: &mut [u8]| {
+        let paint = |page: &Page, pixels: &mut [u8]| {
             for layer in [Layer::Background, Layer::Content] {
                 if layer == Layer::Content {
                     for r in &page.highlight {
@@ -759,7 +776,7 @@ impl Panel {
                 }
                 raster::draw(
                     &page.picture,
-                    &mut self.resources,
+                    &mut self.resources.borrow_mut(),
                     Target {
                         width,
                         height: (pixels.len() / stride) as u32,
@@ -776,7 +793,7 @@ impl Panel {
                 &self.widgets,
                 id,
                 frame,
-                &mut self.resources,
+                &mut self.resources.borrow_mut(),
                 Target {
                     width,
                     height,
@@ -810,13 +827,13 @@ impl Panel {
                     if right <= 24. {
                         break;
                     }
-                    let label = caption(text, right - 12., &mut self.resources);
+                    let label = caption(text, right - 12., &mut self.resources.borrow_mut());
                     right -= label.width();
                     raster::label(
                         &label,
                         Point::new(right, 6.).unwrap(),
                         SECONDARY,
-                        &mut self.resources,
+                        &mut self.resources.borrow_mut(),
                         Target {
                             width,
                             height,
@@ -828,12 +845,12 @@ impl Panel {
                     right -= 18.;
                 }
                 if right > 24. {
-                    let path = caption(&self.path, right - 12., &mut self.resources);
+                    let path = caption(&self.path, right - 12., &mut self.resources.borrow_mut());
                     raster::label(
                         &path,
                         Point::new(12., 6.).unwrap(),
                         SECONDARY,
-                        &mut self.resources,
+                        &mut self.resources.borrow_mut(),
                         Target {
                             width,
                             height,
@@ -866,7 +883,9 @@ mod tests {
 
     fn panel() -> Panel {
         Panel::new(
-            Resources::new(vec![], Limits::default()).unwrap(),
+            std::rc::Rc::new(std::cell::RefCell::new(
+                Resources::new(vec![], Limits::default()).unwrap(),
+            )),
             "Read only".into(),
         )
     }
@@ -930,7 +949,7 @@ mod tests {
             panel.refresh(Some(&doc), n, Scroll::Keep, true);
         }
         assert_eq!(panel.due(201), None);
-        assert_eq!(panel.layers[0].generation - marks, 0);
+        assert_eq!(panel.layers[0].generation, marks);
         panel.refresh(
             Some(&doc),
             201,

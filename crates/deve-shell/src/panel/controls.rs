@@ -149,6 +149,7 @@ pub(super) fn paint(
             write(&w.hint, end, 68., SECONDARY)?;
         }
         let text = match w.action {
+            Action::Close => "×",
             Action::Sidebar => "◫",
             _ => &w.name,
         };

@@ -10,10 +10,13 @@ mod ime;
 mod probe;
 pub use field::{Answer, Call, Control, TargetId};
 mod panel;
+mod place;
 mod pointer;
 mod sidebar;
 mod status;
+mod tabs;
 mod ui;
+type Shared = std::rc::Rc<std::cell::RefCell<Resources>>;
 use deve_i18n::msg;
 pub use deve_i18n::{Context as Lang, Locale, Platform};
 use deve_model::{NodeId as Id, NodeKind};
@@ -51,6 +54,10 @@ pub enum Event {
     Mode(Mode),
     /// Press at a window point with click count and shift state.
     Press(f32, f32, u8, bool),
+    /// Modified press in the document list.
+    CommandPress(f32, f32),
+    /// Middle button closes a tab.
+    Middle(f32, f32),
     /// Continue in the original pane, including outside the window.
     Drag(f32, f32),
     /// Release or cancel, including another button.
@@ -112,6 +119,8 @@ pub struct Shell {
     client: Client,
     active: Opening,
     doc: Id,
+    branch: deve_model::BranchId,
+    tabs: tabs::Tabs,
     tree: Option<deve_client::Tree>,
     side: sidebar::Sidebar,
     focus: Option<Action>,
@@ -119,6 +128,7 @@ pub struct Shell {
 }
 
 struct Opening {
+    restore: Option<place::Place>,
     lang: Lang,
     input: ime::Input,
     document: Option<Document>,
@@ -189,10 +199,16 @@ impl Shell {
             client,
             tree: Some(tree),
             doc: address.doc,
+            branch: address.branch,
+            tabs: tabs::Tabs::new(address.doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
             held: None,
-            active: Opening::new(document, resources, lang),
+            active: Opening::new(
+                Some(document),
+                std::rc::Rc::new(std::cell::RefCell::new(resources)),
+                lang,
+            ),
         };
         shell.sync_ui();
         Ok(shell)
@@ -200,6 +216,29 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if matches!(event, Event::Close) {
+            self.quit(now);
+            return;
+        }
+        if let Event::Taken(ticket, _) | Event::Pasted(ticket, _) = &event {
+            if let Some((_, o)) = self
+                .tabs
+                .background
+                .iter_mut()
+                .find(|(_, o)| o.clipboard.as_ref().is_some_and(|t| t.0 == *ticket))
+            {
+                o.handle(now, event);
+                return;
+            }
+            if self
+                .active
+                .clipboard
+                .as_ref()
+                .is_none_or(|t| t.0 != *ticket)
+            {
+                return;
+            }
+        }
         if !self.route(&event) {
             self.active.handle(now, event)
         } else {
@@ -219,7 +258,7 @@ impl Shell {
                 cx.waker().wake_by_ref();
             }
         }
-        let effect = self.active.poll(now, cx);
+        let effect = self.poll_tabs(now, cx);
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
@@ -250,7 +289,7 @@ impl Shell {
     }
     /// Take the outstanding instruction to forget preedit.
     pub fn take_discard(&mut self) -> Option<TargetId> {
-        self.active.take_discard()
+        self.tabs.discard().or_else(|| self.active.take_discard())
     }
     /// Texts outside the document, oldest first.
     pub fn refused(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -337,7 +376,11 @@ impl Shell {
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
-        self.active.next_wake()
+        self.active
+            .next_wake()
+            .into_iter()
+            .chain(self.tabs.wake())
+            .min()
     }
     /// Drop any spare surface when idle.
     pub fn idle(&self) -> bool {
@@ -349,16 +392,21 @@ impl Shell {
     }
 }
 impl Opening {
-    fn new(document: Document, resources: Resources, lang: Lang) -> Self {
+    fn new(document: Option<Document>, resources: Shared, lang: Lang) -> Self {
         let mut panel = Panel::new(
             resources,
-            status::opening(lang, deve_client::Waiting::Host("Connecting".into())),
+            if document.is_some() {
+                status::opening(lang, deve_client::Waiting::Host("Connecting".into()))
+            } else {
+                String::new()
+            },
         );
         panel.lang = lang;
         Self {
             lang,
             input: ime::Input::default(),
-            document: Some(document),
+            restore: None,
+            document,
             panel,
             editor: None,
             closing: None,
@@ -539,7 +587,7 @@ impl Opening {
                 self.panel.resize(w, h, s);
                 Scroll::Keep
             }
-            Event::Key(_) => return,
+            Event::Key(_) | Event::Middle(..) | Event::CommandPress(..) => return,
             Event::Wheel(_, _, y) => Scroll::By(Delta::new(0., y).unwrap_or_default()),
             Event::Scroll(x, y) => {
                 let Some(delta) = Delta::new(x, y) else {
@@ -707,7 +755,7 @@ impl Opening {
             self.say();
             return Some(Effect::Stay);
         }
-        if self.stopped {
+        if self.stopped || self.document.is_none() {
             return None;
         }
         let document = self.document.as_mut().expect("live opening");
@@ -759,7 +807,9 @@ impl Opening {
             },
         );
         if changed || news {
-            let scroll = if follow {
+            let scroll = if let Some(place) = self.restore.take() {
+                place.restore(editor, now)
+            } else if follow {
                 commands::bring(editor).unwrap_or(Scroll::Keep)
             } else {
                 Scroll::Keep

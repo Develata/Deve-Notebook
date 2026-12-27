@@ -2018,3 +2018,142 @@ fn pressed_row_follows_id() {
         close(&mut s, task).await;
     })
 }
+
+fn open_row(s: &mut Shell, i: usize) {
+    s.handle(0, Event::CommandPress(50., 90. + 26. * i as f32));
+    s.handle(0, Event::Release);
+}
+async fn active_tab(s: &mut Shell, name: &str) {
+    let mut calls = 0;
+    poll_fn(|cx| {
+        assert!(s.subscriptions() <= 4);
+        calls += 1;
+        assert!(calls <= 1024, "opening {name}");
+        s.poll(0, cx);
+        if s.accessibility().nodes.iter().any(|(_, n)| {
+            n.role() == Role::Tab && n.label() == Some(name) && n.is_selected() == Some(true)
+        }) && read(s).1 == "Saved"
+        {
+            return Poll::Ready(());
+        }
+        if s.next_wake() == Some(0) {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
+const TITLES: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+#[test]
+fn eight_tabs_keep_named_ranges_and_top_lines() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let mut docs = vec![];
+        let mut base = vec![];
+        let text = Box::leak(
+            (0..90)
+                .map(|i| format!("**paragraph{i}**\n\n"))
+                .collect::<String>()
+                .into_boxed_str(),
+        );
+        for (i, title) in TITLES.iter().enumerate() {
+            let n = 10 * i as u16;
+            let doc = make(&f, &mut p, n + 1, NodeKind::Doc, NodeId::ROOT, title, &base).await;
+            let last = splice(&f, &mut p, n + 2, node(doc), doc, (0, 0), text).await;
+            base = vec![last];
+            docs.push((doc, last))
+        }
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(docs[0].0), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "H").await;
+        let mut tops = vec![];
+        let initial = s.target();
+        for (i, title) in TITLES.iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+            assert_eq!(s.subscriptions(), (i + 2).min(4));
+            if i == 0 {
+                assert_eq!(initial, s.target())
+            }
+            s.handle(0, Event::Mode(Mode::Source));
+            s.handle(0, Event::Command(SelectAll));
+            s.handle(0, Event::Scroll(0., -100000.));
+            s.handle(0, Event::Scroll(0., 400. + i as f32 * 100.));
+            tops.push(read(&mut s).0.lines().next().unwrap().to_string());
+        }
+        assert_eq!(
+            s.input(0, initial, Call::Insert("late".into(), None)),
+            Answer::None
+        );
+        for (i, (doc, last)) in docs.into_iter().enumerate() {
+            let n = i as u16 * 10;
+            let last = splice(&f, &mut p, n + 3, node(doc), last, (0, 0), "!").await;
+            splice(&f, &mut p, n + 4, node(doc), last, (5, 0), "~").await;
+        }
+        for (i, title) in TITLES.iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+            if i == 0 {
+                assert_ne!(initial, s.target())
+            }
+            assert!(s.offset().unwrap().0 > 100.);
+            assert_eq!(read(&mut s).0.lines().next().unwrap(), tops[i], "{i}");
+            let Some(Effect::Write(ticket, value)) = clipboard(&mut s, Copy) else {
+                panic!("selection {i}")
+            };
+            assert_eq!(value, format!("{}~{}", &text[..4], &text[4..]), "{i}");
+            s.handle(0, Event::Taken(ticket, true));
+        }
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn refused_text_pins_a_place_and_wait_can_be_cancelled() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let mut docs = vec![];
+        for (i, title) in TITLES[..4].iter().enumerate() {
+            let base = docs.last().copied().into_iter().collect::<Vec<_>>();
+            docs.push(
+                make(
+                    &f,
+                    &mut p,
+                    1 + i as u16,
+                    NodeKind::Doc,
+                    NodeId::ROOT,
+                    title,
+                    &base,
+                )
+                .await,
+            )
+        }
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(docs[0]), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "D").await;
+        for (i, title) in TITLES[..3].iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+            refuse(&mut s, title);
+        }
+        open_row(&mut s, 3);
+        for _ in 0..4 {
+            s.poll(0, &mut Context::from_waker(Waker::noop()));
+        }
+        assert!(
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Cancel Opening"))
+        );
+        s.handle(0, Event::Key(deve_shell::KeyPress::Escape));
+        for i in 0..3 {
+            open_row(&mut s, i);
+            assert_eq!(s.refused().next(), Some(TITLES[i]));
+        }
+        close(&mut s, task).await;
+    })
+}
