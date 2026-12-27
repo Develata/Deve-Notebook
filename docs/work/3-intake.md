@@ -37,7 +37,7 @@ A program may have loaded an older version than `N` and then save over it. In th
 
 **The record keeps the list of the versions that the file has held,** each with who brought it: the host's publish, or a save. One leaves only when there are more than 256, the oldest first. The record then keeps the oldest version that it has dropped, so that it knows of the gap. **No version is on the list that was not in the file,** also not after a crash ([3-publish.md](3-publish.md#after-a-crash-or-a-failed-call)): such a one could come out as the nearest, and the save would take back an edit that its writer never saw. The other way round one can be missing, [after a loss of power](3-publish.md#after-a-crash-or-a-failed-call): then a save is asked more often than it has to be. For an old file its row has the list of its time.
 
-A **piece** is a run of text that came to the file, or went from it, between two versions of the list. **What came is cut further,** since one publish can bring text of several writers: an insertion (one op) of 24 bytes or more is a piece of its own, and shorter ones that stand side by side are one piece together.
+A **piece** is a run of text that came to the file, or went from it, between two versions of the list. **What came is cut further** ([proposed](#several-writers-in-one-publish)), since one publish can bring text of several writers: an insertion (one op) of 24 bytes or more is a piece of its own, and shorter ones that stand side by side are one piece together.
 
 - `E` **shows** a piece that came if the diff against `N` keeps the whole of it or 24 bytes in a row.
 - `E` **takes back** a piece that came if it does not show it. It takes back one that went if it has the whole of it once more than `N`, or 24 bytes of it that `N` has not. Places that overlap count each.
@@ -65,10 +65,12 @@ A **piece** is a run of text that came to the file, or went from it, between two
 
 - **"Touches"** is S2's rule for a stale agent (Q9, §2.2), with the same code. What is deleted has to be there still, and side by side; the gap of an insertion has to be a gap still.
 - **Every save that takes something back gets a mark,** whichever version was chosen. **What counts is the document after the save,** not only what `E` shows: the app may have deleted meanwhile what `E` still has. So a piece that came is taken back too if neither all that `MAIN` had of it nor 24 bytes in a row are left there, and one that went, if 24 bytes of it are there anew. "In a row" is meant in the document after the save: two insertions with an edit of the app's between them are no run.
-- **No piece that came goes from `MAIN` without a mark:** so in all 88,992 small histories and in 12,000 random ones. In 0.1 % of the random ones a deletion came back in part, by too little to show. [Below](#several-writers-in-one-publish) is what a piece of short insertions can hide.
+- **No piece that came goes from `MAIN` without a mark:** so in all 88,992 small histories and in 12,000 random ones, where each version came by one edit, and in all 110,136 small ones with a save and the app in one publish, of which 3,774 failed before. In 0.1 % of the random ones a deletion came back in part, by too little to show. **In larger histories a piece of short insertions can hide one that goes** ([below](#several-writers-in-one-publish)).
 - **What was in the file before the list begins** is no piece. If it goes, the history has it and there is no mark.
 
 #### Several writers in one publish
+
+*Proposed on 2026-12-27, for the owner to confirm. D125 signed the mark with all that came side by side as one piece.*
 
 A save that landed in an old file has no version on the document's list. It is entered, and published together with what the app wrote meanwhile. The program that made it goes on with its own buffer and saves again: its own text is there, and the app's beside it is not. If all that came side by side were one piece, the program's own text would show it, and the app's would go without a mark. Two random walks over the code of M3 found that. So what came is cut at the borders between ops, which the record of each character has already: nothing more is stored.
 
@@ -80,9 +82,10 @@ A save that landed in an old file has no version on the document's list. It is e
 | The app's text was typed, a few characters for each op | 40.8 %, up to 314 bytes | 0.2 %, 2 bytes |
 | The program had made two such saves of 2 to 8 characters each, side by side | 10.5 %, up to 234 bytes | **4.2 %, up to 234 bytes** |
 | Marks for 100 saves that came out right, where the writer cuts 30 % or more of what came | 118 | 155 |
+| Asked, the same writer | 30.2 % | 31.0 % |
 
-- **What is left** is the third row. A border between ops is not one between writers: the host does not store which op came from a save. Where short insertions of a program and of the app stand side by side, they are one piece. If 24 bytes in a row of the program's own stay, what was typed in the app beside them can go without a mark. As a rule that takes two or more short saves into old files before one publish. The text is in the history.
-- **Not taken: a mark also when 24 bytes in a row of such a piece go.** In the third row that leaves 1.0 %, by at most 15 bytes in a row. But whoever corrects in an editor what was typed in the app would get twice as many marks, 76 for 100 saves in place of 37.
+- **What is left** is the third row. A border between ops is not one between writers: the host does not store which op came from a save. Where short insertions of a program and of the app stand side by side, they are one piece. If 24 bytes in a row of the program's own stay, what was typed in the app beside them can go without a mark. That takes two or more short saves into old files before one publish, or one save that the app has typed into. How much can go so has no bound. It is in the history.
+- **The alternative, for the owner to choose: a mark also when 24 bytes in a row of such a piece go.** Then what goes without one is shorter than 24 bytes, as with a deletion that comes back; in the third row it is 1.0 %, by at most 15 bytes. The price: whoever corrects in an editor what was typed in the app gets twice as many marks where nothing was lost, 76 for 100 saves in place of 37.
 - **Not taken: each insertion alone, however short.** In the same histories that gives four times as many marks, and 12 % of the saves are asked in place of 7 %.
 - **What went is not cut.** A deletion that comes back has a mark from 24 bytes in a row on, whoever made it.
 - **Pieces of one version that stand side by side and have one reason get one mark.**
