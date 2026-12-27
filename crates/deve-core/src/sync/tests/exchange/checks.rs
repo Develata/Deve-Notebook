@@ -129,7 +129,7 @@ fn row_fingerprint_covers_the_next_admissions() {
         .unwrap();
     let reader = a.reader();
     assert!(matches!(
-        before.suffix(&reader, before.position, &reader),
+        suffix::read(&reader, before.position, &reader, before.limits),
         Err(Error::Reset)
     ));
 }

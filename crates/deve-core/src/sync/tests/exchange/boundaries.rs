@@ -50,18 +50,28 @@ fn deferred_row_restarts_at_its_first_admission() {
     let start = capture(&a, 2);
     let sink = capture(&b, 2);
     let done = send(start.plan(&sink).unwrap(), &mut b);
+    drop((start, sink));
     put(&mut a, &w, &["g1"]);
     let boundary = capture(&a, 2).position;
     put(&mut a, &w, &["c0", "t0"]);
     let first = done.follow().unwrap().unwrap();
     assert_eq!(first.position(), boundary);
     assert_eq!(first.totals().0, 1);
-    let second = send(first, &mut b).follow().unwrap().unwrap();
+    let middle = send(first, &mut b);
+    assert_eq!(middle.head_gap, None);
+    let second = middle.follow().unwrap().unwrap();
     assert_eq!(second.totals().0, 2);
     let end = send(second, &mut b);
     assert_eq!(end.position(), capture(&a, 2).position);
     assert!(end.follow().unwrap().is_none());
     equal(&a, &b);
+    a.close().unwrap();
+    let reopened = open(&_da, &[]);
+    assert_eq!(capture(&reopened, 2).position, end.position());
+    assert!(matches!(
+        end.follow(),
+        Err(Error::Store(StoreError::StoreStopped))
+    ));
 }
 
 #[test]

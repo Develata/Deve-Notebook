@@ -83,7 +83,14 @@ impl Cut {
         let mut budget = search.budget;
         budget.charge(4096)?;
         budget.charge(search.residual.len().saturating_mul(640))?;
-        let mut plan = Plan::new(self, receiver, self.position, budget);
+        let mut plan = Plan::new(
+            &self.reader,
+            &receiver.reader,
+            self.limits,
+            self.position,
+            budget,
+        );
+        plan.initial_heads = Some(&self.heads);
         let mut marked = BTreeSet::new();
         for chunk in search.residual.chunks(self.limits.slots) {
             let fits = self.reader.at_cut(|view| {
@@ -159,10 +166,12 @@ pub struct Page {
     pub bytes: usize,
 }
 
-/// Immutable offers bound to the two local cuts.
+/// Immutable offers bound to the two open ledgers.
 pub struct Plan<'a> {
-    pub(super) source: &'a Cut,
-    pub(super) receiver: &'a Cut,
+    source: &'a Reader,
+    receiver: &'a Reader,
+    limits: Limits,
+    initial_heads: Option<&'a Frontier>,
     pub(super) position: DeliveryPosition,
     _budget: Budget,
     pages: Vec<Page>,
@@ -172,10 +181,18 @@ pub struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    fn new(source: &'a Cut, receiver: &'a Cut, position: DeliveryPosition, budget: Budget) -> Self {
+    fn new(
+        source: &'a Reader,
+        receiver: &'a Reader,
+        limits: Limits,
+        position: DeliveryPosition,
+        budget: Budget,
+    ) -> Self {
         Self {
             source,
             receiver,
+            limits,
+            initial_heads: None,
             position,
             _budget: budget,
             pages: Vec::new(),
@@ -186,7 +203,7 @@ impl<'a> Plan<'a> {
     }
 
     fn push(&mut self, mode: Mode, offer: Slot) -> bool {
-        let limits = self.source.limits;
+        let limits = self.limits;
         if offer.bytes > limits.bytes {
             return false;
         }
@@ -230,7 +247,7 @@ impl<'a> Plan<'a> {
     /// directly from the immutable page, so foreign IDs cannot enter.
     pub fn requests(&self, index: usize) -> Result<Vec<Slot>> {
         let page = self.pages.get(index).ok_or(Error::Invalid)?;
-        Ok(self.receiver.reader.at_cut(|v| {
+        Ok(self.receiver.at_cut(|v| {
             let mut wanted = Vec::with_capacity(page.slots.len());
             for &slot in &page.slots {
                 if page.mode == Mode::Direct || v.record_state(slot.id)?.is_none() {

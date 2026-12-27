@@ -91,24 +91,28 @@ fn append_between_heads_and_position() {
     assert_eq!(cut.position.number, 1);
     put(&mut s, &w, &["n2"]);
     let after_two = reader.at_cut(|v| v.delivery_position()).unwrap();
-    let only = cut
-        .suffix(
-            &reader,
-            reader
-                .delivery_commit(cut.position)
-                .unwrap()
-                .unwrap()
-                .unwrap()
-                .position(),
-            &r.reader(),
-        )
-        .unwrap()
-        .unwrap();
+    let only = suffix::read(
+        &reader,
+        reader
+            .delivery_commit(cut.position)
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .position(),
+        &r.reader(),
+        cut.limits,
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(only.position, after_two);
     assert!(only.slots.is_empty());
     assert_eq!(only.skipped, BTreeSet::from([2]));
     put(&mut s, &w, &["g7"]);
-    let follow = |at| cut.suffix(&reader, at, &r.reader()).unwrap().unwrap();
+    let follow = |at| {
+        suffix::read(&reader, at, &r.reader(), cut.limits)
+            .unwrap()
+            .unwrap()
+    };
     let first = follow(cut.position);
     assert_eq!(
         first.slots.iter().map(|s| s.id).collect::<Vec<_>>(),
@@ -118,7 +122,7 @@ fn append_between_heads_and_position() {
     assert_eq!(second.skipped, BTreeSet::from([2]));
     assert_eq!(second.slots[0].id, w.id("g7"));
     assert!(
-        cut.suffix(&reader, second.position, &r.reader())
+        suffix::read(&reader, second.position, &r.reader(), cut.limits)
             .unwrap()
             .is_none()
     );
@@ -126,7 +130,7 @@ fn append_between_heads_and_position() {
     bad.fingerprint[0] ^= 1;
     let reset = |p| {
         assert!(matches!(
-            cut.suffix(&reader, p, &r.reader()),
+            suffix::read(&reader, p, &r.reader(), cut.limits),
             Err(Error::Reset)
         ))
     };
@@ -136,7 +140,7 @@ fn append_between_heads_and_position() {
     bad.generation[0] ^= 1;
     reset(bad);
     assert!(matches!(
-        cut.suffix(&r.reader(), cut.position, &reader),
+        suffix::read(&r.reader(), cut.position, &reader, cut.limits),
         Err(Error::Reset)
     ));
     assert!(matches!(
@@ -165,11 +169,15 @@ fn eviction_and_store_failure_are_not_absence() {
     put(&mut s, &w, &["g1"]);
     let reader = s.reader();
     assert!(matches!(
-        cut.suffix(&reader, cut.position, &reader),
+        suffix::read(&reader, cut.position, &reader, cut.limits),
         Err(Error::Reset)
     ));
     let at = capture(&s, 2);
-    assert!(at.suffix(&reader, at.position, &reader).unwrap().is_none());
+    assert!(
+        suffix::read(&reader, at.position, &reader, at.limits)
+            .unwrap()
+            .is_none()
+    );
     s.test_remove_log(Target::Repository, 0).unwrap();
     assert!(matches!(
         Cut::capture(&reader, Default::default()),

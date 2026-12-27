@@ -14,7 +14,7 @@ fn wire(op: &Op) -> (OpId, Vec<u8>) {
     )
 }
 
-fn send<'a>(plan: Plan<'a>, receiver: &mut Store) -> Done<'a> {
+fn send(plan: Plan<'_>, receiver: &mut Store) -> Done {
     plan.exchange(|batch| receiver.deliver_batch(batch, &|| Some(2)), |_| true)
         .unwrap()
         .unwrap()
@@ -353,7 +353,7 @@ fn rebuilt_cut_at_zero_and_overflowing_exceptions() {
     assert_ne!(old.position.generation, fresh.position.generation);
     assert_eq!(old.heads, fresh.heads);
     assert!(matches!(
-        old.suffix(&fresh.reader, old.position, &fresh.reader),
+        suffix::read(&fresh.reader, old.position, &fresh.reader, old.limits),
         Err(Error::Reset)
     ));
 
