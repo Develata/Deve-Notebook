@@ -352,7 +352,7 @@ fn a_busy_file_cannot_turn_two_absences_out_of_three_into_a_missing_folder() {
 
 #[test]
 fn a_busy_file_does_not_lose_the_restore_decision_over_a_restart() {
-    use deve_ledger::store::folder::{Candidate, Reason};
+    use deve_ledger::store::folder::Reason;
     let (_dir, mut e, _) = fixture();
     let fs = disk();
     let root = fs.location().unwrap();
@@ -383,14 +383,7 @@ fn a_busy_file_does_not_lose_the_restore_decision_over_a_restart() {
     let result = active
         .take_save(&mut e, &root, &saved, intake::Limits::default())
         .unwrap();
-    let intake::Taken::Asked(branch) = result else {
-        panic!("{result:?}")
-    };
-    let candidate = e
-        .reader()
-        .folder(|v| v.get::<Candidate>(branch))
-        .unwrap()
-        .unwrap();
+    let (_, candidate) = result.only_candidate(&e);
     assert_eq!(candidate.reason, Reason::Restored);
     assert_eq!(read(&e, a), "main");
     assert_eq!(record(&active, &e, a).answer, Answer::None);

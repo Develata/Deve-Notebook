@@ -63,7 +63,7 @@ pub(super) enum Taken {
     Recorded,
     Paused(Code),
     Edited,
-    Asked(BranchId),
+    Asked,
     Keep(Code, Option<Vec<u8>>),
 }
 

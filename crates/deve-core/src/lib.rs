@@ -16,8 +16,6 @@ pub mod diff;
 mod diff;
 mod engine;
 mod events;
-// Later parts connect the private algorithms to this bridge.
-#[allow(dead_code)]
 pub mod folder;
 #[cfg(test)]
 mod folder_oracle;

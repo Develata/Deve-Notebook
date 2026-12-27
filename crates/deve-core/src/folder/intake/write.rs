@@ -163,7 +163,7 @@ impl Pending {
             )?;
             self.file
                 .remember(self.id, writes, self.fingerprint, None, false)?;
-            Taken::Asked(self.branch)
+            Taken::Asked
         } else {
             for mark in &mut pending {
                 mark.intent = Some(IntentKey {

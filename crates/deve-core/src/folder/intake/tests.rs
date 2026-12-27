@@ -20,6 +20,25 @@ fn files() -> Faults {
     fs.cannot_ask = true;
     fs
 }
+impl Taken {
+    // Check what was committed, including uniqueness. The worker
+    // never needs a copy of the branch after admitting a candidate.
+    pub(in crate::folder) fn only_candidate(self, e: &Engine) -> (BranchId, Candidate) {
+        assert!(matches!(self, Self::Asked), "{self:?}");
+        let mut found = None;
+        e.reader()
+            .folder(|view| {
+                view.visit::<Candidate>(&[], |branch, row| {
+                    assert_ne!(branch, BranchId::MAIN);
+                    assert!(found.replace((branch, row)).is_none());
+                    Ok(true)
+                })
+            })
+            .unwrap();
+        found.expect("the candidate was committed")
+    }
+}
+
 fn doc(w: &World) -> DocId {
     NodeId(w.id("c0").0)
 }
@@ -196,18 +215,10 @@ fn a_quiet_short_write_has_one_proposal_on_n_and_no_edit_on_main() {
                 .last()
         );
         saved.quiet = LONG;
-        let Taken::Asked(branch) = active
+        let (branch, row) = active
             .take_save(&mut e, store.path(), &saved, Limits::default())
             .unwrap()
-        else {
-            panic!()
-        };
-        assert_ne!(branch, BranchId::MAIN);
-        let row = e
-            .reader()
-            .folder(|v| v.get::<Candidate>(branch))
-            .unwrap()
-            .unwrap();
+            .only_candidate(&e);
         assert_eq!(row.doc, doc(&w));
         assert_eq!(row.reason, Reason::CutShort);
         assert_eq!(row.base, n);

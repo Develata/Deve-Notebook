@@ -179,7 +179,7 @@ fn a_late_edit_or_tree_move_invalidates_the_corresponding_plan() {
 
 #[test]
 fn a_restore_covers_the_last_save_even_if_the_record_goes_before_intake() {
-    use deve_ledger::store::folder::{Candidate, Reason};
+    use deve_ledger::store::folder::Reason;
     for answer_first in [false, true] {
         let (_dir, mut e, w) = fixture();
         let fs = disk();
@@ -220,14 +220,7 @@ fn a_restore_covers_the_last_save_even_if_the_record_goes_before_intake() {
             .take_save(&mut e, &root, &source, intake::Limits::default())
             .unwrap();
         assert_eq!(read(&e, a), "before", "{answer_first} {taken:?}");
-        let intake::Taken::Asked(branch) = taken else {
-            panic!("{taken:?}")
-        };
-        let row = e
-            .reader()
-            .folder(|v| v.get::<Candidate>(branch))
-            .unwrap()
-            .unwrap();
+        let (branch, row) = taken.only_candidate(&e);
         assert_eq!(row.reason, Reason::Restored);
         assert_eq!(
             intake::text(e.reader(), a, &row.version.heads, branch).unwrap(),

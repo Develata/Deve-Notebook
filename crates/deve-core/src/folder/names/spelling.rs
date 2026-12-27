@@ -115,21 +115,3 @@ pub(in crate::folder) fn proposals(
         format!("{} ({}){suffix}", &clean[..keep], &hex[..n])
     }))
 }
-
-/// Decide a group of first publishes to one directory. Seed taken with
-/// every name that already has a file. Exclusive rename can still reject
-/// a proposal, for example because of case folding or a racing save.
-pub(in crate::folder) fn first_names<'a>(
-    nodes: impl IntoIterator<Item = (NodeId, NodeKind, &'a str)>,
-    mut taken: std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<NodeId, Option<String>> {
-    let mut order: Vec<_> = nodes.into_iter().collect();
-    order.sort_unstable_by_key(|n| n.0);
-    order
-        .into_iter()
-        .map(|(id, kind, name)| {
-            let result = proposals(id, kind, name, false).find(|p| taken.insert(p.clone()));
-            (id, result)
-        })
-        .collect()
-}

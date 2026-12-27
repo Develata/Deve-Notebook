@@ -316,17 +316,10 @@ fn halt_only_once_across_portions() {
 }
 
 #[test]
-fn existing_files_then_smaller_id_first() {
-    let order = |i| (NodeId([i; 32]), NodeKind::Doc, "计划");
-    for input in [[order(2), order(1)], [order(1), order(2)]] {
-        let choices = spelling::first_names(input, Default::default());
-        assert_eq!(choices[&order(1).0].as_deref(), Some("计划.md"));
-        assert_eq!(choices[&order(2).0].as_deref(), Some("计划 (02020202).md"));
-        let taken = ["计划.md".into(), "计划 (01010101).md".into()].into();
-        let choices = spelling::first_names(input, taken);
-        assert_eq!(
-            choices[&order(1).0].as_deref(),
-            Some("计划 (0101010101).md")
-        );
-    }
+fn an_occupied_suffix_needs_a_longer_id() {
+    // The full two-device order is checked by folder_two_sources.
+    let taken = ["计划.md", "计划 (01010101).md"];
+    let next = proposals(NodeId([1; 32]), NodeKind::Doc, "计划", false)
+        .find(|name| !taken.contains(&name.as_str()));
+    assert_eq!(next.as_deref(), Some("计划 (0101010101).md"));
 }

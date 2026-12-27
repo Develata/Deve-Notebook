@@ -24,14 +24,7 @@ fn equal_items_only_ask_when_the_alignment_matters() {
             .take_save(&mut e, dir.path(), &saved, Limits::default())
             .unwrap();
         if concurrent {
-            let Taken::Asked(branch) = result else {
-                panic!("{result:?}")
-            };
-            let item = e
-                .reader()
-                .folder(|view| view.get::<Candidate>(branch))
-                .unwrap()
-                .unwrap();
+            let (branch, item) = result.only_candidate(&e);
             assert_eq!(item.reason, Reason::AmbiguousSlide);
             assert_eq!(main(&e, &w), "aaxaa");
             assert_eq!(

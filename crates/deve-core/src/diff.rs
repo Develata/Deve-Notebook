@@ -4,8 +4,6 @@
 use crate::Point;
 use std::ops::Range;
 
-// Until the store-side intake is connected, only the comparisons call this.
-#[allow(dead_code)]
 pub(crate) mod lines;
 mod path;
 
