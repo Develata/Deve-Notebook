@@ -23,6 +23,12 @@ fn peer_vectors() {
 }
 
 #[test]
+fn bloom_uses_all_allocated_bits_like_core() {
+    let text=VECTORS.lines().nth(9).unwrap().replace("fwA=","//8=");
+    assert!(Push::parse(&text).is_ok());
+}
+
+#[test]
 fn peer_limits() {
     let vector = |i| VECTORS.lines().nth(i).unwrap();
     let invalid = |text: String| assert_eq!(Push::parse(&text), Err(Abort::Protocol));

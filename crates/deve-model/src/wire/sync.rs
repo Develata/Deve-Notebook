@@ -86,8 +86,7 @@ impl Body {
                 b.salt.0.len() == 16
                     && b.bitmap.0.len() <= PART
                     && bits.div_ceil(8) == b.bitmap.0.len() as u64
-                    && (bits.is_multiple_of(8)
-                        || b.bitmap.0.last().is_some_and(|v| v >> (bits % 8) == 0))
+                    // Bloom positions use the entire rounded bitmap, unlike slot masks.
                     && match &b.exceptions {
                         Exceptions::List(ids) => {
                             ids.len() <= ITEMS
