@@ -21,6 +21,8 @@ A mark names each piece that came to the file since the oldest version on the li
 nothing, neither the whole nor a run of 24 bytes; and each piece that went and is back, whole or 24 bytes of it.
 `merged`: the same is asked of the document after the save, as MAIN may have deleted what E still shows: a piece has a
 mark too if neither all that MAIN had of it nor 24 bytes in a row are left there.
+`split`: what came with one publish can be from several writers. An insertion of 24 bytes or more is a piece of its own,
+and shorter ones that stand side by side are one piece together. marks.py has the histories for this part.
 
 The work: 10^7 steps for the comparison with N, which never asks, and 10^7 for all older versions together; if these
 are used up: asked. A version that cannot be the nearest is not compared (`skip`), which changes no answer.
@@ -38,6 +40,7 @@ Run: python3 -I bases.py [histories | work]. Exit 0 when the assertions at the e
 256 versions takes.
 """
 import importlib.util
+import itertools
 import multiprocessing
 import pathlib
 import random
@@ -50,11 +53,12 @@ sys.modules["diffs"] = diffs
 spec.loader.exec_module(diffs)
 
 TRACE = 24  # bytes
-PARTS = frozenset("return evidence nearest saves touch slide twice cut merged".split())
+PARTS = frozenset("return evidence nearest saves touch slide twice cut merged split".split())
 
 
 class Log:
-    """All characters ever, in one order, with the deleted ones; a version is a set of their IDs."""
+    """All characters ever, in one order, with the deleted ones; a version is a set of their IDs. An ID is the number of
+    the insertion that brought the character, times 2^20, and its place in that."""
 
     def __init__(self, text):
         self.seq = [(i, c) for i, c in enumerate(text)]
@@ -71,7 +75,7 @@ class Log:
         for p, gone, new in reversed(hunks):
             onto -= set(ids[p:p + gone])
             at = next(i for i, x in enumerate(self.seq) if x[0] == ids[p - 1]) + 1 if p else 0
-            fresh = [(len(self.seq) + i, c) for i, c in enumerate(new)]
+            fresh = [((len(self.seq) << 20) + i, c) for i, c in enumerate(new)]
             self.seq[at:at] = fresh
             onto |= {i for i, _ in fresh}
         return frozenset(onto)
@@ -124,12 +128,27 @@ def share(a, b):
         b[i:i + TRACE] for i in range(len(b) - TRACE + 1))
 
 
-def news(log, versions):
+def by_insertion(run):
+    """A run that came, as pieces: each insertion of 24 bytes or more alone, shorter neighbours together."""
+    out, short = [], False
+    for _, part in itertools.groupby(run, lambda x: x[0] >> 20):
+        part = list(part)
+        little = bytes_run(c for _, c in part) < TRACE
+        if little and short:
+            out[-1] += part
+        else:
+            out.append(part)
+        short = little
+    return out
+
+
+def news(log, versions, split=True):
     """What came to the file, newest first: (index of the version that brought it, by whom, came?, characters)."""
     out = []
     for k in range(len(versions) - 1):
         (new, who), (old, _) = versions[k], versions[k + 1]
-        out += [(k, who, True, run) for run in log.runs(new - old, new)]
+        for run in log.runs(new - old, new):
+            out += [(k, who, True, part) for part in (by_insertion(run) if split else [run])]
         out += [(k, who, False, run) for run in log.runs(old - new, old)]
     return out
 
@@ -139,15 +158,18 @@ def windows(text):
     return {text[i:i + TRACE] for i in range(len(text) - TRACE + 1)}
 
 
+def longest(run, held):
+    """The most bytes in a row of `run` whose characters pass `held`."""
+    best = at = 0
+    for i, c in run:
+        at = at + len(c.encode()) if held(i) else 0
+        best = max(best, at)
+    return best
+
+
 def shows(left, kept):
     """Do the characters `kept` have all of `left`, or 24 bytes in a row?"""
-    if all(i in kept for i, _ in left):
-        return True
-    best, at = 0, []
-    for i, c in left:
-        at = [*at, c] if i in kept else []
-        best = max(best, bytes_run(at))
-    return best >= TRACE
+    return all(i in kept for i, _ in left) or longest(left, lambda i: i in kept) >= TRACE
 
 
 def undone_after(log, pieces, base, hunks, main):
@@ -199,7 +221,8 @@ def decide(log, versions, main, draft, cut=(), parts=PARTS, w=diffs.W_MAX, skip=
     size = lambda k: sum(g + len(t) for _, g, t in edits[k])
     ids = log.ids(n)
     kept = set(ids) - {i for p, g, _ in edits[0] for i in ids[p:p + g]}
-    pieces = news(log, versions)
+    split = "split" in parts
+    pieces = news(log, versions, split)
     lost = tuple(p for p in pieces if undone(p, n, kept, texts[0], draft))
     k = 0
     if lost and "nearest" in parts:
@@ -231,7 +254,7 @@ def decide(log, versions, main, draft, cut=(), parts=PARTS, w=diffs.W_MAX, skip=
         return None, "stands twice", ()
     if cut and "cut" in parts and not any(came and any(i in n for i, _ in run) and not undone(p, n, kept, texts[0], draft)
                                           for p in pieces for _, _, came, run in [p]):
-        older = news(log, [versions[-1], *cut])
+        older = news(log, [versions[-1], *cut], split)
         if any(who == "app" and undone(p, n, kept, texts[0], draft) for p in older for who in [p[1]]):
             return None, "old version unknown", ()
     if "merged" in parts:
@@ -243,6 +266,22 @@ def decide(log, versions, main, draft, cut=(), parts=PARTS, w=diffs.W_MAX, skip=
 def kind(piece, k, after):
     """The mark of a piece, if the version k was chosen. `after`: the pieces that the merge undoes."""
     return "Kept" if piece[0] < k and piece not in after else "SavedOver" if piece[1] == "save" else "TakenBack"
+
+
+def marks_of(log, versions, main, base, hunks, lost):
+    """The marks as they are stored: (reason, version, came?, characters). Pieces that stand side by side in one version and
+    have one reason get one mark."""
+    order = [v for v, _ in versions]
+    k, after, out = order.index(base), undone_after(log, lost, base, hunks, main), []
+    for p in lost:
+        mark = [kind(p, k, after), p[0], p[2], list(p[3])]
+        if out and out[-1][:3] == mark[:3] and p[2]:
+            ids = log.ids(order[p[0]])
+            if ids[ids.index(out[-1][3][-1][0]) + 1:][:1] == [p[3][0][0]]:
+                out[-1][3] += p[3]
+                continue
+        out.append(mark)
+    return out
 
 
 def stands_twice(log, base, hunks, main):
@@ -369,7 +408,7 @@ def outcome(log, versions, main, loaded, mine, forgotten, parts):
 
 
 RULES = {"always the last version": frozenset(), "the nearest, and nothing else": frozenset({"nearest"}), "the rule": PARTS} | {
-    f"without `{x}`": PARTS - {x} for x in ("return", "evidence", "saves", "touch", "cut")}  # `merged` has a control of its own in `main`
+    f"without `{x}`": PARTS - {x} for x in ("return", "evidence", "saves", "touch", "cut")}  # `merged` has a control of its own in `main`, and `split` in marks.py
 
 
 def measure(job):
@@ -403,8 +442,7 @@ def small_cases():
         if base is None:
             return hunks, 0
         if kinds:
-            after = undone_after(log, marks, base, hunks, top)
-            marks = [kind(m, [v for v, _ in ids].index(base), after) for m in marks]
+            marks = [m[0] for m in marks_of(log, ids, top, base, hunks, marks)]
         return log.text(log.apply(base, hunks, top)), marks if kinds else len(marks)
     app, save = "app", "save"
     # The app's X was published, 1234 is confirmed and not in the file. The text is not taken for an edit of that.
@@ -552,7 +590,7 @@ def every_small_history(start, x="x", trace=24, parts=PARTS):
     a program that had loaded any of the three makes one edit. The promise holds for each. `x`: what the first edit
     brings; `trace`: how many bytes in a row show a piece."""
     global TRACE
-    seen, asked, TRACE = 0, 0, trace
+    seen, asked, named, TRACE = 0, 0, 0, trace
     first = Log(start)
     v0 = frozenset(i for i, _ in first.seq)
     for h1 in one_edit(start, x):
@@ -576,9 +614,10 @@ def every_small_history(start, x="x", trace=24, parts=PARTS):
                         if base is None:
                             asked += 1
                         else:
+                            named += len(marks_of(now, versions, main, base, hunks, marks))
                             promise(now, versions, main, now.apply(base, hunks, main), marks)
     TRACE = 24
-    return f"all {seen:,} small histories from `{start}` with `{x}`, {trace} bytes: nothing is gone without a mark; {100 * asked / seen:.0f} % asked"
+    return f"all {seen:,} small histories from `{start}` with `{x}`, {trace} bytes: nothing is gone without a mark; {100 * asked / seen:.0f} % asked, {named:,} marks"
 
 
 def main():
