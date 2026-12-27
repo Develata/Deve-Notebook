@@ -160,6 +160,30 @@ fn live_changes_reconnect_read_only_and_idle() {
 }
 
 #[test]
+fn unreadable_backup_does_not_hide_a_lost_connection() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let home = f.base.path().join("client");
+        desktop::seed(&f, author, &home, at(doc)).await;
+        let path = std::fs::read_dir(&home)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|s| s == "bak"))
+            .unwrap();
+        std::fs::write(&path, b"unknown format").unwrap();
+        let (mut shell, task) = window(&f, doc);
+        until(&mut shell, |_, msg| msg.contains("could not be read")).await;
+        drop(host);
+        until(&mut shell, |_, msg| msg.contains("Offline")).await;
+        close(&mut shell, task).await;
+        assert_eq!(std::fs::read(path).unwrap(), b"unknown format");
+    });
+}
+
+#[test]
 fn a_remote_edit_does_not_reset_a_scrolled_view() {
     run(async {
         let f = Fixture::initialized();
@@ -269,7 +293,7 @@ fn disk_and_text_waits_cancel_and_backup_survives_a_refused_close() {
         });
         let host = f.start();
         let (mut author, _) = host.client().await;
-        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (doc, last) = make_doc(&f, &mut author, "body").await;
         let (mut shell, task) = window(&front, doc);
         until(&mut shell, |_, msg| msg == "Loading the document…").await;
         close(&mut shell, task).await;
@@ -284,8 +308,8 @@ fn disk_and_text_waits_cancel_and_backup_survives_a_refused_close() {
             msg == "Reading or saving local backups…"
         })
         .await;
-        common::mode(&home, 0o700);
         close(&mut shell, task).await;
+        common::mode(&home, 0o700);
         drop(shell);
         let (mut shell, task) = window(&f, doc);
         until(&mut shell, |text, _| text == "body").await;
@@ -295,6 +319,10 @@ fn disk_and_text_waits_cancel_and_backup_survives_a_refused_close() {
         assert_eq!(effect, Effect::Stay);
         assert!(read(&mut shell).1.contains("close again"));
         common::mode(&home, 0o700);
+        let (mut peer, _) = host.client().await;
+        splice(&f, &mut peer, 3, node(doc), last, (4, 0), "!").await;
+        until(&mut shell, |text, _| text == "body!").await;
+        assert!(read(&mut shell).1.contains("close again"));
         close(&mut shell, task).await;
         drop(shell);
         let saved = Files::open(home).unwrap().saved(f.repo, at(doc)).unwrap();

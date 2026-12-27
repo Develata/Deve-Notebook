@@ -29,6 +29,49 @@ pub enum Command {
     Redo,
 }
 
+fn editing(e: &Editor, displayed: bool, preview: bool) -> Result<(), String> {
+    if e.may_change().is_err() {
+        Err(status::reading(e))
+    } else if !displayed {
+        Err(status::LONG.into())
+    } else if preview {
+        Err(status::PREVIEW.into())
+    } else {
+        Ok(())
+    }
+}
+
+#[test]
+fn session_explains_a_lock_even_without_a_picture() {
+    use deve_editor::{Access, Names, Revision, Start, Text};
+    let mut e = Editor::open(
+        Start::new(Revision(0), Text::default(), Names::default()),
+        0,
+    )
+    .unwrap();
+    e.take(0, HostEvent::Access(Access::ReadWrite));
+    assert_eq!(editing(&e, false, false).unwrap_err(), status::LONG);
+    for (event, code) in [
+        (
+            HostEvent::Access(Access::Paused("Offline".into())),
+            "Offline",
+        ),
+        (
+            HostEvent::Access(Access::ReadOnly("AuthorNotBound".into())),
+            "AuthorNotBound",
+        ),
+        (
+            HostEvent::Closed {
+                code: "StoreCorrupt".into(),
+            },
+            "StoreCorrupt",
+        ),
+    ] {
+        e.take(0, event);
+        assert!(editing(&e, false, false).unwrap_err().contains(code));
+    }
+}
+
 impl Shell {
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
@@ -58,14 +101,12 @@ impl Shell {
             Err(status::RETRY.into())
         } else if self.failed {
             Err(status::SEND.into())
-        } else if self.panel.selection.is_none() {
-            Err(status::LONG.into())
-        } else if e.may_change().is_err() {
-            Err(status::reading(e))
-        } else if self.panel.in_right || self.panel.mode == Mode::Preview {
-            Err(status::PREVIEW.into())
         } else {
-            Ok(())
+            editing(
+                e,
+                self.panel.selection.is_some(),
+                self.panel.in_right || self.panel.mode == Mode::Preview,
+            )
         }
     }
 

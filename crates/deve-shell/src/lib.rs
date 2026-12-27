@@ -191,7 +191,7 @@ impl Shell {
     }
     /// Number of displayed body glyphs.
     pub fn glyphs(&mut self) -> usize {
-        self.panel.glyphs(frame(&mut self.editor))
+        self.panel.glyphs()
     }
     /// The full visible height, with width including any row padding.
     pub fn draw(
@@ -200,7 +200,7 @@ impl Shell {
         pixels: &mut [u8],
         width: u32,
     ) -> Result<(), raster::Error> {
-        self.panel.draw(frame(&mut self.editor), id, pixels, width)
+        self.panel.draw(id, pixels, width)
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
@@ -370,14 +370,15 @@ impl Shell {
                 return None;
             };
             self.closing = None;
-            if result.is_ok() {
+            // Before opening there is no new text. A failed takeover
+            // leaves earlier backups on disk and cannot be retried here.
+            if result.is_ok() || self.editor.is_none() {
                 self.stopped = true;
                 self.client.shutdown();
                 return Some(Effect::Quit);
             }
             self.document = Some(document);
             self.retry = true;
-            self.stopped = self.editor.is_none();
             self.panel.say(status::RETRY.into());
             return Some(Effect::Stay);
         }

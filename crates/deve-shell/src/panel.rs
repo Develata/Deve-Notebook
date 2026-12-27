@@ -131,7 +131,22 @@ impl LayerInfo {
 struct Page {
     view: View,
     report: Report,
-    highlight: Option<Selection>,
+    picture: DisplayList,
+    highlight: Vec<Rect>,
+}
+
+// A stamp also changes when the renderer learns an offscreen height.
+// Compare the instructions for both layers, including their backing arrays.
+fn same_picture(a: &DisplayList, b: &DisplayList) -> bool {
+    a.viewport() == b.viewport()
+        && a.order(Layer::Background) == b.order(Layer::Background)
+        && a.order(Layer::Content) == b.order(Layer::Content)
+        && a.runs() == b.runs()
+        && a.glyphs() == b.glyphs()
+        && a.rectangles() == b.rectangles()
+        && a.paths() == b.paths()
+        && a.segments() == b.segments()
+        && a.externals() == b.externals()
 }
 
 impl Page {
@@ -203,12 +218,17 @@ fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
         Size::new(width, BAR).unwrap(),
         (0, Scroll::Keep, None, false),
     );
+    let mut picture = DisplayList::default();
+    view.layout(&doc, &report.stamp)
+        .unwrap()
+        .paint(&mut picture);
     (
         doc,
         Page {
             view,
             report,
-            highlight: None,
+            picture,
+            highlight: vec![],
         },
     )
 }
@@ -324,12 +344,12 @@ impl Panel {
         self.place();
         self.caret = None;
         let Some(doc) = doc else {
-            self.layers[0].mark();
-            if self.right.is_some() {
+            if self.body.take().is_some() {
+                self.layers[0].mark();
+            }
+            if self.right.take().is_some() {
                 self.layers[1].mark();
             }
-            self.body = None;
-            self.right = None;
             return;
         };
         let size = self.viewport();
@@ -355,18 +375,21 @@ impl Panel {
             let highlight = self
                 .selection
                 .filter(|s| right == self.in_right && s.anchor.offset != s.head.offset);
-            let old = slot.as_ref().map(|p| (p.report.stamp.clone(), p.highlight));
-            let mut view = match slot.take() {
-                Some(page) if page.report.stamp.document() == doc.id() => {
-                    let mut view = page.view;
-                    if advance && page.report.stamp.revision() == doc.revision() {
-                        view.advance(doc, &mut self.resources, 32)
-                            .expect("same revision");
-                    }
-                    view
-                }
-                _ => View::new(doc),
+            let (mut view, old) = match slot.take() {
+                Some(page) if page.report.stamp.document() == doc.id() => (
+                    page.view,
+                    Some((page.report.stamp, page.picture, page.highlight)),
+                ),
+                _ => (View::new(doc), None),
             };
+            if advance
+                && old
+                    .as_ref()
+                    .is_some_and(|(s, ..)| s.revision() == doc.revision())
+            {
+                view.advance(doc, &mut self.resources, 32)
+                    .expect("same revision");
+            }
             let report = update(
                 &mut view,
                 doc,
@@ -384,16 +407,36 @@ impl Panel {
                     self.pointer_down && self.in_right == right,
                 ),
             );
-            if old
-                .as_ref()
-                .is_none_or(|(stamp, h)| *stamp != report.stamp || *h != highlight)
-            {
-                self.layers[usize::from(right)].mark();
+            let layout = view.layout(doc, &report.stamp).expect("just updated");
+            let mut rects = vec![];
+            if let Some(sel) = highlight {
+                let (a, b) = (sel.anchor.offset, sel.head.offset);
+                if layout.rects(a.min(b)..a.max(b), &mut rects).is_err() {
+                    rects.clear();
+                }
             }
+            let layer = &mut self.layers[usize::from(right)];
+            let picture = match old {
+                Some((stamp, picture, previous)) if stamp == report.stamp => {
+                    if previous != rects {
+                        layer.mark();
+                    }
+                    picture
+                }
+                _ => {
+                    let mut picture = DisplayList::default();
+                    layout.paint(&mut picture);
+                    if old.is_none_or(|(_, prev, h)| h != rects || !same_picture(&prev, &picture)) {
+                        layer.mark();
+                    }
+                    picture
+                }
+            };
             *slot = Some(Page {
                 view,
                 report,
-                highlight,
+                picture,
+                highlight: rects,
             });
         };
         show(
@@ -591,18 +634,13 @@ impl Panel {
         Ok(())
     }
 
-    pub fn glyphs(&self, doc: Option<&Document>) -> usize {
-        let mut list = DisplayList::default();
-        if let (Some(doc), Some(page)) = (doc, &self.body) {
-            page.layout(doc).paint(&mut list);
-        }
-        // Missing characters are drawn as rectangles, not glyphs.
-        list.glyphs().len()
+    pub fn glyphs(&self) -> usize {
+        // Missing characters are drawn as rectangles.
+        self.body.as_ref().map_or(0, |p| p.picture.glyphs().len())
     }
 
     pub fn draw(
         &mut self,
-        doc: Option<&Document>,
         id: PanelId,
         pixels: &mut [u8],
         width: u32,
@@ -625,33 +663,24 @@ impl Panel {
                 &PAPER
             });
         }
-        let mut paint = |layout: Layout<'_>, pixels: &mut [u8], highlight: Option<Selection>| {
-            let mut list = DisplayList::default();
-            layout.paint(&mut list);
+        let mut paint = |page: &Page, pixels: &mut [u8]| {
             for layer in [Layer::Background, Layer::Content] {
-                if layer == Layer::Content
-                    && let Some(sel) = highlight
-                {
-                    let (a, b) = (sel.anchor.offset, sel.head.offset);
-                    let mut rects = vec![];
-                    if a != b && layout.rects(a.min(b)..a.max(b), &mut rects).is_ok() {
-                        for r in rects {
-                            let x = |v: f32| ((v * scale).round() as usize).min(width as usize);
-                            let y = |v: f32| ((v * scale).round() as usize).min(height as usize);
-                            for row in y(r.y)..y(r.y + r.height) {
-                                let start = row * stride;
-                                for pixel in pixels
-                                    [start + x(r.x) * 4..start + x(r.x + r.width) * 4]
-                                    .chunks_exact_mut(4)
-                                {
-                                    pixel.copy_from_slice(&[188, 218, 240, 255]);
-                                }
+                if layer == Layer::Content {
+                    for r in &page.highlight {
+                        let x = |v: f32| ((v * scale).round() as usize).min(width as usize);
+                        let y = |v: f32| ((v * scale).round() as usize).min(height as usize);
+                        for row in y(r.y)..y(r.y + r.height) {
+                            let start = row * stride;
+                            for pixel in pixels[start + x(r.x) * 4..start + x(r.x + r.width) * 4]
+                                .chunks_exact_mut(4)
+                            {
+                                pixel.copy_from_slice(&[188, 218, 240, 255]);
                             }
                         }
                     }
                 }
                 raster::draw(
-                    &list,
+                    &page.picture,
                     &mut self.resources,
                     Target {
                         width,
@@ -666,17 +695,15 @@ impl Panel {
         };
         match id {
             PanelId::Caret => {}
-            PanelId::Status => paint(self.bar.layout(&self.status), pixels, None)?,
+            PanelId::Status => paint(&self.bar, pixels)?,
             _ => {
-                if let (Some(doc), Some(page)) = (
-                    doc,
-                    if id == PanelId::Body {
-                        &self.body
-                    } else {
-                        &self.right
-                    },
-                ) {
-                    paint(page.layout(doc), pixels, page.highlight)?;
+                let page = if id == PanelId::Body {
+                    &self.body
+                } else {
+                    &self.right
+                };
+                if let Some(page) = page {
+                    paint(page, pixels)?;
                 }
             }
         }
@@ -697,6 +724,21 @@ mod tests {
     }
 
     #[test]
+    fn heading_at_top_is_rendered_without_a_source_marker() {
+        let mut p = panel();
+        let doc = Document::new("# Heading".into(), TextRevision(1)).unwrap();
+        p.refresh(Some(&doc), 0, Scroll::Keep, false);
+        let tree = p.tree(Some(&doc));
+        let runs: Vec<_> = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.role() == Role::TextRun)
+            .map(|(_, n)| n.value().unwrap())
+            .collect();
+        assert_eq!(runs, ["Heading"]);
+    }
+
+    #[test]
     fn a_formula_run_names_its_source() {
         let mut p = panel();
         let doc = Document::new("Here is $x^2$.".into(), TextRevision(1)).unwrap();
@@ -713,13 +755,13 @@ mod tests {
     fn only_presenting_the_current_frame_clears_damage() {
         let mut p = panel();
         let mut pixels = vec![0; 960 * 30 * 4];
-        p.draw(None, PanelId::Status, &mut pixels, 960).unwrap();
+        p.draw(PanelId::Status, &mut pixels, 960).unwrap();
         p.presented(p.layers[0]);
         assert!(p.layers[2].dirty);
         p.say("Loading…".into());
         p.presented(p.layers[2]);
         assert!(p.layers[2].dirty);
-        p.draw(None, PanelId::Status, &mut pixels, 960).unwrap();
+        p.draw(PanelId::Status, &mut pixels, 960).unwrap();
         p.presented(p.layers[2]);
         assert!(!p.layers[2].dirty);
         assert!(p.layers[0].dirty);
@@ -732,6 +774,7 @@ mod tests {
         assert_eq!(doc.text().len(), 100_000);
         panel.refresh(Some(&doc), 0, Scroll::Keep, false);
         assert_eq!(panel.due(0), Some(0));
+        let marks = panel.layers[0].generation;
         for n in 1..200 {
             if panel.due(n).is_none() {
                 break;
@@ -739,5 +782,20 @@ mod tests {
             panel.refresh(Some(&doc), n, Scroll::Keep, true);
         }
         assert_eq!(panel.due(201), None);
+        assert_eq!(panel.layers[0].generation - marks, 0);
+        panel.refresh(
+            Some(&doc),
+            201,
+            Scroll::By(Delta::new(0., -200.).unwrap()),
+            false,
+        );
+        assert_eq!(panel.layers[0].generation, marks);
+        panel.refresh(
+            Some(&doc),
+            202,
+            Scroll::By(Delta::new(0., 200.).unwrap()),
+            false,
+        );
+        assert!(panel.layers[0].generation > marks);
     }
 }
