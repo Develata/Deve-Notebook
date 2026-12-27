@@ -68,7 +68,11 @@ pub(super) async fn status(client: &mut Client, out: &mut Output<'_>) -> Answer 
             )?;
         }
         if let Some(code) = state.code {
-            write!(paper, "waiting: {}", code.name())?;
+            if state.deveignore_line.is_some() {
+                write!(paper, "new files waiting: {}", code.name())?;
+            } else {
+                write!(paper, "waiting: {}", code.name())?;
+            }
             if let Some(os) = state.system {
                 write!(paper, " (OS {os})")?;
             }

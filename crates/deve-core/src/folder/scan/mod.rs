@@ -52,6 +52,9 @@ pub(super) struct Options<'a> {
 
 #[derive(Default)]
 pub(super) struct Report {
+    // An invalid line is a warning. Failure to read the rules
+    // leaves only publication at previously bound paths.
+    pub ignore: Option<Error>,
     pub problems: BTreeMap<NodeId, Code>,
     pub system: BTreeMap<NodeId, i32>,
     pub blocked: BTreeMap<PathBuf, Code>,
@@ -163,6 +166,11 @@ impl<F: Files> Bound<'_, F> {
                 report.busy.insert(node, second.stats[i]);
             }
         }
+        // A save in place can replace an exclusion without changing
+        // a directory time or even the size of the rules file.
+        if Fingerprint::of(&walk::read_rules(self.fs)?) != rules.source {
+            return Err(Error::Stale);
+        }
         Ok((second, recs, pairs))
     }
 
@@ -176,7 +184,15 @@ impl<F: Files> Bound<'_, F> {
         let mut report = Report::default();
         let mut catalog = Catalog::load(writer.reader(), self.id)?;
         let tree = Tree::load(writer.reader())?;
-        let rules = walk::rules(self.fs)?;
+        let rules = match walk::rules(self.fs) {
+            Ok(rules) => rules,
+            Err(e) => {
+                report.ignore = Some(e);
+                report.restricted = Some(Report::unchanged(&tree, &catalog));
+                return Ok(report);
+            }
+        };
+        report.ignore = rules.bad.map(|(code, line)| Error::Ignore { code, line });
         report.freeze(&tree, &catalog, &rules);
         restart::begin(self, writer, &mut catalog, &mut report, options.now)?;
         let (mut second, recs, pairs) = self.pair(&catalog, &rules, &mut report, options)?;

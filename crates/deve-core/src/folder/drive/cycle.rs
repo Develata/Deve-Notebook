@@ -42,6 +42,11 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
                 limit,
             },
         )?;
+        self.plan.warning = match report.ignore.take() {
+            Some(e @ Error::Ignore { .. }) => Some(e),
+            Some(error) => return self.publish_only(report, error),
+            None => None,
+        };
         self.plan.reread.clear();
         let prior = std::mem::take(&mut self.plan.blocked);
         self.plan.blocked = std::mem::take(&mut report.blocked)
@@ -195,6 +200,40 @@ impl<F: Files, W: Writer> Cycle<'_, '_, F, W> {
             .finish_pass(&live, &retrying, &report.missing);
         self.plan.last_scan = self.time.wall;
         Ok(())
+    }
+
+    // No listing, recovery of names or intake while the exclusion
+    // file is unreadable. Leave the previous scan time untouched.
+    // The next retry still has to account for every outside save.
+    fn publish_only(&mut self, mut report: Report, why: Error) -> Result<()> {
+        self.plan.warning = None;
+        let cause = self
+            .plan
+            .blocked
+            .entry(PathBuf::from(".deveignore"))
+            .or_insert((why.code(), self.time.wall));
+        if cause.0 != why.code() {
+            *cause = (why.code(), self.time.wall);
+        }
+        let mut targets = self
+            .bound
+            .project_names(self.writer, &mut report, self.time.wall)?;
+        targets.retain(|t| {
+            // Preserve exclusions established by the last good scan.
+            self.plan
+                .pace
+                .blocked
+                .get(&t.node)
+                .is_none_or(|b| b.code != Code::Ignored)
+        });
+        self.plan.waiting.clear();
+        self.send(targets, &mut report)?;
+        for (&node, &code) in &report.problems {
+            self.plan
+                .pace
+                .fail(node, code, report.system.get(&node).copied(), self.time);
+        }
+        Err(why)
     }
 
     fn problem(&mut self, report: &mut Report, node: NodeId, e: Error) -> Result<()> {

@@ -511,63 +511,219 @@ fn an_outside_change_of_case_or_unicode_spelling_is_still_a_rename() {
 
 #[test]
 fn a_bad_ignore_pattern_reports_the_file_and_line() {
-    bad_ignore(b"# comment\r\n\r\n{a\r\n", 3, "FolderIo");
+    bad_ignore(
+        b"\xef\xbb\xbfleft.md\r\n# comment\r\n\r\n{a\r\nright.md\r\n",
+        4,
+        "FolderIo",
+    );
 }
 
 #[test]
 fn invalid_utf8_in_ignore_rules_reports_the_file_and_line() {
-    bad_ignore(b"ok.md\n\xff\n", 2, "NotUtf8");
+    bad_ignore(b"left.md\n\xff\nright.md\n", 2, "NotUtf8");
+}
+
+// A status with problems has pages before the summary.
+fn status_result(f: &Fixture) -> serde_json::Value {
+    let output = done(ask(f, &["folder", "status"], &["--json"]));
+    let mut last: serde_json::Value = serde_json::from_str(output.lines().last().unwrap()).unwrap();
+    assert_eq!(last["outcome"], "done", "{last}");
+    last["result"].take()
 }
 
 fn bad_ignore(bytes: &[u8], line: u64, code: &str) {
     let f = folder();
     let host = root(&f);
+    let dir = notes(&f);
     let doc = create(&f, "/a.md");
-    edit(&f, "/a.md", 0, 0, "start");
+    for path in ["/left.md", "/right.md", "/b.md"] {
+        create(&f, path);
+    }
+    for path in ["/left.md", "/right.md", "/a.md", "/b.md"] {
+        edit(&f, path, 0, 0, "start");
+    }
     scan(&f);
     stop(host);
-    let ignore = notes(&f).join(".deveignore");
+    let ignore = dir.join(".deveignore");
     fs::write(&ignore, bytes).unwrap();
-    fs::write(notes(&f).join("a.md"), "changed").unwrap();
+    for name in ["left.md", "a.md", "right.md", "new.md"] {
+        fs::write(dir.join(name), "changed").unwrap();
+    }
+    fs::create_dir(dir.join("later")).unwrap();
+    fs::write(dir.join("later/new.md"), "nested").unwrap();
     let host = root(&f);
-    let (exit, _, error) = said(ask(&f, &["folder", "scan"], &["--full"]));
-    let at = format!(".deveignore line {line}");
-    assert_eq!(exit, 1, "{error}");
-    assert!(error.contains(code) && error.contains(&at), "{error}");
-    let current = status(&f);
-    assert!(current.contains(code) && current.contains(&at), "{current}");
-    let summary = done(ask(&f, &["repo", "status"], &[]));
-    assert!(summary.contains(code) && summary.contains(&at), "{summary}");
-    let (exit, message) =
-        common::cli::last_line(ask(&f, &["folder", "scan"], &["--full", "--json"]));
-    assert_eq!(exit, 1, "{message}");
-    assert_eq!(message["error"]["code"], code);
-    assert_eq!(
-        message["error"]["detail"]["deveignore_line"],
-        line.to_string(),
-        "{message}"
-    );
-    let state = common::cli::result(ask(&f, &["folder", "status"], &[]));
-    assert_eq!(state["deveignore_line"], line.to_string(), "{state}");
-    assert_eq!(text(&f, "/a.md"), "start");
-    assert_eq!(fs::read(notes(&f).join("a.md")).unwrap(), b"changed");
-    done(ask(&f, &["folder", "detach"], &[]));
-    let (exit, _, error) = said(ask(
-        &f,
-        &["folder", "attach"],
-        &[notes(&f).to_str().unwrap(), "--yes"],
-    ));
-    assert_eq!(exit, 1, "{error}");
-    assert!(error.contains(code) && error.contains(&at), "{error}");
-    fs::write(&ignore, b"# repaired\n").unwrap();
-    super::attach::attach(&f, &notes(&f));
+    edit(&f, "/b.md", 5, 0, " app");
     scan(&f);
-    assert!(!status(&f).contains(&at));
+    let at = format!(".deveignore line {line}");
+    let check = || {
+        let current = status(&f);
+        assert!(current.contains(code) && current.contains(&at), "{current}");
+        let summary = done(ask(&f, &["repo", "status"], &[]));
+        assert!(summary.contains(code) && summary.contains(&at), "{summary}");
+        let state = status_result(&f);
+        assert_eq!(state["deveignore_line"], line.to_string(), "{state}");
+        assert_eq!(state["code"], code, "{state}");
+        for name in ["left.md", "right.md"] {
+            assert_eq!(text(&f, &format!("/{name}")), "start");
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"changed");
+        }
+        for path in ["/new.md", "/later"] {
+            failure(&f, &["tree", "resolve"], &["--path", path], "PathNotFound");
+        }
+        both(&f, "a.md", "changed");
+        both(&f, "b.md", "start app");
+    };
+    check();
+    done(ask(&f, &["folder", "detach"], &[]));
+    super::attach::attach(&f, &dir);
+    scan(&f);
+    check();
+    stop(host);
+    let host = root(&f);
+    scan(&f);
+    check();
+    fs::write(&ignore, b"left.md\nright.md\n").unwrap();
+    ordinary_scan(&f);
+    assert!(!status(&f).contains(".deveignore"));
+    both(&f, "new.md", "changed");
+    both(&f, "later/new.md", "nested");
+    fs::remove_file(&ignore).unwrap();
+    scan(&f);
     stop(host);
     let host = root(&f);
     scan(&f);
     assert_eq!(resolve(&f, "/a.md"), doc);
-    both(&f, "a.md", "changed");
+    for name in ["left.md", "right.md", "a.md", "new.md"] {
+        both(&f, name, "changed");
+    }
     authors(&f, "/a.md", 1, 1);
+    authors(&f, "/b.md", 2, 0);
+    authors(&f, "/new.md", 0, 1);
+    stop(host);
+}
+
+#[test]
+fn unreadable_ignore_waits_for_saves_but_keeps_publishing() {
+    let f = folder();
+    let dir = notes(&f);
+    let ignore = dir.join(".deveignore");
+    let host = root(&f);
+    for path in ["/a.md", "/b.md", "/c.md", "/d.md"] {
+        create(&f, path);
+        edit(&f, path, 0, 0, "start");
+    }
+    scan(&f);
+    stop(host);
+    fs::write(&ignore, b"c.md\n").unwrap();
+    let mut host = Child::start(&f, "miss");
+    host.hear("scan 0");
+    scan(&f);
+    assert!(status(&f).contains("Ignored"));
+    let previous = status_result(&f)["last_scan"].clone();
+    common::mode(&ignore, 0);
+    assert_eq!(
+        fs::read(&ignore).unwrap_err().raw_os_error(),
+        Some(libc::EACCES),
+        "run the folder tests as an ordinary user"
+    );
+    fs::write(dir.join("a.md"), "saved").unwrap();
+    fs::write(dir.join("new.md"), "later").unwrap();
+    fs::remove_file(dir.join("d.md")).unwrap();
+    edit(&f, "/b.md", 5, 0, " app");
+    edit(&f, "/c.md", 5, 0, " frozen");
+    failure(&f, &["folder", "scan"], &["--full"], "FolderIo");
+    for now in [3_000, 20_000] {
+        host.tick(now);
+        host.hear(&format!("scan {now}"));
+    }
+    let report = status(&f);
+    let state = status_result(&f);
+    assert_eq!(state["system"], libc::EACCES, "{state}");
+    assert_eq!(state["last_scan"], previous, "{state}");
+    assert_eq!(text(&f, "/a.md"), "start");
+    assert_eq!(fs::read(dir.join("a.md")).unwrap(), b"saved");
+    failure(
+        &f,
+        &["tree", "resolve"],
+        &["--path", "/new.md"],
+        "PathNotFound",
+    );
+    assert_eq!(text(&f, "/d.md"), "start");
+    assert!(!dir.join("d.md").exists());
+    both(&f, "b.md", "start app");
+    assert_eq!(fs::read(dir.join("c.md")).unwrap(), b"start");
+
+    assert!(
+        report.contains(".deveignore") && report.contains("FolderIo"),
+        "{report}"
+    );
+
+    // Repair without a watcher hint. The next retry sees the files
+    // for the first time. A disappearance during the outage is new.
+    fs::write(dir.join("d.md"), "start").unwrap();
+    common::mode(&ignore, 0o600);
+    host.tick(21_000);
+    host.hear("scan 21000");
+    host.tick(24_000);
+    host.hear("scan 24000");
+    both(&f, "a.md", "saved");
+    both(&f, "new.md", "later");
+    assert!(!status(&f).contains(".deveignore"));
+    drop(host);
+    let host = root(&f);
+    scan(&f);
+    both(&f, "a.md", "saved");
+    both(&f, "b.md", "start app");
+    both(&f, "new.md", "later");
+    assert_eq!(fs::read(dir.join("c.md")).unwrap(), b"start");
+    fs::remove_file(ignore).unwrap();
+    scan(&f);
+    both(&f, "c.md", "start frozen");
+    authors(&f, "/a.md", 1, 1);
+    authors(&f, "/b.md", 2, 0);
+    authors(&f, "/new.md", 0, 1);
+    stop(host);
+}
+
+#[test]
+fn unreadable_ignore_never_publishes_over_an_exchanged_twin() {
+    let f = folder();
+    let dir = notes(&f);
+    let ignore = dir.join(".deveignore");
+    let host = root(&f);
+    let first = create(&f, "/x.md");
+    create(&f, "/y.md");
+    for path in ["/x.md", "/y.md"] {
+        edit(&f, path, 0, 0, "same");
+    }
+    scan(&f);
+    let identity = status_result(&f)["identity"].as_bool().unwrap();
+    stop(host);
+    let mut host = Child::start(&f, "miss");
+    host.hear("scan 0");
+    fs::write(&ignore, b"# temporarily unavailable\n").unwrap();
+    common::mode(&ignore, 0);
+    for (from, to) in [("x.md", "tmp"), ("y.md", "x.md"), ("tmp", "y.md")] {
+        fs::rename(dir.join(from), dir.join(to)).unwrap();
+    }
+    edit(&f, "/x.md", 4, 0, " app");
+    failure(&f, &["folder", "scan"], &[], "FolderIo");
+    host.tick(3_000);
+    host.hear("scan 3000");
+    let expected: &[u8] = if identity { b"same" } else { b"same app" };
+    assert_eq!(fs::read(dir.join("x.md")).unwrap(), expected);
+    assert_eq!(fs::read(dir.join("y.md")).unwrap(), b"same");
+    drop(host);
+    common::mode(&ignore, 0o600);
+    let host = root(&f);
+    scan(&f);
+    let (changed, other) = if identity {
+        ("y.md", "x.md")
+    } else {
+        ("x.md", "y.md")
+    };
+    assert_eq!(resolve(&f, &format!("/{changed}")), first);
+    both(&f, changed, "same app");
+    both(&f, other, "same");
     stop(host);
 }

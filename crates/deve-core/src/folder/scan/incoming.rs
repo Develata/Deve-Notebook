@@ -120,7 +120,10 @@ impl Report {
 impl<F: Files> Pass<'_, F> {
     pub fn prepare(&mut self) -> Result<names::Scan> {
         let mut homes = homes(self.tree, self.catalog);
-        let necessary = self.walk.necessary(self.pairs);
+        // Keep directories that are needed by a moved document.
+        // A bad rule defers new documents and their empty ancestors.
+        let admit = self.report.ignore.is_none();
+        let necessary = self.walk.necessary(self.pairs, admit);
         let mut owner = BTreeMap::new();
         for (i, entry) in self.walk.listing.entries.iter().enumerate() {
             if self.walk.changing.contains(&i) {
@@ -174,6 +177,10 @@ impl<F: Files> Pass<'_, F> {
                 self.report
                     .blocked
                     .insert(self.walk.paths[i].clone(), *code);
+                continue;
+            } else if !admit && entry.kind == NodeKind::Doc {
+                // An interrupted first publish can pair by its staged
+                // text and still have no record at this path.
                 continue;
             } else {
                 self.new_file(parent, i, &mut homes)?

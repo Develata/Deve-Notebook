@@ -71,10 +71,43 @@ struct Project<'a, 'fs, F: Files, W: Writer> {
     now: Option<u64>,
 }
 
-// When the ledger refuses the entire name transaction, the proposed
-// paths are unusable. A clean record at the very same place can still
-// receive an edit from the app. Stage will verify its bytes again.
 impl Report {
+    // Without any readable rules, do not list, match, move or
+    // create names. Only an active binding at its chosen place
+    // can receive an edit. Stage will check its exact bytes.
+    pub(super) fn unchanged(tree: &Tree, catalog: &Catalog) -> Vec<publish::Target> {
+        catalog
+            .rows
+            .iter()
+            .filter_map(|(&node, info)| {
+                let chosen = tree.place(node)?;
+                if info.kind != NodeKind::Doc
+                    || info.gone
+                    || info.present.is_none()
+                    || info.missing.is_some()
+                    || info.pause.is_some()
+                    || info.answer != Answer::None
+                    || info.chosen.as_ref() != Some(chosen)
+                    || catalog.opens.contains_key(&node)
+                {
+                    return None;
+                }
+                let path = catalog.path(&info.at).ok()?;
+                Some(publish::Target {
+                    node,
+                    path,
+                    missing: false,
+                    to: Destination {
+                        at: info.at.clone(),
+                        chosen_for: chosen.clone(),
+                    },
+                })
+            })
+            .collect()
+    }
+
+    // If the ledger refused the entire name transaction, only
+    // a clean record at the same place can still receive an edit.
     pub(super) fn without_author(
         &mut self,
         code: Code,

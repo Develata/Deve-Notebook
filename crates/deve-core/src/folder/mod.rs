@@ -69,7 +69,7 @@ pub enum Error {
     /// The named operation is unavailable here.
     #[error("{0}")]
     Code(Code),
-    /// A particular line prevented loading the folder's ignore rules.
+    /// The first invalid line, skipped while loading the folder's ignore rules.
     #[error("{code} in .deveignore line {line}")]
     Ignore {
         /// NotUtf8 for invalid bytes, FolderIo for pattern syntax.

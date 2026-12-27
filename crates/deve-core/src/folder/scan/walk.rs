@@ -7,29 +7,17 @@ use crate::folder::{
 };
 use std::collections::VecDeque;
 
-pub(super) fn rules(fs: &impl Files) -> Result<Rules> {
+pub(super) fn read_rules(fs: &impl Files) -> Result<Vec<u8>> {
     let path = Path::new(".deveignore");
-    let text = match publish::stat(fs, path)? {
-        None => String::new(),
-        Some(stat) if stat.kind == Kind::File => {
-            let (_, bytes) = fs.read(path, intake::MAX_FILE)?;
-            String::from_utf8(bytes).map_err(|error| {
-                let valid = &error.as_bytes()[..error.utf8_error().valid_up_to()];
-                Error::Ignore {
-                    code: Code::NotUtf8,
-                    line: 1 + valid.iter().filter(|&&byte| byte == b'\n').count() as u64,
-                }
-            })?
-        }
-        Some(_) => return Err(BLOCKED),
-    };
-    Rules::parse(&text).map_err(|(at, e)| match at {
-        Some(line) => Error::Ignore {
-            code: Code::FolderIo,
-            line,
-        },
-        None => Error::Io(std::io::Error::other(e)),
-    })
+    match publish::stat(fs, path)? {
+        None => Ok(Vec::new()),
+        Some(stat) if stat.kind == Kind::File => Ok(fs.read(path, intake::MAX_FILE)?.1),
+        Some(_) => Err(BLOCKED),
+    }
+}
+
+pub(super) fn rules(fs: &impl Files) -> Result<Rules> {
+    Rules::parse(&read_rules(fs)?).map_err(|e| Error::Io(std::io::Error::other(e)))
 }
 
 #[derive(Default)]
@@ -173,7 +161,7 @@ impl Walk {
 
     /// Only directories needed by documents enter the ledger. A file
     /// found to have become invalid still needs its existing parents.
-    pub fn necessary(&self, pairs: &names::Pairs) -> BTreeSet<usize> {
+    pub fn necessary(&self, pairs: &names::Pairs, admit: bool) -> BTreeSet<usize> {
         let mut keep = BTreeSet::new();
         for (i, entry) in self.listing.entries.iter().enumerate().rev() {
             if self.changing.contains(&i) {
@@ -181,7 +169,7 @@ impl Walk {
             }
             if pairs.owner[i].is_some()
                 || keep.contains(&i)
-                || (entry.kind == NodeKind::Doc && !self.unfit.contains_key(&i))
+                || (admit && entry.kind == NodeKind::Doc && !self.unfit.contains_key(&i))
             {
                 keep.insert(i);
                 if let Some(p) = entry.parent {

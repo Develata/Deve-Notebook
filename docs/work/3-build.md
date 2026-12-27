@@ -238,11 +238,15 @@ A successful create can give a name back with different bytes. Observe the exclu
 
 Two HFS+ cases first failed with `PathNotFound`. Fixing the outgoing side alone still offered to import and export two equal documents. The CLI now counts both as equal. A nested directory and its document retain their original spellings and IDs through restarts with no new ops. Two renames in the notebook, one edit and an outside rename add exactly four. An outside change of normalization on APFS still renames the node. The five product checks and 40 normal scan tests passed. Using just the requested spelling on write, then just literal equality on attach, each reproduced one failure. Both controls were restored exactly.
 
-### Errors in the ignore file
+### Errors in the ignore file (D151)
 
-An invalid pattern in `.deveignore` still refuses the scan with `FolderIo`. Invalid UTF-8 still gives `NotUtf8`. A line error now includes the one-based physical line, counting blank lines and comments. A failure to compile the set as a whole has no invented location. The optional `deveignore_line` is in the new folder details and `folder.status`. The CLI uses it for the second request of `repo status` as well. No pattern or bad bytes are echoed.
+Parse each physical line of `.deveignore` as UTF-8 and a gitignore rule. A bad pattern gives `FolderIo` and bad bytes give `NotUtf8`. Skip those lines and show the first one in `folder status` and `repo status` using the existing `deveignore_line`. Count blank lines and comments. Do not echo the pattern. Recheck the file's bytes after pairing, since writing in place can leave both the directory times and file size unchanged. The attach preview also covers the rule bytes.
 
-Both refusals originally lacked a location. Tests check the command, both status displays, machine output, detach, attachment with a bad file, and a repair followed by restart. Changes stayed on disk and entered the notebook once after repair. Four product tests passed. Zero-based numbering and omitting only the location from status each failed both new tests. Sources were restored exactly.
+Keep both good rules on either side of a bad line. Existing documents can still move, take in a save or receive a publish. A deferred document counts as blocked in the preview. Give it no new ledger node or otherwise empty ancestors until the repair. Reattaching or restarting does not waive that check.
+
+When the file cannot be read at all, keep the last scan time and report the path and cause. Leave outside saves and missing names for the retry. Continue publishing to active, recorded places after checking their bytes, excluding those known to be frozen. Choosing a new path, renaming or restoring a missing file needs a name pass and waits for readable rules. An exchange of two identical files first sent an app edit into the wrong one. On volumes with identity also check inode and birth time at Look. Without identity the path and whole text still decide.
+
+The original scan refused malformed lines and lost progress on a neighbouring publish under `EACCES`. The product tests remove read permission as an ordinary user, restore it without a watcher hint and check file contents, document identities, status, history and authors after a restart. Controls caught a stale pair, wrong preview, missing warning, discarded later rules, premature admission, thawing an excluded document, a wrong target and stalled publication. All control edits were restored and compared.
 
 ### Which file times can stand for a read
 

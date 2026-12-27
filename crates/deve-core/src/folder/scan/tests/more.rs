@@ -315,3 +315,64 @@ fn a_late_save_at_the_first_match_does_not_cancel_a_neighbouring_save() {
         },
     );
 }
+
+#[test]
+fn a_bad_line_blocks_only_new_bindings_and_counts_the_preview() {
+    for bad in [b"{a".as_slice(), b"\xff".as_slice()] {
+        let (_dir, mut e, _) = fixture();
+        let fs = disk();
+        let root = fs.location().unwrap();
+        let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+        put(&fs, "a.md", "already here");
+        names(&mut active, &mut e, NOW);
+        let a = id(&e, "a.md");
+        take(&mut active, &mut e, a);
+        fs::create_dir(root.join("dir")).unwrap();
+        fs::rename(root.join("a.md"), root.join("dir/a.md")).unwrap();
+        put(&fs, "left.md", "left");
+        put(&fs, "right.md", "right");
+        put(&fs, "later/b.md", "new");
+        let rules = [b"left.md\n".as_slice(), bad, b"\nright.md\n"].concat();
+        fs::write(root.join(".deveignore"), rules).unwrap();
+        let preview = active.preview(&e).unwrap();
+        assert_eq!((preview.incoming, preview.blocked), (0, 1));
+        let report = scan(&mut active, &mut e, NOW + 1, 100).unwrap();
+        assert!(report.problems.is_empty());
+        assert_eq!(tree(&e).live.len(), 2);
+        assert_eq!(record(&active, &e, a).at.parent, id(&e, "dir"));
+        assert_eq!(read(&e, a), "already here");
+        put(&fs, ".deveignore", "left.md\nright.md\n");
+        let updated = active.preview(&e).unwrap();
+        assert_ne!(updated.stamp, preview.stamp);
+        assert_eq!((updated.incoming, updated.blocked), (1, 0));
+        names(&mut active, &mut e, NOW + 2);
+        let b = id(&e, "b.md");
+        take(&mut active, &mut e, b);
+        assert_eq!(read(&e, b), "new");
+        assert_eq!(tree(&e).live.len(), 4);
+    }
+}
+
+#[test]
+fn a_rule_changed_in_place_before_pairing_cannot_admit_a_new_document() {
+    let (_dir, mut e, _) = fixture();
+    let fs = disk();
+    let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+    put(&fs, ".deveignore", "#a\n");
+    put(&fs, "would_enter.md", "outside");
+    let ignore = fs.location().unwrap().join(".deveignore");
+    fs.before_read(Path::new("would_enter.md"), move |_| {
+        // Same name, length and directory time. Only the bytes
+        // distinguish the comment from a malformed pattern.
+        fs::write(ignore, b"{a\n").unwrap();
+    });
+    let attempt = scan(&mut active, &mut e, NOW, 100);
+    assert!(tree(&e).live.is_empty());
+    assert!(matches!(attempt, Err(Error::Stale)));
+    let report = scan(&mut active, &mut e, NOW + 1, 100).unwrap();
+    assert!(matches!(report.ignore, Some(Error::Ignore { line: 1, .. })));
+    assert!(tree(&e).live.is_empty());
+    put(&fs, ".deveignore", "#a\n");
+    names(&mut active, &mut e, NOW + 2);
+    assert_eq!(tree(&e).live.len(), 1);
+}

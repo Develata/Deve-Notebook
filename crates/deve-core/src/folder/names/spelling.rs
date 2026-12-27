@@ -2,21 +2,43 @@
 use std::fmt::Write;
 use std::path::Path;
 
+use deve_ledger::store::folder::Fingerprint;
 use deve_model::{NodeId, NodeKind};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
-pub(in crate::folder) struct Rules(Gitignore);
+use crate::folder::Code;
+
+pub(in crate::folder) struct Rules {
+    matcher: Gitignore,
+    pub(in crate::folder) source: Fingerprint,
+    pub(in crate::folder) bad: Option<(Code, u64)>,
+}
 
 impl Rules {
-    pub(in crate::folder) fn parse(text: &str) -> Result<Self, (Option<u64>, ignore::Error)> {
-        // Never look for a file in a parent, nor read a .gitignore.
+    pub(in crate::folder) fn parse(bytes: &[u8]) -> Result<Self, ignore::Error> {
+        // Decode each physical line separately. Neither an invalid
+        // glob nor a broken scalar discards any later exclusions.
         let mut builder = GitignoreBuilder::new("");
-        for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
-            builder
-                .add_line(None, line)
-                .map_err(|e| (Some(index as u64 + 1), e))?;
+        let mut bad = None;
+        let source = Fingerprint::of(bytes);
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        for (i, raw) in bytes.split_inclusive(|&b| b == b'\n').enumerate() {
+            let line = raw
+                .strip_suffix(b"\r\n")
+                .or_else(|| raw.strip_suffix(b"\n"))
+                .unwrap_or(raw);
+            let code = match std::str::from_utf8(line) {
+                Ok(s) if builder.add_line(None, s).is_ok() => continue,
+                Ok(_) => Code::FolderIo,
+                Err(_) => Code::NotUtf8,
+            };
+            bad.get_or_insert((code, i as u64 + 1));
         }
-        builder.build().map(Self).map_err(|e| (None, e))
+        Ok(Self {
+            matcher: builder.build()?,
+            source,
+            bad,
+        })
     }
 
     /// Relative to the root of the folder. A negation cannot re-open a
@@ -27,7 +49,7 @@ impl Rules {
             .any(|p| {
                 p.file_name()
                     .is_none_or(|s| s.as_encoded_bytes().starts_with(b"."))
-                    || self.0.matched(p, dir || p != path).is_ignore()
+                    || self.matcher.matched(p, dir || p != path).is_ignore()
             })
     }
 }

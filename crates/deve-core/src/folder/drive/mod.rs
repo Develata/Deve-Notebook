@@ -43,6 +43,7 @@ pub struct Run<'a> {
 
 #[derive(Default)]
 struct Schedule {
+    warning: Option<Error>,
     pace: pace::Pace,
     waiting: BTreeMap<NodeId, Option<u64>>,
     reread: BTreeSet<NodeId>,
@@ -300,6 +301,11 @@ impl Run<'_> {
     /// reported. A held but unchanged old file is no reason to wait.
     pub fn pending(&self) -> bool {
         self.plan.revisit || !self.plan.waiting.is_empty()
+    }
+
+    /// A nonfatal problem reported even when the scan succeeded.
+    pub fn warning(&self) -> Option<&Error> {
+        self.plan.warning.as_ref()
     }
 
     /// A cheap copy into the host mailbox, containing no document text.

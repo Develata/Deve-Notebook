@@ -161,7 +161,7 @@ fn names_vs_model() {
 #[test]
 fn dot_gitignore_and_markdown() {
     let rules = Rules::parse(
-        "\u{feff}/root.md\r\nfoo/\n!foo/ok.md\n**/private*\n!**/private1.md\n\\!file\n",
+        "\u{feff}/root.md\r\nfoo/\n!foo/ok.md\n**/private*\n!**/private1.md\n\\!file\n".as_bytes(),
     )
     .unwrap();
     for path in [

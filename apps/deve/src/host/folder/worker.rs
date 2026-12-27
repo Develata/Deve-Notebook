@@ -323,7 +323,7 @@ impl Worker {
                     retry = time.now.saturating_add(30_000);
                 }
                 let watching = watch.is_some() || matches!(events, Ok(false));
-                self.update(None, watching, true, None);
+                self.update(run.warning(), watching, true, None);
                 let outcome = run.scan(&mut self.writer, &self.store, time, watching);
                 let fault = match outcome {
                     Err(folder::Error::Store(e)) if !e.is_folder_error() => return Err(e.into()),
@@ -333,7 +333,10 @@ impl Worker {
                 let progress = run.progress();
                 let warning = folder::Error::Code(Code::WatcherFailed);
                 self.update(
-                    fault.as_ref().or_else(|| (!watching).then_some(&warning)),
+                    fault
+                        .as_ref()
+                        .or(run.warning())
+                        .or_else(|| (!watching).then_some(&warning)),
                     watching,
                     false,
                     Some(progress),

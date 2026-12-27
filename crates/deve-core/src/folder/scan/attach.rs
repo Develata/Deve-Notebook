@@ -105,6 +105,7 @@ impl<F: Files> Bound<'_, F> {
             blocked: (walk.blocked.len() + walk.unfit.len()) as u64,
             ..Preview::default()
         };
+        stamp.add(rules.source.hash);
         let mut send = visible(&tree, &catalog, &rules);
         let mut homes = incoming::homes(&tree, &catalog);
         let mut dirs = BTreeMap::new();
@@ -126,6 +127,12 @@ impl<F: Files> Bound<'_, F> {
                 stamp.add(hash);
             }
             let tracked = pairs.owner[i].map(|r| &records[r]);
+            if rules.bad.is_some() && item.kind == NodeKind::Doc && tracked.is_none() {
+                if !walk.unfit.contains_key(&i) {
+                    view.blocked += 1;
+                }
+                continue;
+            }
             let parent = match item.parent {
                 None => Some(NodeId::ROOT),
                 Some(n) => dirs.get(&n).copied(),

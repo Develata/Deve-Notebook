@@ -6,7 +6,7 @@ pub(super) use old::{Displaced, Inspection};
 pub(super) use swap::move_out;
 pub(super) mod restart;
 use super::{
-    Code, Error, Result,
+    Code, Error, Result, SameFile,
     binding::{self, Bound, hex},
     bridge::Writer,
     files::{Files, Kind, Move, Stat},
@@ -307,6 +307,14 @@ impl<F: Files> Batch<'_, F> {
             return Err(if doc.is_some() { Error::Stale } else { BLOCKED });
         }
         let (file, bytes) = self.fs.fingerprint(&target.path)?;
+        // Equal texts can exchange their names. Until the next
+        // pairing, do not publish an edit into the other file.
+        if self.row.identity
+            && let Some(record) = &snapshot.record
+            && !record.file.matches(file.id)
+        {
+            return Err(Error::Stale);
+        }
         if let Some(doc) = doc
             && bytes != doc.observed
         {

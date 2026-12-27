@@ -8641,11 +8641,11 @@ tests = [
 
 [[flows]]
 id = "folder_ignore"
-outcome = "Hidden and ignored files stay out, covered documents resume when uncovered and status locates invalid rules."
+outcome = "Valid exclusions freeze covered files. A bad line delays new documents and appears in status. Unreadable rules defer intake while edits can reach their existing files."
 surface = "cli"
 due = "M4"
 spec = "docs/work/3-names.md#Which files are documents"
-quote = "nothing is read and nothing is published."
+quote = "A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document (D151)."
 covers = ["Ignored", "folder.scan", "folder.status", "FolderIo", "NotUtf8"]
 state = "required"
 lane = "linux+macos"
@@ -8653,6 +8653,8 @@ tests = [
     { binary = "deve::cli_folder", test = "product::names::folder_ignore" },
     { binary = "deve::cli_folder", test = "product::names::a_bad_ignore_pattern_reports_the_file_and_line" },
     { binary = "deve::cli_folder", test = "product::names::invalid_utf8_in_ignore_rules_reports_the_file_and_line" },
+    { binary = "deve::cli_folder", test = "product::names::unreadable_ignore_waits_for_saves_but_keeps_publishing" },
+    { binary = "deve::cli_folder", test = "product::names::unreadable_ignore_never_publishes_over_an_exchanged_twin" },
 ]
 
 [[flows]]
