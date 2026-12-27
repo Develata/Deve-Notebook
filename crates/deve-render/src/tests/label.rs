@@ -186,6 +186,8 @@ fn a_line_break_is_shown_and_makes_no_line() {
     for mark in ["\u{301}", "\u{fe0f}", "\u{200d}🙂"] {
         let label = label(&mut res, &format!("\n{mark}"), WIDE);
         assert_eq!(signs(&mut res, &label)[0], ('\u{21a9}', 0.0), "{mark:?}");
+        // Each has the font that has it, and the sign is in another one.
+        assert!(label.glyphs.iter().all(|g| g.id != 0), "{mark:?}");
     }
 }
 
@@ -421,6 +423,15 @@ fn a_bad_target_is_refused_and_nothing_is_drawn() {
     for scale in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX, 1.3e30] {
         let result = draw(&mut res, 1600, 20, scale, zero);
         assert_eq!(result, (Err(Error::Scale), false));
+        let target = Target {
+            pixels: &mut [],
+            width: 0,
+            height: 0,
+            scale,
+            layer: Layer::Content,
+        };
+        let result = raster::draw(&DisplayList::default(), &mut res, target);
+        assert_eq!(result, Err(Error::Scale));
     }
     let other = draw(&mut resources(), 1600, 20, 1.0, zero);
     assert_eq!(other, (Err(Error::Resources), false));

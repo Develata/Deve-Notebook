@@ -257,6 +257,16 @@ fn a_tab_goes_to_the_next_stop() {
     assert_eq!(lefts, [0.0, 5.0, 10.0, 13.0, 18.0, 20.0]);
     assert_eq!(rows("ab\t,c", 22.0), ["ab\t", ",c"]);
     assert_eq!(rows("ab c\t,", 13.0), ["ab ", "c\t,"]);
+    // Where the last word begins the tab is 2.5 wide, and 5 in a row of its own.
+    let mut fonts = fonts();
+    let runs = [run(0, text_type(&mut fonts))];
+    let unit = Unit {
+        text: "ab c\t,",
+        runs: &runs,
+        objects: &[],
+    };
+    let needs = super::shape(&mut fonts, &unit).needs(0, 10.0);
+    assert_eq!((needs.least.floor(), needs.most.floor()), (13.0, 23.0));
 }
 
 #[test]
@@ -694,7 +704,7 @@ fn every_tab_goes_on() {
             ..run(0, wanted)
         }];
         let unit = Unit {
-            text: "a\t\t\t\t\t\t\t\t\t\t\t\tb",
+            text: "-\t\t\t\t\t\t\t\t\t\t\t\tb",
             runs: &runs,
             objects: &[],
         };
@@ -704,10 +714,10 @@ fn every_tab_goes_on() {
             ..room(f32::INFINITY)
         };
         super::shape(&mut fonts, &unit).place(&room, &mut out);
-        // `a` is half of the distance wide.
+        // `-` is 0.3 of the distance wide, and so no tab ends at a stop exactly.
         for (n, cell) in out.cells[1..].iter().enumerate() {
             let stop = size * n.max(1) as f32;
-            let want = if n == 0 { 0.5 * size } else { stop };
+            let want = if n == 0 { 0.3 * size } else { stop };
             assert!((cell.left - want).abs() < 0.001 * size, "{size} {n}");
         }
     }

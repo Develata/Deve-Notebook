@@ -71,10 +71,9 @@ pub(super) fn fill(shaped: &mut Shaped, width: f32, beside: f32, tab: f32) -> Ve
             rows.push(next(&mut row));
             (x, room) = (0.0, width);
         }
-        let fits = after(x) <= room;
         for cluster in &mut clusters[start..end] {
             let mut own = width_at(cluster, x, tab);
-            if !fits && !row.clusters.is_empty() && x + f64::from(own) > room {
+            if !row.clusters.is_empty() && x + f64::from(own) > room {
                 rows.push(next(&mut row));
                 (x, room) = (0.0, width);
                 own = width_at(cluster, x, tab);
