@@ -347,7 +347,7 @@ impl Resources {
   | `Mail`, `Fragment`, `Inert` | `Blocked` | `set_external` refuses any other state: there is no load action |
 
 - **Only the host changes a state:** a retry after `Failed` is `Loading` again, and a file that changed is `Ready` with its new size. A new size moves the layout by the rules above.
-- **The host learns an id** from `wanted`, from `hit` and `beside` (an `Object` that is an image or a diagram names it), from the display list, and from `externals` for all of a document that a view has met. The gesture on a blocked image is a `hit` on it.
+- **The host learns an id** from `wanted`, from `hit` and `beside` (an `Object` that is an image or a diagram names it; for a diagram shown as its source only `hit` has one), from the display list, and from `externals` for all of a document that a view has met. The gesture on a blocked image is a `hit` on it.
 - **A size that is not known is not exact.** `Wanted` and `Loading` stand in the layout with a size from the metrics, and `exact` is false for all that depends on it. `Ready`, `Failed` and `Blocked` are settled. A block with a size that came after its layout counts in `remaining` again.
 - **`forget`** drops a document's entries when it is closed. Until then an entry stays while a view shows it. Of the others the oldest go beyond a limit. An answer for one that is gone is an error without effect.
 
@@ -416,7 +416,7 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 - **`passage` gives the displayed text around a place up to where it ends hard:** a line, or a paragraph that flows, however many rows it has. A `<br>` in a cell and a hard break end one too. An empty line has an empty text. So the rule of what a word is stands in one place, the editor. The text is that of the layout, lent and not copied, and nothing of it is kept.
   - **What counts as what.** U+FFFC stands for a formula, an image on screen, a diagram and the box of a task, one for each. The source can have that character too; `beside` says which it is. An entity, the number of a footnote, a tab, and the text in place of an image are the characters that they show. The last one stands between U+2068 and U+2069. What hangs before a line shown as source (`- `, `> `) is part of its text.
   - **`places` is the way back:** the stops around a part of the text, the first as `After` and the second as `Before`. So hidden syntax beside the part is outside. An end inside of a replacement or a grapheme goes on to its end. At the ends of the text there is one side only, so an empty part there gives one place twice. `Next` from the end leads into the text after it and `Previous` from the start into the one before it, further on in the source each time. Only at the ends of the document it stays. Every range has an answer: it is cut to the text, and a reversed one is empty at its start.
-  - **The object of a U+FFFC,** or of the text in place of an image, is `beside` the second place around that U+FFFC or around the closing U+2069, on the side `Before`. If there is none, the character is one of the source.
+  - **The object of a U+FFFC,** or of the text in place of an image, is `beside` the second place around that U+FFFC or around the closing U+2069, on the side `Before`. If there is none, the character is one of the source. A diagram shown as its source is text with places in it, so `beside` has no object there.
 - **`Left` and `Right` cross what stands there on screen,** also where the direction changes. At the end of a row they cross the next character of the text, since both rows meet in one stop. Where a text ends on screen, they go on to the text below or above it, by its direction.
 - **`Up` in the first line goes to its start, `Down` in the last one to its end.** At the ends of the text every step stays where it is.
 - **A replacement that is longer than a row** is cut like a word, and has its stops in the first and the last of its rows. `Up` and `Down` pass over a row without a stop.
@@ -1254,7 +1254,7 @@ Its text, the settings and the width, and now also: the parts that are source, t
 
 It is one object in each state, so a `hit` names it for a gesture. An address or a source of an image is cut after 256 characters, with `…`: an image can be written as megabytes of `data:`. Of the alternative text only the letters count: a link in it leads nowhere, an image in it is not loaded, and a formula in it has no number. A Mermaid fence without a text is code. An image with neither a text nor an address, `![]()`, shows nothing.
 
-The text in place of an image stands between U+2068 and U+2069, which isolate its direction. So its letters stay together between others of either direction, and the caret beside it is not among them.
+The text in place of an image stands between U+2068 and U+2069, which isolate its direction. So its letters stay together between others of either direction, and the caret beside it is not among them. Signs of its own for an isolation, an embedding or an override (U+2066 to U+2069, U+202A to U+202E) are left out, since one of them could end the isolation too early or keep it from its end.
 
 **An entry begins when a view shows it,** in `update` or in `advance`. An image in a line that is source has none, so typing an address asks for no file. Each block that shows an entry holds it, and so does a preview. `wanted` lists the entries of the document that are held and still `Wanted`. One that nobody holds stays for an undo; of these the last 1,024 are kept.
 
@@ -1716,6 +1716,25 @@ sheets, was checked against the old way to search, planted in the new code.
 once in the development profile (seeds plus 1 and plus 23). An earlier run of them
 found a caret at -0.000002, so the test allows 0.01 at the left edge. The heavy
 versions have not run, and nothing of this has run on Linux.
+
+**`heavy_answers`, 2026-12-27.** With these repairs merged (`5161f5b35`) 17 of the 18
+heavy library checks passed in release on macOS, by the report of the session that
+merges. `heavy_answers` failed. What it says of a U+FFFC came with `cc7814189`, after
+the last heavy run (`39e691bb9`), so this was its first one in 150,000 cases. Other
+seeds found two more cases.
+
+| Case | Wrong | Now |
+|---|---|---|
+| A U+FFFC at the end of a diagram that cannot be drawn | The code: `beside` named the diagram, so the word step took the character for an object. A committed test had asked for that, against the rule for the object of a U+FFFC | `beside` has no object there, and `hit` has it as before. The test of all answers was wrong too where the character is the whole source, or stands in the text in place of an image |
+| A U+2069 in the text of an image that is not shown, among Hebrew | The code: it ended the isolation, and what follows the image stood among its words | Signs for the direction are left out of that text |
+| A blank of no width at the end of a row | The test: it compared sums of widths exactly, and they were 0.000001 apart | It allows 0.01 |
+
+Each has a test that failed before. All 15 planted defects were caught. On `162a1c156`
+eight runs of 150,000 cases passed in release on macOS: the seed of the suite, the
+seeds `0x6a1041`, `0x6a1042`, `0x6a1044` and `0x6a1045`, and three (`0x6a1043`,
+`0x6a1046`, `0x6a1047`) with five more pieces in the random pages, diagrams and images
+with these signs. Those pieces are not in the suite. The other heavy checks have not
+run on this code, and nothing of it has run on Linux.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a
