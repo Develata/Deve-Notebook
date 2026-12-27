@@ -672,3 +672,85 @@ fn a_session_without_backups_releases_abandoned_tickets_after_settlement() {
     complete(doc.close(vec![])).unwrap();
     complete(driver.records.stop()).unwrap();
 }
+
+#[test]
+fn opening_waits_change_once_and_close_releases_every_stage() {
+    use crate::connection::opening::Opening;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    let _entered = rt.enter();
+    for stop in 0..4 {
+        let tmp = Scratch::new();
+        let (client, driver) = setup(&tmp);
+        let b = example();
+        driver
+            .hub
+            .files
+            .claim(b.repo, b.address)
+            .unwrap()
+            .0
+            .save(&b)
+            .unwrap();
+        let mut doc = client.open(b.address, true).unwrap();
+        let port = doc.port.clone();
+        let wake = Arc::new(Wakes::default());
+        let stale = Arc::new(Wakes::default());
+        let poll = |doc: &mut Document, count: &Arc<Wakes>| {
+            doc.poll_start(&mut Context::from_waker(&count.clone().into()))
+        };
+        let pending = |doc: &mut Document, reason: Waiting, n| {
+            assert_eq!(doc.waiting(), Some(reason));
+            assert!(poll(doc, &stale).is_pending());
+            assert!(poll(doc, &wake).is_pending());
+            assert_eq!(wake.0.load(Ordering::Relaxed), n);
+            assert_eq!(stale.0.load(Ordering::Relaxed), 0);
+        };
+        pending(&mut doc, Waiting::Host("Connecting".into()), 0);
+        complete(port.ready.notified());
+        port.access(None, Access::Paused("Busy".into()));
+        pending(&mut doc, Waiting::Host("Busy".into()), 1);
+        port.access(None, Access::Paused("Busy".into()));
+        complete(port.ready.notified()); // the access change above
+        let mut opening = Opening::default();
+        let ready = |o: &mut Opening| o.ready(&port, b.repo, &b.store, b.key);
+        if stop >= 1 {
+            let (tx, rx) = mpsc::channel();
+            *port.disk.before_write.lock().unwrap() = Some(Box::new(move |_| {
+                rx.recv_timeout(Duration::from_secs(10)).unwrap();
+                Ok(())
+            }));
+            assert!(!ready(&mut opening));
+            pending(&mut doc, Waiting::Disk, 2);
+            assert!(!ready(&mut opening));
+            assert_eq!(wake.0.load(Ordering::Relaxed), 2);
+            tx.send(()).unwrap();
+            complete(port.ready.notified());
+        }
+        if stop >= 2 {
+            assert!(ready(&mut opening));
+            pending(&mut doc, Waiting::Text, 3);
+        }
+        if stop == 3 {
+            let point =
+                Point::after(None, vec![OpId([0; 32])], [7; 32], Bytes(vec![1]), 0).unwrap();
+            port.start(
+                Start::new(point.revision, Text::default(), Names::default()),
+                point,
+            );
+            assert_eq!(doc.waiting(), None);
+            assert_eq!(wake.0.load(Ordering::Relaxed), 4);
+            assert!(matches!(poll(&mut doc, &wake), Poll::Ready(Ok(_))));
+            assert!(matches!(complete(doc.start()), Err(ClientError::Order)));
+        } else {
+            complete(doc.close(vec![])).unwrap();
+            assert_eq!(driver.hub.places.available_permits(), WINDOWS);
+            assert_eq!(
+                driver.hub.files.claim(b.repo, b.address).unwrap().1.len(),
+                1
+            );
+        }
+    }
+}

@@ -144,6 +144,8 @@ impl Client {
             disk,
             ready,
             inner: Mutex::new(Mail {
+                opening: Some(Waiting::Host("Connecting".into())),
+                starter: None,
                 start: None,
                 file_error: None,
                 queue: Queue::default(),
@@ -209,7 +211,20 @@ pub(crate) struct Port {
     inner: Mutex<Mail>,
 }
 
+/// The obstacle to delivering an opening's first snapshot.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Waiting {
+    /// Connecting, retrying, or resolving an earlier request.
+    Host(Code),
+    /// Reading or taking durable ownership of earlier texts.
+    Disk,
+    /// Receiving the first document snapshot.
+    Text,
+}
+
 struct Mail {
+    opening: Option<Waiting>,
+    starter: Option<Waker>,
     start: Option<(Start, Arc<Point>)>,
     file_error: Option<FileError>,
     queue: Queue,
@@ -229,12 +244,37 @@ impl Port {
         let mut m = self.inner.lock().unwrap();
         if m.ended.is_none() {
             change(&mut m);
+            let wake = if m.start.is_some() || m.file_error.is_some() || m.ended.is_some() {
+                m.opening = None;
+                m.starter.take()
+            } else {
+                None
+            };
+            drop(m);
             self.ready.notify_one();
+            if let Some(w) = wake {
+                w.wake();
+            }
+        }
+    }
+
+    // Disk notifications and queue activity are not changes of the
+    // opening. Register and compare under the same lock as start.
+    pub fn waiting(&self, reason: Waiting) {
+        let mut m = self.inner.lock().unwrap();
+        if m.opening.as_ref().is_some_and(|old| old != &reason) {
+            m.opening = Some(reason);
+            let wake = m.starter.take();
+            drop(m);
+            if let Some(w) = wake {
+                w.wake();
+            }
         }
     }
 
     pub fn access(&self, peer: Option<Peer>, access: Access) {
         let mut m = self.inner.lock().unwrap();
+        let offline = peer.is_none();
         let peer = peer.or(m.peer);
         if m.access != access || m.peer != peer {
             m.access = access;
@@ -242,6 +282,14 @@ impl Port {
             self.ready.notify_one();
         }
         self.tick(&mut m);
+        if offline
+            && m.opening.is_some()
+            && let Access::Paused(code) = &m.access
+        {
+            let code = code.clone();
+            drop(m);
+            self.waiting(Waiting::Host(code));
+        }
     }
 
     pub fn slow(&self, slow: bool) {
@@ -369,30 +417,37 @@ impl Document {
     /// Wait for the first complete snapshot and durable takeover. A
     /// failed opening leaves the files available through [Files::saved].
     pub async fn start(&mut self) -> Result<Start, ClientError> {
+        std::future::poll_fn(|cx| self.poll_start(cx)).await
+    }
+
+    /// None if start can return immediately, including an error.
+    pub fn waiting(&self) -> Option<Waiting> {
+        self.port.inner.lock().unwrap().opening.clone()
+    }
+
+    /// Like start, keeping only the latest waiter between calls.
+    pub fn poll_start(&mut self, cx: &mut Context<'_>) -> Poll<Result<Start, ClientError>> {
         if self.point.is_some() || self.retired {
-            return Err(ClientError::Order);
+            return Poll::Ready(Err(ClientError::Order));
         }
-        loop {
-            {
-                let mut m = self.port.inner.lock().unwrap();
-                if let Some(e) = m.file_error.take() {
-                    m.ended = Some("ClientIo".into());
-                    return Err(e.into());
-                }
-                if let Some(code) = &m.ended {
-                    return Err(ClientError::Closed(code.clone()));
-                }
-                if let Some((mut start, point)) = m.start.take() {
-                    start.access = self.port.effective(&m);
-                    start.backups = self.port.backups;
-                    self.point = Some(point);
-                    self.access = Some(start.access.clone());
-                    self.peer = m.peer;
-                    return Ok(start);
-                }
-            }
-            self.port.ready.notified().await;
+        let mut m = self.port.inner.lock().unwrap();
+        if let Some(e) = m.file_error.take() {
+            m.ended = Some("ClientIo".into());
+            return Poll::Ready(Err(e.into()));
         }
+        if let Some(code) = &m.ended {
+            return Poll::Ready(Err(ClientError::Closed(code.clone())));
+        }
+        if let Some((mut start, point)) = m.start.take() {
+            start.access = self.port.effective(&m);
+            start.backups = self.port.backups;
+            self.point = Some(point);
+            self.access = Some(start.access.clone());
+            self.peer = m.peer;
+            return Poll::Ready(Ok(start));
+        }
+        m.starter = Some(cx.waker().clone());
+        Poll::Pending
     }
 
     /// Take one event without waiting. Access has only one slot. The
@@ -589,7 +644,12 @@ impl Document {
     pub async fn close(&mut self, texts: Vec<Kept>) -> Result<(), ClientError> {
         // Only close may wait on ready now. On error or cancellation
         // the shell must poll again, even if close consumed its wake.
-        let mut shell = WakeOnDrop(self.waiter.take().map(|(_, waker)| waker));
+        let mut shell = WakeOnDrop(
+            self.waiter
+                .take()
+                .map(|(_, waker)| waker)
+                .or_else(|| self.port.inner.lock().unwrap().starter.take()),
+        );
         let writable = self.point.is_some() && self.port.backups && !self.retired;
         if !writable && !texts.is_empty() {
             return Err(ClientError::Order);
