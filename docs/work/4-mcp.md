@@ -154,3 +154,25 @@ Negative controls: random request IDs (the second row fails), `n` never advanced
    *Proposed:* yes, as D126 (5) lets the editor keep a request in memory only. *Cost:* errata to S2 §1.7; repeating on an old version returns the old receipt; after a key rotation, actor change or upgrade a repeat can write twice. *Alternative:* the CLI's journal, one per agent: the signed rules stay, but each write costs fsyncs, and a repeat after a settled, lost answer is a new request.
 5. **Our own protocol code, or `rmcp`?**
    *Proposed:* our own, `rmcp` in tests only. *Cost:* we follow spec revisions by hand, and `rmcp`'s crates still enter `Cargo.lock`. *Alternative:* `rmcp`, with its crates and its release pace.
+
+## What the build settled
+
+- Step 1. Creating the same name reopens its key. A missing, insecure or unreadable candidate grants no authority.
+- Step 1. A journal command stranded by a host key change is refused locally, even if the host could now bind that key as an agent.
+- Step 1. The host key keeps its own session even if copied under an agent name. MCP refuses that key.
+- Step 2. Accept the CLI store options and pin the agent key across reconnects. Never follow an alias.
+- Step 2. List children as documents or directories. A read by ID can give empty text for a missing node or a directory.
+- Step 2. Lines start at one. The limit counts KiB. Repeat the query with a checksummed cursor holding the version and offset. Reject a conflicting version.
+- Step 2. Retry a moving tree at most 32 times. Count input before JSON expansion and without LF. Skip cancelled waiting work and suppress its reply.
+- Step 2. Bound text metadata to 4,096 entries. Charge 16 bytes per held name and 32 per sorted head. Evict oldest first. Refuse one oversized set with `BaseNotRepresentable`.
+- Step 2. A broken output pipe ends the worker without waiting for input EOF. A failed tool call drops its host connection.
+- Step 3. Reject explicit null, empty edit lists and empty old strings. A move destination names a directory.
+- Step 3. Only a later call advances past a recorded signing refusal. Status lacks the next base, so replay an identical commit even after revocation.
+- Step 3. Preparation and settlement share three reconnects. Before an ID exists, timeout gives `DeadlineExceeded`. Afterwards it gives `unsettled` with that ID.
+- Step 3. Failure to fetch or hold the next base leaves a commit intact with `unavailable` and the count.
+- Step 3. Keep host reasons and zero-width ranges. Count snippet characters as Unicode scalars.
+- Step 4. A failed reconnect after a lost send returns `unsettled` with its cause. A terminal `StoreCorrupt` keeps its code and marks the request ID unsettled after a send.
+- Step 4. If the base text is unavailable, keep the conflict without excerpts. Show at most 2,048 hunks and report `total_hunks` when truncated.
+- Step 4. A session opened before the grant can still give `AuthorNotBound` once. The next call binds again.
+- Step 4. Race two clients after a lost answer, a killed adapter and a host restart. Check the stored counts before and after replay.
+- Step 4. Use P7's typed relay comparison. A tool cursor, line or limit can control paging locally. The branch, actor, intent and merge choice come from the server.
