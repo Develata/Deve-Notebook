@@ -82,6 +82,7 @@ pub(super) fn run(
                 deveignore_line: snapshot
                     .filter(|_| s.code.is_none())
                     .and_then(|s| s.deveignore_line),
+                system: snapshot.filter(|_| s.code.is_none()).and_then(|s| s.system),
                 scanning: snapshot.is_some_and(|s| s.scanning),
                 watcher: snapshot.is_some_and(|s| s.watcher),
                 since: snapshot.and_then(|s| s.since),

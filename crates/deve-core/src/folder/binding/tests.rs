@@ -273,3 +273,21 @@ fn a_transient_read_error_is_not_evidence_for_a_change_of_folder_or_run() {
         Code::FolderHalted
     );
 }
+
+#[test]
+fn a_persistent_missing_marker_does_not_rewrite_the_halt_on_each_retry() {
+    let (_dir, mut writer, _) = fixture();
+    let fs = no_probe();
+    drop(Bound::attach(&fs, &mut writer, no_wait).unwrap());
+    std::fs::remove_file(fs.location().unwrap().join(".deve/folder.json")).unwrap();
+    assert!(matches!(
+        Bound::start(&fs, &mut writer, no_wait),
+        Err(Error::Code(Code::FolderHalted))
+    ));
+    let (id, row) = jobs::attached(&writer).unwrap();
+    assert_eq!(row.halt, Some(Halt::Folder));
+    let mut retry = writer
+        .connect_folder(|_| panic!("rewriting an existing halt"))
+        .unwrap();
+    halt(&mut retry, id, &row, Halt::Folder).unwrap();
+}

@@ -61,6 +61,7 @@ object! { FolderStatusResult {
     can_ask: bool,
     code: Option<ErrorCode>,
     deveignore_line: Option<u64>,
+    system: Option<u32>,
     scanning: bool,
     watcher: bool,
     since: Option<u64>,

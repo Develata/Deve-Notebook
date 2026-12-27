@@ -69,6 +69,9 @@ pub(super) async fn status(client: &mut Client, out: &mut Output<'_>) -> Answer 
         }
         if let Some(code) = state.code {
             write!(paper, "waiting: {}", code.name())?;
+            if let Some(os) = state.system {
+                write!(paper, " (OS {os})")?;
+            }
             if let Some(number) = state.deveignore_line {
                 write!(paper, " (.deveignore line {number})")?;
             }
@@ -415,9 +418,10 @@ pub(super) async fn summary(client: &mut Client, out: &mut Output<'_>) -> Result
                 Some(code @ (ErrorCode::FolderHalted | ErrorCode::FolderRestored)) => {
                     format!("halted ({})", code.name())
                 }
-                Some(c) => match s.deveignore_line {
-                    Some(line) => format!("{} (.deveignore line {line})", c.name()),
-                    None => format!("{} waiting or failed ({})", s.problems, c.name()),
+                Some(c) => match (s.deveignore_line, s.system) {
+                    (Some(line), _) => format!("{} (.deveignore line {line})", c.name()),
+                    (_, Some(os)) => format!("{} (OS {os})", c.name()),
+                    _ => format!("{} waiting or failed ({})", s.problems, c.name()),
                 },
                 None if s.scanning => "scanning".into(),
                 None if s.problems == 0 => "clean".into(),

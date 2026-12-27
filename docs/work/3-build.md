@@ -247,3 +247,9 @@ On HFS+ two writes of four bytes in one second had equal identity, size, modific
 A matching fingerprint can still settle this pass. That includes an unchanged file at its original name if another name in the transaction was refused for lack of an editor grant. Stage checks the bytes again. No persistent state is added.
 
 Four reproductions failed before the fix. Allowing young attributes at all sites failed six checks, including the HFS+ restart and both publishing strategies. Requiring stored attributes after the grant refusal failed the clean neighbour case. The sources were restored and compared. The affected suites passed 110 ordinary core checks and six product checks. Two ignored checks were left for the heavy suites.
+
+### Marker errors
+
+A read failure at the root, the marker or the run number must leave the binding unchanged. A missing or different marker still halts the folder. A persistent absence used to submit the same halt transaction on every retry. Once recorded, the same reason needs no writer job.
+
+Fault tests inject EIO before and after the calls of verification. The product test removes read permission from each marker separately. Initially the two displays gave only `FolderIo`. The new folder status response now includes the OS error number. An edit commits while the file stays unchanged. Restoring permission lets the next automatic scan publish without a decision, and restarting adds no op. The two marker checks and four product tests passed. Treating a failed read as missing and repeating a halt broke two checks. Suppressing the OS error number broke the CLI test. All sources were restored and compared.

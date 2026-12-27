@@ -461,6 +461,9 @@ pub(super) fn halted(halt: Halt) -> Error {
 }
 
 pub(super) fn halt(writer: &mut impl Writer, id: Token, row: &Folder, reason: Halt) -> Result<()> {
+    if row.halt == Some(reason) {
+        return Ok(());
+    }
     let mut next = row.clone();
     next.halt = Some(reason);
     jobs::replace(writer, id, Some(row.clone()), next, false)

@@ -115,7 +115,12 @@ impl Worker {
             Some(folder::Error::Ignore { line, .. }) => Some(*line),
             _ => None,
         };
+        let system = match fault {
+            Some(folder::Error::Io(e)) => e.raw_os_error().map(|n| n as u32),
+            _ => None,
+        };
         let since = if previous.code == code
+            && previous.system == system
             && previous.deveignore_line == deveignore_line
             && previous.scanning == scanning
         {
@@ -129,6 +134,7 @@ impl Worker {
             watcher,
             code,
             deveignore_line,
+            system,
             progress: progress.map_or_else(|| previous.progress.clone(), Arc::new),
         }));
     }

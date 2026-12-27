@@ -383,3 +383,49 @@ fn a_changing_new_file_waits_while_a_stable_import_and_an_edit_finish() {
     authors(&f, "/c.md", 0, 1);
     stop(host);
 }
+
+#[test]
+fn unreadable_markers_retry_without_a_choice_and_block_the_pending_publish() {
+    for relative in [".deve/folder.json", ".deve/run"] {
+        let f = prepared();
+        let host = root(&f);
+        scan(&f);
+        stop(host);
+        let mut child = Child::start(&f, "miss");
+        child.hear("scan 0");
+        let marker = notes(&f).join(relative);
+        let before = fs::read(&marker).unwrap();
+        common::mode(&marker, 0);
+        edit(&f, "/a.md", 0, 0, "change ");
+        failure(&f, &["folder", "scan"], &[], "FolderIo");
+        child.tick(3_000);
+        child.hear("scan 3000");
+        let report = status(&f);
+        let summary = done(ask(&f, &["repo", "status"], &[]));
+        let state = common::cli::result(ask(&f, &["folder", "status"], &[]));
+        assert_eq!(text(&f, "/a.md"), "change begin\nend\n");
+        assert_eq!(fs::read(notes(&f).join("a.md")).unwrap(), b"begin\nend\n");
+        common::mode(&marker, 0o600);
+        assert!(
+            report.contains(&format!("FolderIo (OS {})", libc::EACCES)),
+            "{relative}: {report}"
+        );
+        assert!(
+            summary.contains(&format!("FolderIo (OS {})", libc::EACCES)),
+            "{relative}: {summary}"
+        );
+        assert!(!report.contains("FolderHalted") && !report.contains("FolderRestored"));
+        assert_eq!(state["system"], libc::EACCES, "{state}");
+        child.tick(4_000);
+        child.hear("scan 4000");
+        both(&f, "a.md", "change begin\nend\n");
+        assert!(!status(&f).contains("FolderIo"));
+        assert_eq!(fs::read(&marker).unwrap(), before);
+        drop(child);
+        let host = root(&f);
+        ordinary_scan(&f);
+        both(&f, "a.md", "change begin\nend\n");
+        authors(&f, "/a.md", 2, 0);
+        stop(host);
+    }
+}
