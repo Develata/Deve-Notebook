@@ -5,6 +5,8 @@ use deve_model::{Frontier, OpId, Target};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cut;
+mod search;
+pub use search::Search;
 mod suffix;
 pub use cut::Cut;
 pub use suffix::Suffix;
