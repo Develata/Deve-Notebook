@@ -236,7 +236,9 @@ stream limits apply as above.
 
 **The offline list (6b F9).** Call `Files::overview` away from the UI thread.
 It needs neither a host nor a layout. An `Overview` has four lists, up to
-10,000 rows in all. Check `more` before treating the list as complete.
+10,000 rows in all. Check both `more` and `changing` before treating the
+list as complete. Show the available rows and offer to refresh while the
+directory is changing.
 
 - Each `SavedDocument` gives the repository and address (branch and document
   IDs). Its `texts` gives one `TextSize` per text in `Files::saved` order,
@@ -257,15 +259,17 @@ It needs neither a host nor a layout. An `Overview` has four lists, up to
   The lock and private temporary names are not published files. No file
   is repaired, renamed or removed.
 
-The scan keeps directory names, the output and one document's ownership
-and size information. It decodes one file at a time. The same rule as
-`saved` omits covered files, even when their intact successor is empty.
-The scan checks the names again after reading, so a concurrent takeover
-cannot offer both the retired files and a successor that has shed their
-IDs. A file missing during the read counts as a change even if its name
-has returned at the next listing. Four changes in a row return `WouldBlock`.
-A later read can of course
-see a new version of a file.
+The scan decodes one file at a time. It keeps the names, ownership and
+size summaries and the rows for this call. As in `saved`, an intact
+successor suppresses the files it covers even when it has no text.
+Recheck published names after reading. A takeover may have removed its
+predecessors and then shed their IDs during the scan. A missing file
+counts as a change even if its name is back by the next listing. Foreign
+names are reported from the last listing and never cause a retry.
+On a retry, reuse summaries only for the same file generation (length,
+modification time and, on Unix, inode). After four interrupted passes
+return the available rows with `changing` set. A later read may see a new
+version even under an unchanged name.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
 

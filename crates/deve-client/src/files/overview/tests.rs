@@ -426,3 +426,118 @@ fn a_file_gone_between_equal_lists_is_retried() {
     assert_eq!(page.commands.len(), 1);
     assert_eq!(page.rejected.len(), 1);
 }
+
+thread_local! {
+    static READS: std::cell::RefCell<BTreeMap<PathBuf, usize>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+pub(super) fn read_at(path: &Path) {
+    READS.with_borrow_mut(|m| *m.entry(path.to_owned()).or_default() += 1);
+}
+
+#[test]
+fn foreign_names_do_not_restart_a_scan() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    trio(&files, 1);
+    let names = Names::list(files.path()).unwrap();
+    let mut passes = 0;
+    let page = files
+        .recheck(names, || {
+            passes += 1;
+            fs::write(files.path().join(format!("foreign-{passes}.tree")), [])?;
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 1);
+    assert!(!page.changing);
+    assert_eq!(
+        page.unreadable,
+        [(
+            files.path().join("foreign-1.tree"),
+            io::ErrorKind::InvalidInput
+        )]
+    );
+    assert_eq!(page.documents.len(), 1);
+}
+
+#[test]
+fn only_changed_files_are_read_again() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let stable = trio(&files, 1);
+    let mut b = example();
+    let replaced = write(&files, 2, &b);
+    let mut passes = 0;
+    READS.take();
+    let page = files
+        .recheck(Names::list(files.path()).unwrap(), || {
+            passes += 1;
+            if passes == 1 {
+                b.entries[0].text.words[0].come = "replacement".into();
+                let temp = write(&files, 4, &b);
+                fs::rename(temp, &replaced)?;
+                write(&files, 3, &b);
+            }
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 2);
+    assert!(!page.changing);
+    assert_eq!(page.documents[0].texts.len(), 3);
+    sizes(&page, &files);
+    let reads = READS.take();
+    assert_eq!(reads[&replaced], 2);
+    for path in stable {
+        assert_eq!(reads[&path], 1, "{path:?}");
+    }
+}
+
+#[test]
+fn the_fourth_change_returns_a_marked_page() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    trio(&files, 1);
+    let b = example();
+    let mut passes = 0;
+    let page = files
+        .recheck(Names::list(files.path()).unwrap(), || {
+            passes += 1;
+            write(&files, 1 + passes, &b);
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 4);
+    assert!(page.changing && !page.more);
+    assert_eq!(page.rejected.len(), 1);
+    assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.documents[0].texts.len(), 4);
+}
+
+#[test]
+fn persistent_disappearance_never_becomes_an_unreadable_file() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let paths = trio(&files, 1);
+    let names = Names::list(files.path()).unwrap();
+    for p in &paths {
+        fs::remove_file(p).unwrap();
+    }
+    let mut passes = 0;
+    let page = files.recheck(names, || {
+        passes += 1;
+        // The listing sees all three paths. The next read sees none.
+        for p in &paths {
+            fs::write(p, [])?;
+        }
+        let listed = Names::list(files.path())?;
+        for p in &paths {
+            fs::remove_file(p)?;
+        }
+        Ok(listed)
+    });
+    assert_eq!(passes, 4);
+    let page = page.unwrap();
+    assert!(page.changing);
+    assert!(page.unreadable.is_empty());
+}

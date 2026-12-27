@@ -30,6 +30,9 @@ pub struct Overview {
     pub unreadable: Vec<(PathBuf, io::ErrorKind)>,
     /// Further entries exist beyond this overview's limit.
     pub more: bool,
+    /// Published files kept changing across four passes. Show what is
+    /// available and refresh before treating any absence as final.
+    pub changing: bool,
 }
 
 /// Use [Files::saved] with this repository and address to read the texts.
@@ -82,6 +85,7 @@ type Document = (RepoId, BranchId, NodeId);
 struct Names {
     backups: BTreeMap<Document, BTreeSet<FileId>>,
     others: BTreeSet<PathBuf>,
+    foreign: BTreeSet<PathBuf>,
     errors: Vec<io::ErrorKind>,
 }
 
@@ -99,8 +103,12 @@ fn backup_name(name: &str) -> Option<(Document, FileId)> {
 
 impl Names {
     fn list(home: &Path) -> io::Result<Self> {
+        Ok(Self::collect(fs::read_dir(home)?))
+    }
+
+    fn collect(entries: impl IntoIterator<Item = io::Result<fs::DirEntry>>) -> Self {
         let mut names = Self::default();
-        for entry in fs::read_dir(home)? {
+        for entry in entries {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -115,10 +123,17 @@ impl Names {
             if let Some((doc, file)) = name.to_str().and_then(backup_name) {
                 names.backups.entry(doc).or_default().insert(file);
             } else {
-                names.others.insert(entry.path());
+                let path = entry.path();
+                if name.to_str().is_some_and(super::rejected::named)
+                    || command_name(&path).is_some()
+                {
+                    names.others.insert(path);
+                } else {
+                    names.foreign.insert(path);
+                }
             }
         }
-        Ok(names)
+        names
     }
 }
 
@@ -154,36 +169,124 @@ fn summarize(path: &Path, repo: RepoId, at: Address, id: FileId) -> io::Result<S
 }
 
 impl Overview {
-    fn room(&mut self) -> bool {
-        let count = self.documents.len()
-            + self.rejected.len()
-            + self.commands.len()
-            + self.unreadable.len();
-        self.more = count >= LIMIT;
-        !self.more
+    fn remaining(&self) -> usize {
+        LIMIT.saturating_sub(
+            self.documents.len()
+                + self.rejected.len()
+                + self.commands.len()
+                + self.unreadable.len(),
+        )
     }
 
-    fn other(&mut self, path: &Path) -> io::Result<()> {
-        if let Some(record) = Record::from_path(path) {
-            let r = record.read()?;
-            self.rejected.push(Refusal {
-                record,
-                repo: r.repo,
-                method: r.method,
-                node: r.node,
-                code: r.code,
-            });
-        } else {
-            let (repo, suffix) = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .and_then(|n| n.strip_suffix(".tree")?.split_once('-'))
-                .and_then(|(repo, suffix)| Some((RepoId(unhex(repo)?), suffix)))
-                .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-            self.commands
-                .push(commands::read_entry(path, repo, suffix)?);
+    fn room(&mut self) -> bool {
+        self.more = self.remaining() == 0;
+        !self.more
+    }
+}
+
+// Cache decoded summaries only for this call. A directory change can
+// accompany a replacement under an unchanged name, even in the same
+// document. Recheck that generation before reusing the summary.
+#[derive(Eq, PartialEq)]
+struct Stamp {
+    len: u64,
+    time: SystemTime,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl Stamp {
+    fn at(path: &Path) -> Option<Self> {
+        let m = path.symlink_metadata().ok()?;
+        m.is_file().then_some(Self {
+            len: m.len(),
+            time: m.modified().ok()?,
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(&m),
+        })
+    }
+}
+
+struct Cached<T> {
+    stamp: Option<Stamp>,
+    value: Result<T, io::ErrorKind>,
+}
+
+impl<T> Cached<T> {
+    fn read(path: &Path, previous: Option<Self>, load: impl FnOnce() -> io::Result<T>) -> Self {
+        let stamp = Stamp::at(path);
+        if stamp.is_some()
+            && let Some(old) = previous
+            && old.stamp == stamp
+        {
+            return old;
         }
-        Ok(())
+        #[cfg(test)]
+        tests::read_at(path);
+        Self {
+            stamp,
+            value: load().map_err(|e| e.kind()),
+        }
+    }
+}
+
+enum Other {
+    Refused(Refusal),
+    Command(TreeEntry),
+}
+
+fn command_name(path: &Path) -> Option<(RepoId, &str)> {
+    let (repo, suffix) = path
+        .file_name()?
+        .to_str()?
+        .strip_suffix(".tree")?
+        .split_once('-')?;
+    id(suffix)?;
+    Some((RepoId(unhex(repo)?), suffix))
+}
+
+fn other(path: &Path) -> io::Result<Other> {
+    if let Some(record) = Record::from_path(path) {
+        let r = record.read()?;
+        Ok(Other::Refused(Refusal {
+            record,
+            repo: r.repo,
+            method: r.method,
+            node: r.node,
+            code: r.code,
+        }))
+    } else {
+        let (repo, suffix) = command_name(path).ok_or(io::ErrorKind::InvalidInput)?;
+        commands::read_entry(path, repo, suffix).map(Other::Command)
+    }
+}
+
+#[derive(Default)]
+struct Scan {
+    page: Overview,
+    backups: BTreeMap<Document, BTreeMap<FileId, Cached<Summary>>>,
+    others: BTreeMap<PathBuf, Cached<Other>>,
+}
+
+impl Scan {
+    fn finish(mut self, foreign: BTreeSet<PathBuf>) -> Overview {
+        let out = &mut self.page;
+        for (path, item) in self.others {
+            match item.value {
+                Ok(Other::Refused(r)) => out.rejected.push(r),
+                Ok(Other::Command(r)) => out.commands.push(r),
+                Err(kind) => out.unreadable.push((path, kind)),
+            }
+        }
+        for path in foreign {
+            if !out.room() {
+                break;
+            }
+            out.unreadable.push((path, io::ErrorKind::InvalidInput));
+        }
+        out.commands.sort_by_key(|r| (r.repo, r.seq, r.id));
+        out.unreadable.sort_by(|a, b| a.0.cmp(&b.0));
+        self.page
     }
 }
 
@@ -203,75 +306,84 @@ impl Files {
         mut names: Names,
         mut list: impl FnMut() -> io::Result<Names>,
     ) -> Result<Overview, FileError> {
+        let mut previous = Scan::default();
         // A takeover can retire several old names and then remove their
-        // IDs from its successor while we read. Never mix the two scans.
-        for _ in 0..4 {
-            let overview = self.inspect(&names);
+        // IDs from its successor while we read. Rebuild from the new set.
+        for pass in 1..=4 {
+            let mut scan = self.inspect(&names, previous);
             let now = list()?;
-            // A file can disappear and come back under exactly the same name.
-            if now == names
-                && !overview
-                    .unreadable
-                    .iter()
-                    .any(|(_, e)| *e == io::ErrorKind::NotFound)
-            {
-                return Ok(overview);
+            scan.page.changing |= names.backups != now.backups
+                || names.others != now.others
+                || names.errors != now.errors;
+            if !scan.page.changing || pass == 4 {
+                return Ok(scan.finish(now.foreign));
             }
+            previous = scan;
             names = now;
         }
-        Err(io::Error::from(io::ErrorKind::WouldBlock).into())
+        unreachable!()
     }
 
-    fn inspect(&self, names: &Names) -> Overview {
-        let mut out = Overview::default();
+    fn inspect(&self, names: &Names, mut previous: Scan) -> Scan {
+        drop(previous.page);
+        let mut scan = Scan::default();
+        let out = &mut scan.page;
         for &kind in &names.errors {
+            if kind == io::ErrorKind::NotFound {
+                out.changing = true;
+                continue;
+            }
             if !out.room() {
-                return out;
+                return scan;
             }
             out.unreadable.push((self.path().to_owned(), kind));
         }
-        for (&(repo, branch, doc), ids) in &names.backups {
+        for (&key @ (repo, branch, doc), ids) in &names.backups {
             let address = Address { branch, doc };
             let stem = prefix(repo, address);
             let path = |id: FileId| self.path().join(format!("{stem}{}.bak", hex(&id)));
-            let mut valid = BTreeMap::new();
+            let mut old = previous.backups.remove(&key).unwrap_or_default();
+            let current = scan.backups.entry(key).or_default();
             for &id in ids {
-                match summarize(&path(id), repo, address, id) {
-                    Ok(b) => {
-                        valid.insert(id, b);
+                let file = path(id);
+                let item = Cached::read(&file, old.remove(&id), || {
+                    summarize(&file, repo, address, id)
+                });
+                if let Err(kind) = item.value {
+                    // A file can disappear and return between equal lists.
+                    if kind == io::ErrorKind::NotFound {
+                        out.changing = true;
+                        continue;
                     }
-                    Err(e) => {
-                        if !out.room() {
-                            return out;
-                        }
-                        out.unreadable.push((path(id), e.kind()));
+                    if !out.room() {
+                        return scan;
                     }
+                    out.unreadable.push((file, kind));
                 }
+                current.insert(id, item);
             }
+            let valid = current
+                .iter()
+                .filter_map(|(&id, item)| Some((id, item.value.as_ref().ok()?)))
+                .collect();
             let inventory = inventory_by(valid, vec![], path, |b| &b.takes);
             for file in inventory.unreadable {
                 if !out.room() {
-                    return out;
+                    return scan;
                 }
                 out.unreadable.push((file, io::ErrorKind::InvalidData));
             }
             let mut texts = Vec::new();
             let registry = self.0.active.lock().unwrap();
-            for mut root in inventory.roots {
-                if registry
-                    .get(&stem)
-                    .is_some_and(|ids| ids.contains(&root.id))
-                {
-                    for text in &mut root.texts {
-                        text.open = true;
-                    }
-                }
-                texts.extend(root.texts);
+            let held = registry.get(&stem);
+            for root in inventory.roots {
+                let open = held.is_some_and(|ids| ids.contains(&root.id));
+                texts.extend(root.texts.iter().map(|t| TextSize { open, ..*t }));
             }
             drop(registry);
             if !texts.is_empty() {
                 if !out.room() {
-                    return out;
+                    return scan;
                 }
                 out.documents.push(SavedDocument {
                     repo,
@@ -282,16 +394,18 @@ impl Files {
             }
         }
         for path in &names.others {
-            if !out.room() {
+            if scan.others.len() == out.remaining() {
+                out.more = true;
                 break;
             }
-            if let Err(e) = out.other(path) {
-                out.unreadable.push((path.clone(), e.kind()));
+            let item = Cached::read(path, previous.others.remove(path), || other(path));
+            if matches!(item.value, Err(io::ErrorKind::NotFound)) {
+                out.changing = true;
+            } else {
+                scan.others.insert(path.clone(), item);
             }
         }
-        out.commands.sort_by_key(|r| (r.repo, r.seq, r.id));
-        out.unreadable.sort_by(|a, b| a.0.cmp(&b.0));
-        out
+        scan
     }
 }
 

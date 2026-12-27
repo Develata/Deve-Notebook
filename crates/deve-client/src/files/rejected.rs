@@ -38,7 +38,7 @@ impl Record {
     }
 }
 
-fn named(name: &str) -> bool {
+pub(super) fn named(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".rej") else {
         return false;
     };
