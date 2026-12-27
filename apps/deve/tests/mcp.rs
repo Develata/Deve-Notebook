@@ -20,16 +20,16 @@ use std::{
     process::{Child, ChildStdout, Command, Stdio},
 };
 
+fn ask_agent(f: &Fixture, name: &str) -> Command {
+    let mut command = Command::new(deve());
+    command
+        .args(["agent", "create", name, "--device-dir"])
+        .arg(&f.device);
+    command
+}
+
 fn agent(f: &Fixture) {
-    assert!(
-        Command::new(deve())
-            .args(["agent", "create", "bot", "--device-dir"])
-            .arg(&f.device)
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    assert!(ask_agent(f, "bot").output().unwrap().status.success());
 }
 
 #[cfg(feature = "owner")]
@@ -91,21 +91,40 @@ fn bot(f: &Fixture, lease: &str) -> String {
     )
 }
 
-struct Mcp(Child, BufReader<ChildStdout>, bool);
+#[cfg(feature = "owner")]
+#[path = "mcp/authority.rs"]
+mod authority;
+#[cfg(feature = "owner")]
+#[path = "mcp/replay_after_kill.rs"]
+mod replay_after_kill;
+struct Mcp {
+    child: Child,
+    output: BufReader<ChildStdout>,
+    modern: bool,
+    killed: bool,
+}
 
 impl Mcp {
     fn open(f: &Fixture) -> Self {
         Self::start(f, false)
     }
     fn start(f: &Fixture, modern: bool) -> Self {
+        Self::named(f, "bot", modern)
+    }
+    fn named(f: &Fixture, name: &str, modern: bool) -> Self {
         let mut child = f
-            .command(&["mcp", "--agent", "bot"])
+            .command(&["mcp", "--agent", name])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();
-        let mut m = Self(child, BufReader::new(stdout), modern);
+        let mut m = Self {
+            child,
+            output: BufReader::new(stdout),
+            modern,
+            killed: false,
+        };
         if modern {
             m.send(json!({"jsonrpc":"2.0","id":"discover","method":"server/discover"}));
             let answer = m.receive();
@@ -118,18 +137,18 @@ impl Mcp {
         m
     }
     fn send(&mut self, mut value: Value) {
-        if self.2 && value["method"] != "server/discover" {
+        if self.modern && value["method"] != "server/discover" {
             value["params"]["_meta"] =
                 json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28"});
         }
-        writeln!(self.0.stdin.as_mut().unwrap(), "{value}").unwrap();
+        writeln!(self.child.stdin.as_mut().unwrap(), "{value}").unwrap();
     }
     fn receive(&mut self) -> Value {
         let mut s = String::new();
-        self.1.read_line(&mut s).unwrap();
+        self.output.read_line(&mut s).unwrap();
         let answer: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(answer["jsonrpc"], "2.0");
-        if self.2 {
+        if self.modern {
             assert_eq!(answer["result"]["resultType"], "complete");
         }
         answer
@@ -139,6 +158,9 @@ impl Mcp {
     }
     fn call(&mut self, tool: &str, args: Value) -> Value {
         self.ask(1, tool, args);
+        self.answer()
+    }
+    fn answer(&mut self) -> Value {
         let response = self.receive();
         assert_eq!(response["id"], 1);
         let result = &response["result"];
@@ -154,14 +176,18 @@ impl Mcp {
 
 impl Drop for Mcp {
     fn drop(&mut self) {
-        drop(self.0.stdin.take());
+        drop(self.child.stdin.take());
         if std::thread::panicking() {
-            let _ = self.0.kill();
+            let _ = self.child.kill();
         }
-        let status = self.0.wait().unwrap();
+        let status = self.child.wait().unwrap();
+        if self.killed {
+            assert!(!status.success());
+            return;
+        }
         if !std::thread::panicking() {
             assert!(status.success());
-            assert!(self.1.fill_buf().unwrap().is_empty());
+            assert!(self.output.fill_buf().unwrap().is_empty());
         }
     }
 }
