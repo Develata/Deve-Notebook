@@ -174,6 +174,8 @@ only the receiver's grant for those plans. The program estimates profile sizes w
 P6's high-water formula and compact P6 fields. The largest allowance
 is for a full hint. It simulates neither heap allocation nor a wire
 parser. The last table from `probe.py` gives the trial reservations.
+The shared 4 MiB is an assumption. Socket buffers, originals at senders,
+proof places and TLS cost extra. No writer deadline is simulated.
 
 | Followers | No active page | One active page | Two active pages |
 |---:|---:|---:|---:|

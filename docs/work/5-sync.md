@@ -34,8 +34,8 @@ straight through. For larger transfers two devices can upload at a
 time. Other senders see that they are waiting and take turns after
 each page. The estimated sync buffers for four devices take fourteen
 and a quarter mebibytes while caught up, eighteen and a quarter with
-both places in use. Temporary files and
-permanent history also need disk space.
+both places in use. Network and security costs come on top. Temporary
+files and permanent history also need disk space.
 
 The full server still has to prove it fits its memory budget and
 answers typing promptly. There is no deadline for catching up. A
@@ -43,34 +43,22 @@ missing change, short contacts or too little space can prevent it.
 A transfer confirmation is no promise of a backup. Recovery can lose
 a confirmed change.
 
-## Decisions for the owner
+## Decision for the owner
 
-1. **One connection in both directions.** I recommend the separate
-   sync profile in §7 using the existing framing. Both sides can make
-   progress together, at the cost of tracking two exchanges and their
-   credit. The alternative is to alternate directions by whole unit.
-   A long catch-up would delay the first edit going the other way.
-2. **Six followers, two receiving places.** I recommend this trial
-   within the estimated 24 MiB allowance. A seventh connection must
-   retry, and each page needs a grant. One place would fit a seventh
-   follower but a single slow upload could then occupy all receiving
-   capacity.
-3. **When waiting records fill up.** I recommend the ledger judge one
-   more frame at a time before it commits, as in §7. Deliver every
-   usable repair, defer excess growth and keep scanning. This needs
-   a new ledger operation and can repeat work on reconnect. The
-   alternative is to defer every new change that would have to wait,
-   saving space but requiring more repeat offers after repairs.
-4. **Reading a common point in history.** I recommend bounded ledger
-   reads for the covers, position, membership, original bytes, record
-   states and ordered rows. Keep the storage engine private. This
-   expands the read interface and can repeat scans. The alternative
-   is to copy the whole committed history to temporary storage at
-   each comparison, with disk and read cost even for one missing edit.
-5. **Temporary space.** I recommend a configured disk allowance split
-   equally among follower slots. A wide history may have to stop even
-   with other shares idle. A shared pool lets one large comparison
-   finish more often but can crowd out every other device.
+| Question | Recommendation | Cost and alternative |
+|---|---|---|
+| How many devices can stay connected, and what happens to the next one? | Six. For a seventh, retire the longest idle connection. If all six are working, the newcomer sees Busy and retries later. | An idle device may need to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers. |
+
+### Decided by the integration session for this draft
+
+- Use one duplex connection. A long catch-up can run alongside edits
+  going the other way.
+- In the ordinary writer slice, report no room only for excess pending growth.
+  Keep taking repairs. A later comparison may repeat work.
+- Read the committed cut on another thread through bounded ledger
+  reads (§5). Wide histories may still require full scans.
+- Divide temporary disk space equally among follower slots. A large
+  comparison may have to stop even while another share is unused.
 
 ## Status and evidence
 
@@ -485,7 +473,7 @@ rules-2 parent forever, even when the far end has the parent.
 
 **Unsigned.** This specializes §5. All peer limits, timers, admission and
 scheduling choices below are provisional, even where borrowed unchanged.
-Use one ordered duplex connection per pair and RepoId. A lane is one source
+Use the ordered duplex connection supplied by authority. A lane is one source
 and its receiver, named by the source's connection end (dialler or acceptor).
 Each end captures S and the reverse lane's A together. No second comparison.
 
@@ -730,10 +718,12 @@ timers and bookkeeping. Count spare capacity. Spill larger sets.
 codec = (4M + 1 MiB) + 2(M + U) = 1,920 KiB
 follower = codec + U upgrade + M parse + M output + B part + 2M metadata
          + 64 KiB small plan = 2.5625 MiB
-G(p, a) = 4 MiB shared engine scratch + p × follower + a × W
+G(p, a) = 4 MiB shared engine scratch (assumed) + p × follower + a × W
 ~~~
 
-Within 24 MiB reserve **six followers and two incoming pages**.
+Within the provisional 24 MiB **buffer** allowance reserve six
+followers and two shared incoming pages. The 4 MiB scratch assumption
+needs measurement, including capture and writer overlap.
 [The model](../../experiments/sync-model/probe.py) gives 14.25 MiB for
 four followers without shared pages, 18.25 MiB with both places in use,
 23.375 MiB at six with both places (including 384 KiB for small plans),
@@ -775,9 +765,22 @@ bytes. With redb, assemblies, replicas and views their worst-case sum
 already exceeds the host limit. Keep D104 and D137. Require a joint
 run with peers under D104's CPU and memory limits without swap.
 Enforce run A's high-water gate through final reads before serving.
-Count the entire process, including transport, allocator, caches,
-fixpoints, views and D119 checks.
-Reduce budgets on a miss. Their costs and RSS remain unmeasured here.
+G excludes the following costs. Estimate them separately and measure
+them together under the container limit.
+
+- Charge kernel socket buffers to the container. A trial allowance
+  of 2 MiB per lane would add 24 MiB at six duplex connections.
+  Verify actual socket accounting, including connections in proof.
+- Allow one original at the sender per active upload, up to
+  1,048,644 bytes each in v1, in addition to the streaming part.
+- Count the authority draft's four provisional proof places, including
+  upgrade, proof messages and verification scratch. Count TLS handshake
+  and live record buffers for every protected connection. These sizes
+  depend on the transport and remain unmeasured.
+- Include allocator overhead, caches, fixpoints, views and D119 checks.
+  Measure RSS and container usage separately. Reduce budgets on a miss.
+
+### Temporary space and deadlines
 
 - Divide a separate temporary disk quota Z equally between **follower**
   slots. Keep §5 sets, plans, runs and merge passes within Z/6 per
@@ -786,13 +789,16 @@ Reduce budgets on a miss. Their costs and RSS remain unmeasured here.
   ownership before accepting connections. Abort Limit on exhaustion.
   No transfer total cap. Measure reads, pinned pages and spill traffic.
 - For trials estimate the D137 clocks (handshake 5 s, Hello 10 s,
-  message read/write 30 s, 503 write 1 s, drain 5 s), 30 s per required
+  message read/write 30 s, drain 5 s), 30 s per required
   message or blocked credit and 60 s for assembly from Direct or sending
   Want. Drips never extend these. While Queued, display **waiting for
   a transfer place** and suspend only the wait for Ready. Keep normal
   transport liveness checks and cancellation. After sending Ready,
-  require Page on the ordinary deadline. Limit new starts to two per
-  rolling handshake interval across peers. Back off after Busy or 503.
+  require Page on the ordinary deadline. Recorded or Deferred is
+  due only after the writer finishes the page. The sender cannot see
+  writer scheduling, so apply no required-reply clock while waiting
+  for that result. Keep credit, transport liveness, cancellation and
+  deadlines on actual writes. Back off after Busy.
   A fresh comparison can repeat full scans.
 
 ### Load interface
@@ -876,6 +882,11 @@ For `sync_resume`, also require these real cases.
   use under full duplex, the reverse lane and local edits becoming
   runnable during a writer visit. Withdraw permission at idle, after
   queueing and during a transaction. Check disk and publications.
+- Hold a staged page behind other writer jobs longer than the message
+  deadline. Require the link to survive and Recorded to follow commit.
+  Withhold an actual required Page as a timeout control. Stall both
+  large receiving places and check small plans at the threshold and
+  one byte over, including a false byte declaration.
 - Append during worker capture. Include unaliased branches, repository
   history, a pending list just over the limit and an original signature.
   Check frozen membership, error propagation and engine progress while
