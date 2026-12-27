@@ -275,6 +275,16 @@ fn withheld_is_absent() {
     ));
     unchanged(&mut s, &[&frame(w.get("tX"))]);
     assert!(s.is_held(&node(&w, "c0")).unwrap());
+    let child = text_op(&w, "m1", insert(0, "y"), &[], &[w.id("m1"), big.id], 2240);
+    assert_eq!(
+        peer(&mut s, &[&frame(&child)], Pending::PEER_LIMITS).slots,
+        [Some(Response::New(State::Held(Hold::DependsOnHeld)))]
+    );
+    assert!(!s.is_held(&node(&w, "m1")).unwrap());
+    assert_eq!(
+        peer(&mut s, &[&frame(w.get("tm"))], cap).slots,
+        [Some(Response::New(State::Admitted))]
+    );
 }
 
 #[test]

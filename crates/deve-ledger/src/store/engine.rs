@@ -305,7 +305,8 @@ impl<'a, 'db> Engine<'a, 'db> {
     }
 
     fn install_hold(&mut self, op: &Op, state: State) -> Result<()> {
-        if let (Target::Doc(doc), State::Held(_)) = (op.target, state)
+        // DependsOnHeld can cross documents and does not exhaust this one.
+        if let (Target::Doc(doc), State::Held(Hold::CapacityExceeded)) = (op.target, state)
             && self.held.insert(doc)
         {
             let mut row = self.rows.docs(doc)?;
