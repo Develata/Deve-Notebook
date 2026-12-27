@@ -1,6 +1,6 @@
 # Phase 6b, macOS: libraries, the platform layer and the tests
 
-- **Status:** proposed on 2026-12-27, with [`6b.md`](6b.md). No code yet. Where the two differ, `6b.md` counts.
+- **Status:** proposed on 2026-12-27 and revised after one review, with [`6b.md`](6b.md). No code yet. Where the two differ, `6b.md` counts.
 - **How a claim is marked.** **[read]**: in the source or the registry data of the version named. **[tried]**: seen in the [probe](../../experiments/desktop-shell-probe/README.md) on macOS 27.3. **[inferred]**: a conclusion that nothing here shows.
 
 ## Libraries
@@ -23,9 +23,9 @@
 
 **Why not winit with a view of our own for text.** AppKit talks to the first responder. In winit that is winit's own view, and each click makes it first responder again [inferred from its source]. The other way is to change the methods of winit's class at run time, which breaks with its updates.
 
-**What winit would save** is the window, its events and the scale: perhaps 500 to 700 of the 1,900 lines [inferred]. Everything else in this file calls AppKit in both cases.
+**What winit would save** is the window, its events and the scale: perhaps 500 to 700 of the 1,900 lines [inferred]. The rest of this file calls AppKit in both cases.
 
-**What the direct way costs.** We follow changes of macOS ourselves. The calls into AppKit are `unsafe`. Windows and Linux need a platform module of their own, and there winit and softbuffer remain the plan: the boundary in [`6b.md`](6b.md#the-boundary) does not name them. On Windows a text service beside winit's window has the same question of ownership, and that is for its own spec.
+**What the direct way costs.** We follow changes of macOS ourselves, and the calls are `unsafe`. Windows and Linux need a platform module of their own, where winit and softbuffer remain the plan. A text service on Windows has the same question of ownership, and that is for its own spec.
 
 ### Drawing surface
 
@@ -45,7 +45,7 @@ The StickyMD numbers are in the [evidence of the desktop probe](../research/2026
 **AccessKit** 0.25.2 (MIT or Apache-2.0, 4,568 lines) is a tree of plain data and works on all three desktops [read]. So the shell builds one tree, and tests read it on every system. `accesskit_macos` 0.27.3 (2,959 lines) gives it to VoiceOver through an adapter on our view [tried with 0.27.2].
 
 - **What it lacks:** it does not report the selection of an item in a list box [read, a known issue]. The tree of files therefore uses the roles of an outline, to be checked with VoiceOver.
-- **It brings `objc2` 0.5 beside our 0.6** [read]. Both work in one process [tried]. The cost is code size and build time, not measured. An update of the crate removes it.
+- **It brings `objc2` 0.5 beside our 0.6** [read]. Both work in one process [tried]. An update of the crate removes it.
 - **The alternative** is the NSAccessibility protocol by hand: no second `objc2`, but one more tree per platform and no test on Linux.
 
 ### The rest, and what each adopted crate costs
@@ -56,8 +56,8 @@ The StickyMD numbers are in the [evidence of the desktop probe](../research/2026
 | Clipboard | `NSPasteboard` | arboard 3.7.0 would do for text, but drag and drop needs the pasteboard types anyway |
 | Open panel | `NSOpenPanel` | rfd 0.18.0 wraps this one call |
 | Find fonts | Core Text by name, mapped with `memmap2` [tried] | fontdb's way to the system's fonts, `load_system_fonts`, reads every font folder [read in 0.23.0] |
-| Fetch a web image after the gesture | `NSURLSession`, ephemeral: no cookies, no cache | An HTTP and TLS library would be the largest dependency of the program |
-| Decode images | `image` with PNG, JPEG, GIF and WebP only | Written in Rust, one code for all platforms, with limits. Apple's decoder would be no dependency, but a second path per platform |
+| Fetch a web image after the gesture | `NSURLSession`, ephemeral: no cookies, no cache ([below](#web-images)) | An HTTP and TLS library would be the largest dependency of the program |
+| Decode images | `image` with PNG, JPEG, GIF and WebP only | Written in Rust, one code for all platforms. Its limit on memory is no hard one for some formats [read], so the size is checked from the header first. Apple's decoder would be a second path per platform |
 
 | Adopted | Version | Licence | Package, releases in 2026 [read] | In | Windows and Linux |
 |---|---|---|---|---|---|
@@ -68,34 +68,35 @@ The StickyMD numbers are in the [evidence of the desktop probe](../research/2026
 | `memmap2` | 0.9.12 | MIT or Apache-2.0 | 39 kB, 3 | `macos`, as mapping is `unsafe` | the same |
 | `image` | 0.25.10 | MIT or Apache-2.0 | 303 kB, 1 | `deve-shell` | the same |
 | `tiny-skia` | as in `deve-render` | BSD-3-Clause | in the program already | `deve-shell` | the same |
-| `libtest-mimic` | 0.8.2 | MIT or Apache-2.0 | tests only | `deve-desktop` | the same |
+| `libtest-mimic` | 0.8.2 | MIT or Apache-2.0 | tests only | tests of `apps/deve` | the same |
 
-For the window, Windows and Linux would use winit with softbuffer, menus of our own, and `arboard`. That is a direction and no decision. The size that each adds to the program was not measured.
+What each adds to the program's size was not measured. Windows and Linux would add winit, softbuffer and `arboard`, which is a direction and no decision.
 
 ## The platform layer
 
-Everything here is in the module `macos` of `apps/deve-desktop`. It turns system calls into events of `deve-shell`, and effects of `deve-shell` into system calls. It decides nothing about the notebook.
+Everything here is in the module `macos` of `apps/deve-desktop`. It decides nothing about the notebook.
 
 ### Window
 
-- **`NSWindow` with a transparent title bar and full-size content** (D124). The traffic lights stay the system's. Their frame goes to the shell, which keeps the place free. The free area of the top row moves the window through `performWindowDragWithEvent:` [read: the binding exists], and a double click there follows the system's setting.
-- **One `NSView` per window** is first responder, text input client, drop target and accessibility root. It holds no text and no state of the interface.
-- **Size and scale** arrive as one event with points and scale. Moving to a display of another scale sends a new one, and every panel is drawn again.
-- **Closing, minimising and covering** a window tells the shell that it is hidden. Its surfaces go, its documents stay.
+- **`NSWindow` with a transparent title bar and full-size content** (D124). The traffic lights stay the system's. The shell keeps their place free. The free area of the top row moves the window (`performWindowDragWithEvent:` [read]), and a double click there follows the system's setting.
+- **One `NSView` per window** is first responder, drop target and accessibility root. It holds no text and no state of the interface.
+- **Size and scale** arrive as one event with points and scale. At another scale every panel is drawn again.
+- **Minimising and covering** a window tells the shell that it is hidden. Its surfaces go, its documents stay.
+- **Closing asks the shell.** `windowShouldClose:` answers no, and the window closes when the shell says so, by the [rule for leaving](6b.md#leaving-a-document). Quitting answers `NSTerminateLater`, and then yes or no [read: the header]. Our timer and wake-up have to run in the run loop's mode of that time too [inferred].
 
 ### Panels and pixels
 
 - **Each panel of the shell is a `CALayer`** with its frame in points. The platform gives the shell a surface, and the shell draws the panel into it.
 - **The view is flipped,** so y grows downwards. In such a tree of layers the first row of a surface is at the top [tried].
-- **Two surfaces per panel.** A surface that the window server still reads (`isInUse` [read]; that it tells this reliably is [inferred]) is not written. If both are read, that frame waits for the next display cycle.
+- **Two surfaces per panel.** A surface that the window server still reads (`isInUse` [read]; that it tells this reliably is [inferred]) is not written.
 - **Rows are padded to 16 pixels,** because `raster::Target` has no stride. `contentsRect` hides the padding [tried].
-- **Sizes grow in steps of 64 points,** so that a live resize does not allocate at every pixel. The part not used is hidden in the same way.
+- **A side that follows the window grows in steps of 64 points,** so that a live resize does not allocate at every pixel. The part not used is hidden in the same way.
 - **Surfaces carry the sRGB colour space.** Without it a wide display would show other colours [inferred].
-- **Layer changes run without implicit animations,** in the transaction of AppKit's display cycle. That one cycle calls `updateLayer` once, however many events came before it, is [inferred]: it needs a shown window.
+- **Layer changes run without implicit animations,** in the transaction of AppKit's display cycle. That one cycle calls `updateLayer` only once is [inferred].
 
 ### Text input
 
-The view implements `NSTextInputClient` and hands each call to the text target of the shell that has the focus. That is the document or one of the shell's own fields.
+**Each document and each field has an input context of its own,** and the view's `inputContext` gives the one with the focus. The client of a context is a small object that knows its `TargetId` and implements `NSTextInputClient` [read: the header allows any]. So a late call reaches the target for which it was meant, or finds it gone. That late calls keep to their context is [inferred]. If the traces of 6b-3 show one at the new target, then after a switch the view takes text only once a key of its own has come.
 
 | Call | Goes to |
 |---|---|
@@ -107,23 +108,29 @@ The view implements `NSTextInputClient` and hands each call to the text target o
 | `characterIndexForPoint:` | `at(point)` |
 | `doCommandBySelector:` | A table from selectors to commands. So the system's own editing keys work, those that a user changed included |
 
-- **Ranges are UTF-16 offsets,** as Windows uses too. The shell turns them into positions once, at the text target.
+- **Ranges are UTF-16 offsets,** as Windows uses too. What a composition is bound to is in [`6b.md`](6b.md#composition).
 - **Order for a key:** the menu bar first, by AppKit; then the input context; then `doCommandBySelector:`. While a composition is marked, no binding of ours sees a key.
-- **After a change that no input method made,** the view calls `invalidateCharacterCoordinates`. If a change by others touches a composition, the shell ends the composition and the view calls `discardMarkedText`. What input methods do then is [inferred], and the recorder of 6b-3 has to show it.
+- **After a change that no input method made,** the view calls `invalidateCharacterCoordinates`. When the shell has ended a composition, it calls `discardMarkedText`. What input methods do then is [inferred], and the recorder of 6b-3 has to show it.
 - **The accent menu stays on.** StickyMD had to turn it off, because the ranges were dropped.
 - **A recorder** in builds with the feature `trace` writes each of these calls and our answer to a file. It is off in a release. It writes only what is typed into its own test document.
 
 ### Clipboard, drop, menu
 
-- **Copy** writes plain Markdown source. Paste reads plain text.
-- **Drop:** a folder on the window or the Dock icon opens it as a repository. A Markdown file on a folder of the tree becomes a document there. Anything else is refused while the pointer is over it, images included until Phase 4 (D125).
-- **Menu bar:** made from the command catalogue of the shell, with its shortcuts and its enabled states. A menu item sends the ID of a command and nothing else.
+- **Copy** writes plain Markdown source and tells the shell whether the pasteboard took it. Paste reads plain text.
+- **Drop:** a folder on the window or the Dock icon opens it as a repository. Anything else is refused while the pointer is over it: Markdown files until Phase 3, images until the ledger takes them (D125, not before Phase 4).
+- **Menu bar:** made from the command catalogue of the shell. An item sends the ID of a command and nothing else, so it meets the [gate](6b.md#the-gate).
+
+### Web images
+
+- **`http` needs `NSAllowsArbitraryLoads` in `Info.plist`,** since macOS blocks it otherwise [read: Apple's documentation]. The narrower keys do not fit, since nobody knows the hosts before. `https` keeps the ordinary check of the certificate and loses Apple's stricter one. The desktop makes no other web request.
+- **Redirects** come to our delegate, which can refuse them [read: the header]. The rule is in [`6b.md`](6b.md#fonts-and-images).
+- **For a host in the local network** macOS can ask the reader, with the reason in `NSLocalNetworkUsageDescription` [read: the same].
 
 ### Accessibility
 
 - The adapter gets a tree only after a screen reader asked for one. Then it gets changes only.
 - **The document is one text area** with a run for each displayed line (`Layout::lines`). A formula is a run with its TeX source as label. Lines outside the view are not in the tree: scrolling brings them.
-- **Every control** has a role, a name from the catalogue of texts and its actions. Tests find controls by role and name, so a control without them cannot be tested.
+- **Every control** has a role, a name from the catalogue of texts and its actions. Tests find controls by role and name, so a control without them cannot be tested. An action that changes text meets the gate.
 
 ## Tests
 
@@ -132,52 +139,58 @@ The view implements `NSTextInputClient` and hands each call to the text target o
 | Level | What runs | How input goes in | What is checked |
 |---|---|---|---|
 | **1** | `deve-shell` with a real `deve` host, no window system | Events of the shell | Effects, accessibility tree, panels, what the host holds afterwards |
-| **2** | The whole application with a real host in one process, policy `Prohibited`, its window never shown | `window.sendEvent` for pointer and scroll, `performKeyEquivalent:`, direct calls of `NSTextInputClient` | The tree through NSAccessibility, bytes of the surfaces, what the host holds, timers, processor time |
+| **2** | The whole application in the process of the test, policy `Prohibited`, its window never shown. It starts the real `deve` program as a child. Only a test that stops a host at one point runs it in process | `window.sendEvent` for pointer and scroll, `performKeyEquivalent:`, direct calls of `NSTextInputClient` | The tree through NSAccessibility, bytes of the surfaces, what the host holds, timers, processor time |
 | **3** | The packaged application in the macOS machine of the [UI spike](../../experiments/ui-spike/macos/README.md) | Events posted inside the guest | Screenshots, the accessibility API from another process, real Pinyin |
 
-- **What counts for the matrix is levels 2 and 3:** surface `desktop`. A run of `deve-shell` alone says nothing about the Mac application. Level 1 is where the many cases are, and it runs in CI as ordinary tests without rows. CI has no macOS runner, so level 2 runs where the full gates run.
-- **A window that is never shown counts as hidden,** and a hidden window has no surfaces. So the platform layer has one function that takes "visible, in front, scale" from the window's delegate. A test calls it, and then calls the function that `updateLayer` calls. That AppKit calls both at the right time is shown at level 3 only.
+- **What counts for the matrix is levels 2 and 3:** surface `desktop`. Level 1 has the many cases, and runs in CI as ordinary tests without rows. CI has no macOS runner, so level 2 runs where the full gates run.
+- **A window that is never shown counts as hidden,** and a hidden window has no surfaces. So the platform layer has one function that takes "visible, in front, scale" from the window's delegate. A test calls it, and then calls the function that `updateLayer` calls. That AppKit calls both at the right time is shown at level 3 only. To make surfaces busy, a test uses `incrementUseCount` [read: the header].
 - **Level 2 never hands a key to the input context.** With an input method selected that could open its window on the desktop. A dead key does not compose there anyway [tried]. So a test calls `insertText:`, `setMarkedText:` and `doCommandBySelector:` itself.
 - **Level 2 uses a pasteboard of its own name,** never the general one.
-- **AppKit wants the main thread,** which Rust's test harness does not give. So this one test target has `harness = false` and `libtest-mimic` with one thread, which lists its tests for nextest. `accesskit_macos` is tested in this way [read, its dependency].
-- **Pictures are compared only at level 1,** with the fonts that `deve-render` has built in, so an update of macOS changes nothing. With system fonts the tests check facts: no missing glyph for Chinese, the caret inside its line, no two controls overlapping.
-- **Level 3 is started by a person.** The connection to the machine worked only from Terminal.app, because of the Local Network permission. A script does the rest and writes the report. **Whether posted keys reach the Pinyin input method was prepared there and never run.** If they do not, the proof of F6 is by hand.
-- **The tests of level 1 with a host** live in `apps/deve/tests`, beside `editor_adapter_*`, with `deve-shell` as a dev-dependency.
+- **AppKit wants the main thread,** which Rust's test harness does not give. So the target of level 2 has `harness = false` and `libtest-mimic` with one thread, which lists its tests for nextest, and none on Linux. `accesskit_macos` is tested in this way [read, its dependency].
+- **Pictures are compared only at level 1,** with the fonts that `deve-render` has built in, so an update of macOS changes nothing. With system fonts the tests check facts, such as no missing glyph for Chinese.
+- **Level 3 is started by a person.** The connection worked only from Terminal.app, because of the Local Network permission. A script does the rest. **Whether posted keys reach the Pinyin input method was prepared there and never run.** If they do not, the proof of F6 with Pinyin is by hand.
+- **The tests with a host** live in `apps/deve/tests`, beside `editor_adapter_*`, since Cargo gives the path of `deve` only to tests of its own package.
 
 ### Rows
 
-They enter `flows.toml` as `planned` in the first part, and each becomes `required` with its own. The promise is the text to quote. Surface `desktop` and lane `macos`, unless the row says otherwise. `F` is the [flow](6b.md#the-first-version).
+They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146), and each becomes `required` with its own. Surface `desktop`, lane `macos` and kind `gate`, unless the row says otherwise. `F` is the [flow](6b.md#the-first-version).
 
 | Row | F | Promise | Due |
 |---|---|---|---|
-| `desktop_dependency_boundary` (`library`, `pr`) | | `deve-shell` depends on no window system, engine or ledger, and builds for Linux, Windows and macOS. | 6b-1 |
-| `desktop_open_document` | F1 | The application starts a host if none runs, joins one that the CLI started, and shows the document. | 6b-1 |
-| `desktop_no_host` | F1 | If no host can start, the window says why and what to do, and does not start one after another. | 6b-1 |
-| `desktop_idle` | | Ten seconds after the last input, with nothing left to send or to save, the application has no timer and uses no processor time. | 6b-1 |
+| `desktop_dependency_boundary` (`external`, `pr`, like `client_dependency_boundary`) | | The dependencies of `deve-shell`, on all targets, name no `objc2`, `winit`, `deve-core`, `deve-ledger`, `deve-crdt` or `redb`. | 6b-1 |
+| `desktop_open_document` | F1 | The application starts the `deve` program if no host runs, joins a host that the CLI started, and shows the document. | 6b-1 |
+| `desktop_opening` | F1 | An opening says what it waits for and can be cancelled, and a host that cannot start is not tried without end. | 6b-1 |
+| `desktop_idle` | | Ten seconds after the last input, with no work left, the application has no timer and uses no processor time. | 6b-1 |
+| `desktop_last_frame` | F4 | The last change is drawn, also if both surfaces were busy or a preview was put off. | 6b-2 |
 | `desktop_typing` | F4 | Typed and undone text reaches the host, and a change by another client appears while the caret keeps its place. | 6b-2 |
-| `desktop_clipboard` | F4 | Copy gives the Markdown source, cut also removes it, and paste inserts plain text. | 6b-2 |
+| `desktop_clipboard` | F4 | Copy gives the Markdown source, cut removes the text only once the clipboard has it, and paste inserts plain text. | 6b-2 |
 | `desktop_modes` | F5 | Live, source and split edit one text, and a preview changes nothing. | 6b-2 |
-| `desktop_read_only` | F4 | Without an author the document opens, says that this device cannot write here, and takes no input. | 6b-2 |
+| `desktop_read_only` | F4 | Without an author, in a preview or while paused, no key, paste, cut, undo, menu item or input method changes the text, and the window says why. | 6b-2 |
+| `desktop_saved` | F4 | The window says "saved" only when the host has settled every edit, a deletion included. | 6b-2 |
+| `desktop_leave` | F9 | Closing or quitting right after a key keeps every character, also without a host, and if the disk refuses the document stays open and says so. | 6b-2 |
 | `desktop_text_client_trace` | F6 | Replaying a recorded trace of an input method in a field gives the text and the answers of the trace. | 6b-3 |
 | `desktop_tree` | F2 | Create, rename, move, delete and put back work from the tree, and changes by others appear in it. | 6b-4 |
-| `desktop_tabs` | F3 | A tab that comes back shows the same mode, scroll position and selection, with never more than four subscriptions open. | 6b-4 |
+| `desktop_tree_resend` | F2 | A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end. | 6b-4 |
+| `desktop_tabs` | F3 | With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others. | 6b-4 |
 | `desktop_outline` | F7 | The outline has every heading, shows the current one, and a choice moves the text there. | 6b-5 |
 | `desktop_commands` | F12 | Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work. | 6b-5 |
 | `desktop_theme` | F11 | A change of the system's appearance redraws every panel and changes no text. | 6b-5 |
 | `desktop_link` | F8 | A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. | 6b-5 |
 | `desktop_composition_trace` | F6 | Replaying a recorded trace in live mode shows the composition in the text, and only its commit reaches the host. | 6b-6 |
+| `desktop_composition_bound` | F6 | A composition ends once, in the document and at the place where it began, after changes by others, a change of tab or a late call. | 6b-6 |
 | `desktop_vm_pinyin` (`external`) | F6 | Pinyin composes inside the text in live mode, and its candidate window stands at the caret. | 6b-6 |
 | `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. | 6b-7 |
-| `desktop_drafts` | F9 | Text that was refused or left by a crash comes back with put back, copy and discard. | 6b-7 |
-| `desktop_quit` | F9 | Quitting without a host keeps every typed character for the next start. | 6b-7 |
+| `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. | 6b-7 |
 | `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. | 6b-7 |
 | `desktop_one_process` | F1 | A second process on the same state directory says that Deve is running and ends with code 1. | 6b-7 |
 | `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. | 6b-7 |
-| `desktop_remote_image` | F8 | Opening a document with web images makes no request, and the reader's click makes exactly one, for that image. | 6b-8 |
-| `desktop_drop` | F2 | A Markdown file dropped on a folder becomes a document there, and anything that cannot be taken is refused before the drop. | 6b-8 |
-| `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, and can press every button. | 6b-8 |
-| `desktop_vm_window` (`external`) | F1 | In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, and a second start brings it to the front. | 6b-8 |
-| `desktop_latency` (`external`, observation) | | p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages. | 6a-gate |
+| `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. | 6b-8 |
+| `desktop_drop` | F1 | A folder dropped on the window opens as a repository, and anything else is refused before the drop. | 6b-8 |
+| `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. | 6b-8 |
+| `desktop_vm_window` (`external`) | F1 | In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front. | 6b-8 |
+| `desktop_latency` (`external`) | F4 | p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages. | 6a-gate |
+
+**Level 1 has the cases behind these rows,** each with a control: a key and a close at once; a disk that refuses; a broken layout, no host and a late commit together; a crash before and after a tree command is sent; `😀ab` with a composition over `a` while others type before it and the tab changes; two edits of a formula within 40 ms.
 
 ### Only a person can check
 
