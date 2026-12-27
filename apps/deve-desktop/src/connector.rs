@@ -16,7 +16,7 @@ struct Local {
     device: PathBuf,
 }
 
-fn refused(error: StartError) -> ConnectError {
+fn refused(error: StartError, program: &std::path::Path) -> ConnectError {
     use ConnectError::{Final, Later};
     match error {
         StartError::Final(FinalError::Repository) => Final("ClientWrongHost".into()),
@@ -37,7 +37,10 @@ fn refused(error: StartError) -> ConnectError {
         StartError::HostStartTimeout { .. } => Later("StartTimeout".into()),
         StartError::HostDied { .. } => Later("StartFailed".into()),
         StartError::StoreLocked => Later("StoreLocked".into()),
-        StartError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        StartError::Io(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && matches!(program.try_exists(), Ok(false)) =>
+        {
             Later("ProgramMissing".into())
         }
         StartError::Io(_) => Later("LocalIo".into()),
@@ -52,11 +55,18 @@ fn terminal_refusals_are_not_retried() {
         (FinalError::Capability, "Incompatible"),
     ] {
         assert!(
-            matches!(refused(StartError::Final(error)),
+            matches!(refused(StartError::Final(error), &std::env::current_exe().unwrap()),
             ConnectError::Final(code) if code.as_str() == expected),
             "{error:?}"
         );
     }
+}
+
+#[test]
+fn other_missing_paths_do_not_blame_the_program() {
+    let error = StartError::Io(std::io::ErrorKind::NotFound.into());
+    assert!(matches!(refused(error, &std::env::current_exe().unwrap()),
+        ConnectError::Later(code) if code.as_str() == "LocalIo"));
 }
 
 impl Local {
@@ -69,6 +79,7 @@ impl Local {
                     launch::Config::new(repo, instance, uid(), Duration::from_secs(30));
                 config.runtime_dir = self.options.runtime.clone();
                 config.hello.client.name = "deve-desktop".into();
+                let local = self.clone();
                 let env = launch::Env {
                     child: Box::new(move || {
                         launch::host_command(launch::Host {
@@ -83,7 +94,7 @@ impl Local {
                 };
                 launch::start_after(config, env, &mut damaged)
                     .await
-                    .map_err(refused)
+                    .map_err(|e| refused(e, &local.options.program))
             }
         };
         Attempt { result, damaged }

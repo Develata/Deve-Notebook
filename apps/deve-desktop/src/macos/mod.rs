@@ -313,7 +313,12 @@ impl View {
                 s.quitting = false;
             }
             (
-                s.visible && s.shell.marked() && s.surfaces.iter().all(|l| l.retry.is_none()),
+                s.visible
+                    && s.shell
+                        .panels()
+                        .iter()
+                        .zip(&s.surfaces)
+                        .any(|(p, l)| p.dirty && l.retry.is_none()),
                 quit,
                 result,
                 s.shown,
@@ -383,10 +388,10 @@ impl View {
         } else {
             60
         };
-        let retry_at = now.saturating_add(1000u64.div_ceil(hz as u64));
+        let interval = 1000u64.div_ceil(hz as u64);
         for (i, surface) in s.surfaces.iter_mut().enumerate() {
             let id = s.shell.panels()[i].id;
-            surface.show(&layer, &mut s.shell, id, s.scale, retry_at);
+            surface.show(&layer, &mut s.shell, id, s.scale, now, interval);
         }
         s.schedule(self, now);
     }

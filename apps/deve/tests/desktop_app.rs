@@ -346,11 +346,19 @@ mod cases {
         locked(&app, "AuthorNotBound");
         close(app);
         let (mut f, p, doc, _) = page();
-        let (front, _) = common::relay::behind(&mut f, |raw| {
-            if common::relay::method(raw) == "doc.edit" {
-                common::relay::Fate::Cut
-            } else {
-                common::relay::Fate::Pass
+        // Hold the resumed session at Access::Paused("Settling").
+        // Otherwise a reconnect can finish in the middle of the assertions.
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cut = AtomicBool::new(false);
+        let (front, _) = common::relay::behind(&mut f, move |raw| {
+            match common::relay::method(raw).as_str() {
+                "hello" => common::relay::Fate::Pass,
+                "doc.edit" => {
+                    cut.store(true, Ordering::SeqCst);
+                    common::relay::Fate::Cut
+                }
+                _ if cut.load(Ordering::SeqCst) => common::relay::Fate::Hold,
+                _ => common::relay::Fate::Pass,
             }
         });
         cli(&f, &p);
@@ -362,8 +370,8 @@ mod cases {
         menu(&app, View(Mode::Live));
         app.insert("offline", None);
         app.front(false);
-        until(&app, || status(&app).contains("paused"));
-        locked(&app, "paused");
+        wait(&app, Role::Status, "Checking previous changes…");
+        locked(&app, "Checking previous changes…");
         close(app);
     }
     fn desktop_saved() {
@@ -621,6 +629,18 @@ mod cases {
         let spent = cpu() - start;
         assert_eq!(app.activity(), (count, timer, calls));
         assert!(spent < Duration::from_millis(10), "idle CPU {spent:?}");
+        // A scale rounding the height to zero forces a draw error.
+        app.visibility(true, true, 0.0001);
+        app.display();
+        assert_eq!(app.activity().1, Some(10_017));
+        now.set(10_017);
+        app.tick();
+        app.display();
+        assert_eq!(app.activity().1, Some(10_051));
+        now.set(10_051);
+        app.visibility(true, true, 1.);
+        app.display();
+        assert_eq!(app.activity().1, Some(20_051));
         app.visibility(false, false, 1.);
         assert_eq!(app.activity().0, 0);
         close(app);

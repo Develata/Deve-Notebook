@@ -96,6 +96,7 @@ pub(super) struct Surfaces {
     pub front: Option<Buffer>,
     pub back: Option<Buffer>,
     pub retry: Option<u64>,
+    failures: u32,
 }
 
 fn transaction(change: impl FnOnce()) {
@@ -112,6 +113,7 @@ impl Surfaces {
             front: None,
             back: None,
             retry: None,
+            failures: 0,
         }
     }
     pub fn hide(&mut self) {
@@ -120,6 +122,7 @@ impl Surfaces {
         self.front = None;
         self.back = None;
         self.retry = None;
+        self.failures = 0;
     }
     pub fn show(
         &mut self,
@@ -127,10 +130,11 @@ impl Surfaces {
         shell: &mut Shell,
         id: PanelId,
         scale: f64,
-        retry_at: u64,
+        now: u64,
+        interval: u64,
     ) {
         let panel = shell.panels()[id as usize];
-        if !panel.dirty {
+        if !panel.dirty || self.retry.is_some_and(|t| t > now) {
             return;
         }
         let Some(rect) = panel.frame else {
@@ -144,7 +148,6 @@ impl Surfaces {
         let width = extent(size.width).next_multiple_of(16);
         let height = extent(size.height);
         let visible = (size.height * scale).round() as usize;
-        self.retry = Some(retry_at);
         if self
             .back
             .as_ref()
@@ -155,10 +158,23 @@ impl Surfaces {
         if self.back.is_none() {
             self.back = allocate(width, height);
         }
-        let Some(buffer) = &self.back else { return };
-        if !paint(id, buffer, shell, width, visible) {
+        // A busy buffer needs one refresh. Repeated allocation or
+        // drawing failures may last much longer than a display cycle.
+        if self.back.as_ref().is_some_and(|s| s.is_in_use()) {
+            self.retry = Some(now.saturating_add(interval));
             return;
         }
+        let Some(buffer) = self
+            .back
+            .as_ref()
+            .filter(|s| paint(id, s, shell, width, visible))
+        else {
+            let delay = (interval << self.failures).min(1000);
+            self.failures = (self.failures + 1).min(10);
+            self.retry = Some(now.saturating_add(delay));
+            return;
+        };
+        self.failures = 0;
         transaction(|| {
             if self.layer.superlayer().is_none() {
                 root.addSublayer(&self.layer);

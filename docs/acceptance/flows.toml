@@ -8522,7 +8522,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_opening" }]
 
 [[flows]]
 id = "desktop_idle"
-outcome = "Ten seconds after the last input, with no work left, the application has no timer and uses no processor time."
+outcome = "With work complete the application has no timer or CPU activity after ten seconds. Busy surfaces retry next frame and repeated drawing errors back off."
 surface = "desktop"
 due = "6b-1"
 spec = "docs/work/6b-platform.md#Rows"

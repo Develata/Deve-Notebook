@@ -8,6 +8,25 @@ fn main() -> ExitCode {
 }
 
 #[cfg(target_os = "macos")]
+fn sibling(path: std::path::PathBuf) -> std::io::Result<std::path::PathBuf> {
+    Ok(path.canonicalize()?.with_file_name("deve"))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn a_link_uses_the_real_sibling() {
+    let link = std::env::temp_dir().join(format!("desktop-link-{}", std::process::id()));
+    let exe = std::env::current_exe().unwrap();
+    std::os::unix::fs::symlink(&exe, &link).unwrap();
+    let found = sibling(link.clone());
+    std::fs::remove_file(link).unwrap();
+    assert_eq!(
+        found.unwrap(),
+        exe.canonicalize().unwrap().with_file_name("deve")
+    );
+}
+
+#[cfg(target_os = "macos")]
 fn main() -> ExitCode {
     use deve_desktop::{Application, Options, arguments};
     let Some((store, doc)) = arguments(std::env::args_os().skip(1)) else {
@@ -18,8 +37,8 @@ fn main() -> ExitCode {
         let root =
             deve_local::state::default_root().map_err(|_| "Cannot find the state directory.")?;
         let program = std::env::current_exe()
-            .map_err(|_| "Cannot locate the application.")?
-            .with_file_name("deve");
+            .and_then(sibling)
+            .map_err(|_| "Cannot locate the application.")?;
         let start = std::time::Instant::now();
         let app = Application::new(
             Options {
