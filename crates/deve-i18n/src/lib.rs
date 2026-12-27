@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+mod time;
+
 /// The two catalogues shipped with Deve.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Locale {
