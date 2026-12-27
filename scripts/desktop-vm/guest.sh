@@ -72,13 +72,14 @@ if test "$mode" = hand; then
       return) step="Press Return." ;;
       cancel) step="Press Escape." ;;
       edit) step="Press Left, Right, Backspace, o and Space." ;;
+      click) step="At the scripted click the old candidates must vanish. Type ao and Space. Fail if the old syllable continues or the new input is ignored." ;;
       candidate) step="Choose a candidate with the pointer immediately after the scripted click." ;;
       picker) step="Choose an emoji with the pointer from the guest Character Viewer after the scripted click." ;;
       quit) step="Wait for the scripted quit after the third mark." ;;
       *) step="Press Space." ;;
     esac
     keys=nihao
-    case "$name" in quit|candidate|picker) keys=nih ;; esac
+    case "$name" in quit|candidate|picker|click) keys=nih ;; esac
     printf '%s %s — Type %s in Deve. %s\n' "$target" "$name" "$keys" "$step"
     printf 'Quit Deve if still open, then press Return here.\n'
     read -r answer

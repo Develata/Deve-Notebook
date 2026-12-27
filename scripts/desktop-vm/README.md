@@ -12,4 +12,10 @@ Select ABC in the guest and run `python3 -I scripts/desktop-vm/run.py accent`. C
 
 Each run prints its directory under the common Git directory's `deve/evidence/desktop-vm`. Inspect the call order, marked range and selection over existing text, requests for surrounding text and UTF-16 replacements, changes before, after and inside, and callbacks after cancel, pause, focus switch or quit. Compare both clients and the final checkout. In particular check whether the input method notices the context switch and whether the first input at a new target can be a stale commit. Click and switch cases act on the third nonempty mark. Pause simulates loss of write access. The guest driver checks the configured source before posting.
 
+### Required observations during the click case
+
+1. With Pinyin, watch the document case. Type `nih` in hand mode. On the third mark the scripted click must commit the preedit once and dismiss the old candidates. Check `document-click/app.log` for `discardMarkedText returned`. Missing log, lingering candidates or the old syllable continuing into the next one fails the check.
+2. Still in the document, type `ao` then Space (the automatic driver sends the same sequence). In `trace.jsonl` after the click require a `Key` with the A key code (0), then a fresh mark and commit. Check the new text at the click in `final.md`. Missing key, ignored letters or a duplicate old commit fails. Repeat from the field and check which client takes the next key.
+3. If the transition went by too quickly, repeat in hand mode. Keep both attempts. In the picker and candidate cases use only the pointer after the click. Record whether a late commit and deliberate keyless input can be told apart.
+
 Replay one downloaded file with `DEVE_REPLAY=/path/to/trace.jsonl cargo test --locked -p deve --test desktop_app made_input_traces`. This also checks the synthetic cases in `apps/deve/tests/desktop_app/made`. Do not count them as evidence of an input method. A person still needs to try the ordinary build with their own input method.

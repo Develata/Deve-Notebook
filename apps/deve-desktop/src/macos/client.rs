@@ -9,8 +9,9 @@ pub(super) struct Owner {
     id: TargetId,
 }
 pub(super) struct Binding {
-    pub client: Retained<TextClient>,
+    // Fields drop in declaration order. The context does not retain its client.
     context: Option<Retained<NSTextInputContext>>,
+    pub client: Retained<TextClient>,
 }
 impl Binding {
     pub fn new(view: &View, id: TargetId) -> Self {

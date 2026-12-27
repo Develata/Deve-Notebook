@@ -114,9 +114,12 @@ define_class!(
         fn accepts(&self)->bool{true}
         #[unsafe(method(keyDown:))]
         fn key(&self,event:&NSEvent){
-            if let Some(client) = self.client() && let Some(context) = self.inputContext() {
+            if let Some(client) = self.client() {
+                let context = self.inputContext();
                 client.dispatch(Call::Key, Some((event.keyCode(), event.isARepeat())));
-                context.handleEvent(event);
+                if let Some(context) = context {
+                    context.handleEvent(event);
+                }
             }
         }
         #[unsafe(method_id(inputContext))]
@@ -336,6 +339,8 @@ impl View {
             && let Some(context) = self.context(id)
         {
             context.discardMarkedText();
+            #[cfg(feature = "trace")]
+            eprintln!("discardMarkedText returned");
         }
         if shown
             && invalidate
@@ -677,9 +682,14 @@ impl Application {
             }
         }
     }
-    /// A physical key boundary without an event or input context.
+    /// Call our responder directly. No event posting and no input context.
     pub fn key(&self) {
-        self.view.client().unwrap().call(Call::Key);
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        assert!(self.view.inputContext().is_none());
+        let key = NSString::from_str("a");
+        let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::empty(),0.,self.window.windowNumber(),None,&key,&key,false,0).unwrap();
+        self.view.keyDown(&event);
     }
     /// Exercise the client directly, including the empty-mark cancellation.
     pub fn mark(&self, text: &str) {
@@ -714,7 +724,13 @@ impl Application {
             let rect = c.firstRectForCharacterRange_actualRange(NSRange::new(3, 0), &mut actual);
             (word, rect)
         };
+        let local = self
+            .view
+            .convertRect_fromView(self.window.convertRectFromScreen(rect), None);
         let ok = c.hasMarkedText()
+            && matches!(c.call(Call::Rect(Some(3..3))), deve_shell::Answer::Rect(r, _)
+                if (local.origin.x - f64::from(r.x)).abs() < 0.01
+                    && (local.origin.y - f64::from(r.y)).abs() < 0.01)
             && c.markedRange() == NSRange::new(0, 8)
             && c.selectedRange() == NSRange::new(8, 0)
             && actual == NSRange::new(2, 2)

@@ -432,10 +432,15 @@ mod cases {
         assert!(after.1 > before.1);
         app.insert("late", None);
         assert_eq!(body(&app), "z中文");
+        let calls = app.activity().2;
         app.key();
+        assert!(app.activity().2 > calls);
+        app.insert("a", None);
+        assert_eq!(body(&app), "za中文");
         assert_eq!(status(&app), "Saving…");
         app.front(false);
         wait(&app, Role::Status, "Saved");
+        app.command("deleteBackward:");
         app.command("deleteBackward:");
         assert_eq!(status(&app), "Saving…");
         app.front(false);
