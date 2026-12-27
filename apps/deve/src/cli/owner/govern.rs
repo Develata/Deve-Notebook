@@ -7,7 +7,7 @@ use crate::{
     cli::{
         Found,
         args::{CAPS, Granted, Sign},
-        entry::{Notices, file, hex},
+        entry::{NO_AUTHOR, Notices, file, hex},
         error::Failure,
         output::{Answer, End, Object, Output, line},
         read::utc,
@@ -278,10 +278,7 @@ fn statement(grant: &Grant) -> Vec<String> {
 async fn confirm(grant: &Grant, takes: bool, until: Option<Instant>) -> Result<(), End> {
     let mut lines = statement(grant);
     if takes {
-        lines.push(
-            "The device has no author of its own after this grant: its later commands get AuthorNotBound"
-                .to_owned(),
-        );
+        lines.push(NO_AUTHOR.to_owned());
     }
     match confirmed(lines, until).await? {
         Some(true) => Ok(()),
@@ -307,21 +304,19 @@ impl Govern<'_, '_> {
         }
     }
 
-    /// Whether the device has a default author now, and none after this grant. The rule is
-    /// the ledger's, asked twice.
+    /// Whether the device has a default author now, and none after this grant.
     async fn takes_default_author(&mut self, grant: &Grant) -> Result<bool, End> {
         let (until, repo) = (self.found.until, self.found.place.repo);
         let client = self.link.client().await?;
         let rows = within(until, author_rows(client, grant.grantee)).await?;
         let mut rows = rows.map_err(|error| Failure::seam(error, self.found.place.real(), repo))?;
-        let before = rows.read().author;
+        // It has no ID yet, and nothing revokes what has none.
+        let id = OpId([0; 32]);
         let authors = grant.authors.iter();
-        rows.push(AuthorRow::Grant {
-            // It has no ID yet, and nothing revokes what has none.
-            id: OpId([0; 32]),
-            authors: authors.map(|author| (author.actor, author.kind)).collect(),
-        });
-        Ok(before.is_some() && rows.read().author.is_none())
+        let authors = authors.map(|author| (author.actor, author.kind)).collect();
+        rows.push(AuthorRow::Grant { id, authors });
+        let now = rows.standing(id).expect("just added");
+        Ok(now.takes_default_author)
     }
 
     /// The version of `--at`, by its heads.

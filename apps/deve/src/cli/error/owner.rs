@@ -64,7 +64,7 @@ impl Failure {
     fn no_record() -> Self {
         Self::new(
             "InitNoRecord",
-            "this store has no first request here: `deve init` makes one",
+            "this store has no first request here. Only if you know that no ledger was ever begun with this root, `deve init` makes one. Otherwise restore that ledger, and attach this machine to it with `deve init --adopt`",
         )
     }
 

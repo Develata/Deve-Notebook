@@ -22,7 +22,8 @@ const AT_ONCE: Patience = Patience::For(Duration::ZERO);
 pub struct Left {
     /// The device's live grants that the revocation did not cover.
     pub outside: Vec<OpId>,
-    /// Its live grants whose revocation had committed: the store went back to before it.
+    /// Its live grants that the revocation covered and did not spare. Each had a revocation
+    /// that committed, this one or another: the store went back to before it.
     pub live_again: Vec<OpId>,
     /// The entries of a `grant` to it that have no terminal receipt now.
     pub journal: Vec<EntryId>,
@@ -45,8 +46,8 @@ pub struct Device<'a> {
     pub key: SignerKey,
     /// Its grants that the revocation is of, in ID order.
     pub covered: &'a [OpId],
-    /// Those of them whose revocation committed.
-    pub revoked: Vec<OpId>,
+    /// Those of them that it left as they were, since the host rejected a part, in ID order.
+    pub spared: &'a [OpId],
 }
 
 /// Look once. `grants` knows an entry that can give the device rights, and `here` one of this
@@ -81,11 +82,11 @@ pub fn left(
         }
     }
     from.sync()?;
-    let mut outside = entries::live(store, device.key)?;
-    // One that nobody revoked yet, or whose revocation was rejected, is live as it should be.
-    let live_again = outside.extract_if(.., |grant| device.revoked.contains(grant));
-    let live_again = live_again.collect();
-    outside.retain(|grant| device.covered.binary_search(grant).is_err());
+    let is_in = |grants: &[OpId], grant: &OpId| grants.binary_search(grant).is_ok();
+    let live = entries::live(store, device.key)?.into_iter();
+    let (mut live_again, outside): (Vec<_>, _) =
+        live.partition(|grant| is_in(device.covered, grant));
+    live_again.retain(|grant| !is_in(device.spared, grant));
     Ok(Left {
         outside,
         live_again,
@@ -223,7 +224,7 @@ mod tests {
             let device = Device {
                 key: DEVICE,
                 covered: &[1, 2, 3].map(|n| OpId([n; 32])),
-                revoked: vec![OpId([3; 32]), OpId([2; 32])],
+                spared: &[OpId([1; 32])],
             };
             let to_it = |head: &Head| {
                 head.method == GRANT && head.target.as_ref().is_some_and(|at| at.id == DEVICE.0)
@@ -265,7 +266,7 @@ mod tests {
     }
 
     /// Whatever has no receipt here and now is named, and so is a live grant that the
-    /// revocation did not cover, or whose revocation is gone.
+    /// revocation did not cover, or whose revocation is gone, whoever made that one.
     #[test]
     fn what_can_still_give_rights_is_named() {
         let setup = Setup::new();

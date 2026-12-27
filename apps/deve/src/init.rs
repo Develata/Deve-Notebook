@@ -601,7 +601,9 @@ pub(crate) fn run<O: Opener>(
     let repo = root.repo_id();
     progress.repo.set(Some(repo));
     let descriptor = descriptor_of(&root);
-    if adopt {
+    // Also one that is there: a killed adoption can have left it without an fsync, and a pin
+    // that outlives it looks like a creation that was stopped.
+    if adopt || adopted.is_some() {
         publish(&dir, ADOPTED, &repo.0, until)?;
         checkpoint("adoption-published");
     }

@@ -403,6 +403,44 @@ fn a_program_is_told_what_a_grant_takes_away() {
     });
 }
 
+/// The same of a grant that an earlier command left: it is judged by what was signed then,
+/// whether the host has it already, and also after its lease.
+#[test]
+fn a_recovered_grant_says_what_it_takes_away() {
+    with_cli_within(LONG, async {
+        let (f, _) = founded().await;
+        let _host = f.start();
+        for (n, step) in [(0x5c, "Sync"), (0x5d, "Give(Committed)")] {
+            let (key, target) = device(n);
+            committed(&signs(&f, &["grant"], &plain(&target, "new:person:P")));
+            for (author, takes) in [("new:external_editor", false), ("new:agent:R", true)] {
+                let args = [&plain(&target, author)[..], &["--lease", "1"]].concat();
+                let killed = killed_signing(&f, &["grant"], &args, step);
+                assert_eq!(killed.as_deref(), Ok(step));
+                std::thread::sleep(Duration::from_millis(2100));
+                let again = signs(&f, &["grant"], &args);
+                assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
+                let said = again.earlier().get("takes_default_author");
+                assert_eq!(said, takes.then_some(&json!(true)), "{step} {author}");
+                assert_eq!(again.earlier()["revoked"], false);
+            }
+            assert_eq!(rights(&f, key).await.len(), 3);
+        }
+
+        // People get a line of it.
+        let (_, target) = device(0x5e);
+        committed(&signs(&f, &["grant"], &plain(&target, "new:person:P")));
+        let args = plain(&target, "new:agent:R");
+        killed_signing(&f, &["grant"], &args, "Sync").unwrap();
+        let mut command = owner(&f, &["grant"], &args);
+        with_passphrase(&mut command);
+        let ((exit, out, err), _) = converse(command, script([]));
+        assert_eq!(exit, 1);
+        let line = "The device has no author of its own after this grant";
+        assert!(format!("{out}{err}").contains(line), "{out}{err}");
+    });
+}
+
 /// Another grant for the device commits after the user said yes. The question was answered
 /// for a grant that took nothing away, so it is asked again.
 #[test]

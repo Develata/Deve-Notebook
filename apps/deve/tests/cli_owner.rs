@@ -118,6 +118,23 @@ fn the_usable_script_removes_only_what_it_made() {
         );
         assert_eq!(fs::read_to_string(here.join("kept")).unwrap(), "here");
     }
+
+    // Now it has a name that the script could have made. Nothing in it is asked to go but
+    // what the script puts there, and here that is gone at the end.
+    for mine in ["run", "d"] {
+        let theirs = tempfile::Builder::new()
+            .prefix("deve-usable.")
+            .tempdir_in("/tmp")
+            .unwrap();
+        fs::create_dir(theirs.path().join(mine)).unwrap();
+        fs::write(theirs.path().join(mine).join("kept"), "theirs").unwrap();
+        let gives = format!("echo '{}'", theirs.path().display());
+        let (good, said) = usable(&here, &[("mktemp", &gives)]);
+        assert!(!good, "{said}");
+        let kept = fs::read_to_string(theirs.path().join(mine).join("kept"));
+        assert_eq!(kept.unwrap(), "theirs");
+        assert_eq!(fs::read_dir(theirs.path()).unwrap().count(), 1, "{said}");
+    }
 }
 
 /// A list of processes that cannot be read is not a list without a host. Only the third one

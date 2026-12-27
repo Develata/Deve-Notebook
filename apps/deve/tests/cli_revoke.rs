@@ -836,6 +836,129 @@ fn a_batch_that_the_host_rejects() {
     });
 }
 
+/// The status of a batch cannot be had when the journal is looked at, and then it is a
+/// rejection. The batch before it has its receipt, so the end says that it committed.
+#[test]
+fn a_late_rejection_leaves_what_had_committed() {
+    with_cli_within(LONG, async {
+        let (f, front, deaf) = deaf();
+        let (key, target) = device(0x93);
+        let grants = granted(&f, key, 1..6);
+        let host = f.start();
+        let (words, args) = (["revoke", "device"], [&target[..], "--batch"]);
+        killed_signing(&front, &words, &args, SECOND).unwrap();
+        drop(host);
+        let [(rejected, digest)] = heads(&front)[..] else {
+            panic!()
+        };
+        reject_request(&f, rejected.0, digest);
+        let host = f.start();
+        deaf.requests.store(true, Ordering::SeqCst);
+        deaf.until_read.store(true, Ordering::SeqCst);
+        let told = revoke(&front, &target, &[]);
+        assert_eq!((told.exit, told.settled.len()), (1, 1), "{told:?}");
+        let code = &told.earlier()["receipt"]["state"]["rejected"]["code"];
+        assert_eq!(told.code(), code.as_str().unwrap());
+        assert_eq!(batches(&told), pairs(&grants[..2], &["committed"]));
+        assert_eq!(live(&f, key).await, grants[2..]);
+        drop(host);
+    });
+}
+
+/// Run `revoke device --batch`. When it comes to `step`, its host ends, `meanwhile` happens,
+/// and a new host starts.
+fn restored(
+    f: &Fixture,
+    front: &Fixture,
+    target: &str,
+    step: &'static str,
+    meanwhile: impl FnOnce(),
+) -> Told {
+    let host = f.start();
+    let passphrase = holding(PASS).into_raw_fd().to_string();
+    let mut line = owner(front, &["revoke", "device"], &[target, "--batch"]);
+    line.args(["--json", "--passphrase-fd", &passphrase]);
+    let (here, arrived) = std::sync::mpsc::channel();
+    let (go, on) = std::sync::mpsc::channel();
+    let run = inside(&line, move |at| {
+        if at == step {
+            here.send(()).unwrap();
+            on.recv().unwrap();
+        }
+    });
+    arrived.recv_timeout(LONG).expect("the step");
+    drop(host);
+    meanwhile();
+    let _host = f.start();
+    go.send(()).unwrap();
+    let (exit, out) = run.join().unwrap();
+    common::writes::heard(exit, &out)
+}
+
+/// The first batch committed, and another command revoked the rest. The next run finds
+/// nothing to revoke, and then the store goes back to where only the first one is done. No
+/// batch of this action had those grants, and they are named all the same.
+#[test]
+fn a_grant_that_somebody_else_revoked_is_named_when_it_is_back() {
+    with_cli_within(LONG, async {
+        let (f, front) = founded();
+        let (key, target) = device(0x91);
+        let grants = granted(&f, key, 1..5);
+        let host = f.start();
+        let (words, args) = (["revoke", "device"], [&target[..], "--batch"]);
+        killed_signing(&front, &words, &args, "SyncGone(Some(Committed))").unwrap();
+        drop(host);
+        let before = f.backup();
+        let host = f.start();
+        for grant in &grants[2..] {
+            let told = signs(&front, &["revoke", "grant"], &[&id(grant)]);
+            assert_eq!(told.exit, 0, "{told:?}");
+        }
+        assert!(live(&f, key).await.is_empty());
+        drop(host);
+
+        let told = restored(&f, &front, &target, "cut-gone", || f.restore(&before));
+        assert_eq!((told.exit, told.code()), (1, "RevocationLost"), "{told:?}");
+        let result = &told.last["result"];
+        let back: Vec<_> = grants[2..].iter().map(id).collect();
+        assert_eq!(result["live_again"], json!(back));
+        assert_eq!(result["outside"], json!([]));
+        assert_eq!(batches(&told), pairs(&grants[..2], &["committed"]));
+        let _host = f.start();
+        assert_eq!(live(&f, key).await, grants[2..]);
+    });
+}
+
+/// The first batch committed, the second is rejected, and the store goes back to before both.
+/// The rejection has its receipt in the output, and what is lost is the end of the command.
+/// The grants of the rejected batch are live as they should be.
+#[test]
+fn what_is_lost_comes_before_a_rejection() {
+    with_cli_within(LONG, async {
+        let count = AtomicUsize::new(0);
+        let rejects = move |text: &str| match method(text) == "entry.submit" {
+            // The first one is `init`'s.
+            true if count.fetch_add(1, Ordering::SeqCst) == 2 => rejection(text),
+            _ => Fate::Pass,
+        };
+        let (f, front) = small(|f| behind(f, rejects));
+        let (key, target) = device(0x92);
+        let grants = granted(&f, key, 1..6);
+        let before = f.backup();
+        let told = restored(&f, &front, &target, "cut-gone", || f.restore(&before));
+        assert_eq!((told.exit, told.code()), (1, "RevocationLost"), "{told:?}");
+        assert_eq!(told.settled.len(), 2);
+        let state = &told.settled[1]["receipt"]["state"];
+        assert_eq!(state["rejected"]["code"], "Malformed{size}");
+        let result = &told.last["result"];
+        let back: Vec<_> = grants[..2].iter().map(id).collect();
+        assert_eq!(result["live_again"], json!(back));
+        assert_eq!(batches(&told), pairs(&grants[..2], &["committed"]));
+        let _host = f.start();
+        assert_eq!(live(&f, key).await, grants);
+    });
+}
+
 /// A terminal rejection of the signed entry in this call, as a host would answer.
 fn rejection(text: &str) -> Fate {
     let call: Value = serde_json::from_str(text).unwrap();

@@ -51,11 +51,23 @@ struct Revoked {
     /// Those that were live there, in ID order.
     grants: Vec<OpId>,
     parts: Vec<Part>,
+    /// Those that stay as they were after a rejection, in ID order.
+    spared: Vec<OpId>,
     /// The host rejected a part, and this command said so.
     rejected: Option<Failure>,
 }
 
 impl Revoked {
+    fn new(cut: Frontier, grants: Vec<OpId>, parts: Vec<Part>) -> Self {
+        Self {
+            cut,
+            grants,
+            parts,
+            spared: Vec::new(),
+            rejected: None,
+        }
+    }
+
     fn table(&self) -> Object {
         let part = |part: &Part| {
             let object = Object::new().put("grants", &part.grants);
@@ -73,19 +85,22 @@ impl Revoked {
         }
     }
 
-    /// The grants whose revocation has its receipt.
-    fn committed(&self) -> Vec<OpId> {
-        let revoked = self.parts.iter().filter(|part| part.state == COMMITTED);
-        revoked.flat_map(|part| &part.grants).copied().collect()
+    /// A part was rejected, and nothing more is sent. Only what is done is still true.
+    fn ends_with(&mut self, rejected: Failure) {
+        let rest = self.parts.extract_if(.., |part| part.state != COMMITTED);
+        self.spared = rest.flat_map(|part| part.grants).collect();
+        self.spared.sort_unstable();
+        self.rejected = Some(rejected);
     }
 
-    /// `again` of the committed ones are live again.
+    /// `again` of those that were not spared are live again.
     fn line(&self, again: usize) -> String {
+        let spared = |grant: &&OpId| self.spared.binary_search(grant).is_ok();
         match self.grants.len() {
             0 => "the device had no grant to revoke".to_owned(),
             all => format!(
                 "{} of {all} grants of the device are revoked",
-                self.committed().len() - again
+                all - self.grants.iter().filter(spared).count() - again
             ),
         }
     }
@@ -138,12 +153,7 @@ impl Govern<'_, '_> {
         // Neither is needed while the host settles it.
         drop((store, payload));
         let plan = plan.map_err(|error| self.unsigned(error))?;
-        let mut revoked = Revoked {
-            cut: plan.heads,
-            grants: plan.grants,
-            parts: Vec::new(),
-            rejected: None,
-        };
+        let mut revoked = Revoked::new(plan.heads, plan.grants, Vec::new());
         if let Some(entry) = plan.entry {
             revoked.parts.push(Part {
                 grants: revoked.grants.clone(),
@@ -155,10 +165,7 @@ impl Govern<'_, '_> {
             let settled = self.own.commit(self.link, self.output, key, request, None);
             match settled.await? {
                 None => revoked.is_now(COMMITTED),
-                rejected => {
-                    revoked.parts.clear();
-                    revoked.rejected = rejected;
-                }
+                Some(rejected) => revoked.ends_with(rejected),
             }
         }
         self.finished(device, revoked)
@@ -223,12 +230,7 @@ impl Govern<'_, '_> {
         let begun = batch::begin(&store, instance, creating_key, action);
         let ActionRecord { heads, grants, .. } = begun.map_err(|error| self.unsigned(error))?;
         if grants.is_empty() {
-            return Ok(Err(Revoked {
-                cut: heads,
-                grants,
-                parts: Vec::new(),
-                rejected: None,
-            }));
+            return Ok(Err(Revoked::new(heads, grants, Vec::new())));
         }
         let record = Record {
             repo: self.found.place.repo,
@@ -278,18 +280,17 @@ impl Govern<'_, '_> {
         drop(store);
         let mut record = fresh.map_err(|error| self.unread(error, &run))?;
         record.batches = run.batches().iter().map(recorded).collect();
-        let mut revoked = Revoked {
-            cut: cut.heads.clone(),
-            grants: record.grants.clone(),
-            parts: begun(&record),
-            rejected: None,
-        };
+        let mut revoked = Revoked::new(cut.heads.clone(), record.grants.clone(), begun(&record));
         self.output.table(revoked.table().value());
         loop {
             // What was sent already has its own entry. Its result comes first, whatever it
             // is, also one that this very run could not get when it looked at the journal,
             // and nothing is signed for it again.
             if let Some((index, id)) = self.sent(&record, &run)? {
+                for before in &mut revoked.parts[..index] {
+                    before.state = COMMITTED;
+                }
+                self.output.table(revoked.table().value());
                 if let Some(rejected) = self.own.again(self.link, self.output, id).await? {
                     return self.over(run, revoked, rejected).map(Some);
                 }
@@ -405,7 +406,7 @@ impl Govern<'_, '_> {
         let device = Device {
             key: device,
             covered: &[],
-            revoked: Vec::new(),
+            spared: &[],
         };
         let left = match self.left(&device) {
             Ok(left) => left,
@@ -430,11 +431,9 @@ impl Govern<'_, '_> {
         mut revoked: Revoked,
         rejected: Failure,
     ) -> Result<Revoked, End> {
-        // The rest will not be sent, so only what is done is still true.
-        revoked.parts.retain(|part| part.state == COMMITTED);
+        revoked.ends_with(rejected);
         self.output.table(revoked.table().value());
         run.end()?;
-        revoked.rejected = Some(rejected);
         Ok(revoked)
     }
 
@@ -462,7 +461,7 @@ impl Govern<'_, '_> {
         let device = Device {
             key: device,
             covered: &revoked.grants,
-            revoked: revoked.committed(),
+            spared: &revoked.spared,
         };
         let left = self.left(&device);
         let again = left.as_ref().map_or(0, |left| left.live_again.len());
@@ -494,7 +493,8 @@ impl Govern<'_, '_> {
             lines.try_for_each(|said| writeln!(out, "{}", line(said)))
         })?;
         match (revoked.rejected, left) {
-            (None, Ok(_)) if again > 0 => Err(Failure::revocation_lost(again).into()),
+            // A rejection has its receipt in the output already, and this has nothing yet.
+            (_, Ok(_)) if again > 0 => Err(Failure::revocation_lost(again).into()),
             (None, Ok(_)) => Ok(Some(Box::new(table))),
             (None, Err(why)) => Err(why.unchecked().into()),
             (Some(rejected), Ok(_)) => Err(rejected.into()),

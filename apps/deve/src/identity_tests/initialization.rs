@@ -1374,6 +1374,39 @@ fn an_adoption_that_was_stopped_begins_no_ledger_either() {
     assert!(!q.store.exists());
 }
 
+/// An adoption is killed after its marker has a name and before the fsync. Either mode makes
+/// the marker last before it gives the pin a name: after a power loss a pin alone would look
+/// like a creation that was stopped.
+#[test]
+fn a_marker_that_is_found_is_durable_before_the_pin() {
+    for adopts_again in [false, true] {
+        fixtures(2, 1);
+        let tmp = TempDir::new().unwrap();
+        let base = tmp.path().to_owned();
+        let p = Paths::new(&base);
+        created(p.create().unwrap());
+        let q = adopts(&p, &base);
+        for name in ["repo.pin", "repo.descriptor"] {
+            fs::remove_file(q.config.join(name)).unwrap();
+        }
+        test_support::forget_synced();
+        let seen = std::rc::Rc::new(Cell::new(false));
+        let (once, config) = (seen.clone(), q.config.clone());
+        let check = move |stage: &str| {
+            if stage == "linked" && config.join("repo.pin").exists() && !once.replace(true) {
+                let marker = config.join("repo.adopted");
+                assert!(test_support::is_durable(&config, &marker, false));
+            }
+        };
+        let mode = Mode::Adopt(p.pin());
+        test_support::observed(check, || match adopts_again {
+            true => drop(q.run(mode).unwrap()),
+            false => assert!(matches!(q.create(), Err(InitError::InitLedgerNotEmpty))),
+        });
+        assert!(seen.get());
+    }
+}
+
 /// The marker names the repository of its configuration, and no other file does it for it.
 #[test]
 fn a_marker_that_is_none_stops_both_modes() {

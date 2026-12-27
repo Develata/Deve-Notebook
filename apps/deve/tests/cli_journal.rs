@@ -1701,8 +1701,8 @@ fn cli_journal_abandon_waiting() {
         let (front, seen) = behind(&mut f, |_| Fate::Pass);
         let host = f.start();
         let mut peer = host.client().await.0;
-        let missing = grant(f.repo, f.key(), 2, [f.genesis()].into());
-        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&missing).unwrap().body);
+        let parent = grant(f.repo, f.key(), 2, [f.genesis()].into());
+        let missing = deve_ledger::op_id(deve_ledger::parse_frame(&parent).unwrap().body);
         let frame = grant(f.repo, f.key(), 3, [missing].into());
         let frames = [&frame[..]];
         let signed = RequestV1::signed_entry(f.repo, &frames).unwrap();
@@ -1734,7 +1734,7 @@ fn cli_journal_abandon_waiting() {
         let told = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
-        assert_eq!(told.last["result"], is(&entry, "removed"));
+        assert_eq!(told.last["result"], removed_late(&entry));
         assert_eq!(seen.methods()[before..], ["hello", "request.status"]);
         let listed = result(ask(&front, &["request", "list"], &["--all"]));
         assert_eq!(listed, list([]));
@@ -1749,6 +1749,12 @@ fn cli_journal_abandon_waiting() {
             StatusOutcome::Waiting,
             "the claim stays with the host"
         );
+
+        // What it waits for comes, and then a resend that was on its way.
+        let parent = Call::EntrySubmit(f.entry(2, &parent));
+        committed(peer.call(&parent).await.unwrap());
+        let late = Call::EntrySubmit(f.entry(7, &frame));
+        committed(peer.call(&late).await.unwrap());
     });
 }
 

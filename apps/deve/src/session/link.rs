@@ -7,6 +7,7 @@ use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
     drafts::{Cutter, Draft, Rejected},
     identity_ipc,
+    identity_store::GrantNow,
     journal::{
         Entry, Form, GRANT, Rejection, Reply, Status, TargetKind, Want, Work,
         step::{End, Open, Role, Unsendable},
@@ -57,9 +58,9 @@ pub enum Heard {
 pub struct Beside {
     /// Where the input of a rejected edit is. It is durable by now.
     pub draft: Option<Draft>,
-    /// Of a `grant` that an earlier command made, and that committed: whether it is revoked
-    /// now, or why nobody can say.
-    pub revoked: Option<Result<bool, String>>,
+    /// Of a `grant` that an earlier command made, and that committed: how it stands now, or
+    /// why nobody can say.
+    pub grant: Option<Result<GrantNow, String>>,
 }
 
 /// Why a command has no host any more, or no answer. An entry that was worked on is as a
@@ -328,8 +329,8 @@ impl Link {
                     let heard = heard.as_ref().expect("it is a result of the host");
                     let beside = Beside {
                         draft: self.draft(work, heard, file).await?,
-                        revoked: match (work.role(), work.entry()) {
-                            (Role::Same, Some(entry)) => self.revoked(entry, heard).await,
+                        grant: match (work.role(), work.entry()) {
+                            (Role::Same, Some(entry)) => self.grant(entry, heard).await,
                             _ => None,
                         },
                     };
@@ -374,10 +375,14 @@ impl Link {
         }
     }
 
-    /// Whether the grant that this entry made is revoked now: its receipt is true for its own
-    /// moment only (S2 §1.8). `None` if the entry made none. The receipt is given whatever
-    /// becomes of this.
-    pub async fn revoked(&mut self, entry: &Entry, heard: &Heard) -> Option<Result<bool, String>> {
+    /// How the grant that this entry made stands now: its receipt is true for its own moment
+    /// only (S2 §1.8), and nobody was told yet what it takes from its device. `None` if the
+    /// entry made none. The receipt is given whatever becomes of this.
+    pub async fn grant(
+        &mut self,
+        entry: &Entry,
+        heard: &Heard,
+    ) -> Option<Result<GrantNow, String>> {
         let Heard::Receipt(receipt, _) = heard else {
             return None;
         };
@@ -391,7 +396,7 @@ impl Link {
         let until = self.until;
         let read = async {
             let client = self.client().await.map_err(|why| why.to_string())?;
-            let read = identity_ipc::revoked(client, grantee, grant).await;
+            let read = identity_ipc::standing(client, grantee, grant).await;
             read.map_err(|why| why.to_string())
         };
         let read = within(until, read).await;

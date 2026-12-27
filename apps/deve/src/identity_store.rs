@@ -283,6 +283,16 @@ pub struct AuthorRows {
     revoked: HashSet<OpId>,
 }
 
+/// How one grant to a key stands among the others.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GrantNow {
+    /// Something revokes it.
+    pub revoked: bool,
+    /// The key would have a default author without it, and has none (D145, D147). Whether a
+    /// lease has ended does not matter to that.
+    pub takes_default_author: bool,
+}
+
 impl AuthorRows {
     /// Takes one row. A revocation of a grant that no row names is kept
     /// harmlessly: it can only revoke what it names.
@@ -297,8 +307,23 @@ impl AuthorRows {
 
     /// The author read over every row taken so far.
     pub fn read(&self) -> AuthorRead {
+        self.read_but(None)
+    }
+
+    /// How this grant stands, if a row names it.
+    pub fn standing(&self, grant: OpId) -> Option<GrantNow> {
+        let is_there = self.grants.iter().any(|(id, _)| *id == grant);
+        is_there.then(|| GrantNow {
+            revoked: self.revoked.contains(&grant),
+            takes_default_author: self.read_but(Some(grant)).author.is_some()
+                && self.read().author.is_none(),
+        })
+    }
+
+    fn read_but(&self, left_out: Option<OpId>) -> AuthorRead {
         let mut author = AuthorGrants::default();
-        for (id, authors) in &self.grants {
+        let grants = self.grants.iter();
+        for (id, authors) in grants.filter(|(id, _)| Some(*id) != left_out) {
             if author
                 .add(self.revoked.contains(id), authors.iter().copied())
                 .is_break()

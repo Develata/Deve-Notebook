@@ -8,8 +8,8 @@
 use crate::{
     device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
     identity_store::{
-        AuthorRow, AuthorRows, CutError, Entry, IdentityStore, Opener, SeamCut, SeamError,
-        SeamGrant, SubmitError,
+        AuthorRow, AuthorRows, CutError, Entry, GrantNow, IdentityStore, Opener, SeamCut,
+        SeamError, SeamGrant, SubmitError,
     },
     key_file, launch,
     session::{self, CallError, HOST_WAIT, Refusal, Version, within},
@@ -609,17 +609,15 @@ async fn admitted(client: &mut Peer, grant: OpId) -> Result<bool, SeamError> {
     }
 }
 
-/// Whether a grant to this key is revoked at the tip.
-pub(crate) async fn revoked(
+/// How a grant to this key stands at the tip.
+pub(crate) async fn standing(
     client: &mut Peer,
     grantee: SignerKey,
     grant: OpId,
-) -> Result<bool, CutError> {
-    let cut = cut(client, &Cut::Tip, Grants::Key(grantee)).await?;
-    match cut.grants.iter().find(|found| found.id == grant) {
-        Some(found) => Ok(!found.revocations.is_empty()),
-        None => Err(HostError::Protocol("the listing does not have the grant").into()),
-    }
+) -> Result<GrantNow, SeamError> {
+    let standing = author_rows(client, grantee).await?.standing(grant);
+    let missing = HostError::Protocol("the listing does not have the grant");
+    standing.ok_or_else(|| missing.into())
 }
 
 /// N9's read over the wire: the same accumulator as the ledger's own.

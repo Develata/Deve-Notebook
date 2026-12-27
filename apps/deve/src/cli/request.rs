@@ -284,7 +284,7 @@ impl Work<'_, '_> {
                     let entry = work.entry().expect("it was asked about");
                     let beside = Beside {
                         draft: None,
-                        revoked: self.link.revoked(entry, heard).await,
+                        grant: self.link.grant(entry, heard).await,
                     };
                     if !give(self.output, &work, heard, &beside, true, true) {
                         return Err(self.output.not_given());
@@ -396,8 +396,9 @@ fn may_still_commit(work: &journal::Work<'_>, worked: &Worked) -> bool {
     }
     match (&worked.heard, worked.unsendable) {
         (Some(Heard::Unbound), _) => true,
-        // A request that waits is judged again only when it is sent again, and one of an old
-        // host key ended with the host that had it (S2 §1.8).
+        // A resend of it that was on its way is judged again.
+        (Some(Heard::Waiting(_)), _) => true,
+        // One of an old host key ended with the host that had it (S2 §1.8).
         (Some(_), _) => false,
         // The same, where that key is not this device's either. Any session of its key can
         // have sent a signed entry.

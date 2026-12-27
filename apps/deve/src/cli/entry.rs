@@ -300,6 +300,10 @@ pub struct Settled<'a> {
     pub stays: bool,
 }
 
+/// What a grant does that takes the default author of its device away (D145).
+pub const NO_AUTHOR: &str =
+    "The device has no author of its own after this grant: its later commands get AuthorNotBound";
+
 /// The command that clears an entry whose result was given.
 pub fn clears(id: EntryId) -> String {
     format!("deve request abandon {id}")
@@ -396,6 +400,9 @@ impl Settled<'_> {
 
     /// The line for programs.
     pub fn object(&self) -> Object {
+        let grant = self.beside.grant.as_ref();
+        let grant = grant.and_then(|read| read.as_ref().ok());
+        let takes = grant.is_some_and(|now| now.takes_default_author);
         let record = self.record.map(file);
         let kept = self.beside.draft.as_ref();
         let draft = kept.map(|draft| file(&draft.path));
@@ -418,14 +425,8 @@ impl Settled<'_> {
             .put("arguments", &self.arguments())
             .put("record", &record.as_deref())
             .put("recovered", &self.recovered)
-            .put(
-                "revoked",
-                &self
-                    .beside
-                    .revoked
-                    .as_ref()
-                    .and_then(|read| read.as_ref().ok()),
-            )
+            .put("revoked", &grant.map(|now| now.revoked))
+            .put("takes_default_author", &takes.then_some(true))
     }
 
     /// The lines for people.
@@ -465,11 +466,23 @@ impl Settled<'_> {
             lines.extend(more.map(str::to_owned));
         }
         lines.extend(self.arguments_lines().into_iter().flatten());
-        lines.extend(self.beside.revoked.as_ref().map(|read| match read {
-            Ok(true) => "the grant is revoked now".to_owned(),
-            Ok(false) => "the grant is not revoked".to_owned(),
-            Err(why) => format!("whether the grant is revoked now is not known: {why}"),
-        }));
+        match &self.beside.grant {
+            Some(Ok(now)) => {
+                let state = if now.revoked {
+                    "revoked now"
+                } else {
+                    "not revoked"
+                };
+                lines.push(format!("the grant is {state}"));
+                lines.extend(now.takes_default_author.then(|| NO_AUTHOR.to_owned()));
+            }
+            Some(Err(why)) => {
+                lines.push(format!(
+                    "whether the grant is revoked now is not known: {why}"
+                ));
+            }
+            None => {}
+        }
         match self.next_base {
             Some(wire::NextBase::Version(at)) => lines.push(format!("next base {}", version(at))),
             Some(wire::NextBase::Unavailable(_)) => {

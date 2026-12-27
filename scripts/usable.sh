@@ -18,18 +18,18 @@ fail() {
 deve=${DEVE:-$(dirname "$0")/../target/debug/deve}
 [ -x "$deve" ] || fail "no program at $deve: build it, or set DEVE"
 
-# The one form of a directory that this script made, and so the only one that it removes.
-is_ours() {
-  [[ $1 =~ ^/tmp/deve-usable\.[A-Za-z0-9]{6}$ ]]
-}
-
 # A command that fails here must end the script: bash 3.2 takes `cd ""` for the current
 # directory. Nothing is removed before all of this is known.
 made=$(mktemp -d /tmp/deve-usable.XXXXXX) || fail "no temporary directory"
-is_ours "$made" && [ -d "$made" ] && [ ! -L "$made" ] || fail "no temporary directory: '$made'"
+[[ $made =~ ^/tmp/deve-usable\.[A-Za-z0-9]{6}$ ]] && [ -d "$made" ] && [ ! -L "$made" ] \
+  || fail "no temporary directory: '$made'"
 # The real path, since the CLI refuses some links. It is short, since a socket's path is
 # limited.
-base=$(cd -- "$made" && pwd -P) || fail "$made cannot be entered"
+outer=$(cd -- "$made" && pwd -P) || fail "$made cannot be entered"
+# `mkdir` makes it or fails, whatever `mktemp` gave. So this one is the script's own, and the
+# only one that is removed with what is in it.
+base=$outer/d
+mkdir -m 700 -- "$base" || fail "no temporary directory: '$made' is somebody else's"
 
 export DEVE_STORE=$base/store
 # Never the user's own: `~/.deve` comes from the account and not from HOME.
@@ -59,7 +59,9 @@ cleanup() {
   local code=$?
   trap - EXIT
   end_hosts || code=1
-  if is_ours "$made"; then rm -rf -- "$made"; else code=1; fi
+  rm -rf -- "$base" || code=1
+  # Whatever else is in it is not from here, and stays.
+  rmdir -- "$outer" || code=1
   exit "$code"
 }
 trap cleanup EXIT

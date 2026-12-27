@@ -6449,7 +6449,7 @@ tests = [{ binary = "deve::cli_journal", test = "cli_journal_list" }]
 
 [[flows]]
 id = "cli_journal_abandon_waiting"
-outcome = "When the user abandons a waiting journal entry, a fresh CLI invocation sees it removed and a separate host request still observes the waiting claim."
+outcome = "When the user abandons a waiting journal entry, a fresh CLI invocation sees it removed and a separate host request still observes the waiting claim. --json says with may_still_commit that a resend which was on its way can commit, and it does once its dependency is there."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2-s2.md#1.12 Choices made here, for sign-off"
@@ -6940,7 +6940,7 @@ tests = [
 
 [[flows]]
 id = "cli_grant_revoke"
-outcome = "A grant and its revocation through the CLI allow and then refuse a write by that device, and a revoked device's later grants are listed as a warning. A grant without --caps or --label signs nothing. One that takes the default author of its device away says so before the yes, and under --json with takes_default_author."
+outcome = "A grant and its revocation through the CLI allow and then refuse a write by that device, and a revoked device's later grants are listed as a warning. A grant without --caps or --label signs nothing. One that takes the default author of its device away says so before the yes, and under --json with takes_default_author. So does one of an earlier command, with its receipt."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2-p7.md#`init` and the root key"
@@ -6952,6 +6952,7 @@ tests = [
   { binary = "deve::cli_grants", test = "cli_grant_revoke" },
   { binary = "deve::cli_grants", test = "later_grants_of_a_revoked_device_are_told_of" },
   { binary = "deve::cli_grants", test = "a_person_is_shown_what_a_grant_does" },
+  { binary = "deve::cli_grants", test = "a_recovered_grant_says_what_it_takes_away" },
   { binary = "deve::cli_grants", test = "a_program_is_told_what_a_grant_takes_away" },
   { binary = "deve", test = "cli::args::govern::tests::what_is_not_said_is_not_signed" },
 ]
@@ -7073,7 +7074,7 @@ tests = [{ binary = "deve::cli_grants", test = "a_revocation_that_does_not_fit_o
 
 [[flows]]
 id = "cli_revocation_lost"
-outcome = "When the store goes back to before a revocation that had its receipt, revoke device ends with RevocationLost and names the grant that is live again."
+outcome = "When the store goes back to before a revocation that had its receipt, revoke device ends with RevocationLost and names the grant that is live again, whoever had revoked it, and also when a batch was rejected."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2-p7.md#`init` and the root key"
@@ -7081,7 +7082,11 @@ quote = "The command then ends with `RevocationLost`, and names the grant."
 covers = ["revoke", "RevocationLost"]
 state = "required"
 lane = "pr"
-tests = [{ binary = "deve::cli_grants", test = "a_revocation_that_the_store_lost_is_told_of" }]
+tests = [
+  { binary = "deve::cli_grants", test = "a_revocation_that_the_store_lost_is_told_of" },
+  { binary = "deve::cli_revoke", test = "a_grant_that_somebody_else_revoked_is_named_when_it_is_back" },
+  { binary = "deve::cli_revoke", test = "what_is_lost_comes_before_a_rejection" },
+]
 
 [[flows]]
 id = "cli_root_restore"
