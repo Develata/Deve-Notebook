@@ -22,6 +22,18 @@ pub enum Identity {
     Frontier(Digest),
 }
 
+// Common staging arithmetic. No part refreshes the assembly deadline.
+pub(crate) fn deadline(now: u64, ms: u32) -> u64 {
+    now.saturating_add(ms.into())
+}
+pub(crate) fn place(index: usize, width: usize, len: usize) -> std::ops::Range<usize> {
+    let start = index * width;
+    start..(start + width).min(len)
+}
+pub(crate) fn count(size: u64, width: u32) -> u64 {
+    size.div_ceil(width.into())
+}
+
 /// The payload and its charge cannot be moved apart. Drop after settlement.
 pub struct Payload {
     pub(crate) identity: Identity,

@@ -134,6 +134,7 @@ mod read;
 mod request;
 mod session;
 mod stream;
+pub mod sync;
 mod text;
 mod write;
 pub use command::CommandCall;

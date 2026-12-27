@@ -25,6 +25,8 @@ pub struct Options {
     pub whole_text: bool,
 }
 
+mod sync;
+
 impl Default for Options {
     fn default() -> Self {
         Self {

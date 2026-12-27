@@ -143,23 +143,14 @@ pub enum Page {
     },
 }
 
-/// A sent push the client has not acknowledged. Its number follows from its
-/// place: they are sent in order and leave from the front.
-struct Sent {
-    bytes: u32,
-    /// A `snapshot.end` or `commit.end`.
-    installs: bool,
-}
+use crate::window::Window;
 
 struct Stream {
     id: u32,
     branch: BranchId,
     scope: StreamScope,
     window: u32,
-    sent: u64,
-    consumed: u64,
-    unacked: VecDeque<Sent>,
-    in_flight: u64,
+    sizes: Window<bool>,
     /// The commits this subscription can have installed, up to `consumed`.
     installed: Option<(u64, u64)>,
     /// The commit the first unacknowledged end installs; ends follow commit
@@ -174,25 +165,18 @@ struct Stream {
 
 impl Stream {
     fn credit(&self) -> u64 {
-        u64::from(self.window).saturating_sub(self.in_flight)
+        self.sizes.room(self.window)
     }
     fn snapshotting(&self) -> bool {
         matches!(self.cursor, Cursor::Open | Cursor::Snapshot { .. })
-    }
-    /// The message number of the oldest unacknowledged push.
-    fn unacked_from(&self) -> u64 {
-        self.sent - self.unacked.len() as u64 + 1
-    }
-    fn install(&mut self, commit: u64) {
-        let low = self.installed.map_or(commit, |(low, _)| low);
-        self.installed = Some((low, commit));
     }
 }
 
 // What `HostLimits::reservation_bytes` counts for a subscription.
 #[cfg(target_pointer_width = "64")]
-const _: () =
-    assert!(size_of::<Sent>() == 8 && size_of::<Stream>() <= 320 && size_of::<Page>() <= 192);
+const _: () = assert!(
+    size_of::<(u32, bool)>() == 8 && size_of::<Stream>() <= 320 && size_of::<Page>() <= 192
+);
 
 /// The subscriptions of one connection.
 #[derive(Default)]
@@ -254,10 +238,7 @@ impl Streams {
             branch,
             scope: StreamScope::of(scope).expect("the codec refuses a wide scope"),
             window,
-            sent: 0,
-            consumed: 0,
-            unacked: VecDeque::new(),
-            in_flight: 0,
+            sizes: Window::default(),
             installed: from.map(|at| (at.number, at.number)),
             next_install: from.map(|at| at.number + 1),
             cursor: match from {
@@ -307,12 +288,12 @@ impl Streams {
         // What still waits in a run is not sent yet.
         let waiting = self.out.iter().filter(|(owner, _)| *owner == id).count();
         let s = &mut self.list[i];
-        let sent = s.sent - waiting as u64;
+        let sent = s.sizes.sent - waiting as u64;
         let ahead = || Error::InvalidAck(LastSent { sent });
         if consumed > sent {
             return Err(ahead());
         }
-        let consumed = consumed.max(s.consumed);
+        let consumed = consumed.max(s.sizes.consumed);
         if let Some(read) = applied {
             let n = read(s.branch, s.scope).ok_or_else(|| {
                 Error::InvalidParams(InvalidParamsDetail {
@@ -321,10 +302,10 @@ impl Streams {
                 })
             })?;
             let mut range = s.installed;
-            let ends = (s.unacked_from()..)
-                .zip(&s.unacked)
-                .take_while(|(message, _)| *message <= consumed)
-                .filter(|(_, sent)| sent.installs)
+            let ends = s
+                .sizes
+                .through(consumed)
+                .filter(|&&installs| installs)
                 .count() as u64;
             if let Some(commit) = s.next_install
                 && ends > 0
@@ -336,16 +317,16 @@ impl Streams {
                 return Err(ahead());
             }
         }
-        s.consumed = consumed;
-        while !s.unacked.is_empty() && s.unacked_from() <= consumed {
-            let sent = s.unacked.pop_front().expect("not empty");
-            s.in_flight -= u64::from(sent.bytes);
-            if sent.installs {
+
+        s.sizes.release(consumed, |end| {
+            if end {
                 let commit = s.next_install.expect("set when the first end was sent");
                 s.next_install = Some(commit + 1);
-                s.install(commit);
+                let low = s.installed.map_or(commit, |(low, _)| low);
+                s.installed = Some((low, commit));
             }
-        }
+        });
+
         Ok(())
     }
 
@@ -393,7 +374,7 @@ impl Streams {
             branch: s.branch,
             scope: s.scope,
             cursor: s.cursor,
-            message: s.sent + 1,
+            message: s.sizes.sent + 1,
             room: (limits.wire.message_bytes.min(s.window)) as usize,
             pushes: limits.run_pushes,
             bytes: s.credit().min(limits.wire.message_bytes.into()) as usize,
@@ -444,12 +425,7 @@ impl Streams {
                     // The queue's bound, whatever the host has built.
                     && queued + text.len() <= limits.wire.message_bytes as usize
                 {
-                    s.sent += 1;
-                    s.in_flight += bytes;
-                    s.unacked.push_back(Sent {
-                        bytes: text.len() as u32,
-                        installs: installs.is_some(),
-                    });
+                    s.sizes.push(text.len() as u32, installs.is_some());
                     if let Some(commit) = installs {
                         s.next_install.get_or_insert(commit);
                     }
@@ -475,7 +451,7 @@ impl Streams {
         };
         let push = Push::StreamReset(StreamReset {
             subscription: id,
-            message: self.list[i].sent + 1,
+            message: self.list[i].sizes.sent + 1,
             code,
             detail: SnapshotLimit { limit },
         });

@@ -74,7 +74,7 @@ impl Assembler {
         if size == 0 {
             return Err(invalid("total_bytes"));
         }
-        if size.div_ceil(w.part_bytes.into()) != u64::from(count) || count > w.parts {
+        if crate::parts::count(size, w.part_bytes) != u64::from(count) || count > w.parts {
             return Err(invalid("part_count"));
         }
         if let Some(s) = &self.open {
@@ -99,7 +99,7 @@ impl Assembler {
                 bytes: vec![0; size as usize],
                 _charge: charge,
             },
-            deadline: now.saturating_add(w.assembly_ms.into()),
+            deadline: crate::parts::deadline(now, w.assembly_ms),
             width: w.part_bytes as usize,
             count,
             received: 0,
@@ -139,9 +139,8 @@ impl Assembler {
         if index > s.received || index >= s.count {
             return Err(Error::AssemblyBrokenGap(Empty {}));
         }
-        let start = index as usize * s.width;
-        let end = (start + s.width).min(s.payload.bytes.len());
-        let place = &mut s.payload.bytes[start..end];
+        let range = crate::parts::place(index as usize, s.width, s.payload.bytes.len());
+        let place = &mut s.payload.bytes[range];
         let repeat = index < s.received;
         let length = &mut s.lengths[index as usize];
         let mut n = 0;

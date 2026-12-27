@@ -122,6 +122,16 @@ pub(crate) struct Socket<S> {
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
     pub async fn upgrade(io: S, limits: &HostLimits, server: bool) -> Result<Self, Error> {
+        Self::profile(io, limits, server, NAME, "ws://localhost/").await
+    }
+
+    pub(crate) async fn profile(
+        io: S,
+        limits: &HostLimits,
+        server: bool,
+        name: &'static str,
+        uri: &str,
+    ) -> Result<Self, Error> {
         let mut io = Tracked::new(io, ms(limits.wire.read_deadline_ms));
         let cfg = Some(config(limits));
         let mut ws = time::timeout(ms(limits.handshake_ms), async {
@@ -131,9 +141,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                     |req: &Request, mut res: Response| {
                         if req.headers().get_all(PROTOCOL).iter().any(|h| {
                             h.to_str()
-                                .is_ok_and(|s| s.split(',').any(|p| p.trim() == NAME))
+                                .is_ok_and(|s| s.split(',').any(|p| p.trim() == name))
                         }) {
-                            res.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                            res.headers_mut().insert(PROTOCOL, name.parse().unwrap());
                             Ok(res)
                         } else {
                             Err(http::Response::builder()
@@ -149,8 +159,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
                 .await
             } else {
                 io.client_upgrade();
-                let mut req = "ws://localhost/".into_client_request()?;
-                req.headers_mut().insert(PROTOCOL, NAME.parse().unwrap());
+                let mut req = uri.into_client_request()?;
+                req.headers_mut().insert(PROTOCOL, name.parse().unwrap());
                 let (ws, res) = client_async_with_config(req, io, cfg).await?;
                 // The codec checks the first value against the offered list.
                 if res.headers().get_all(PROTOCOL).iter().count() != 1 {

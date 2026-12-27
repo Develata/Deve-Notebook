@@ -90,7 +90,7 @@ impl Reservation {
     pub fn limits(&self) -> &HostLimits {
         &self.0.budget.limits
     }
-    pub(super) fn charge(&self, n: u64) -> Option<Charge> {
+    pub(crate) fn charge(&self, n: u64) -> Option<Charge> {
         let budget = &self.0.budget;
         take(&budget.payload, n).then(|| Charge {
             budget: budget.clone(),
