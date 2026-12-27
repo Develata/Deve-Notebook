@@ -875,6 +875,7 @@ dependencies = [
  "deve-client",
  "deve-editor",
  "deve-i18n",
+ "deve-model",
  "deve-render",
  "serde",
  "thiserror 2.0.21",

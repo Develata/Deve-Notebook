@@ -11,10 +11,15 @@ mod probe;
 pub use field::{Answer, Call, Control, TargetId};
 mod panel;
 mod pointer;
+mod sidebar;
 mod status;
+mod ui;
 use deve_i18n::msg;
 pub use deve_i18n::{Context as Lang, Locale, Platform};
+use deve_model::{NodeId as Id, NodeKind};
 pub use status::printable;
+pub use ui::KeyPress;
+use ui::{Action, Widget};
 const EN: Lang = Lang {
     locale: Locale::En,
     platform: Platform::Macos,
@@ -38,6 +43,10 @@ pub enum Event {
     Resize(f32, f32, f32),
     /// Positive towards the end of the document.
     Scroll(f32, f32),
+    /// Vertical wheel delta at a window point.
+    Wheel(f32, f32, f32),
+    /// Window shortcut.
+    Key(KeyPress),
     /// Change the presentation of this opening.
     Mode(Mode),
     /// Press at a window point with click count and shift state.
@@ -102,6 +111,11 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 pub struct Shell {
     client: Client,
     active: Opening,
+    doc: Id,
+    tree: Option<deve_client::Tree>,
+    side: sidebar::Sidebar,
+    focus: Option<Action>,
+    held: Option<Action>,
 }
 
 struct Opening {
@@ -158,21 +172,57 @@ fn drain(
 impl Shell {
     /// Open on the supplied connection, always with backups.
     pub fn new(client: Client, address: Address, fonts: Vec<Font>) -> Result<Self, Error> {
+        Self::window(client, address, fonts, EN, str::cmp)
+    }
+    /// Window with platform language and collation.
+    pub fn window(
+        client: Client,
+        address: Address,
+        fonts: Vec<Font>,
+        lang: Lang,
+        compare: fn(&str, &str) -> std::cmp::Ordering,
+    ) -> Result<Self, Error> {
+        let tree = client.tree(address.branch)?;
         let resources = Resources::new(fonts, Limits::default())?;
         let document = client.open(address, true)?;
-        Ok(Self {
+        let mut shell = Self {
             client,
-            active: Opening::new(document, resources, EN),
-        })
+            tree: Some(tree),
+            doc: address.doc,
+            side: sidebar::Sidebar::new(compare),
+            focus: None,
+            held: None,
+            active: Opening::new(document, resources, lang),
+        };
+        shell.sync_ui();
+        Ok(shell)
     }
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
-        self.active.handle(now, event)
+        self.active.now = now;
+        if !self.route(&event) {
+            self.active.handle(now, event)
+        } else {
+            self.active.active()
+        }
+        self.sync_ui()
     }
     /// Drain client work before returning a platform effect.
     pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
+        self.active.now = now;
+        for i in 0..256 {
+            let Poll::Ready(Some(event)) = self.tree.as_mut()?.poll_next(cx) else {
+                break;
+            };
+            self.news(event);
+            if i == 255 {
+                cx.waker().wake_by_ref();
+            }
+        }
         let effect = self.active.poll(now, cx);
+        self.sync_ui();
         if effect == Some(Effect::Quit) {
+            self.tree.take();
             self.client.shutdown();
         }
         effect
@@ -208,6 +258,9 @@ impl Shell {
     }
     /// Route an input method call to its original target.
     pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
+        if self.focus.is_some() {
+            return Answer::None;
+        }
         self.active.input(now, id, call)
     }
     #[cfg(feature = "probe")]
@@ -435,7 +488,8 @@ impl Opening {
         } else {
             (field, origin)
         };
-        self.panel.blink(field.is_none() && self.front && self.lit);
+        self.panel
+            .blink(field.is_none() && self.front && self.lit && !self.panel.outside);
         self.panel.overlay(field, origin);
         self.say();
     }
@@ -485,6 +539,8 @@ impl Opening {
                 self.panel.resize(w, h, s);
                 Scroll::Keep
             }
+            Event::Key(_) => return,
+            Event::Wheel(_, _, y) => Scroll::By(Delta::new(0., y).unwrap_or_default()),
             Event::Scroll(x, y) => {
                 let Some(delta) = Delta::new(x, y) else {
                     return;
@@ -630,7 +686,7 @@ impl Opening {
             self.lit = self.idle() || !self.lit;
             self.blink_at = self.idle_at.map(|_| now.saturating_add(500));
             self.panel
-                .blink(self.lit && self.front && !self.composing());
+                .blink(self.lit && self.front && !self.composing() && !self.panel.outside);
         }
         if self.effect.is_some() {
             return self.effect.take();

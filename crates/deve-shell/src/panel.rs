@@ -1,3 +1,4 @@
+mod controls;
 mod line;
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use deve_render::{
@@ -97,6 +98,10 @@ pub enum PanelId {
     Field,
     /// Refusal above the status.
     Refusal,
+    /// Tab strip.
+    Tabs,
+    /// Visible tree.
+    Sidebar,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -174,7 +179,10 @@ pub(super) struct Panel {
     right: Option<Page>,
     line: Option<line::Line>,
     refusal: Option<(Document, Page)>,
-    pub layers: [LayerInfo; 6],
+    pub layers: [LayerInfo; 8],
+    pub sidebar: bool,
+    pub outside: bool,
+    pub widgets: Vec<super::Widget>,
     pub selection: Option<Selection>,
     pub pointer_down: bool,
     pub in_right: bool,
@@ -266,6 +274,9 @@ impl Panel {
             right: None,
             line: None,
             refusal: None,
+            sidebar: false,
+            outside: false,
+            widgets: vec![],
             layers: [
                 PanelId::Body,
                 PanelId::Right,
@@ -273,6 +284,8 @@ impl Panel {
                 PanelId::Caret,
                 PanelId::Field,
                 PanelId::Refusal,
+                PanelId::Tabs,
+                PanelId::Sidebar,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -311,21 +324,34 @@ impl Panel {
     }
     fn place(&mut self) {
         let v = self.viewport();
-        let body = Rect {
+        self.layers[6].place(Some(Rect {
             x: 0.,
+            y: 0.,
+            width: self.size.width(),
+            height: TOP,
+        }));
+        self.layers[7].place(self.sidebar.then_some(Rect {
+            x: 0.,
+            y: TOP,
+            width: 264.,
+            height: self.size.height() - TOP,
+        }));
+        let left = self.left();
+        let body = Rect {
+            x: left,
             y: TOP,
             width: v.width(),
             height: v.height(),
         };
         self.layers[0].place(Some(body));
         self.layers[1].place((self.mode == ModeChoice::Split).then_some(Rect {
-            x: v.width(),
+            x: left + v.width(),
             ..body
         }));
         self.layers[2].place(Some(Rect {
-            x: 0.,
+            x: left,
             y: self.size.height() - BAR,
-            width: self.size.width(),
+            width: self.size.width() - left,
             height: BAR,
         }));
     }
@@ -369,7 +395,7 @@ impl Panel {
     }
     fn viewport(&self) -> Size {
         Size::new(
-            self.size.width()
+            (self.size.width() - self.left())
                 / if self.mode == ModeChoice::Split {
                     2.
                 } else {
@@ -521,7 +547,7 @@ impl Panel {
             let height = (r.y + r.height).min(size.height()) - y;
             if height >= 1. && r.x >= 0. && r.x < size.width() {
                 self.caret = Some(Rect {
-                    x: r.x.min(size.width() - 1.),
+                    x: self.left() + r.x.min(size.width() - 1.),
                     y: y + TOP,
                     width: 1.,
                     height,
@@ -608,9 +634,9 @@ impl Panel {
                     let r = line.rect;
                     let px = |v: f32| f64::from(v * self.scale);
                     run.set_bounds(accesskit::Rect::new(
-                        px(r.x),
+                        px(self.left() + r.x),
                         px(TOP + r.y),
-                        px(r.x + r.width),
+                        px(self.left() + r.x + r.width),
                         px(TOP + r.y + r.height),
                     ));
                     let id = NodeId(nodes.len() as u64 + 1);
@@ -648,12 +674,14 @@ impl Panel {
             }
         }
         nodes.push((NodeId(1), area));
-        TreeUpdate {
+        let mut tree = TreeUpdate {
             nodes,
             tree: Some(TreeInfo::new(NodeId(0))),
             tree_id: TreeId::ROOT,
             focus: NodeId(1),
-        }
+        };
+        self.controls(&mut tree);
+        tree
     }
 
     pub fn lines<'a>(&'a self, doc: Option<&'a Document>) -> impl Iterator<Item = &'a str> {
@@ -662,6 +690,7 @@ impl Panel {
             .chain(&self.right)
             .filter_map(move |page| doc.map(|d| (d, page)))
             .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
+            .chain(self.widgets.iter().map(|w| w.name.as_str()))
             .chain(self.line.iter().map(|l| l.doc.text()))
             .chain([
                 self.status.as_str(),
@@ -743,6 +772,19 @@ impl Panel {
             Ok::<_, raster::Error>(())
         };
         match id {
+            PanelId::Tabs | PanelId::Sidebar => controls::paint(
+                &self.widgets,
+                id,
+                frame,
+                &mut self.resources,
+                Target {
+                    width,
+                    height,
+                    scale,
+                    pixels,
+                    layer: Layer::Content,
+                },
+            )?,
             PanelId::Caret => {}
             PanelId::Field => {
                 let line = self.line.as_ref().unwrap();

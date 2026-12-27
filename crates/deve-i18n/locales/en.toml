@@ -196,3 +196,5 @@
 "composition.remove" = "Discard Refused Text"
 "status.document" = "Document"
 "status.position" = "Ln {line}, Col {column}"
+
+"tree.sidebar" = "Toggle Sidebar"

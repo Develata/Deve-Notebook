@@ -76,7 +76,7 @@ impl Panel {
                     ink,
                 });
                 self.layers[4].place(Some(Rect {
-                    x: at.x.clamp(0., width - w),
+                    x: at.x.clamp(pane.x, pane.x + width - w),
                     y: at.y.clamp(TOP, TOP + pane.height - BAR),
                     width: w,
                     height: BAR,
@@ -95,9 +95,9 @@ impl Panel {
             self.layers[5].mark();
         }
         self.layers[5].place(self.refusal.as_ref().map(|_| Rect {
-            x: 0.,
+            x: self.left(),
             y: self.size.height() - BAR * 2.,
-            width: self.size.width(),
+            width: self.size.width() - self.left(),
             height: BAR,
         }));
     }
@@ -112,6 +112,7 @@ impl Panel {
         let mut r = self.body.as_ref()?.layout(doc).caret(at).ok()?.rect;
         // Leave the selected source visible. Flip above on the last row.
         let pane = self.layers[0].frame?;
+        r.x += pane.x;
         r.y += TOP
             + if r.y + r.height + BAR <= pane.height {
                 r.height
@@ -125,6 +126,7 @@ impl Panel {
         if y < TOP || y >= TOP + pane.height {
             return None;
         }
+        let x = x - pane.x;
         let right = self.mode == ModeChoice::Split && x >= pane.width;
         let p = Point::new(if right { x - pane.width } else { x }, y - TOP)?;
         Some((

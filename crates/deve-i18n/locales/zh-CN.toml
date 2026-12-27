@@ -196,3 +196,5 @@
 "composition.remove" = "丢弃被拒绝的文字"
 "status.document" = "文档"
 "status.position" = "行 {line}，列 {column}"
+
+"tree.sidebar" = "显示或隐藏侧栏"

@@ -65,7 +65,10 @@ fn at(doc: OpId) -> Address {
 
 fn window(f: &Fixture, doc: OpId) -> (Shell, JoinHandle<()>) {
     let (app, task) = connected(f);
-    (Shell::new(app, at(doc), vec![]).unwrap(), task)
+    let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+    // The original pane fixtures use the full window width.
+    s.handle(0, Event::Key(deve_shell::KeyPress::Sidebar));
+    (s, task)
 }
 
 fn connected(f: &Fixture) -> (deve_client::Client, JoinHandle<()>) {
@@ -265,7 +268,8 @@ fn resize_scroll_and_finish_layout() {
             let host = f.start();
             let (mut author, _) = host.client().await;
             let (doc, _) = make_doc(&f, &mut author, text).await;
-            let (mut shell, task) = window(&f, doc);
+            let (app, task) = connected(&f);
+            let mut shell = Shell::new(app, at(doc), vec![]).unwrap();
             until(&mut shell, |_, msg| msg == "Saved").await;
             let mut cx = Context::from_waker(Waker::noop());
             for _ in 0..256 {
@@ -1288,8 +1292,9 @@ fn pointer_stops_on_mode_change_and_session_end() {
         let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
         until(&mut s, |_, m| m == "Saved").await;
         for end in [false, true] {
-            s.handle(0, Event::Press(41., 50., 1, false));
-            s.handle(0, Event::Drag(88., 800.));
+            let left = s.panels()[0].frame.unwrap().x;
+            s.handle(0, Event::Press(left + 41., 50., 1, false));
+            s.handle(0, Event::Drag(352., 800.));
             assert_eq!(s.next_wake(), Some(32));
             if end {
                 app.shutdown();
@@ -1956,4 +1961,60 @@ fn every_scalar_agrees_with_terminal_except_line_and_tab() {
         .replace('\t', r"\u{9}");
     let all: String = (char::MIN..=char::MAX).collect();
     assert!(deve_shell::printable(&all) == expected);
+}
+
+async fn widget(s: &mut Shell, role: Role, name: &str) {
+    let mut calls = 0;
+    poll_fn(|cx| {
+        calls += 1;
+        assert!(calls <= 2048, "waiting for {name}");
+        s.poll(0, cx);
+        if s.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == role && n.label() == Some(name))
+        {
+            return Poll::Ready(());
+        }
+        if s.next_wake() == Some(0) {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+#[test]
+fn pressed_row_follows_id() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "body").await;
+        let dir = make(
+            &f,
+            &mut author,
+            3,
+            NodeKind::Dir,
+            NodeId::ROOT,
+            "B",
+            &[last],
+        )
+        .await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "B").await;
+        s.handle(0, Event::Press(34., 90., 1, false));
+        make(&f, &mut author, 4, NodeKind::Dir, NodeId::ROOT, "A", &[dir]).await;
+        widget(&mut s, Role::TreeItem, "A").await;
+        s.handle(0, Event::Release);
+        let ax = s.accessibility();
+        let focused = &ax.nodes.iter().find(|(id, _)| *id == ax.focus).unwrap().1;
+        assert_eq!(focused.label(), Some("B"));
+        assert_eq!(focused.is_expanded(), Some(true));
+        display(&mut s);
+        s.handle(0, Event::Key(deve_shell::KeyPress::Escape));
+        until(&mut s, |text, _| text == "body").await;
+        close(&mut s, task).await;
+    })
 }
