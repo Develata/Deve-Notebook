@@ -6,8 +6,7 @@ they are read again. This record replaces the partial one of the same name. It c
 
 Each claim carries one mark. **[P]** proved here (candidate). **[C]** a program compared results on finitely many
 histories: evidence, never a proof. **[M]** counted on the real kernels by the author's runs, not reproduced by
-others. **[J]** conjectured. **[R]** refuted. *Conditional* after a mark: the reduction is proved, the hardness
-hypothesis it starts from is not.
+others. **[J]** conjectured. **[R]** refuted.
 
 ## 0. Answers
 
@@ -19,16 +18,17 @@ hypothesis it starts from is not.
 3. **Undo is not the only cause** [P, M]. A text without any undo already costs order `n³` walker moves and, with
    sibling deletes, order `n⁴` visits to ranges. `m` concurrent deletes of `m` separate characters can hold about
    `12.8 m²` bytes. A limit on undo misses all three.
-4. **No load can be near linear in general** [P, conditional]. The final text alone needs `(n+E)^(2−o(1))` steps under
-   the orthogonal vectors hypothesis, without any undo. So a linear load cannot be the aim.
+4. **A near-linear load is not to be expected in general** [J]. Reductions from known hypotheses point that way, even
+   for the final text of a history without undo (§7, remark 4). They are not counted as proved here.
 5. **For undo in a tree the unit can fall** [P]. One backward pass over the graph per 64 undone intents tells which
    ops are undone, without covers, counts or index questions about covers. One per 64 *undos* gives back the whole
    undo state that a load of a tree leaves today, in order `(n+E)·⌈U/64⌉ + (n+E+g)·log n`, placement apart. That is
    still quadratic for many undos, and on a plain line of edits today's index questions are fewer (§4.4). For a text
    only one move of the walker without cascades is proved (§4.2). No better bound for a whole load of a text is
    claimed.
-6. **No admission limit of the natural kind can bound a load** [P]: one that never retracts, gives the same answer in
-   every arrival order, and treats alike ops that differ only in ID and own intent. A rule outside that class can,
+6. **No admission limit of the natural kind can bound a load** [P]: one that admits at least one undo of many ops,
+   never retracts, gives the same answer in every arrival order, and treats alike ops that differ only in ID and own
+   intent. A rule outside that class can,
    such as a fixed list of IDs, or a budget that depends on arrival (§5.1).
 7. **Recommended:** no limit on ops, a cheaper load of trees that can pause, a local stop at a memory budget, and a
    metered trial before a server takes others' ops (§5, policies A and C). No sizes tell beforehand that a target will
@@ -150,7 +150,8 @@ The exact counts [P, C]: with `δ = k mod 2` and `B = k(2k+1+δ)`,
 
     reads R = (k+2+B)·S + 2k²,  V = (b+k+d)·R,  L = b(R+2k) + k²(k+2+B).
 
-Without the rounds there is no rebuild: `R = (k+2)·S`, so 20 reads at `k = 2`, and one power is lost. With `b` of
+Without the rounds one rebuild is left, when the root `a` arrives. It replays `z` and reads no cover. Then `R =
+(k+2)·S`, so 20 reads at `k = 2`, and one power is lost. With `b` of
 order `k`, `L` has degree 5 as well. The Rust kernels give these numbers [M]. They are integers without a bound; the
 kernel's counters saturate and came nowhere near that.
 
@@ -225,18 +226,9 @@ exponent. A fit at these sizes alone would give one power too few.
 - **Asking only the index:** no superlinear bound is claimed. Repeating every old question is needed only if each
   one's failure must reach the caller. D119 asks for a right answer or an error, not for that.
 
-### 3.2 For every algorithm, under a hypothesis
+### 3.2 For every algorithm
 
-The proofs are in [lower-bounds.md](lower-bounds.md). Nothing in §4 and §5 rests on them. On a word RAM, randomized
-algorithms allowed, for every `ε > 0`:
-
-- **Theorem 6 [P, conditional; C].** Under the orthogonal vectors hypothesis (OV) no algorithm computes the sizes of
-  all covers, or how many undos cover each op, in `O((n+E)^(2−ε))`. So no representation of covers, shared, persistent
-  or compressed, gives today's tree state (`Counted.len`, `undone_by`) in near-linear time.
-- **Theorem 7 [P, conditional; C, M].** Under (OV) the same holds for the final text of a history without any undo,
-  for every rule that leaves each character between the two its author saw.
-- **Theorem 8 [P, conditional; C].** With many keys, no algorithm tells which ops are undone in `O((n+E)^(4/3−ε))`, if
-  the 3SUM or the APSP hypothesis holds.
+Nothing is proved. Reductions from known hypotheses are in §7, remark 4.
 
 ## 4. What does better
 
@@ -254,13 +246,13 @@ has `v` in its past: such an undo is a child of `v` or lies above one. For a pri
 undone. The first scan reads each event and each listed target once and collects the `s` keys; it runs also when there
 is no undo. Each batch reads each event and each link once. ∎
 
-*Assumed:* events are numbered in order of arrival, with parents and targets as numbers, and each primary and undo has
-the number of its key at hand. Neither store has all of this. The text store numbers events, but keeps no key for a
-stored undo: read it off the newest op of its cover, one step each. The tree names events by ID in ordered maps, so a
-load would number them as they come: `n + E + g` map lookups in place of units, and 4 bytes for each of them until the
-load ends. The same holds for Theorem 12.
+*Numbering, charged apart.* The pass wants events, parents and targets as numbers, and for each primary and undo the
+number of its key. No store has all of this at hand. The tree names events by ID in ordered maps, so a load would
+number them as they come: `n + E + g` map lookups, and 4 bytes for each until the load ends. The text store numbers
+events and links each primary to the one before it of the same key, so one pass over the events numbers the keys. For
+a stored undo the key is read off the newest op of its cover. That is order `n` steps and 4 bytes per event.
 
-An OR may count a path twice without harm. A sum may not, which is where Theorem 6 bites.
+An OR may count a path twice without harm. A sum may not.
 
 ### 4.2 One move of a text's walker
 
@@ -343,7 +335,7 @@ questions about covers. One can be kept by a lookup for each op, the other is gi
 
 1. decide each op when all its dependencies are decided, from the ops seen so far and a state fixed beforehand,
    without chance or clock;
-2. never change a verdict, and refuse an op if a dependency was refused;
+2. never change a verdict;
 3. admit the same set in every order that delivers dependencies first;
 4. are symmetric: swapping the IDs and own intents of two ops that are else equal and have the same dependencies, in
    the whole input, swaps their verdicts and changes no other.
@@ -356,16 +348,18 @@ those are seen, it stays, and by 3 it is the verdict in every order. Let `x, y` 
 ledger past, which contains neither. In the order "past, `x`" the rule sees the image under the swap of the order
 "past, `y`", so by 4 the verdicts agree. ∎
 
-So a rule of this class that admits one plain undo of `m` ops admits any number `k` of siblings of it by the same
-author, with `km` pairs. It bounds one op and never a load. Every premise is needed. A list of 100 IDs fixed
+Now suppose that such a rule admits **one** undo of `m` admitted ops. Its author can make any number `k` of siblings
+that differ from it only in ID and own intent. The rule admits them all, with `km` pairs. So it bounds one op and not
+a load. A rule that refuses every undo has 1 to 4 too, and bounds the pairs: that is why one admitted undo is assumed.
+Each of the others is needed as well. A list of 100 IDs fixed
 beforehand has 1 to 3, not 4, and bounds every load [C, control]. A budget on the running total has 1, 2 and 4, not 3:
 it bounds a load and picks the winners by arrival [C, control]. A limit on who may write bounds the authors, not what
 one of them forks. A limit on the past of an op is in the class: it bounds a line, not a fork.
 
 A limit on the **stored set** leaves the class, since it may retract: "a target whose graph is over `f` is not
-loaded". That is a function of the graph alone. Exact `c` costs too much to find (Theorem 6). `n`, `E`, `g` and `Σ M_K
-U_K` are cheap, and they never fall when a graph grows. An `f` without that property can open a closed target again:
-three roots have `2n − E = 6`, and with their join 5.
+loaded". That is a function of the graph alone. No cheap way to the exact `c` is known (§7, remark 4). `n`, `E`, `g`
+and `Σ M_K U_K` are cheap, and they never fall when a graph grows. An `f` without that property can open a closed
+target again: three roots have `2n − E = 6`, and with their join 5.
 
 ### 5.2 Three policies
 
@@ -516,6 +510,11 @@ Remarks. Nothing in §5 rests on them, and none of them carries the mark [P].
    of `m` ranges in place of `m` lists: memory of order `m` in place of `m²`. This bounds **no time**: the example
    above has one delete and one list. Nor does it bound all memory: if delete `i` has a parent of its own and removes
    the characters `i` to `m`, all lists differ. I know no bound below cubic for the time of a text with deletes.
+4. **Lower bounds for every algorithm.** [lower-bounds.md](lower-bounds.md) reduces known problems to parts of a load.
+   If the orthogonal vectors hypothesis holds, neither the sizes of all covers nor the final text of a history without
+   undo can be found in `O((n+E)^(2−ε))`. If the 3SUM or the APSP hypothesis holds, the undone ops for many keys
+   cannot be found in `O((n+E)^(4/3−ε))`. The reductions ran on 300 random instances each [C]. The hypotheses are
+   unproved, and I did not check their original statements for randomized algorithms.
 
 ## 8. Evidence
 
