@@ -1,6 +1,8 @@
 //! The per-instance Unix socket and the directory trusted to hold it.
 
+#[path = "../../../../crates/deve-local/src/endpoint/dir.rs"]
 mod dir;
+#[path = "../../../../crates/deve-local/src/endpoint/name.rs"]
 mod name;
 mod socket;
 
