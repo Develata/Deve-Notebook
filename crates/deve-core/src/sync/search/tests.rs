@@ -204,7 +204,7 @@ fn directory_threshold_and_short_answers() {
     }
     let ids = Ids::from([OpId([0; 32])]);
     assert!(matches!(
-        negatives(&ids, 1, &mut |_| Ok(Vec::new()), &mut Ids::new()),
+        negatives(&[&ids], 1, &mut |_| Ok(Vec::new()), &mut Ids::new()),
         Err(Error::Invalid)
     ));
 }

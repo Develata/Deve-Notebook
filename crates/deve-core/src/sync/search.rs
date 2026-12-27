@@ -43,6 +43,23 @@ struct Vertex {
     deps: Vec<OpId>,
 }
 
+fn vertex(v: &store::ReadCut<'_>, id: OpId, changed: &BTreeSet<Key>) -> Result<(Vertex, usize)> {
+    let op = required(v.op(id)?)?;
+    let mut deps = Vec::new();
+    for &d in op.parents.iter().chain(op.auth_deps.iter()) {
+        if changed.contains(&key(required(v.header(d)?)?.target)) {
+            deps.push(d);
+        }
+    }
+    Ok((
+        Vertex {
+            height: required(v.admitted_height(id)?)?,
+            deps,
+        },
+        op.parents.len() + op.auth_deps.len(),
+    ))
+}
+
 impl Cut {
     /// Compare two complete in-process directories. Both reads are local:
     /// each receiver answer ends its transaction before the next expansion.
@@ -54,36 +71,29 @@ impl Cut {
             return Err(Error::Invalid);
         }
         let budget = self.budget.comparison(&receiver.budget)?;
-        let mut result = search(
+        let mut result = discover(
             &self.covers,
             &receiver.covers,
-            self.limits.slots,
             budget,
-            |id, changed| {
-                Ok(self.reader.at_cut(|v| {
-                    let op = required(v.op(id)?)?;
-                    let mut deps = Vec::new();
-                    for &d in op.parents.iter().chain(op.auth_deps.iter()) {
-                        if changed.contains(&key(required(v.header(d)?)?.target)) {
-                            deps.push(d);
-                        }
-                    }
-                    Ok((
-                        Vertex {
-                            height: required(v.admitted_height(id)?)?,
-                            deps,
-                        },
-                        op.parents.len() + op.auth_deps.len(),
-                    ))
-                })?)
+            |walk, work| {
+                snapshot(&self.reader, |v| {
+                    walk.expand(work, |id, changed| vertex(&v, id, changed))
+                })
             },
-            |ids| {
-                Ok(receiver.reader.at_cut(|v| {
+            |groups, known| {
+                snapshot(&receiver.reader, |v| {
                     let mut q = v.frontier_l(&receiver.heads);
-                    ids.iter()
-                        .map(|&id| Ok(q.contains(id)? == Some(true)))
-                        .collect()
-                })?)
+                    negatives(
+                        groups,
+                        self.limits.slots,
+                        &mut |ids| {
+                            ids.iter()
+                                .map(|&id| Ok(q.contains(id)? == Some(true)))
+                                .collect()
+                        },
+                        known,
+                    )
+                })
             },
         )?;
         if result.common.len() != self.heads.len()
@@ -148,45 +158,55 @@ impl Cut {
     }
 }
 
+// Store failures must reach the reader's stop gate even inside a round.
+fn snapshot<T>(reader: &Reader, run: impl FnOnce(store::ReadCut<'_>) -> Result<T>) -> Result<T> {
+    reader.at_cut(|cut| match run(cut) {
+        Err(Error::Store(error)) => Err(error),
+        other => Ok(other),
+    })?
+}
+
 // The in-process caller owns both ordered sets, so no untrusted counts,
 // offsets or ends enter here. Require a complete answer for each page.
 fn negatives(
-    ids: &Ids,
+    groups: &[&Ids],
     slots: usize,
     answer: &mut impl FnMut(&[OpId]) -> Result<Vec<bool>>,
     known: &mut Ids,
 ) -> Result<Ids> {
     let mut missing = Ids::new();
-    let mut iter = ids.iter().copied();
-    for _ in 0..ids.len().div_ceil(slots) {
-        let page = iter.by_ref().take(slots).collect::<Vec<_>>();
-        let bits = answer(&page)?;
-        if bits.len() != page.len() {
-            return Err(Error::Invalid);
-        }
-        for (id, yes) in page.into_iter().zip(bits) {
-            if yes {
-                known.insert(id);
-            } else {
-                missing.insert(id);
+    for ids in groups {
+        let mut iter = ids.iter().copied();
+        for _ in 0..ids.len().div_ceil(slots) {
+            let page = iter.by_ref().take(slots).collect::<Vec<_>>();
+            let bits = answer(&page)?;
+            if bits.len() != page.len() {
+                return Err(Error::Invalid);
+            }
+            for (id, yes) in page.into_iter().zip(bits) {
+                if yes {
+                    known.insert(id);
+                } else {
+                    missing.insert(id);
+                }
             }
         }
     }
     Ok(missing)
 }
 
-fn search(
+// The directory and each adaptive answer use one receiver snapshot.
+// No source snapshot spans a call to answer.
+fn discover(
     source: &Covers,
     receiver: &Covers,
-    slots: usize,
     mut budget: Budget,
-    mut read: impl FnMut(OpId, &BTreeSet<Key>) -> Result<(Vertex, usize)>,
-    mut answer: impl FnMut(&[OpId]) -> Result<Vec<bool>>,
+    mut expand: impl FnMut(&mut Walk, &Ids) -> Result<Ids>,
+    mut answer: impl FnMut(&[&Ids], &mut Ids) -> Result<Ids>,
 ) -> Result<Search> {
     let heads = source.values().map(Ids::len).sum::<usize>();
     // Per distinct vertex: seen, queue, work, probes, K, certifications,
     // height run and transient page subsets (not all live together).
-    const ENTRY: usize = 1280;
     budget.charge(8192)?;
     if heads > 256 {
         budget.charge(65536)?;
@@ -195,8 +215,7 @@ fn search(
     let masks = (heads > 256).then(|| (digests(source), digests(receiver)));
     let mut seen = Ids::new();
     let mut known = Ids::new();
-    let mut work = Ids::new();
-    let mut changed = BTreeSet::new();
+    let mut groups = Vec::new();
     let mut sent_heads = 0;
     for (target, ids) in source {
         seen.extend(ids);
@@ -205,86 +224,143 @@ fn search(
             known.extend(ids);
         } else {
             sent_heads += ids.len();
-            let absent = negatives(ids, slots, &mut answer, &mut known)?;
-            if !absent.is_empty() {
-                changed.insert(*target);
-                work.extend(absent);
-            }
+            groups.push(ids);
         }
     }
-    if receiver.is_empty() {
-        work.clear();
-    }
-    let (mut rounds, mut probes, mut expanded, mut missing, mut paid) = (0, 0, 0, 0, 0usize);
+    let mut work = if groups.is_empty() || receiver.is_empty() {
+        Ids::new()
+    } else {
+        answer(&groups, &mut known)?
+    };
+    let changed = source
+        .iter()
+        .filter_map(|(target, ids)| (!ids.is_disjoint(&work)).then_some(*target))
+        .collect();
+    let mut walk = Walk {
+        seen,
+        changed,
+        budget,
+        missing: 0,
+        expanded: 0,
+        paid: 0,
+        probes: 0,
+        skipped: Vec::new(),
+    };
+    let mut rounds = 0;
     while !work.is_empty() {
-        let mut queue = VecDeque::new();
-        let mut reserved = Ids::new();
-        for &id in &work {
-            let (v, degree) = read(id, &changed)?;
-            missing += 1;
-            expanded += 1;
-            paid = paid.checked_add(degree).ok_or(Error::Limit)?;
-            for d in v.deps {
-                if !seen.contains(&d) {
-                    budget.charge(ENTRY)?;
-                    seen.insert(d);
-                    queue.push_back(d);
-                }
-            }
-            debug_assert!(expanded < 2 * missing && probes + queue.len() <= paid);
-        }
-        let mut skipped = Vec::new();
-        while expanded + 1 < 2 * missing && !queue.is_empty() {
-            let id = queue.pop_front().unwrap();
-            let (mut v, degree) = read(id, &changed)?;
-            v.deps.retain(|d| !seen.contains(d));
-            if degree == 0 || probes + reserved.len() + queue.len() + v.deps.len() > paid {
-                reserved.insert(id);
-            } else {
-                expanded += 1;
-                skipped.push((v.height, id));
-                for d in v.deps {
-                    budget.charge(ENTRY)?;
-                    seen.insert(d);
-                    queue.push_back(d);
-                }
-            }
-            debug_assert!(expanded < 2 * missing && probes + reserved.len() + queue.len() <= paid);
-        }
-        reserved.extend(queue);
+        let reserved = expand(&mut walk, &work)?;
         if reserved.is_empty() {
             break;
         }
-        probes += reserved.len();
+        walk.probes += reserved.len();
         rounds += 1;
-        work = negatives(&reserved, slots, &mut answer, &mut known)?;
-        if work.is_empty() {
-            break;
-        }
+        work = answer(&[&reserved], &mut known)?;
+    }
+    Ok(Search {
+        budget: walk.budget,
+        common: known.into_iter().collect(),
+        residual: Vec::new(),
+        sent_heads,
+        rounds,
+        probes: walk.probes,
+    })
+}
+
+const ENTRY: usize = 1280;
+
+struct Walk {
+    budget: Budget,
+    seen: Ids,
+    changed: BTreeSet<Key>,
+    skipped: Vec<(u64, OpId)>,
+    missing: usize,
+    expanded: usize,
+    probes: usize,
+    paid: usize,
+}
+
+impl Walk {
+    fn expand(
+        &mut self,
+        work: &Ids,
+        mut read: impl FnMut(OpId, &BTreeSet<Key>) -> Result<(Vertex, usize)>,
+    ) -> Result<Ids> {
+        // Certify the preceding round before spending its new allowance.
         // Increasing height proves all joins, including paths back into
         // an earlier FIFO entry. Unproved expansions stay charged.
-        skipped.sort_unstable();
+        self.skipped.sort_unstable();
         let mut proved = Ids::new();
-        for (_, id) in skipped {
-            let (v, degree) = read(id, &changed)?;
+        for (_, id) in self.skipped.drain(..) {
+            let (v, degree) = read(id, &self.changed)?;
             if v.deps
                 .iter()
                 .any(|d| work.contains(d) || proved.contains(d))
             {
                 proved.insert(id);
-                missing += 1;
-                paid = paid.checked_add(degree).ok_or(Error::Limit)?;
+                self.missing += 1;
+                self.paid = self.paid.checked_add(degree).ok_or(Error::Limit)?;
             }
         }
+        let mut queue = VecDeque::new();
+        let mut reserved = Ids::new();
+        for &id in work {
+            let (v, degree) = read(id, &self.changed)?;
+            self.missing += 1;
+            self.expanded += 1;
+            self.paid = self.paid.checked_add(degree).ok_or(Error::Limit)?;
+            for d in v.deps {
+                if !self.seen.contains(&d) {
+                    self.budget.charge(ENTRY)?;
+                    self.seen.insert(d);
+                    queue.push_back(d);
+                }
+            }
+            debug_assert!(
+                self.expanded < 2 * self.missing && self.probes + queue.len() <= self.paid
+            );
+        }
+        while self.expanded + 1 < 2 * self.missing && !queue.is_empty() {
+            let id = queue.pop_front().unwrap();
+            let (mut v, degree) = read(id, &self.changed)?;
+            v.deps.retain(|d| !self.seen.contains(d));
+            if degree == 0 || self.probes + reserved.len() + queue.len() + v.deps.len() > self.paid
+            {
+                reserved.insert(id);
+            } else {
+                self.expanded += 1;
+                self.skipped.push((v.height, id));
+                for d in v.deps {
+                    self.budget.charge(ENTRY)?;
+                    self.seen.insert(d);
+                    queue.push_back(d);
+                }
+            }
+            debug_assert!(
+                self.expanded < 2 * self.missing
+                    && self.probes + reserved.len() + queue.len() <= self.paid
+            );
+        }
+        reserved.extend(queue);
+        Ok(reserved)
     }
-    Ok(Search {
+}
+
+#[cfg(test)]
+fn search(
+    source: &Covers,
+    receiver: &Covers,
+    slots: usize,
+    budget: Budget,
+    mut read: impl FnMut(OpId, &BTreeSet<Key>) -> Result<(Vertex, usize)>,
+    mut answer: impl FnMut(&[OpId]) -> Result<Vec<bool>>,
+) -> Result<Search> {
+    discover(
+        source,
+        receiver,
         budget,
-        common: known.into_iter().collect(),
-        residual: Vec::new(),
-        sent_heads,
-        rounds,
-        probes,
-    })
+        |walk, work| walk.expand(work, &mut read),
+        |groups, known| negatives(groups, slots, &mut answer, known),
+    )
 }
 
 #[cfg(test)]

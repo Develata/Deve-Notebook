@@ -16,6 +16,10 @@ fn compare_damage_is_a_store_error() {
         ca.compare(&cb),
         Err(Error::Store(StoreError::StoreCorrupt("record version")))
     ));
+    assert!(matches!(
+        cb.contains(w.id("g1")),
+        Err(Error::Store(StoreError::StoreStopped))
+    ));
 }
 
 #[test]
@@ -69,7 +73,21 @@ fn two_changed_targets_both_contribute_probes() {
         a.deliver(&wire(&child).1, &|| None).unwrap(),
         Response::New(State::Admitted)
     );
-    let result = capture(&a, 2).compare(&capture(&b, 2)).unwrap();
+    // With one slot, both the directory and the probe round span pages.
+    let ca = capture(&a, 1);
+    let cb = capture(&b, 1);
+    let snapshots = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = snapshots.clone();
+    let result = store::with_point_observer(
+        move |point, n| {
+            if point == store::Point::ReaderSnapshot {
+                count.set(n);
+            }
+        },
+        || ca.compare(&cb).unwrap(),
+    );
+    // Directory, expansion, answers, residual.
+    assert_eq!(snapshots.get(), 4);
     assert_eq!(result.probes, 2);
     assert_eq!(
         result.common,
