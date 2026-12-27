@@ -4,7 +4,7 @@ use super::input::How;
 use super::{Editor, InputError, Reason};
 use crate::edit::{Edit, FITS, Work, carry, joined, words};
 use crate::host::{EditId, Kept, Request, Words};
-use crate::{Changes, First, Role, Text};
+use crate::{Changes, First, Pos, Role, Text};
 
 /// The name of a draft. When a draft joins another one, both are a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -115,20 +115,29 @@ impl Part {
     /// if it is still to come.
     fn leaves(&self, len: u32, rest: &mut [Edit]) {
         let all = joined(len, &self.edits);
-        let Some(first) = all.hunks().find(|hunk| hunk.inserted_len > 0) else {
+        let mut texts = all.hunks().filter(|hunk| hunk.inserted_len > 0);
+        let Some(first) = texts.next() else {
             return;
         };
+        let last = texts.next_back().unwrap_or(first);
         let mut start = all.map(first.at, Role::End);
+        let mut end = Pos(all.map(last.at, Role::End).0 + last.inserted_len);
         for edit in rest {
+            if start >= end {
+                // The user has deleted it since. Nothing more is behind it.
+                return;
+            }
             let Work::Text(changes) = &edit.work else {
                 continue;
             };
-            let mut ends = changes.hunks().map(|hunk| hunk.at.0 + hunk.deleted);
+            // What replaces text before it and some of it stays before it.
+            let mut hunks = changes.hunks().filter(|hunk| hunk.at >= start);
             // It can still wait for another text.
-            edit.behind |= ends.any(|end| end > start.0);
+            edit.behind |= hunks.any(|hunk| hunk.at.0 + hunk.deleted > start.0);
             // Text directly before it stays before it. What replaces it goes
             // behind, and what was typed behind that needs no mark.
             start = changes.map(start, Role::Start);
+            end = changes.map(end, Role::End);
         }
     }
 }

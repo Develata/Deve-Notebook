@@ -780,20 +780,16 @@ fn the_rest_goes_behind_a_first_part_from_a_snapshot() {
     }
 }
 
-/// All replacements in a text of this length from `start` on, as `(from, to, new)`.
-fn replacements(
-    start: u32,
-    len: u32,
-    new: &'static str,
-) -> impl Iterator<Item = (u32, u32, &'static str)> {
-    let ranges = (start..=len).flat_map(move |from| (from..=len).map(move |to| (from, to)));
+/// All replacements in a text of this length, as `(from, to, new)`.
+fn replacements(len: u32, new: &'static str) -> impl Iterator<Item = (u32, u32, &'static str)> {
+    let ranges = (0..=len).flat_map(move |from| (from..=len).map(move |to| (from, to)));
     let all = ranges.flat_map(move |(from, to)| [(from, to, ""), (from, to, new)]);
     all.filter(|(from, to, new)| from < to || !new.is_empty())
 }
 
-/// The same for every two edits from the first part on. Meanwhile others have
-/// written something, or have deleted a letter beside the first part. What they
-/// have written, the `Q`, can be on either side of the user's.
+/// The same for every two edits. Meanwhile others have written something, or have
+/// deleted a letter beside the first part. What they have written, the `Q`, can
+/// be on the other side of the user's. In a few cases it is between two of them.
 #[test]
 fn it_is_the_same_to_put_the_rest_back_now_or_later() {
     let letters = [
@@ -837,23 +833,59 @@ fn it_is_the_same_to_put_the_rest_back_now_or_later() {
         }
         session.view()
     };
-    let mut count = 0;
-    for one @ (from, to, new) in replacements(2, 7, "y") {
-        if (from, new) == (2, "") && to >= 5 {
-            // Nothing is typed behind a first part that is not there.
-            continue;
-        }
+    let (mut count, mut apart) = (0, 0);
+    let is_apart = |view: &str| view.contains("yQz") || view.contains("zQy");
+    for one @ (from, to, new) in replacements(7, "y") {
         let len = 7 - (to - from) + new.len() as u32;
-        for two in replacements(2, len, "z") {
+        for two in replacements(len, "z") {
             for document in &documents {
                 let [now, later] = [true, false].map(|waits| view([one, two], document, waits));
                 let what = format!("{one:?} {two:?} {}: {now} {later}", document.text());
                 assert_eq!(now.replace('Q', ""), later.replace('Q', ""), "{what}");
                 count += 1;
+                apart += usize::from(is_apart(&now) != is_apart(&later));
             }
         }
     }
-    assert!(count > 7_000, "{count}");
+    assert_eq!((count, apart), (22_716, 12));
+}
+
+/// The first part has text in two places. The user deletes the first text, and
+/// the second one counts as before. The limit: what they typed directly before
+/// the second one goes behind it, because it is behind the first one.
+#[test]
+fn the_rest_goes_behind_the_last_text_of_the_first_part() {
+    for (deletes, at) in [(true, 4), (false, 5), (false, 4)] {
+        let mut session = Session::open(&text(&[(1, "abcd")]), 0);
+        let texts = [(1, "X"), (3, "Y")].map(|(at, text)| Splice {
+            at: Pos(at),
+            len: 0,
+            text: text.into(),
+        });
+        let caret = Selection::caret(Pos(0));
+        let both = |editor: &mut Editor, now| editor.edit(now, &texts, caret);
+        session.call(both).unwrap();
+        session.submit().unwrap();
+        assert_eq!(session.view(), "aXbcYd");
+        if deletes {
+            write(&mut session, 1, 2, "", false);
+        }
+        write(&mut session, at, at, "z", false);
+        session.take(unknown());
+        session.take(changed(7, report(9, 0, 0, "Q", name(2, 0)), None));
+        session.put_back(0, Half::Rest);
+        assert_eq!(session.view(), "abczd");
+        let all = [
+            (1, 0, "a"),
+            (3, 0, "X"),
+            (1, 1, "bc"),
+            (3, 1, "Y"),
+            (1, 3, "d"),
+        ];
+        session.take(snapshot(8, &pieces(&all), None));
+        session.check();
+        assert_eq!(session.view(), "aXbcYzd");
+    }
 }
 
 /// The limit: an edit goes as a whole. The user makes the `hel` bold, and both
@@ -955,37 +987,45 @@ fn the_rest_of_two_drafts_goes_behind_the_first_part_of_both() {
     assert_eq!(session.view(), "abhellocd");
 }
 
-/// The user has replaced the first part and a letter behind it. Others have
-/// written behind that letter.
+/// The user has replaced the first part and a letter behind it, or has deleted
+/// both. Others have written behind that letter, and that is not between two
+/// texts of the user's.
 #[test]
 fn a_text_behind_a_replaced_first_part_stays_behind_what_came() {
-    let views = [true, false].map(|waits| {
-        let mut session = Session::open(&text(&[(1, "abc"), (5, "d")]), 0);
-        write(&mut session, 2, 2, "hel", false);
-        session.submit().unwrap();
-        write(&mut session, 2, 6, "bye", false);
-        write(&mut session, 5, 5, "!", false);
-        session.take(unknown());
-        session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
-        if waits {
-            session.put_back(0, Half::Rest);
-            assert_eq!(session.view(), "abbye!d");
+    for (typed, view) in [
+        (&[(2, 6, "bye"), (5, 5, "!")][..], "abhelbye!Qd"),
+        (
+            &[(5, 5, "lo"), (2, 5, ""), (4, 5, ""), (4, 4, "!")],
+            "abhello!Qd",
+        ),
+    ] {
+        for waits in [true, false] {
+            let mut session = Session::open(&text(&[(1, "abcd")]), 0);
+            write(&mut session, 2, 2, "hel", false);
+            session.submit().unwrap();
+            for (from, to, new) in typed {
+                write(&mut session, *from, *to, new, false);
+            }
+            session.take(unknown());
+            session.take(changed(7, report(9, 0, 0, "X", name(2, 0)), None));
+            if waits {
+                session.put_back(0, Half::Rest);
+            }
+            let all = [
+                (1, 0, "ab"),
+                (3, 0, "hel"),
+                (1, 2, "c"),
+                (2, 0, "Q"),
+                (1, 3, "d"),
+            ];
+            session.take(snapshot(8, &pieces(&all), None));
+            if !waits {
+                session.put_back(0, Half::Rest);
+            }
+            session.check();
+            assert_eq!(session.view(), view, "{waits}");
         }
-        let all = pieces(&[
-            (1, 0, "ab"),
-            (3, 0, "hel"),
-            (1, 2, "c"),
-            (2, 0, "Q"),
-            (5, 0, "d"),
-        ]);
-        session.take(snapshot(8, &all, None));
-        if !waits {
-            session.put_back(0, Half::Rest);
-        }
-        session.check();
-        session.view()
-    });
-    assert_eq!(views, ["abhelbye!Qd"; 2]);
+    }
 }
 
 /// The change with the answer is the one that got lost.
