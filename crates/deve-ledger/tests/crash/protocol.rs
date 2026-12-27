@@ -44,6 +44,7 @@ fn encode(event: CrashEvent) -> String {
                     "raise {} {} {}",
                     limits.events, limits.chars, limits.parent_links
                 ),
+                CrashContent::Folder => "folder".to_string(),
                 CrashContent::Rebuild => "rebuild".to_string(),
             };
             format!("content {n} {clock} {content}")
@@ -103,6 +104,7 @@ fn crash_child() {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Input {
     Meta,
+    Folder,
     Frames(usize, usize),
     Request([u8; 48]),
     Record([u8; 48]),
@@ -170,6 +172,7 @@ impl Progress {
                 assert!(self.inflight.is_none());
                 let input = match rest {
                     ["meta"] => Input::Meta,
+                    ["folder"] => Input::Folder,
                     ["frames", _, _] => Input::Frames(index(4), index(5)),
                     ["request", key] => Input::Request(support::unhex_array(key)),
                     ["record", key] => Input::Record(support::unhex_array(key)),

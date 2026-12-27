@@ -311,8 +311,8 @@ fn digest(message: &str) -> Option<String> {
 /// The words of a command, and its other arguments.
 type Line = (&'static str, Vec<String>);
 
-/// The command line that makes a call with these parameters, or why no command does. Every
-/// method of the wire is one of the two (P7, "The table").
+/// The command line that makes a Phase 2 call with these parameters, or why
+/// no command does. The shared S2 table ends at Phase 2.
 fn line(method: Method, params: &Value, splices: &Path) -> Result<Line, &'static str> {
     use CommandMethod as C;
     use Method as M;
@@ -409,6 +409,23 @@ fn line(method: Method, params: &Value, splices: &Path) -> Result<Line, &'static
         }
         M::EntrySubmit => return Err("the root key signs it: see `signed_grant`"),
         M::RepoStatus => "repo status",
+        M::FolderAttach
+        | M::FolderDetach
+        | M::FolderStatus
+        | M::FolderProblems
+        | M::FolderScan
+        | M::FolderResume
+        | M::FolderRestore
+        | M::FolderMove
+        | M::FolderKept
+        | M::FolderExport
+        | M::FolderDiscard
+        | M::FolderCandidates
+        | M::FolderCandidateShow
+        | M::FolderMarks
+        | M::FolderMarkShow
+        | M::FolderMarkClear
+        | M::FolderForget => return Err("Phase 3 uses cli_folder with a live directory"),
         M::TreeList => {
             give("--id", &params["parent"]);
             give("--at", &version(&params["at"]));

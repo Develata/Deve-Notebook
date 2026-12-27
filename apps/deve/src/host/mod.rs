@@ -2,6 +2,7 @@
 mod answer;
 mod boot;
 mod engine;
+mod folder;
 pub mod log;
 mod missing;
 mod read;
@@ -163,6 +164,23 @@ pub enum Point {
 
 /// Called on the thread reaching each point.
 pub trait Hooks: Send + Sync {
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn folder_start(&self) {}
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn folder_clock(&self, elapsed: u64) -> u64 {
+        elapsed
+    }
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn folder_events(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn folder_scan(&self, _now: u64) {}
+
     /// A test can block here until its observer has inspected the state.
     fn reached(&self, point: Point);
     /// Final entry-specific preparation after publication, before announcing ready.

@@ -16,6 +16,9 @@ pub mod diff;
 mod diff;
 mod engine;
 mod events;
+pub mod folder;
+#[cfg(test)]
+mod folder_oracle;
 mod read;
 mod rope;
 mod stream;

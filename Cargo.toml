@@ -109,6 +109,10 @@ ratex-layout = { version = "=0.1.16", default-features = false }
 ratex-types = "=0.1.16"
 ratex-font = "=0.1.16"
 ratex-katex-fonts = "=0.1.16"
+# Phase 3, D125. Build one matcher for the root .deveignore, never a walker.
+ignore = { version = "0.4", default-features = false }
+# M6. One native watcher per attached folder. Hints only, bounded queue.
+notify = "9.0.1"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

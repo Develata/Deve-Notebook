@@ -71,6 +71,55 @@ pub fn run(
     })
 }
 
+/// A repository made before the first grant included an editor. Offer
+/// a normal root-signed grant. Confirmation of an attachment is never
+/// confirmation of a grant. Scripts can issue the printed grant command.
+pub(super) async fn grant_editor(
+    found: &super::Found,
+    link: &mut crate::session::Link,
+    output: &mut Output<'_>,
+    device: deve_model::SignerKey,
+    actor: Option<deve_model::ActorId>,
+) -> Result<bool, super::output::End> {
+    use super::args::{Granted, Sign};
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    if output.is_json() {
+        return Ok(false);
+    }
+    let Some(mut tty) = Terminal::open().map_err(|e| unanswered("root file", &e))? else {
+        return Ok(false);
+    };
+    let name = tty
+        .ask(
+            concat!(
+                "No external editor can write here. ",
+                "Review a grant for text and tree on MAIN and proposals.\n",
+                "Root file path (empty to stop): ",
+            ),
+            found.until.map(|t| t.into_std()),
+        )
+        .map_err(|e| unanswered("root file", &e))?;
+    let name = name.strip_suffix(b"\n").unwrap_or(&name);
+    if name.is_empty() {
+        return Ok(false);
+    }
+    let key = RootFile {
+        path: PathBuf::from(OsStr::from_bytes(name)),
+        passphrase: None,
+        allow_log_n_18: false,
+    };
+    let sign = Sign::Grant(Granted::editor(device, actor));
+    govern::govern(
+        found,
+        link,
+        output,
+        key,
+        (sign, crate::session::Version::Tip, false),
+    )
+    .await?;
+    Ok(true)
+}
+
 /// What a command takes from its process and its place flags.
 struct Place {
     common: Common,

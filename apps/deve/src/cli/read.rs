@@ -29,7 +29,12 @@ pub async fn answer(
     command: &super::Found,
 ) -> Answer {
     match ask {
+        Ask::Folder(action) => {
+            super::folder::control(client, output, action, target, command).await
+        }
         Ask::RepoStatus => repo_status(client, output).await,
+        Ask::FolderStatus => super::folder::status(client, output).await,
+        Ask::FolderForget(id, yes) => super::folder::forget(client, output, id, yes, command).await,
         Ask::TreeList(cut, node) => tree_list(client, output, &cut, &node).await,
         Ask::TreeResolve(cut, root, names) => {
             tree_resolve(client, output, &cut, &root, &names).await
@@ -194,6 +199,7 @@ async fn repo_status(client: &mut Client, output: &mut Output<'_>) -> Answer {
             status.readable_versions
         )
     })?;
+    super::folder::summary(client, output).await?;
     Ok(Some(Box::new(status)))
 }
 

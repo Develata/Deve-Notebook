@@ -28,7 +28,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -62,6 +62,15 @@ pub(super) enum Job {
     Open(u64, Session),
     Bind(u64, Ticket, SignerKey),
     Status(u64, Ticket),
+    Folder(u64, Ticket, super::folder::Request),
+    Projection(deve_core::folder::Job),
+    FolderReply(u64, Ticket, Box<super::folder::Answer>),
+    FolderIdle {
+        writer: Box<deve_core::folder::Connection>,
+        resume: mpsc::Sender<deve_core::folder::Connection>,
+        reader: Option<u64>,
+    },
+    FolderFailed(StoreError),
     RequestStatus(u64, Ticket, RequestStatus),
     RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
@@ -90,6 +99,7 @@ pub(super) enum Job {
 #[derive(Default)]
 struct Activity {
     registrations: AtomicUsize,
+    folder: AtomicBool,
     idle: Notify,
 }
 
@@ -112,6 +122,7 @@ impl Queue {
     }
     pub fn idle(&self) -> bool {
         self.activity.registrations.load(Ordering::Acquire) == 0
+            && !self.activity.folder.load(Ordering::Acquire)
     }
     pub async fn wait_idle(&self) {
         while !self.idle() {
@@ -181,15 +192,28 @@ impl Worker {
         let queue = Queue {
             repo: config.repo,
             tx,
-            activity: Arc::default(),
+            // Opening the binding is work. A spawned host cannot
+            // arm the idle timer before the writer knows its state.
+            activity: Arc::new(Activity {
+                folder: AtomicBool::new(true),
+                ..Activity::default()
+            }),
             draining: Rc::default(),
             hooks: hooks.clone(),
         };
         let activity = queue.activity.clone();
+        let store = config.store.clone();
+        let sender = queue.tx.clone();
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || {
                 let mut writer = Writer {
+                    folders: None,
+                    store,
+                    sender,
+                    link: None,
+                    projection: None,
+                    pending: Default::default(),
                     engine,
                     missing: Missing::new(limits),
                     reads,
@@ -217,7 +241,11 @@ impl Worker {
                 }
                 #[cfg(not(feature = "testkit"))]
                 writer.run();
+                writer.stop_folder();
                 let closed = writer.engine.close();
+                if let Some(thread) = writer.link.take() {
+                    thread.finish();
+                }
                 if closed.is_err()
                     && let Some(log) = &writer.log
                 {
@@ -293,6 +321,12 @@ impl Client {
 }
 
 struct Writer {
+    folders: Option<deve_core::folder::Controls>,
+    store: std::path::PathBuf,
+    sender: mpsc::Sender<Job>,
+    link: Option<super::folder::Link>,
+    projection: Option<deve_core::folder::Job>,
+    pending: std::collections::BTreeSet<u64>,
     log: Option<Log>,
     clock: HostClock,
     missing: Missing,
@@ -339,13 +373,112 @@ pub(super) mod faults {
 }
 
 impl Writer {
+    fn folder_thread(&mut self, requested: bool) -> bool {
+        if self.closing || self.failure.is_some() {
+            return false;
+        }
+        let attached = self.folders.as_ref().is_some_and(|f| f.attached());
+        if self.activity.folder.swap(attached, Ordering::AcqRel) && !attached {
+            self.activity.idle.notify_one();
+        }
+        if self.link.is_some() {
+            return true;
+        }
+        if !requested && !attached {
+            return false;
+        }
+        match super::folder::Link::start(
+            &mut self.engine,
+            self.store.clone(),
+            self.clock.clone(),
+            self.sender.clone(),
+            #[cfg(feature = "testkit")]
+            self.hooks.clone(),
+        ) {
+            Ok(thread) => {
+                self.link = Some(thread);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// A folder request may wait for a device indefinitely. Hold the
+    /// connection's place, never the engine or another client.
+    fn send_folder(
+        &mut self,
+        c: &mut Client,
+        ticket: Ticket,
+        request: super::folder::Request,
+    ) -> Option<Completion> {
+        let failed = Error::FolderIo(FolderIssue {
+            deveignore_line: None,
+        });
+        if !self.folder_thread(true) {
+            return Some(answer(ticket, Err(&failed)));
+        }
+        match self.link.as_ref().unwrap().submit(c.conn, ticket, request) {
+            Ok(()) => {
+                c.busy = true;
+                self.pending.insert(c.conn);
+                None
+            }
+            Err(ticket) => Some(answer(ticket, Err(&failed))),
+        }
+    }
+
+    fn stop_folder(&mut self) {
+        if let Some(thread) = &self.link {
+            thread.stop();
+        }
+        self.projection = None;
+        // The protocol's drain closes outstanding asynchronous calls.
+        // Never let a later worker result follow that close.
+        for client in &mut self.ring {
+            if self.pending.remove(&client.conn) {
+                client.busy = false;
+            }
+        }
+    }
+
+    /// The connection waits for each job to return before submitting
+    /// another. Service at most one before each turn of the client ring.
+    fn advance_folder(&mut self) {
+        if let Some(job) = self.projection.take()
+            && self.failure.is_none()
+            && !self.closing
+        {
+            if let Err(error) = job.run(&mut self.engine) {
+                self.fail(error);
+            }
+            self.publish();
+            if self.failure.is_some() {
+                self.stop_for_failure();
+            }
+        }
+    }
+    fn refresh_binding(&mut self) {
+        match deve_core::folder::Controls::open(&self.engine) {
+            Ok(folders) => {
+                self.folders = Some(folders);
+                self.folder_thread(false);
+            }
+            Err(error) => {
+                self.fail(error);
+                self.stop_for_failure();
+            }
+        }
+    }
+
     fn run(&mut self) {
+        self.refresh_binding();
         loop {
             while let Ok(job) = self.rx.try_recv() {
                 if !self.receive(job) {
                     return;
                 }
             }
+            self.advance_folder();
             self.retire();
             if let Some(i) = self.ring.iter().position(|c| !c.busy && !c.jobs.is_empty()) {
                 self.ring.rotate_left(i);
@@ -421,6 +554,7 @@ impl Writer {
     /// has the cause before any answer that follows, and before the greeting's
     /// watch and the host say it.
     fn stop_for_failure(&mut self) {
+        self.stop_folder();
         let cause = self.cause();
         self.halt(Some(cause));
         let _ = self.opening.send_replace(Err(cause));
@@ -453,8 +587,63 @@ impl Writer {
                 }
                 self.ring.push_back(client);
             }
+            Job::Projection(work) => {
+                if !self.closing && self.failure.is_none() {
+                    debug_assert!(self.projection.is_none());
+                    self.projection = Some(work);
+                }
+            }
+            Job::FolderReply(id, ticket, result) => {
+                // An attach may have installed its row even if a later
+                // operation failed or the requesting client left.
+                if !self.closing
+                    && self.failure.is_none()
+                    && matches!(
+                        ticket.method(),
+                        Some(Method::FolderAttach | Method::FolderDetach)
+                    )
+                {
+                    self.refresh_binding();
+                }
+                if self.pending.remove(&id)
+                    && let Some(client) = self
+                        .ring
+                        .iter_mut()
+                        .find(|c| c.conn == id && !c.closed && !c.sent_close)
+                {
+                    client.send(answer(ticket, result.as_ref().as_ref()), &*self.hooks);
+                }
+            }
+            Job::FolderIdle {
+                writer,
+                resume,
+                reader,
+            } => {
+                // Only this queue can submit another call. Returning the
+                // connection here closes the race between a new call and
+                // an unbound worker deciding it has no work left.
+                if !self.closing && self.failure.is_none() {
+                    let reading = self
+                        .ring
+                        .iter()
+                        .any(|c| Some(c.conn) == reader && !c.closed);
+                    if self.pending.is_empty() && !reading {
+                        self.link = None;
+                    } else {
+                        let _ = resume.send(*writer);
+                    }
+                }
+            }
+            Job::FolderFailed(error) => {
+                if !self.closing && self.failure.is_none() {
+                    self.fail(error);
+                    self.stop_for_failure();
+                }
+            }
             Job::ReplyFree(id) => self.client(id).busy = false,
             Job::Closed(id) => {
+                // A queued attach still owns its place until its reply,
+                // even if it no longer has a client to answer.
                 let c = self.client(id);
                 c.closed = true;
                 c.busy = false;
@@ -462,6 +651,7 @@ impl Writer {
             }
             Job::Drain(done) => {
                 self.closing = true;
+                self.stop_folder();
                 self.drain = Some(done);
                 self.halt(None);
             }
@@ -472,6 +662,7 @@ impl Writer {
                 self.hooks.reached(Point::SessionOpened);
             }
             Job::Status(id, _)
+            | Job::Folder(id, ..)
             | Job::RequestStatus(id, ..)
             | Job::RequestDetail(id, ..)
             | Job::Bind(id, ..)
@@ -545,6 +736,20 @@ impl Writer {
                 }
             };
         }
+        if self.failure.is_none()
+            && let Job::Folder(_, t, request) = job
+        {
+            // The same rule covers both worker and engine requests.
+            if t.method().is_some_and(|m| m.class().is_write())
+                && c.session.as_ref().expect("hello before folder call").key() != self.host
+            {
+                return Some(answer(t, Err(&Error::CommandNeedsHostSession(Empty {}))));
+            }
+            if request.asynchronous() {
+                return self.send_folder(c, t, request);
+            }
+            return Some(self.call(c, Job::Folder(c.conn, t, request)));
+        }
         Some(self.call(c, job))
     }
 
@@ -560,6 +765,7 @@ impl Writer {
             | Job::Resume(_, t, _)
             | Job::Write { ticket: t, .. }
             | Job::Bind(_, t, _)
+            | Job::Folder(_, t, _)
             | Job::Status(_, t)
                 if self.failure.is_some() =>
             {
@@ -684,6 +890,21 @@ impl Writer {
                         return Completion::Bound(t, session.author());
                     }
                     Err(e) => (t, e),
+                }
+            }
+            Job::Folder(_, t, request) => {
+                let snapshot = self.link.as_ref().map(|l| l.snapshot());
+                match super::folder::run(
+                    snapshot.as_deref(),
+                    self.folders.as_mut().expect("healthy writer"),
+                    &mut self.engine,
+                    request,
+                ) {
+                    Ok(reply) => {
+                        self.folder_thread(false);
+                        return answer(t, reply.as_ref());
+                    }
+                    Err(error) => (t, error),
                 }
             }
             Job::Status(_, t) => {

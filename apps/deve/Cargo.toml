@@ -31,6 +31,7 @@ bip39 = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 clap.workspace = true
+notify.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 # The protocol already accounts for codec buffers. One current-thread

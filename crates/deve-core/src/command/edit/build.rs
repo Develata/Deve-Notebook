@@ -2,14 +2,10 @@
 //! Retain borrowed insertions, one gap choice per splice and the initial
 //! envelope. Neither intermediate bodies nor chunk IDs accumulate.
 use super::{Change, compare::Changes};
-use crate::command::{Context, Decision, Plan, Recipe, graph::Graph, refuse};
-use deve_ledger::store::{Prepared, Result, StoreError, codec::Detail};
-use deve_model::{DocId, Frontier, Op, OpId, Payload, Target, code::Code, request::CommandBase};
+use crate::command::{Decision, Plan, Recipe, Signing, graph::Graph, refuse};
+use deve_ledger::store::{CommandCut, Prepared, Result, StoreError, codec::Detail};
+use deve_model::{DocId, Frontier, Op, OpId, Payload, Target, code::Code};
 use std::{cell::RefCell, rc::Rc};
-
-/// Ops that one `doc.edit` plans, at most (D137). Undo, redo and signed
-/// entries have no such limit.
-const MAX_OPS: usize = 10_000;
 
 /// Whether a splice's `pos` plus the characters that it inserts is at or past
 /// `u32::MAX`. Below that every position of its chain fits `u32`, at a gap one
@@ -121,12 +117,13 @@ impl Cursor {
 
 impl<'a> Build<'a> {
     pub(super) fn prepare(
-        ctx: &Context<'a, '_, '_>,
+        cut: &CommandCut<'_>,
+        by: Signing<'a>,
         doc: DocId,
-        base: &CommandBase,
-        grant: OpId,
         parents: Frontier,
         changes: Changes<'a>,
+        body: usize,
+        max_ops: usize,
     ) -> Result<Decision<'a>> {
         // A plain refusal, whatever the splices' order: a position that leaves
         // `u32` would stop the writer.
@@ -138,12 +135,10 @@ impl<'a> Build<'a> {
             return Ok(refuse(Code::CapacityExceeded, Detail::None));
         }
         let mut graph = Graph::default();
-        let witnesses = [grant, OpId(doc.0)].into();
-        let auth_deps = graph.auth_deps(ctx.cut, &parents, &witnesses)?;
-        let initial = ctx.op(
-            base,
+        let witnesses = [by.grant, OpId(doc.0)].into();
+        let auth_deps = graph.auth_deps(cut, &parents, &witnesses)?;
+        let initial = by.op(
             Target::Doc(doc),
-            grant,
             parents,
             auth_deps,
             Payload::Insert {
@@ -160,7 +155,7 @@ impl<'a> Build<'a> {
             edits: changes.edits.clone(),
             right,
             initial,
-            limit: ctx.call.limits.body,
+            limit: body,
             count: 0,
             cursor: RefCell::default(),
         };
@@ -171,11 +166,11 @@ impl<'a> Build<'a> {
             // body only the first two ops can be too wide (G9): a later one has
             // at most two parents and no `auth_deps`. So stopping here hides no
             // earlier refusal.
-            if cursor.index == MAX_OPS {
+            if cursor.index == max_ops {
                 return Ok(refuse(Code::TooManyChanges, Detail::None));
             }
             let op = cursor.next(&plan)?;
-            let id = match graph.build_bounded(ctx.cut, &op, true, plan.limit)? {
+            let id = match graph.build_bounded(cut, &op, true, plan.limit)? {
                 Ok(id) => id,
                 Err(too_wide) => return Ok(refuse(Code::BaseNotRepresentable, too_wide)),
             };
@@ -183,13 +178,20 @@ impl<'a> Build<'a> {
             graph.advance_text(&cursor.parents, cursor.delete, &witnesses);
         }
         plan.count = cursor.index;
+        *plan.cursor.get_mut() = cursor;
         Ok(Prepared::Plan {
             plan: Plan {
-                signer: ctx.call.signer,
+                signer: by.signer,
                 recipe: Recipe::Edit(Box::new(plan)),
             },
             detail,
         })
+    }
+
+    /// Before the signing passes, the dry run has just ended. A
+    /// replacement can finish with two concurrent heads.
+    pub(super) fn planned_heads(&self) -> Frontier {
+        self.cursor.borrow().parents.clone()
     }
 
     pub(in crate::command) fn body(&self, index: usize) -> Result<Op> {

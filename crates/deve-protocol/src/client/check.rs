@@ -55,9 +55,23 @@ impl Expected {
             Call::FrontierPart(f) => e.number = f.index as usize,
             Call::StreamOpen(s) => e.number = s.window_bytes as usize,
             Call::StreamResume(s) => e.number = s.window_bytes as usize,
+            Call::FolderCandidates(c) | Call::FolderKept(c) | Call::FolderProblems(c) => {
+                e.number = c.offset.try_into().unwrap_or(usize::MAX)
+            }
+            Call::FolderMarks(c) => e.number = c.offset.try_into().unwrap_or(usize::MAX),
+            Call::FolderCandidateShow(c) => e.number = c.offset.try_into().unwrap_or(usize::MAX),
+            Call::FolderMarkShow(c) => e.number = c.offset.try_into().unwrap_or(usize::MAX),
+            Call::FolderExport(c) => e.number = c.offset.try_into().unwrap_or(usize::MAX),
             _ => {}
         }
         e
+    }
+
+    fn advances(&self, count: usize, limit: usize, next: Option<u64>) -> bool {
+        count <= limit
+            && next.is_none_or(|n| {
+                count > 0 && self.number.checked_add(count).map(|end| end as u64) == Some(n)
+            })
     }
 
     pub fn compatible(&self) -> bool {
@@ -204,6 +218,25 @@ impl Expected {
                         .iter()
                         .all(|a| a.state != InclusionState::Unknown || !a.visible)
             }
+            Reply::FolderStatus(s) => s.path.0.starts_with(b"/") && !s.path.0.contains(&0),
+            Reply::FolderAttach(_)
+            | Reply::FolderDetach(_)
+            | Reply::FolderForget(_)
+            | Reply::FolderScan(_)
+            | Reply::FolderResume(_)
+            | Reply::FolderRestore(_)
+            | Reply::FolderMove(_)
+            | Reply::FolderDiscard(_)
+            | Reply::FolderMarkClear(_) => true,
+            Reply::FolderKept(p) => self.advances(p.copies.len(), FOLDER_ROWS, p.next),
+            Reply::FolderExport(b) => self.advances(b.data.0.len(), FOLDER_BYTES, b.next),
+            Reply::FolderCandidateShow(b) | Reply::FolderMarkShow(b) => {
+                self.advances(b.data.0.len(), FOLDER_BYTES, b.next)
+                    && std::str::from_utf8(&b.data.0).is_ok()
+            }
+            Reply::FolderCandidates(p) => self.advances(p.candidates.len(), FOLDER_ROWS, p.next),
+            Reply::FolderMarks(p) => self.advances(p.marks.len(), FOLDER_ROWS, p.next),
+            Reply::FolderProblems(p) => self.advances(p.problems.len(), FOLDER_ROWS, p.next),
             Reply::RepoStatus(s) => s.readable_versions.windows(2).all(|v| v[0] < v[1]),
             Reply::WriteBegin(b) | Reply::FrontierBegin(b) => {
                 b.upload_id > 0 && b.received as usize <= self.number
@@ -293,12 +326,71 @@ impl Expected {
             Error::RepositoryMismatch(_)
             | Error::NotInitialized(_)
             | Error::InitLedgerNotEmpty(_) => method.class() == Class::Settling,
-            Error::CommandNeedsHostSession(_)
-            | Error::AuthorNotBound(_)
-            | Error::ClockUnavailable(_)
-            | Error::SignRefused(_)
-            | Error::DeviceKeyUnavailable(_)
-            | Error::BuilderDefect(_) => matches!(self.original, Method::Command(_)),
+            Error::CommandNeedsHostSession(_) | Error::BuilderDefect(_) => {
+                matches!(
+                    self.original,
+                    Method::Command(_)
+                        | Method::FolderAttach
+                        | Method::FolderDetach
+                        | Method::FolderForget
+                        | Method::FolderScan
+                        | Method::FolderResume
+                        | Method::FolderRestore
+                        | Method::FolderMove
+                        | Method::FolderDiscard
+                        | Method::FolderMarkClear
+                )
+            }
+            Error::ClockUnavailable(_) if method == Method::FolderAttach => true,
+            Error::ClockUnavailable(_) | Error::SignRefused(_) | Error::DeviceKeyUnavailable(_) => {
+                matches!(self.original, Method::Command(_) | Method::FolderScan)
+            }
+            Error::AuthorNotBound(_) => matches!(self.original, Method::Command(_)),
+            Error::NeedsConfirmation(_) => method == Method::FolderForget,
+            Error::FolderBoundElsewhere(_)
+            | Error::FolderUnsupported(_)
+            | Error::LowSpace(_)
+            | Error::OldFilesFull(_)
+            | Error::PathBlocked(_)
+            | Error::NotUtf8(_)
+            | Error::FileTooLarge(_)
+            | Error::KeptFull(_)
+            | Error::Ignored(_)
+            | Error::HardLinked(_)
+            | Error::WatcherFailed(_)
+            | Error::BaseNotRepresentable(_)
+            | Error::TooManyChanges(_)
+            | Error::CapacityExceeded(_)
+            | Error::FolderCorrupt(_)
+            | Error::FolderVersionUnsupported(_)
+            | Error::NoFolder(_)
+            | Error::FolderAlreadyAttached(_)
+            | Error::FolderInUse(_)
+            | Error::FolderHalted(_)
+            | Error::FolderRestored(_)
+            | Error::FolderIo(_)
+            | Error::FolderAuthorMissing(_) => {
+                matches!(
+                    method,
+                    Method::FolderStatus
+                        | Method::FolderAttach
+                        | Method::FolderDetach
+                        | Method::FolderForget
+                        | Method::FolderScan
+                        | Method::FolderResume
+                        | Method::FolderRestore
+                        | Method::FolderMove
+                        | Method::FolderKept
+                        | Method::FolderExport
+                        | Method::FolderDiscard
+                        | Method::FolderCandidates
+                        | Method::FolderCandidateShow
+                        | Method::FolderMarks
+                        | Method::FolderMarkShow
+                        | Method::FolderMarkClear
+                        | Method::FolderProblems
+                )
+            }
             Error::InvalidAck(_) => method == Method::StreamAck,
             Error::ResourceExhaustedSubscriptions(_) => {
                 matches!(method, Method::StreamOpen | Method::StreamResume)
@@ -339,4 +431,117 @@ fn ordered(parts: impl Iterator<Item = (Option<deve_model::DocId>, bool)>) -> bo
         previous = Some(id);
     }
     true
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    fn accepts(call: Call<'_>, reply: Reply<'_>) -> bool {
+        let peer = Peer {
+            host: SignerKey([2; 32]),
+            key: SignerKey([2; 32]),
+            author: None,
+            challenge: Bytes32([3; 32]),
+            limits: crate::limits::HostLimits::default().wire,
+        };
+        Expected::from_call(&call, call.method()).reply(&reply, RepoId([4; 32]), &peer)
+    }
+
+    #[test]
+    fn folder_rejections_are_scoped_to_the_operation() {
+        let valid = |call: Call<'_>, error: &Error<'_>| {
+            let method = call.method();
+            Expected::from_call(&call, method).error(error, method)
+        };
+        for e in [
+            Error::SignRefused(Empty {}),
+            Error::DeviceKeyUnavailable(Empty {}),
+            Error::ClockUnavailable(Empty {}),
+            Error::BuilderDefect(Empty {}),
+        ] {
+            assert!(
+                valid(Call::FolderScan(FolderScan { full: true }), &e),
+                "{}",
+                e.code().name()
+            );
+            assert!(!valid(Call::FolderStatus(Empty {}), &e));
+            assert!(!valid(Call::RepoStatus(Empty {}), &e));
+            assert_eq!(
+                valid(Call::FolderDetach(Empty {}), &e),
+                e.code() == ErrorCode::BuilderDefect
+            );
+        }
+        assert!(!valid(
+            Call::FolderScan(FolderScan { full: false }),
+            &Error::AuthorNotBound(Empty {})
+        ));
+    }
+
+    #[test]
+    fn a_folder_page_advances_from_the_requested_offset_by_its_actual_size() {
+        let valid = |offset, count: usize, next| {
+            accepts(
+                Call::FolderProblems(FolderOffset { offset }),
+                Reply::FolderProblems(FolderProblemPage {
+                    problems: vec![
+                        FolderProblem {
+                            doc: Some(deve_model::NodeId([5; 32])),
+                            path: None,
+                            code: None,
+                            system: None,
+                            missing: false,
+                            since: Some(42),
+                        };
+                        count
+                    ],
+                    next,
+                }),
+            )
+        };
+        assert!(valid(0, 0, None));
+        assert!(valid(33, 2, Some(35)));
+        assert!(!valid(33, 2, Some(33)));
+        assert!(!valid(33, 2, Some(36)));
+        assert!(!valid(1, 0, Some(1)));
+        assert!(!valid(u64::MAX, 2, Some(1)));
+        assert!(!valid(0, 33, None));
+    }
+
+    #[test]
+    fn folder_text_pages_end_on_a_scalar_boundary_and_binary_pages_need_not() {
+        let valid = |binary, data: Vec<u8>, next| {
+            let block = FolderBlock {
+                data: Bytes(data),
+                stamp: [9; 32],
+                next,
+            };
+            if binary {
+                accepts(
+                    Call::FolderExport(FolderExport {
+                        copy: FolderCopy {
+                            doc: Some(deve_model::NodeId([1; 32])),
+                            key: Bytes(vec![2; 32]),
+                        },
+                        offset: 77,
+                    }),
+                    Reply::FolderExport(block),
+                )
+            } else {
+                accepts(
+                    Call::FolderCandidateShow(FolderShowCandidate {
+                        branch: deve_model::BranchId([1; 16]),
+                        offset: 77,
+                    }),
+                    Reply::FolderCandidateShow(block),
+                )
+            }
+        };
+        assert!(valid(false, "桃".as_bytes().to_vec(), Some(80)));
+        assert!(!valid(false, "桃".as_bytes().to_vec(), Some(78)));
+        assert!(valid(true, vec![255], Some(78)));
+        assert!(!valid(false, vec![255], None));
+        assert!(!valid(true, vec![], Some(77)));
+        assert!(!valid(true, vec![0; 65537], None));
+    }
 }

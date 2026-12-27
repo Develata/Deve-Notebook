@@ -14,6 +14,7 @@ mod crash;
 pub mod damage;
 mod disk;
 mod engine;
+pub mod folder;
 mod guard;
 mod hot;
 pub mod identity;
@@ -193,6 +194,15 @@ pub enum StoreError {
     /// Persisted bytes violate the store format or its invariants.
     #[error("StoreCorrupt: {0}")]
     StoreCorrupt(&'static str),
+    /// A folder record is invalid. The underlying store remains usable.
+    #[error("FolderCorrupt: {0}")]
+    FolderCorrupt(&'static str),
+    /// Another build has written local folder records in a newer format.
+    #[error("FolderVersionUnsupported: {0} (use a newer program)")]
+    FolderVersionUnsupported(u8),
+    /// A caller proposed invalid folder data. No write took place.
+    #[error("FolderRefused: {0}")]
+    FolderRefused(&'static str),
     /// An admission projection is absent or its count differs from the log.
     #[error("DerivedMissing")]
     DerivedMissing,
@@ -255,6 +265,14 @@ pub enum ErrorClass {
 }
 
 impl StoreError {
+    /// Only logical errors of intact local rows stay with the folder.
+    pub fn is_folder_error(&self) -> bool {
+        matches!(
+            self,
+            Self::FolderCorrupt(_) | Self::FolderVersionUnsupported(_) | Self::FolderRefused(_)
+        )
+    }
+
     /// The one sorting of store errors: whoever has to tell corruption from
     /// another failure asks here. The error keeps what was found.
     pub fn class(&self) -> ErrorClass {

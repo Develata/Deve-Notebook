@@ -609,7 +609,7 @@ fn the_last_line() {
     assert_eq!((exit, &err[..]), (0, ""));
     let real = f.store.canonicalize().unwrap();
     let expected = format!(
-        "repo: {pin}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\n",
+        "repo: {pin}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\nfolder: none\n",
         real.display()
     );
     assert_eq!(out, expected);
@@ -707,7 +707,7 @@ fn a_host_that_is_stopping_is_not_the_last_word() {
     let args = ["--store", front.store.to_str().unwrap(), "--repo", &f.pin()];
     let (exit, out, err) = said(status(&front, &args));
     assert_eq!((exit, &err[..]), (0, ""), "{out}");
-    assert_eq!(asked_after(&seen, 2), ["repo.status"]);
+    assert_eq!(asked_after(&seen, 2), ["repo.status", "folder.status"]);
 }
 
 /// What was asked after at least this many times `hello`. There can be one more: the CLI
@@ -746,7 +746,7 @@ fn a_host_that_stops_for_damage_is_believed() {
         if comes {
             let (exit, out, err) = said(status(&front, &args));
             assert_eq!((exit, &err[..]), (0, ""), "{out}");
-            assert_eq!(asked_after(&seen, 3), ["repo.status"]);
+            assert_eq!(asked_after(&seen, 3), ["repo.status", "folder.status"]);
             continue;
         }
         let args = [&args[..], &["--deadline-ms", "2000"]].concat();

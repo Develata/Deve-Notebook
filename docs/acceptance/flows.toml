@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "M1", "M2", "M3", "M4", "M5", "M6", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -6408,7 +6408,7 @@ tests = [{ binary = "deve::cli_parity", test = "ipc_frame_errors" }]
 
 [[flows]]
 id = "cli_json_catalog"
-outcome = "Every command of the P7 command table except deve host, deve recover and deve check supports --json, and its last line is an outcome that carries the stable code when there is one."
+outcome = "Every command in the P7 and folder tables except deve host, deve recover and deve check supports --json, and its last line is an outcome that carries the stable code when there is one."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
@@ -8867,3 +8867,809 @@ covers = ["desktop_latency"]
 state = "planned"
 mode = "automated"
 lane = "macos"
+
+[[flows]]
+id = "folder_records_isolated"
+outcome = "A logical folder error is reported by check while edits, recovery and cold reads of the same ledger still work."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-host.md#When something fails"
+quote = "No fault of the folder touches the ledger."
+covers = ["FolderCorrupt", "FolderVersionUnsupported", "check", "recover"]
+state = "required"
+lane = "pr"
+tests = [
+    { binary = "deve::cli_folder", test = "check_reports_the_folder_but_the_ledger_keeps_serving" },
+    { binary = "deve::cli_folder", test = "an_ordinary_edit_leaves_the_detached_projection_intact" },
+]
+
+[[flows]]
+id = "folder_attach_refused"
+outcome = "A refused attach leaves the folder alone and an interrupted first attach can be repeated."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-publish.md#The folder"
+quote = "Otherwise `FolderBoundElsewhere`, and nothing has been written."
+covers = ["folder.attach", "FolderBoundElsewhere", "FolderUnsupported"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::attach::a_stranger_or_an_ordinary_deve_directory_is_never_adopted" },
+    { binary = "deve::cli_folder", test = "product::attach::interrupted_initial_attachment_is_repeatable" },
+    { binary = "deve::cli_folder", test = "product::attach::the_second_handle_must_not_take_the_exclusive_lock" },
+]
+
+[[flows]]
+id = "folder_attach_exfat"
+outcome = "Attach identifies the failed trial on exFAT and leaves the original contents intact after restart."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-rows.md#What this spec adds"
+quote = "A folder on exFAT (`FolderUnsupported`)"
+covers = ["folder.attach", "FolderUnsupported"]
+state = "required"
+lane = "macos"
+tests = [{ binary = "deve::cli_folder", test = "product::image::folder_attach_refused" }]
+
+[[flows]]
+id = "folder_one_host"
+outcome = "A copied store cannot take over a running host's folder or reuse a superseded run number after a stop."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-publish.md#One host in the folder"
+quote = "The host holds an exclusive lock on `.deve/lock` from before it looks at anything until it ends."
+covers = ["folder.scan", "folder.status", "FolderInUse", "FolderRestored"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::commands::folder_one_host" },
+    { binary = "deve::cli_folder", test = "product::restoration::only_the_current_store_can_proceed_after_an_interrupted_handover" },
+]
+
+[[flows]]
+id = "folder_author"
+outcome = "A command and a saved file have different authors whose undo operations are independent."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-host.md#Who signs"
+quote = "undo by author can tell the files from the app."
+covers = ["folder.attach", "FolderAuthorMissing", "ClockUnavailable"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::intake::folder_author" },
+    { binary = "deve::cli_folder", test = "product::events::an_expired_editor_cannot_import_but_clean_files_still_follow_the_notebook" },
+    { binary = "deve::cli_folder", test = "product::events::without_a_wall_clock_only_an_unlimited_editor_grant_can_take_in_a_save" },
+    { binary = "deve::cli_folder", test = "product::attach::init_attaches_its_editor_and_undo_keeps_the_save" },
+    { binary = "deve::cli_folder", test = "product::attach::an_older_store_asks_once_and_reuses_the_same_editor_after_revocation" },
+    { binary = "deve::cli_folder", test = "product::attach::attach_names_the_required_grant_without_a_terminal" },
+    { binary = "deve::cli_folder", test = "product::attach::a_server_without_root_code_gives_a_usable_editor_grant" },
+]
+
+[[flows]]
+id = "folder_status_forget"
+outcome = "Status names the local editor and only a detached prefix can be retired, with confirmation for unfinished work."
+surface = "cli"
+due = "M1"
+spec = "docs/work/3-host.md#Commands"
+quote = "`forget` removes the records of a folder that is not attached"
+covers = ["folder.status", "folder.forget", "NeedsConfirmation", "NoFolder", "FolderAlreadyAttached"]
+state = "required"
+lane = "pr"
+tests = [
+    { binary = "deve::cli_folder", test = "status_names_the_author_and_forget_never_retires_an_active_id" },
+    { binary = "deve::cli_folder", test = "status_and_retirement_of_a_damaged_binding_across_restarts" },
+    { binary = "deve::cli_folder", test = "a_rebound_session_cannot_change_the_host_binding" },
+]
+
+[[flows]]
+id = "folder_kill_after_confirm"
+outcome = "An acknowledged edit and a pending external save both survive a kill and restart."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#After a crash or a failed call"
+quote = "What `MAIN` has is still pending, and is published with a new `S`."
+covers = ["A1", "doc.edit", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_kill_after_confirm" }]
+
+[[flows]]
+id = "folder_save_before_swap"
+outcome = "An unambiguous save or prefix enters once on the displaced version, while an ambiguous prefix or empty save goes to a candidate."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#A publish"
+quote = "If an editor saved just before, its text is now the old file, and step 8 takes it in."
+covers = ["A1", "folder.scan", "folder.candidates"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::restarts::folder_save_before_swap" }]
+
+[[flows]]
+id = "folder_kill_every_step"
+outcome = "After each kill and each failed publish step the file converges on the document without an extra edit."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#A publish"
+quote = "The publish ends [as after a failed call](#after-a-crash-or-a-failed-call)."
+covers = ["A1", "folder.scan", "folder.status"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::restarts::folder_kill_every_step" },
+    { binary = "deve::cli_folder", test = "product::restarts::folder_save_before_swap" },
+    { binary = "deve::cli_folder", test = "product::events::unknown_staging_names_survive_restart_and_do_not_block_a_publish" },
+]
+
+[[flows]]
+id = "folder_two_renames"
+outcome = "A publish on HFS+ survives failure of either rename and preserves a new file in the gap."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#A publish"
+quote = "an editor made it in between. Nothing is overwritten."
+covers = ["A1", "folder.scan"]
+state = "required"
+lane = "macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::image::folder_two_renames" },
+    { binary = "deve::cli_folder", test = "product::image::a_failed_second_rename_reports_the_missing_file_and_keeps_the_receipt" },
+    { binary = "deve::cli_folder", test = "product::image::a_move_to_a_different_volume_uses_its_own_rename_trial" },
+    { binary = "deve::cli_folder", test = "product::image::hfs_kill_and_io_at_every_step" },
+    { binary = "deve::cli_folder", test = "product::image::hfs_saves_on_both_sides_of_the_gap" },
+]
+
+[[flows]]
+id = "folder_bytes"
+outcome = "A publish and a full scan preserve Unicode, line endings, tabs, NUL, BOM and the exact Frontier."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-intake.md#Which diff"
+quote = "There is no normalization in either direction."
+covers = ["folder.scan", "doc.text", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_bytes" }]
+
+[[flows]]
+id = "folder_open_file"
+outcome = "A late save through a descriptor or mapping is entered on the version displaced by the publish."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#How an old file goes"
+quote = "Nobody has it open."
+covers = ["folder.scan", "doc.text"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::held::folder_open_file" }]
+
+[[flows]]
+id = "folder_busy_at_both_unlinks"
+outcome = "A late save survives either busy unlink and a restart on macOS. The temporary name goes first. The old file stays until close."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#How an old file goes"
+quote = "Where macOS knows the flag, this deletion has it too."
+covers = ["folder.scan", "doc.text"]
+state = "required"
+lane = "macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::held::folder_busy_at_both_unlinks" },
+    { binary = "deve::cli_folder", test = "product::held::an_open_old_save_is_taken_after_sixty_quiet_seconds" },
+]
+
+[[flows]]
+id = "folder_old_files"
+outcome = "Unknown private files survive while grace periods, the 21-file limit, the old-file budget and the store reserve can delay publishing without blocking edits."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#The disk it costs"
+quote = "at most 21 old files of it exist"
+covers = ["OldFilesFull", "LowSpace", "folder.status"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::held::folder_old_files" },
+    { binary = "deve::cli_folder", test = "product::limits::low_space_defers_names_text_and_stage_without_stopping_the_app" },
+    { binary = "deve::cli_folder", test = "product::invalid::unclaimed_old_files_can_be_listed_copied_and_discarded_across_restarts" },
+]
+
+[[flows]]
+id = "folder_restored_store"
+outcome = "A stale run halts until a choice preserves the selected side, outside saves and unknown files across further kills."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#After a restore or a copy"
+quote = "If the number of the run shows it, the folder is halted."
+covers = ["FolderRestored", "folder.restore", "folder.resume", "NeedsConfirmation"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::commands::folder_restored_store" },
+    { binary = "deve::cli_folder", test = "product::restoration::a_committed_answer_survives_a_kill_even_if_the_number_was_missing" },
+    { binary = "deve::cli_folder", test = "product::restoration::a_rollback_to_each_publish_step_preserves_known_and_unowned_saves" },
+    { binary = "deve::cli_folder", test = "product::restoration::old_placements_return_on_either_answer_without_importing_the_same_text_twice" },
+    { binary = "deve::cli_folder", test = "product::restoration::a_restored_directory_with_a_different_inode_requires_an_explicit_rebind" },
+    { binary = "deve::cli_folder", test = "product::intake::folder_exact_old_text" },
+]
+
+[[flows]]
+id = "folder_second_name"
+outcome = "Another hard link prevents replacement and retirement while changes through either link still enter."
+surface = "cli"
+due = "M2"
+spec = "docs/work/3-publish.md#How an old file goes"
+quote = "Otherwise somebody can still open it by the other, and it stays."
+covers = ["HardLinked", "folder.status", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::held::folder_second_name" }]
+
+[[flows]]
+id = "folder_cut_short"
+outcome = "A quiet truncated save at a block boundary or zero stays in a candidate after a minute, and MAIN is republished."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#When a text is taken"
+quote = "Such a text waits for 60 quiet seconds"
+covers = ["A1", "CutShort", "folder.candidates"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::restarts::folder_cut_short" }]
+
+[[flows]]
+id = "folder_stale_buffer"
+outcome = "A stale save retains independent edits with a mark, and competing changes go to a candidate."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#Which version it is an edit of"
+quote = "Taking the save as an edit of `N` would count what the writer never saw as a deletion."
+covers = ["A1", "Kept", "Conflict", "folder.marks"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_stale_buffer" }]
+
+[[flows]]
+id = "folder_exact_old_text"
+outcome = "A return to an older text marks the later edit and leaves its history readable."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#A save that is exactly an older text"
+quote = "The first reading holds, with the mark `TakenBack`."
+covers = ["A1", "TakenBack", "folder.marks"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_exact_old_text" }]
+
+[[flows]]
+id = "folder_line_endings"
+outcome = "An accepted line-ending change retains unrelated character identities, with minimal searched changes through the per-gap bound."
+surface = "ipc"
+due = "M3"
+spec = "docs/work/3-intake.md#Which diff"
+quote = "The host inserts and deletes the smallest set of CR and LF characters"
+covers = ["folder.scan", "doc.text"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::ipc::folder_line_endings" },
+    { binary = "deve::cli_folder", test = "product::limits::folder_too_many_changes" },
+    { binary = "deve::cli_folder", test = "product::ipc::inclusive_search_budget_and_the_size_of_a_gap_on_the_product_wire" },
+]
+
+[[flows]]
+id = "folder_ambiguous"
+outcome = "Equal items give one insertion unless a concurrent edit makes the alignment matter, in which case MAIN stays unchanged."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#What counts as ambiguous"
+quote = "An ambiguity counts only where a concurrent change makes it matter"
+covers = ["folder.scan", "AmbiguousSlide"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_ambiguous" }]
+
+[[flows]]
+id = "folder_two_programs"
+outcome = "The later save stands and SavedOver identifies the earlier text in history."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#The rule"
+quote = "If only saves from outside lie between a version and `N`, it counts as `N`: the last save stands."
+covers = ["folder.marks", "folder.marks.show", "folder.marks.clear", "SavedOver"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::intake::folder_two_programs" },
+    { binary = "deve::cli_folder", test = "product::intake::an_old_clear_cannot_remove_a_later_mark_at_the_same_number" },
+]
+
+[[flows]]
+id = "folder_old_file_and_app"
+outcome = "A second save from a stale buffer marks the adjacent app passage from the same publish and history still contains it after restart."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#Several writers in one publish"
+quote = "It is entered, and published together with what the app wrote meanwhile."
+covers = ["folder.scan", "folder.marks", "folder.marks.show", "TakenBack", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_old_file_and_app" }]
+
+[[flows]]
+id = "folder_candidates"
+outcome = "A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#Asked: a candidate"
+quote = "One save that is asked is one branch and one row."
+covers = ["folder.candidates", "folder.candidates.show", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::restarts::folder_candidates" },
+    { binary = "deve::cli_folder", test = "product::intake::equally_near_saved_and_published_versions_leave_a_candidate" },
+]
+
+[[flows]]
+id = "folder_section_anew"
+outcome = "Rewriting a section enters the whole save unless lost app text leads to older comparisons that exceed their own search bound."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#The work of one save"
+quote = "**All older versions together** may take another 10⁷."
+covers = ["folder.scan", "folder.candidates", "folder.candidates.show", "TooMuchWork", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::limits::folder_section_anew" }]
+
+[[flows]]
+id = "folder_too_many_changes"
+outcome = "An operation, base, search, capacity or space limit preserves the saved bytes without admitting a partial edit."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#A text that cannot be entered"
+quote = "the file stays as saved and no part of the edit enters the ledger."
+covers = ["TooManyChanges", "BaseNotRepresentable", "CapacityExceeded", "LowSpace", "folder.kept"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::limits::a_base_too_wide_for_an_op_preserves_the_whole_save" },
+    { binary = "deve::cli_folder", test = "product::limits::folder_too_many_changes" },
+    { binary = "deve::cli_folder", test = "product::limits::low_space_defers_names_text_and_stage_without_stopping_the_app" },
+]
+
+[[flows]]
+id = "folder_two_sources"
+outcome = "Two devices can create the same name in either order and both documents retain their texts and distinct paths."
+surface = "ipc"
+due = "M4"
+spec = "docs/work/3-names.md#Two nodes for one name"
+quote = "Both texts are there on each, and the ledger is the same."
+covers = ["TreeMove", "doc.text"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::ipc::folder_two_sources" }]
+
+[[flows]]
+id = "folder_path_taken"
+outcome = "First publish binds equal content, keeps an unrelated text as a second document, and leaves invalid bytes untouched."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-publish.md#A path that is taken before the first publish"
+quote = "It keeps its name and becomes a new document"
+covers = ["folder.scan", "NotUtf8"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::names::folder_path_taken" }]
+
+[[flows]]
+id = "folder_lost_candidacy"
+outcome = "A replacement belongs to the first document until absence is confirmed twice, after which the original can return from trash."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#Which files are documents"
+quote = "An edit of the old document, if the host has not entered its deletion yet"
+covers = ["folder.scan", "doc.text"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::names::folder_lost_candidacy" }]
+
+[[flows]]
+id = "folder_names"
+outcome = "Case, normalization, extensions and rejected names have distinct aliases that can be renamed outside."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#From a node to a file"
+quote = "If somebody renames `计划 (a1b2c3d4).md` to `b.md`, that is a rename of the node to `b.md`."
+covers = ["folder.scan", "TreeMove"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::names::folder_names" },
+    { binary = "deve::cli_folder", test = "product::names::an_outside_change_of_case_or_unicode_spelling_is_still_a_rename" },
+]
+
+[[flows]]
+id = "folder_hfs_spelling"
+outcome = "The spelling returned by HFS+ neither renames a ledger node nor duplicates a matching file."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md"
+quote = "The file system decides whether two names are one."
+covers = ["folder.scan", "TreeMove"]
+state = "required"
+lane = "macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::image::hfs_directory_spelling_is_not_a_tree_move" },
+    { binary = "deve::cli_folder", test = "product::image::an_equal_existing_hfs_path_binds_without_a_second_node_or_an_alias" },
+]
+
+[[flows]]
+id = "folder_inside"
+outcome = "Links stay untouched and affected descendants report PathBlocked."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#A path stays inside the folder"
+quote = "Nothing is written there, others go on, and it is tried again at each scan."
+covers = ["PathBlocked"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::names::folder_inside" }]
+
+[[flows]]
+id = "folder_renamed_outside"
+outcome = "Movement, a name swap or an interrupted rename preserves identity, handles unread changes and marks uncertain matches."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#What a scan finds"
+quote = "Each rule goes over the **whole** set of files and documents before the next begins"
+covers = ["OtherFile", "TreeMove", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::names::folder_renamed_outside" },
+    { binary = "deve::cli_folder", test = "product::outages::a_rename_paired_by_path_remains_unread_across_a_second_kill" },
+    { binary = "deve::cli_folder", test = "product::outages::a_staged_file_renamed_over_another_without_birth_times_keeps_its_document" },
+    { binary = "deve::cli_folder", test = "product::names::a_move_between_the_two_looks_is_decided_only_on_the_next_consistent_pair" },
+]
+
+[[flows]]
+id = "folder_deleted_outside"
+outcome = "Confirmed deletions trash related documents together while pending edits return and app deletions stay put."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#A file is gone"
+quote = "All deletions of one scan have one intent, so one undo brings them back."
+covers = ["TreeMove", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::removed::folder_deleted_outside" },
+    { binary = "deve::cli_folder", test = "product::removed::deleting_a_visible_subtree_keeps_its_hidden_child_and_accepts_an_incoming_move" },
+]
+
+[[flows]]
+id = "folder_halted"
+outcome = "Loss of the folder or a majority of files halts changes until a decision that survives restart and covers bounded batches."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#A file is gone"
+quote = "A folder that is halted takes nothing in and publishes nothing (`FolderHalted`)."
+covers = ["FolderHalted", "folder.move", "folder.restore", "folder.resume"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::commands::folder_halted" },
+    { binary = "deve::cli_folder", test = "product::commands::moving_the_root_rebinds_only_the_marked_directory" },
+    { binary = "deve::cli_folder", test = "product::outages::a_single_answer_covers_every_portion_of_moves_after_a_kill" },
+]
+
+[[flows]]
+id = "folder_other_folder"
+outcome = "Switching folders preserves each history, publishes new paths and enters each save once."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#The first scan"
+quote = "a new folder begins without records, and no document looks deleted in it."
+covers = ["folder.attach", "folder.detach"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::attach::folder_other_folder" },
+    { binary = "deve::cli_folder", test = "product::attach::preview_counts_names_before_consent_and_leaves_both_sides_alone" },
+    { binary = "deve::cli_folder", test = "product::attach::a_saved_confirmation_cannot_accept_a_different_scan" },
+    { binary = "deve::cli_folder", test = "product::attach::binding_is_visible_when_attach_has_committed_but_not_replied" },
+]
+
+[[flows]]
+id = "folder_names_random"
+outcome = "An independent names model checks document identity under randomized filesystem and ledger changes."
+surface = "engine"
+due = "M4"
+spec = "docs/work/3-names.md#What a scan finds"
+quote = "A listing is not a snapshot"
+covers = ["TreeMove", "folder.scan"]
+state = "planned"
+mode = "automated"
+lane = "linux+macos"
+
+[[flows]]
+id = "folder_deleted_unread"
+outcome = "An unread save survives deletion or creation undo without making the document live or allowing an ordinary edit."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#What the ledger does to the folder"
+quote = "A text that differs is then in the [history of the document](3-intake.md#what-is-written), which stays where it is"
+covers = ["TargetTrashed", "TargetUnplaced"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::removed::folder_deleted_unread" }]
+
+[[flows]]
+id = "folder_moved_by_ledger"
+outcome = "Restarted directory moves and deletions preserve images and never duplicate or lose documents."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#What the ledger does to the folder"
+quote = "One rename of the whole directory, so files that are not ours go along."
+covers = ["TreeMove", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::names::folder_moved_by_ledger" },
+    { binary = "deve::cli_folder", test = "product::outages::directory_moves_and_removals_preserve_other_files_at_each_step" },
+    { binary = "deve::cli_folder", test = "product::names::a_case_change_in_a_chain_keeps_the_file_and_the_next_edit" },
+    { binary = "deve::cli_folder", test = "product::names::a_kill_while_parked_cannot_strand_a_late_write_behind_two_occupied_names" },
+]
+
+[[flows]]
+id = "folder_ignore"
+outcome = "Valid exclusions freeze covered files even after a restart or parent rename. A bad line delays new documents and appears in status. Unreadable rules defer intake. Only bindings checked in this run can receive a publish."
+surface = "cli"
+due = "M4"
+spec = "docs/work/3-names.md#Which files are documents"
+quote = "A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document (D151)."
+covers = ["Ignored", "folder.scan", "folder.status", "FolderIo", "NotUtf8"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::names::folder_ignore" },
+    { binary = "deve::cli_folder", test = "product::names::a_bad_ignore_pattern_reports_the_file_and_line" },
+    { binary = "deve::cli_folder", test = "product::names::invalid_utf8_in_ignore_rules_reports_the_file_and_line" },
+    { binary = "deve::cli_folder", test = "product::names::unreadable_ignore_on_a_cold_start_does_not_thaw_a_file" },
+    { binary = "deve::cli_folder", test = "product::names::a_moved_directory_can_put_an_existing_file_under_an_ignore_rule" },
+    { binary = "deve::cli_folder", test = "product::names::unreadable_ignore_waits_for_saves_but_keeps_publishing" },
+    { binary = "deve::cli_folder", test = "product::names::unreadable_ignore_never_publishes_over_an_exchanged_twin" },
+]
+
+[[flows]]
+id = "folder_not_utf8_new"
+outcome = "Invalid bytes in a new file remain in place, status reports NotUtf8, and no document is created."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "When it is a text, it is a new document"
+covers = ["NotUtf8", "folder.status"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::invalid::folder_not_utf8_new" }]
+
+[[flows]]
+id = "folder_not_utf8_tracked"
+outcome = "A pending edit waits behind invalid bytes without stopping other documents or overwriting the file."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "One transaction keeps the bytes and pauses the document. Nothing is published over them"
+covers = ["NotUtf8", "folder.status"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::invalid::folder_not_utf8_tracked" },
+    { binary = "deve::cli_folder", test = "product::invalid::one_missing_scan_does_not_authorize_writing_over_a_returned_file" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_restore_killed_before_publish_needs_an_answer_for_a_later_broken_save" },
+]
+
+[[flows]]
+id = "folder_not_utf8_resumes"
+outcome = "A valid replacement for a paused public file is taken once under the external author from the version it had."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "when `P` is a text of up to 16 MiB again: taken in once"
+covers = ["NotUtf8", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::invalid::folder_not_utf8_resumes" }]
+
+[[flows]]
+id = "folder_not_utf8_old_file"
+outcome = "Invalid displaced bytes require an explicit resume, with the public record unchanged by the old file."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "That ends the pause and does nothing else. What `P` holds is taken in after it"
+covers = ["NotUtf8", "folder.resume"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::invalid::folder_not_utf8_old_file" }]
+
+[[flows]]
+id = "folder_kept"
+outcome = "Each reported version can be exported unchanged, even from a copied store, until discarded."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "`deve folder kept export` writes one out byte for byte."
+covers = ["folder.kept", "folder.kept.export", "folder.kept.discard", "folder.status"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::invalid::folder_kept" },
+    { binary = "deve::cli_folder", test = "product::invalid::unclaimed_old_files_can_be_listed_copied_and_discarded_across_restarts" },
+    { binary = "deve::cli_folder", test = "product::invalid::damaged_lengths_cannot_export_or_discard_the_only_copy" },
+    { binary = "deve::cli_folder", test = "product::invalid::held_store_copies_are_available_while_the_root_is_missing" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_kept_copy_survives_discard_while_any_binding_still_observes_it" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_displaced_file_protects_its_expected_bytes_until_retirement" },
+    { binary = "deve::cli_folder", test = "product::ipc::a_detached_export_releases_the_worker_after_the_last_block_or_disconnect" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_late_save_cannot_be_discarded_or_exported_as_an_earlier_unclaimed_copy" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_page_of_old_files_uses_the_selected_spelling_and_revision" },
+]
+
+[[flows]]
+id = "folder_uncopied"
+outcome = "Restore leaves an oversized file or a 65th version intact across restart until the host can keep it safely."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "**What is not copied is not written over either:**"
+covers = ["FileTooLarge", "KeptFull", "folder.status", "folder.kept", "folder.restore"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::limits::an_oversize_file_prevents_even_a_requested_replacement" },
+    { binary = "deve::cli_folder", test = "product::limits::the_sixty_fifth_copy_waits_for_a_free_slot_before_restore" },
+]
+
+[[flows]]
+id = "folder_pause_kill"
+outcome = "A pause survives with its bytes and restarting after resume preserves the copies and observes the live file."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#Bytes that are not a text"
+quote = "**The pause is durable with the bytes,** in one transaction"
+covers = ["folder.resume", "folder.kept"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::invalid::folder_pause_kill" }]
+
+[[flows]]
+id = "folder_recovery_states"
+outcome = "After a swap, recovery distinguishes staged, prior, changed, invalid and missing content even with newer edits."
+surface = "cli"
+due = "M5"
+spec = "docs/work/3-publish.md#After a crash or a failed call"
+quote = "What `P` holds then (the states that ADR 0022 §3 asks for), with or without a still newer edit"
+covers = ["folder.scan", "folder.status", "NotUtf8"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::restarts::folder_recovery_states" }]
+
+[[flows]]
+id = "folder_export_revision"
+outcome = "A same-tick rewrite of an unclaimed file on HFS+ during export cannot publish a mixture of two revisions."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-build.md#Select the same mark or the same bytes"
+quote = "the CLI checks the digest of the blocks actually written before the export becomes visible."
+covers = ["folder.kept.export"]
+state = "required"
+lane = "macos"
+tests = [{ binary = "deve::cli_folder", test = "product::image::a_same_tick_rewrite_between_export_blocks_cannot_publish_mixed_bytes" }]
+
+[[flows]]
+id = "folder_missed_event"
+outcome = "A scan recovers a missed save exactly once under the external editor."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Watcher and scan"
+quote = "Everything a watcher misses, the next scan finds."
+covers = ["A1", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::events::folder_missed_event" },
+    { binary = "deve::cli_folder", test = "product::events::real_event_updates_an_idle_host_without_a_scan_request" },
+]
+
+[[flows]]
+id = "folder_write_fails"
+outcome = "A disk failure leaves the app usable, appears in status after restart and lets the pending file catch up on recovery."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#When something fails"
+quote = "what was not published is still pending after a restart, and is tried and reported again."
+covers = ["A1", "folder.status", "folder.status.page", "FolderIo", "repo.status"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::events::folder_write_fails" },
+    { binary = "deve::cli_folder", test = "product::events::a_directory_fault_reports_the_system_code_and_retries_the_exact_directory" },
+    { binary = "deve::cli_folder", test = "product::events::unreadable_markers_retry_without_a_choice_and_block_the_pending_publish" },
+]
+
+[[flows]]
+id = "folder_blocked_document"
+outcome = "A blocked path and invalid bytes do not block a third document."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Who does what"
+quote = "A blocked document stops no other (A3)."
+covers = ["A3", "PathBlocked", "NotUtf8"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::events::folder_blocked_document" },
+    { binary = "deve::cli_folder", test = "product::events::a_blocked_device_does_not_block_a_receipt_or_status" },
+    { binary = "deve::cli_folder", test = "product::events::an_in_place_writer_does_not_prevent_a_different_file_from_following_main" },
+    { binary = "deve::cli_folder", test = "product::events::a_changing_new_file_waits_while_a_stable_import_and_an_edit_finish" },
+]
+
+[[flows]]
+id = "folder_interleaved"
+outcome = "Interleaved app edits and external saves preserve authors and content across a host restart."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-intake.md#What is written"
+quote = "So a save that has been taken in is never taken in again."
+covers = ["doc.edit", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_interleaved" }]
+
+[[flows]]
+id = "folder_watcher_failed"
+outcome = "When the watcher fails to start, status reports it, regular commands work and scans take in saves."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Watcher and scan"
+quote = "scans run every 30 seconds instead, and `status` says `WatcherFailed`."
+covers = ["WatcherFailed", "folder.status"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::events::folder_watcher_failed" }]
+
+[[flows]]
+id = "folder_restore"
+outcome = "Restore repopulates the exact document bytes and an empty folder receives every document."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Commands"
+quote = "Writes the text of every document, or of one under its best name."
+covers = ["folder.restore", "folder.attach"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::commands::folder_restore" },
+    { binary = "deve::cli_folder", test = "product::attach::folder_other_folder" },
+]
+
+[[flows]]
+id = "folder_host_stays"
+outcome = "A bound host takes in saves beyond the idle threshold while ordinary hosts still stop."
+surface = "cli"
+due = "M6"
+spec = "docs/work/3-host.md#Start and stop"
+quote = "A spawned host with a folder does not stop after ten minutes without a client."
+covers = ["folder.status", "folder.scan"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_folder", test = "product::events::folder_host_stays" },
+    { binary = "deve::cli_folder", test = "product::events::draining_a_worker_blocked_at_open_preserves_a_later_confirmation" },
+    { binary = "deve::cli_folder", test = "product::attach::binding_is_visible_when_attach_has_committed_but_not_replied" },
+    { binary = "deve::cli_folder", test = "product::events::detached_workers_exit_after_a_preview_a_review_and_a_real_detach" },
+    { binary = "deve::cli_folder", test = "product::ipc::a_detached_export_releases_the_worker_after_the_last_block_or_disconnect" },
+]

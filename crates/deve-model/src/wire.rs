@@ -128,6 +128,7 @@ macro_rules! variants {
 
 pub(crate) mod command;
 mod error;
+mod folder;
 mod method;
 mod read;
 mod request;
@@ -137,6 +138,7 @@ mod text;
 mod write;
 pub use command::CommandCall;
 pub use error::*;
+pub use folder::*;
 pub use method::*;
 pub use read::*;
 pub use request::*;

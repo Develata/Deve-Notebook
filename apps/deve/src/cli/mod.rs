@@ -5,6 +5,7 @@ mod args;
 mod detail;
 mod entry;
 mod error;
+mod folder;
 mod host;
 mod mcp;
 mod output;
@@ -139,6 +140,11 @@ fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
         Command::Host(config) => own_texts(env, host::serve(*config)),
         Command::Check { store, repo } => own_texts(env, host::check(&store, repo)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
+        Command::Attach(common, path, yes) => {
+            at_host(env, form, *common, async |found, link, output| {
+                within(found.until, folder::attach(found, link, output, path, yes)).await?
+            })
+        }
         Command::AtHost(common, ask) => at_host(env, form, *common, async |found, link, output| {
             read_at(found, link, output, ask).await
         }),
@@ -327,7 +333,7 @@ async fn read_at(found: &Found, link: &mut Link, output: &mut Output<'_>, ask: A
     // They are told of however this ends.
     output.notices(Notices::counted(write::open(found)?));
     let target = match &ask {
-        Ask::Checkout(_, _, Some(file)) => {
+        Ask::Checkout(_, _, Some(file)) | Ask::Folder(args::FolderAction::Export(_, file)) => {
             Some(Target::find(file, &[found.place.real(), &found.root])?)
         }
         _ => None,

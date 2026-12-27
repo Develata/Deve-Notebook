@@ -3,10 +3,14 @@
 mod alias;
 mod anchor;
 mod auth;
+pub(crate) use auth::folder_author;
 mod base;
 mod control;
 mod document;
 mod edit;
+pub(crate) use edit::{Save as FolderSave, folder_overlaps};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) mod folder;
 mod graph;
 mod tree;
 
@@ -261,6 +265,43 @@ impl<'a> Builder<'a> {
     }
 }
 
+/// The inputs a command and an intake have in common once their
+/// separate authorization checks at the writer cut have succeeded.
+#[derive(Clone, Copy)]
+pub(crate) struct Signing<'a> {
+    pub repo: RepoId,
+    pub key: SignerKey,
+    pub signer: &'a dyn DeviceSigner,
+    pub author: ActorId,
+    pub grant: OpId,
+    pub branch: BranchId,
+    pub intent: deve_model::IntentId,
+}
+
+impl Signing<'_> {
+    pub(crate) fn op(
+        self,
+        target: Target,
+        parents: Frontier,
+        auth_deps: Frontier,
+        payload: Payload,
+    ) -> Op {
+        Op {
+            rules: deve_ledger::RULES_V1,
+            repo: self.repo,
+            target,
+            branch: self.branch,
+            signer: self.key,
+            author: self.author,
+            grant: Some(self.grant),
+            intent: self.intent,
+            parents,
+            auth_deps,
+            payload,
+        }
+    }
+}
+
 struct Context<'a, 'cut, 'txn> {
     cut: &'cut CommandCut<'txn>,
     views: &'cut Views,
@@ -312,18 +353,19 @@ impl<'a> Context<'a, '_, '_> {
         auth_deps: Frontier,
         payload: Payload,
     ) -> Op {
-        Op {
-            rules: deve_ledger::RULES_V1,
+        self.signing_for(base, grant)
+            .op(target, parents, auth_deps, payload)
+    }
+
+    fn signing_for(&self, base: &CommandBase, grant: OpId) -> Signing<'a> {
+        Signing {
             repo: self.call.repo,
-            target,
-            branch: base.branch,
-            signer: self.call.session.key,
+            key: self.call.session.key,
+            signer: self.call.signer,
             author: self.call.author,
-            grant: Some(grant),
+            grant,
             intent: base.intent,
-            parents,
-            auth_deps,
-            payload,
+            branch: base.branch,
         }
     }
 

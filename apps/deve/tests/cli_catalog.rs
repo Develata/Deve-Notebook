@@ -1,5 +1,5 @@
-//! P7 part 8: every command of the table has `--json`. The commands are the ones that the
-//! product's own help names, so a new one without a case here fails.
+//! P7 part 8 and M6: compare both command tables with the product's help.
+//! Every command except the three explicit exclusions must support `--json`.
 #![cfg(all(unix, feature = "owner"))]
 
 #[allow(dead_code)]
@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::{cell::RefCell, collections::BTreeSet, fs, process::Command};
 
 const P7: &str = include_str!("../../../docs/work/2-p7.md");
+const FOLDER: &str = include_str!("../../../docs/work/3-host.md");
 const S2: &str = include_str!("../../../docs/work/2-s2.md");
 
 /// The commands without `--json` (P7, "The commands"; D105, D135).
@@ -26,7 +27,7 @@ const WITHOUT: [&str; 3] = ["check", "host", "recover"];
 
 /// The least that each command takes: `ID` and `SHORT` stand for 64 and 32 digits, `ENTRY`
 /// for the name of a journal entry, and `FILE` for a file that is there.
-const LEAST: [(&str, &str); 32] = [
+const LEAST: [(&str, &str); 48] = [
     ("anchor create", "v1"),
     ("anchor list", ""),
     ("branch list", ""),
@@ -37,6 +38,22 @@ const LEAST: [(&str, &str); 32] = [
     ("dir create", "--path /a"),
     ("doc create", "--path /a"),
     ("doc edit", "--id ID --base heads: --splices FILE"),
+    ("folder attach", "DIR --yes"),
+    ("folder candidates", ""),
+    ("folder candidates show", "SHORT"),
+    ("folder detach", ""),
+    ("folder forget", "SHORT --yes"),
+    ("folder kept", ""),
+    ("folder kept discard", "COPY"),
+    ("folder kept export", "COPY NEW"),
+    ("folder marks", ""),
+    ("folder marks clear", "MARK"),
+    ("folder marks show", "MARK"),
+    ("folder move", "DIR"),
+    ("folder restore", ""),
+    ("folder resume", ""),
+    ("folder scan", ""),
+    ("folder status", ""),
     (
         "grant",
         "--root FILE --device ID --author new:person:P --caps text --label L",
@@ -71,6 +88,13 @@ fn commands(f: &Fixture, words: &[&str], found: &mut BTreeSet<String>) {
         found.insert(words.join(" "));
         return;
     };
+    // A list with optional subcommands is also a command in its own right.
+    if help
+        .lines()
+        .any(|line| line.starts_with("Usage: ") && line.ends_with(" [COMMAND]"))
+    {
+        found.insert(words.join(" "));
+    }
     for line in below.lines().take_while(|line| !line.is_empty()) {
         // A line that goes on begins further to the right.
         if let Some(name) = line
@@ -95,6 +119,33 @@ fn signed() -> BTreeSet<String> {
         .map(|name| name.split(' ').take_while(word).collect::<Vec<_>>())
         .map(|words| words.join(" "))
         .collect()
+}
+
+/// The folder table abbreviates siblings and puts optional subcommands in brackets.
+fn signed_folder(table: &mut BTreeSet<String>) {
+    let commands = FOLDER.split_once("\n## Commands\n").unwrap().1;
+    let word = |s: &&str| s.bytes().all(|b| b.is_ascii_lowercase());
+    for row in commands
+        .lines()
+        .filter_map(|s| s.strip_prefix("| `deve folder "))
+    {
+        let (names, _) = row.split_once("` | ").unwrap();
+        for name in names.split("`, `") {
+            let base = name
+                .split_whitespace()
+                .take_while(word)
+                .collect::<Vec<_>>()
+                .join(" ");
+            table.insert(format!("folder {base}"));
+            for field in name.split_whitespace() {
+                if let Some(choices) = field.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+                    for sub in choices.split(r"\|").filter(word) {
+                        table.insert(format!("folder {base} {sub}"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What a `--json` command says. The last line, and only that one, is an outcome, and it has
@@ -149,7 +200,8 @@ fn cli_json_catalog() {
         assert_eq!(result[0]["result"]["key"].as_str().unwrap().len(), 64);
         let mut table = signed();
         table.insert("check".to_owned());
-        assert_eq!(there, table, "the help, and P7's table with D135's command");
+        signed_folder(&mut table);
+        assert_eq!(there, table, "the help, P7 with D135, and the folder table");
 
         for words in WITHOUT {
             assert!(there.remove(words), "{words}");
@@ -164,8 +216,7 @@ fn cli_json_catalog() {
 
         fails(&f);
         let done = succeeds(&f, first["person"].as_str().unwrap()).await;
-        assert_eq!(done, there, "each was done once");
-        end_host(&f).await;
+        assert_eq!(done, there, "each was done");
     });
 }
 
@@ -182,6 +233,9 @@ fn fails(f: &Fixture) {
             .map(|arg| match arg {
                 "ID" => "ab".repeat(32),
                 "SHORT" => "ab".repeat(16),
+                "DIR" => g.base.path().display().to_string(),
+                "COPY" => format!("{}:{}", "ab".repeat(32), "cd".repeat(32)),
+                "MARK" => format!("{}:1:{}", "ab".repeat(32), "cd".repeat(32)),
                 "ENTRY" => format!("{}-{}", "ab".repeat(32), "ab".repeat(16)),
                 "FILE" if least.contains("--root") => root_path(&g).display().to_string(),
                 "FILE" => file.display().to_string(),
@@ -243,7 +297,8 @@ async fn succeeds(f: &Fixture, person: &str) -> BTreeSet<String> {
     let text = |value: &Value| value.as_str().unwrap().to_owned();
     let made = |lines: &[Value]| text(&lines[0]["settled"]["receipt"]["ops"][0]["op"]);
 
-    is_done("repo status", &[]);
+    let before = is_done("repo status", &[]);
+    assert_eq!(before.len(), 1);
     is_done("doc create", &["--path", "/a"]);
     is_done("dir create", &["--path", "/d"]);
     let input = f.base.path().join("splices");
@@ -335,6 +390,82 @@ async fn succeeds(f: &Fixture, person: &str) -> BTreeSet<String> {
     let answers = script(Paper::of(&payload()).typed());
     let ((exit, out, _), _) = converse(drill, answers);
     ends("root drill", spoken(exit, &out, "root drill"));
+    end_host(f).await;
+    folder_cases(f, &before[0]["result"], is_done);
     assert_eq!(id(f.repo), pin);
     all.into_inner()
+}
+
+/// Exercise the list commands themselves as well as each subcommand. Derive
+/// the selectors from real saves and replies in the same founded repository.
+fn folder_cases(f: &Fixture, before: &Value, call: impl Fn(&str, &[&str]) -> Vec<Value>) {
+    // The attached host has no idle exit. Own it even on an assertion failure.
+    let start = || common::ready(f, common::deve());
+    let host = start();
+    let dir = f.base.path().join("notes");
+    fs::create_dir(&dir).unwrap();
+    call("folder attach", &[dir.to_str().unwrap(), "--yes"]);
+    let scan = || call("folder scan", &["--full"]);
+    scan();
+    let status = call("folder status", &[]);
+    let folder = status.last().unwrap()["result"]["id"].as_str().unwrap();
+    let repo = call("repo status", &[]);
+    assert_eq!(repo.len(), 2);
+    assert_eq!(repo[0]["page"]["id"], folder);
+    assert_eq!(&repo[1]["result"], before);
+
+    let file = dir.join("sample.md");
+    for text in ["letter ", "letter A", "letter B"] {
+        fs::write(&file, text).unwrap();
+        scan();
+    }
+    let marks = call("folder marks", &["--saved-over"]);
+    let mark = &marks[0]["page"]["marks"][0]["id"];
+    let key = ["doc", "number", "stamp"]
+        .map(|field| mark[field].as_str().unwrap())
+        .join(":");
+    call("folder marks show", &[&key]);
+    call("folder marks clear", &[&key]);
+
+    let bytes = [0xff, 1];
+    let old = dir.join(".deve/old/orphan");
+    fs::write(&old, bytes).unwrap();
+    let kept = call("folder kept", &[]);
+    let hash = deve_ledger::store::folder::Fingerprint::of(&bytes).hash;
+    let raw = [&hash[..], b"orphan"].concat();
+    assert_eq!(
+        kept[0]["page"]["copies"][0]["id"]["key"],
+        common::upload::base64(&raw)
+    );
+    let key = format!("old:{}{}", id(hash), id(*b"orphan"));
+    let output = f.base.path().join("export");
+    call("folder kept export", &[&key, output.to_str().unwrap()]);
+    assert_eq!(fs::read(output).unwrap(), bytes);
+    call("folder kept discard", &[&key]);
+    assert!(!old.exists());
+
+    drop(host);
+    fs::remove_file(dir.join(".deve/run")).unwrap();
+    fs::write(&file, "save outside the notebook").unwrap();
+    let host = start();
+    call("folder restore", &["--yes"]);
+    scan();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "letter B");
+    let list = call("folder candidates", &[]);
+    let branch = list[0]["page"]["candidates"][0]["branch"].as_str().unwrap();
+    call("folder candidates show", &[branch]);
+
+    drop(host);
+    fs::remove_file(dir.join(".deve/run")).unwrap();
+    let host = start();
+    call("folder resume", &["--yes"]);
+    scan();
+    drop(host);
+    let moved = f.base.path().join("moved");
+    fs::rename(dir, &moved).unwrap();
+    let _host = start();
+    call("folder move", &[moved.to_str().unwrap()]);
+    scan();
+    call("folder detach", &[]);
+    call("folder forget", &[folder, "--yes"]);
 }

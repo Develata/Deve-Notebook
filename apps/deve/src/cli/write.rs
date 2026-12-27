@@ -975,6 +975,28 @@ pub(super) fn version(heads: &Frontier) -> String {
     )
 }
 
+/// A restored copy can have a different instance name. Look at every
+/// entry of the pinned repository, even one being settled elsewhere.
+/// No request is claimed or acknowledged here.
+pub(super) fn folder_requests(found: &Found) -> Result<Vec<EntryId>, StateError> {
+    let root = StateRoot::find(&found.root)?;
+    let Some(journal) = root.as_ref().map(Journal::find).transpose()?.flatten() else {
+        return Ok(vec![]);
+    };
+    Ok(journal
+        .look()?
+        .entries
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .head
+                .as_ref()
+                .is_none_or(|head| head.repo == found.place.repo)
+        })
+        .map(|entry| entry.id)
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

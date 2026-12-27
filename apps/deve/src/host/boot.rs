@@ -140,6 +140,13 @@ pub(super) fn store_failure(e: StoreError) -> StartFailure {
         ErrorClass::Other => {}
     }
     failure(match e {
+        FolderRefused(_) => Code::BuilderDefect,
+        FolderCorrupt(_) => Code::FolderCorrupt,
+        FolderVersionUnsupported(found) => {
+            let mut error = failure(Code::FolderVersionUnsupported);
+            error.detail.found = Some(found.into());
+            return error;
+        }
         StoreMissing => Code::StoreMissing,
         StoreLocked => Code::StoreLocked,
         LocksUnsupported(_) => Code::LocksUnsupported,

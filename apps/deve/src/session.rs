@@ -161,6 +161,43 @@ fn explained(error: &wire::Error<'_>) -> String {
         AmbiguousPath, PageCursorInvalidAliasesChanged, PathNotADirectory, PathNotFound,
     };
     match error {
+        wire::Error::FolderVersionUnsupported(_) => {
+            "a newer program wrote these folder records".into()
+        }
+        wire::Error::FolderCorrupt(_) => {
+            "the folder records cannot be read. Edits in the notebook are still available".into()
+        }
+        wire::Error::NoFolder(_) => "there is no such folder binding".into(),
+        wire::Error::FolderAlreadyAttached(_) => {
+            "a folder is attached to this store. Detach it first".into()
+        }
+        wire::Error::FolderInUse(_) => "this folder is in use".into(),
+        wire::Error::FolderIo(wire::FolderIssue {
+            deveignore_line: Some(line),
+        })
+        | wire::Error::NotUtf8(wire::FolderIssue {
+            deveignore_line: Some(line),
+        }) => {
+            format!("check .deveignore line {line}")
+        }
+        wire::Error::FolderUnsupported(trial) => format!(
+            "{} does not support {}",
+            String::from_utf8_lossy(&trial.filesystem.0),
+            String::from_utf8_lossy(&trial.operation.0)
+        ),
+        wire::Error::FolderAuthorMissing(need) => match need.device {
+            Some(key) => format!(
+                "The folder needs an external editor. Run deve grant --root FILE --device {} --author {}:external_editor --caps text,tree --label folder-editor",
+                spelled(&key),
+                need.author
+                    .as_ref()
+                    .map_or_else(|| "new".to_owned(), |id| spelled(id))
+            ),
+            None => "The grant for this folder's external editor is no longer valid".into(),
+        },
+        wire::Error::NeedsConfirmation(_) => {
+            "review the folder records and confirm with --yes".into()
+        }
         PathNotFound(at) => format!("component {} of the path names nothing", at.component),
         PathNotADirectory(at) => {
             format!("component {} of the path is below a document", at.component)

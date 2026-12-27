@@ -114,7 +114,12 @@ pub struct Draft<'t> {
 impl Draft<'_> {
     /// Append to it.
     pub fn write(&mut self, text: &str) -> Result<(), CheckoutError> {
-        let written = self.file.write_all(text.as_bytes());
+        self.write_bytes(text.as_bytes())
+    }
+
+    /// A preserved folder version can contain any bytes, even a NUL.
+    pub(crate) fn write_bytes(&mut self, bytes: &[u8]) -> Result<(), CheckoutError> {
+        let written = self.file.write_all(bytes);
         #[cfg(feature = "testkit")]
         reached("written");
         written.map_err(|source| self.target.failed(source))

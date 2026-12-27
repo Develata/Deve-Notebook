@@ -3,6 +3,8 @@
 
 #[cfg(feature = "testkit")]
 use super::Point;
+
+mod folder;
 use super::codec::{CommandDetail, Detail, Failing, Form, ReceiptOp, RequestKey};
 use super::command_cut::{CommandCut, CommandReads};
 use super::commits::CommitInfo;
@@ -481,6 +483,7 @@ struct Failure {
 
 struct Trial {
     grant: GrantCache,
+    frame_bytes: u64,
     occurrences: Vec<(OpId, Tag)>,
     rejection: Option<Failure>,
 }
@@ -493,6 +496,7 @@ impl Trial {
         if count == 0 || u32::try_from(count).is_err() {
             return Err(StoreError::StoreCorrupt("command plan frame count"));
         }
+        let mut frame_bytes = 0;
         let mut earlier = HashSet::new();
         let mut occurrences = Vec::with_capacity(count);
         for index in 0..count {
@@ -506,6 +510,8 @@ impl Trial {
             if body.len() > MAX_BODY_LEN {
                 return Err(StoreError::StoreCorrupt("command plan body length"));
             }
+            // At most u32::MAX bodies, each bounded by MAX_BODY_LEN.
+            frame_bytes += (4 + body.len() + crate::SIGNATURE_LEN) as u64;
             let id = op_id(&body);
             plan.advance(id);
             earlier.insert(id);
@@ -513,6 +519,7 @@ impl Trial {
         }
         Ok(Self {
             grant: GrantCache::new(),
+            frame_bytes,
             occurrences,
             rejection: None,
         })

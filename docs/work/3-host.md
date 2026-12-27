@@ -50,6 +50,9 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 | Old files take 256 MB | New publishes | `OldFilesFull`, with the largest file and who has it open | When one goes. While a program holds them open there is no limit in time |
 | The store's disk is full | The host, as in Phase 2 (`StoreIo`) | – | Phase 2's rules. The folder is as after a kill |
 | The folder is gone, or another is in its place | Everything in the folder | `FolderHalted` | [3-names.md](3-names.md#a-file-is-gone) |
+| A whole page has a bad folder row or the set of tables is incomplete | The folder only | `FolderCorrupt` | Forget the damaged, detached binding by ID where possible |
+| A folder row has a newer encoding | The folder only | `FolderVersionUnsupported` | Open with a program that understands that row |
+| A second attach, or a forget of the attached ID | That command | `FolderAlreadyAttached` | Detach first |
 | Another host has the lock | The folder is not opened | `FolderInUse` | Tried again |
 | The number of the run is a strange one, or missing | Everything in the folder | `FolderRestored` | The user says [which side is right](3-publish.md#after-a-restore-or-a-copy) |
 | The watcher | Nothing | `WatcherFailed` | Started again at each full scan |
@@ -103,7 +106,7 @@ All are methods of the wire as well (`folder.*`), with the same codes, and take 
 - **After a restore** `resume` and `restore` [name the open requests](3-publish.md#after-a-restore-or-a-copy) of this CLI's journal and ask once. `--yes` confirms.
 - **`repo.status` gets one line:** no folder, clean, how many documents wait or have a fault, or halted.
 - **The whole notebook as Markdown files** (`cli_export_inspect.d`) is `attach` on an empty directory and `detach`. A command of its own is not needed.
-- **New codes:** `FolderBoundElsewhere`, `FolderUnsupported`, `FolderHalted`, `FolderInUse`, `FolderRestored`, `FolderIo`, `LowSpace`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `TooManyChanges`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4). `NeedsConfirmation`, `BaseNotRepresentable` and `CapacityExceeded` are there already.
+- **New codes:** `FolderCorrupt`, `FolderVersionUnsupported`, `FolderAlreadyAttached`, `FolderBoundElsewhere`, `FolderUnsupported`, `FolderHalted`, `FolderInUse`, `FolderRestored`, `FolderIo`, `LowSpace`, `FolderAuthorMissing`, `OldFilesFull`, `PathBlocked`, `NotUtf8`, `FileTooLarge`, `TooManyChanges`, `KeptFull`, `Ignored`, `HardLinked`, `WatcherFailed`, `NoFolder`. They go into the one table of codes (S2, gate A4). `NeedsConfirmation`, `BaseNotRepresentable` and `CapacityExceeded` are there already.
 
 ## Memory
 

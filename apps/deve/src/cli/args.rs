@@ -1,11 +1,13 @@
 //! The command line to one typed command (P7, "The commands"). It reads no file, and asks
 //! nobody.
 
+mod folder;
 #[cfg(feature = "owner")]
 mod govern;
 #[cfg(feature = "owner")]
 mod owner;
 mod write;
+pub use folder::Action as FolderAction;
 
 #[cfg(feature = "owner")]
 pub use govern::{CAPS, Granted, Sign};
@@ -54,6 +56,8 @@ pub enum Command {
         /// Its repository.
         repo: RepoId,
     },
+    /// Try a local folder, then bind it after confirmation.
+    Attach(Box<Common>, PathBuf, bool),
     /// Ask the store's host.
     AtHost(Box<Common>, Ask),
     /// Have the store's host write.
@@ -70,6 +74,12 @@ pub enum Command {
 pub enum Ask {
     /// The state of the repository.
     RepoStatus,
+    /// The local Markdown binding.
+    FolderStatus,
+    /// Local inspection, review or repair.
+    Folder(FolderAction),
+    /// Retire a detached binding and its scoped records.
+    FolderForget([u8; 16], bool),
     /// The nodes in a directory.
     TreeList(Cut, Node),
     /// The node of a path.
@@ -247,6 +257,13 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
         (group, args) => {
             let (name, args) = args.subcommand().unwrap_or(("", args));
             // What stands in the line comes first: an `InvalidPath` needs no store.
+            if (group, name) == ("folder", "attach") {
+                return Ok(Command::Attach(
+                    Box::new(common(args, store)?),
+                    required(args, "directory"),
+                    args.get_flag("yes"),
+                ));
+            }
             if group == "request" {
                 let request = write::request(name, args);
                 return Ok(Command::Request(Box::new(common(args, store)?), request));
@@ -262,7 +279,12 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
                 ));
             }
             let ask = ask(group, name, args)?;
-            Command::AtHost(Box::new(common(args, store)?), ask)
+            let common_args = if group == "folder" {
+                args.subcommand().map_or(args, |(_, child)| child)
+            } else {
+                args
+            };
+            Command::AtHost(Box::new(common(common_args, store)?), ask)
         }
     })
 }
@@ -270,6 +292,12 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
 fn ask(group: &str, name: &str, args: &ArgMatches) -> Result<Ask, Failure> {
     Ok(match (group, name) {
         ("repo", "status") => Ask::RepoStatus,
+        ("folder", "status") => Ask::FolderStatus,
+        ("folder", "forget") => Ask::FolderForget(
+            *args.get_one("folder-id").expect("required"),
+            args.get_flag("yes"),
+        ),
+        ("folder", _) => Ask::Folder(folder::parse(name, args)),
         ("tree", "list") => {
             let top = Node::Path(start(args), Vec::new());
             Ask::TreeList(cut(args), node(args)?.unwrap_or(top))
@@ -629,6 +657,23 @@ fn tree() -> Clap {
                         ),
                 ),
         )
+        .subcommand(folder::extend(
+            group("folder", "The Markdown folder")
+                .subcommand(at_host("status").about("Show the binding and its external editor"))
+                .subcommand(
+                    at_host("forget")
+                        .about("Remove a detached folder's records without deleting files")
+                        .arg(
+                            Arg::new("folder-id")
+                                .value_name("ID")
+                                .required(true)
+                                .value_parser(|s: &str| {
+                                    hex::<16>(s).ok_or("expected 32 hexadecimal digits")
+                                }),
+                        )
+                        .arg(flag("yes").help("Also retire old-file records and open publishes")),
+                ),
+        ))
         .subcommand(
             group("repo", "The repository").subcommand(
                 at_host("status").about("Its state, and the versions it can be read in"),

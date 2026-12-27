@@ -17,6 +17,7 @@ mod persistent;
 mod support;
 
 mod cases;
+mod folder;
 mod oracle;
 mod protocol;
 mod random;

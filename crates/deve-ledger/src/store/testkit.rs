@@ -731,6 +731,11 @@ impl Store {
         value: Option<&[u8]>,
     ) -> Result<()> {
         use super::disk::Tab;
+        if super::folder::TABLES.contains(&name) {
+            let txn = super::immediate(&self.db)?;
+            super::folder::raw_change(&txn, name, key, value)?;
+            return super::commit(txn);
+        }
         self.test_edit_row(|rows| {
             let tab = Tab::ALL
                 .iter()
@@ -742,6 +747,15 @@ impl Store {
                 None => rows.remove(tab, key),
             }
         })
+    }
+
+    /// Omit just one folder table on intact pages, retaining the store's
+    /// real checksum and publication paths.
+    pub fn test_drop_folder_table(&mut self, name: &str) -> Result<()> {
+        assert!(super::folder::TABLES.contains(&name));
+        let txn = super::immediate(&self.db)?;
+        assert!(txn.delete_table(redb::TableDefinition::<&[u8], &[u8]>::new(name))?);
+        super::commit(txn)
     }
 
     /// Replaces a table by one of other types, which redb then refuses to
@@ -772,6 +786,7 @@ impl Store {
         self.run_read(|| {
             let txn = self.db.begin_read()?;
             let rows = super::disk::ReadRows::read(&txn)?;
+            super::folder::View::open(&txn)?.check()?;
             super::rebuild::audit(&rows, &self.versions)
         })
     }
