@@ -222,14 +222,40 @@ enum Failure {
     Power(Power),
 }
 
+// Only the quiet suffix can advance the clock and try again. Never
+// retry inside the numbered fault schedule or accept a changed file.
+fn finish_old(active: &Bound<'_, Faults>, writer: &mut Engine, now: u64) {
+    'files: for file in old(active, writer) {
+        let path = file.path();
+        for pass in 0..3 {
+            let result = file
+                .retire(active, writer, Some(now + pass * 1_000))
+                .unwrap();
+            if matches!(result, Inspection::Retire(_)) {
+                continue 'files;
+            }
+            // With no open-file probe and the grace period over, only
+            // a busy unlink can leave a known file here for another scan.
+            assert_eq!(result, Inspection::Waiting { timed: false }, "{path:?}");
+            assert_eq!(
+                active.fs.calls.borrow().last(),
+                Some(&("remove", path.clone()))
+            );
+            assert_eq!(
+                Displaced::read(writer, active.id, file.name).unwrap().row,
+                file.row
+            );
+            let (seen, bytes) = active.fs.fingerprint(&path).unwrap();
+            assert_eq!(seen.links, 1);
+            assert!(file.row.expected == bytes || file.row.also == Some(bytes));
+        }
+        panic!("still busy after three scans: {path:?}");
+    }
+}
+
 fn finish(active: &mut Bound<'_, Faults>, writer: &mut Engine) {
     recover(active, writer).unwrap();
-    for file in old(active, writer) {
-        assert!(matches!(
-            file.retire(active, writer, Some(LATER)).unwrap(),
-            Inspection::Retire(_)
-        ));
-    }
+    finish_old(active, writer, LATER);
     let p = Path::new(P);
     let fs = active.fs;
     let at = stat(fs, p).unwrap();
@@ -250,12 +276,7 @@ fn finish(active: &mut Bound<'_, Faults>, writer: &mut Engine) {
         )
         .unwrap();
     assert!(batch.publish(writer, || Some(LATER)).unwrap().is_empty());
-    for file in old(active, writer) {
-        assert!(matches!(
-            file.retire(active, writer, Some(LATER + WAIT)).unwrap(),
-            Inspection::Retire(_)
-        ));
-    }
+    finish_old(active, writer, LATER + WAIT);
     let saved = snapshot(active, writer);
     assert!(saved.open.is_none());
     let doc = saved.record.unwrap().doc.unwrap();
@@ -265,6 +286,45 @@ fn finish(active: &mut Bound<'_, Faults>, writer: &mut Engine) {
     assert!(old(active, writer).is_empty());
     for dir in [NEW, OLD] {
         assert!(fs.list(Path::new(dir)).unwrap().is_empty(), "{dir}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_open_file_can_delay_the_last_unlink_after_recovery() {
+    use crate::folder::files::Hold;
+
+    let (_dir, mut writer, _) = fixture();
+    for way in [Strategy::Exchange, Strategy::TwoRenames] {
+        let fs = files();
+        let mut active = initial(&fs, &mut writer, way);
+        assert!(
+            stage(&mut active, &mut writer)
+                .publish(&mut writer, || Some(NOW))
+                .unwrap()
+                .is_empty()
+        );
+        let saved = old(&active, &writer).pop().unwrap();
+        let path = saved.path();
+        let held = fs.disk.hold(&path, Hold::Descriptor).unwrap();
+
+        // Trace the real calls through the refused unlink, then replay
+        // them with the descriptor released on the very next call.
+        fs.calls.borrow_mut().clear();
+        recover(&active, &mut writer).unwrap();
+        assert_eq!(
+            saved.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            Inspection::Waiting { timed: false }
+        );
+        let calls = fs.calls.take();
+        assert_eq!(calls.last(), Some(&("remove", path.clone())));
+        assert_eq!(fs.disk.read(&path, 1024).unwrap().1, BEFORE.as_bytes());
+        assert_eq!(old(&active, &writer).pop().unwrap().row, saved.row);
+        fs.before_call
+            .replace(Some((calls.len() + 1, Box::new(move || drop(held)))));
+        finish(&mut active, &mut writer);
+        assert!(fs.before_call.borrow().is_none());
+        jobs::detach(&mut writer).unwrap();
     }
 }
 
