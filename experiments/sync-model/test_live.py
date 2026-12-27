@@ -19,6 +19,26 @@ def connect(log, sink):
 
 
 class Stream(unittest.TestCase):
+    def test_pack_whole_rows_at_both_limits_and_keep_the_last_prefix(self):
+        log = Delivery(Replica((1, 2)))
+        link = Follow(log, Replica(), Limit(3, 6))
+        link.finish(link.active)
+        for k, weight in enumerate((2, 4, 1)):
+            log.commit(Copy(Op(k, weight=weight)))
+        log.commit(Copy(Op(3, rules=2)))
+        log.commit(Copy(Op(4)), Copy(Op(5)))
+        log.commit(Copy(Op(6)), Copy(Op(7)))
+        log.commit(Copy(Op(8)), Copy(Op(9)))
+        log.commit(Copy(Op(10, weight=4)), Copy(Op(11, weight=4)))
+        for end, keys in ((2, [0, 1]), (5, [2, 4, 5]), (6, [6, 7]),
+                          (7, [8, 9]), (8, [10, 11])):
+            x = link.next_commit()
+            self.assertEqual(link.target, log.rows[end][0])
+            self.assertEqual(drain(x), keys)
+            link.finish(x)
+            self.assertEqual(link.cursor, log.rows[end][0])
+        self.assertIsNone(link.next_commit())
+
     def test_handover_wakeups_and_invisible_admissions(self):
         log = Delivery(Replica((1, 2)))
         root = Copy(Op(8, target="repo"))

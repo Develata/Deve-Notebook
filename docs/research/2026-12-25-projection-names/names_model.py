@@ -171,9 +171,9 @@ class Model:
             root = {x: i for x, i, _ in s.seen[0][0][2]}
             for d, _, e in s.seen[0]:
                 for x, i, t in e:
-                    here = [k for k, r in s.recs.items() if not s.nodes[k].trash and r.name == x and t is not None and t in (r.text, r.due)
+                    here = [k for k, r in s.recs.items() if not r.gone and r.name == x and t is not None and t in (r.text, r.due)
                             and d == (None if r.dir is None else root.get(s.recs[r.dir].name, "?"))]
-                    home |= {here[0]: i} if len(here) == 1 else {}
+                    home |= {here[0]: i} if len(here) == 1 and not s.nodes[here[0]].trash else {}
             if any(n.recs[k].file != i or n.recs[k].missed for k, i in home.items()):
                 raise Broken("a file that lies where it was, with the text that it had, is taken for another document's")
         for k, r in s.recs.items():
@@ -186,9 +186,11 @@ class Model:
                 if o != k and q.file in (r.file, r.staged) and (o not in s.recs or q.file != s.recs[o].file):
                     raise Broken(f"the file of {k} is taken for the one of {o}")
             if not self.identity and s.nodes[k].text is not None and n.recs[k].missed and not s.nodes[k].trash:
-                mine = [i for _, _, e in s.seen[0] for x, i, t in e if is_document(x) and t in (r.text, r.due)]
+                saw = {i: t for _, _, e in s.seen[0] for x, i, t in e if is_document(x)}
+                mine = [i for i, t in saw.items() if t in (r.text, r.due)]
                 others = [(q, s.recs[o]) for o, q in n.recs.items() if o != k and o in s.recs]
-                if len(mine) == 1 and any(q.file == mine[0] != was.file and n.text[mine[0]] not in (was.text, was.due) for q, was in others):
+                shared = any({r.text, r.due} & {q.text, q.due} - {None} for o, q in s.recs.items() if o != k)
+                if len(mine) == 1 and not shared and any(q.file == mine[0] != was.file and saw[mine[0]] not in (was.text, was.due) for q, was in others):
                     raise Broken(f"what the host wrote for {k} is taken for an edit of another document")
         if texts:
             n.pc = ("texts", texts)
@@ -270,12 +272,13 @@ class Model:
                     match(k, mine[0])
 
         def by_file():
-            for k in docs:
-                ours = {s.recs[k].file, s.recs[k].staged if self.broken != "the row does not name the staged file" else None}
-                mine = [p for p, (i, _) in free.items() if i in ours]
-                if k not in at and mine:
+            for at_home in (True, False) if self.broken != "a hard link's home is not kept for it" else (False,):
+                for k in docs:
+                    ours = {s.recs[k].file, s.recs[k].staged if self.broken != "the row does not name the staged file" else None}
+                    mine = [p for p, (i, _) in free.items() if i in ours]
                     home = (where.get(s.recs[k].dir, "?"), s.recs[k].name)
-                    match(k, home if home in mine else min(mine, key=repr))
+                    if k not in at and (home in mine or mine and not at_home):
+                        match(k, home if home in mine else min(mine, key=repr))
 
         def by_path():
             for k in docs:
@@ -383,8 +386,9 @@ class Model:
         if d is None and x is None:
             return
         r = s.recs[k]
-        if there is not None and there != r.file:
-            x = self.other(s, d, x, k, r.file)
+        own = r.file if self.identity or self.broken == "a number counts without identity" else None
+        if there is not None and there != own:  # the document has no file, so without identity this is another one's
+            x = self.other(s, d, x, k, own)
         i = s.new(s.nodes[k].text, k)
         s.put(d, x, i)
         s.recs[k] = Rec(s.nodes[k].dir, x, i, s.text[i], s.nodes[k][:2], 0, stat=s.text[i])
@@ -675,6 +679,17 @@ class Model:
         return None, path
 
 
+def hard_links(broken=None):
+    """Two documents had two names of one file. The first name was changed outside: that is its document's rename."""
+    m = Model(outside=0, broken=broken)
+    s = m.start()
+    a = s.recs["a"]
+    s.recs["b"], s.nodes["b"] = s.recs["b"]._replace(file=a.file, text=a.text, stat=a.text), s.nodes["b"]._replace(text=a.text)
+    s.dirs = {None: {"b": a.file, "e": a.file}}
+    m.decide(s, m.listing(s), None)
+    return {k: r.name for k, r in s.recs.items()} == {"a": "e", "b": "b"} and not any(r.missed for r in s.recs.values())
+
+
 SAVES = ("saves", "vim", "the app renames", "the app moves", "the app swaps", "the app edits", "the host")
 RUNS = {
     "two documents, 3 changes outside": dict(outside=3),
@@ -689,6 +704,8 @@ RUNS = {
     "one name in a transaction, a directory, 2 outside, 1 kill": dict(docs="a", folder=True, outside=2, kills=1, portion=1),
 }
 CONTROLS = {
+    "without identity, a file at the target with the record's number counts as the document's own": dict(
+        broken="a number counts without identity", identity=False, walks=2_000),
     "3-B9: without identity, and the text of the staged file does not count": dict(
         broken="the text of the staged file does not count", outside=1, app=1, kills=1, identity=False),
     "without identity, a document in the trash is served before one that is not": dict(
@@ -714,6 +731,12 @@ CONTROLS = {
 def work(job):
     name, args = job
     t = time.time()
+    if "walks" in args:  # too deep for a walk through all orders
+        for k in range(args["walks"]):
+            broken, path = Model(outside=6, app=4, kills=2, broken=args["broken"], identity=args["identity"]).walk(k)
+            if broken:
+                return name, k + 1, broken, path, time.time() - t
+        return name, args["walks"], None, [], time.time() - t
     n, broken, path = Model(**args).run()
     return name, n, broken, path, time.time() - t
 
@@ -721,14 +744,15 @@ def work(job):
 def walks(seed):
     out = []
     for k in range(seed, seed + 500):
-        broken, path = Model(docs="abc"[:2 + k % 2] if k % 3 else "ab", folder=k % 3 == 0, outside=6, app=4, kills=2).walk(k)
+        broken, path = Model(docs="abc"[:2 + k % 2] if k % 3 else "ab", folder=k % 3 == 0, outside=6, app=4, kills=2,
+                             identity=k // 3 % 2 == 0).walk(k)
         if broken:
             out.append((k, broken, path))
     return out
 
 
 def main():
-    n, bad = int(sys.argv[1]) if len(sys.argv) > 1 else 40_000, 0
+    n, bad = int(sys.argv[1]) if len(sys.argv) > 1 else 80_000, 0
     with multiprocessing.get_context("fork").Pool(4) as pool:
         print("| | Run | States | Time |\n|---|---|---|---|", flush=True)
         for name, count, broken, path, t in pool.imap(work, RUNS.items()):
@@ -737,10 +761,12 @@ def main():
                 bad += 1
                 print(f"       {broken}\n       " + "\n       ".join(path))
         fails = [x for out in pool.imap(walks, range(0, n, 500)) for x in out]
-        print(f"\n{n:,} random walks, 6 changes outside, 4 in the app, 2 kills: {len(fails)} fail")
+        print(f"\n{n:,} random walks, 6 changes outside, 4 in the app, 2 kills, half of them without identity: {len(fails)} fail")
         for k, broken, path in sorted(fails, key=lambda x: len(x[2]))[:2]:
             print(f"       {k}: {broken}\n       " + "\n       ".join(path))
-        bad += len(fails)
+        right, missed = hard_links(), hard_links("a hard link's home is not kept for it")
+        bad += len(fails) + (not right) + missed
+        print(f"two documents, two names of one file: {'holds' if right else 'fails'}; {'MISSED' if missed else 'caught'} if no home is kept")
         for name, count, broken, path, t in pool.imap(work, CONTROLS.items()):
             ok = broken and broken != "TOO LARGE"
             bad += not ok
