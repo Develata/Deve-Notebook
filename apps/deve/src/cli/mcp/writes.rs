@@ -80,15 +80,14 @@ async fn resolve(
 
 pub(super) async fn prepare<'a>(
     repo: RepoId,
+    author: Option<ActorId>,
     client: &mut Client,
     cache: &mut reads::Cache,
     branch: BranchId,
     change: &'a Change,
     until: Instant,
 ) -> Result<RequestV1<'a>> {
-    let author = client
-        .author()
-        .ok_or_else(|| Fault::new("AuthorNotBound"))?;
+    let author = author.ok_or_else(|| Fault::new("AuthorNotBound"))?;
     let version = change.version();
     let base = CommandBase {
         branch,

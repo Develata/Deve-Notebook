@@ -11,7 +11,7 @@ use crate::{
     session::{self, CallError, Client, Place, Start, Version, spelled},
 };
 use deve_model::{
-    BranchId, NodeId, SignerKey,
+    ActorId, BranchId, NodeId, SignerKey,
     wire::{self, Call, Reply, Signature, TreeRoot},
 };
 use deve_protocol::client::Response;
@@ -141,6 +141,8 @@ impl Host {
 
 struct Server {
     host: Host,
+    /// The last author that the host named for the key.
+    author: Option<ActorId>,
     branch: BranchId,
     cache: reads::Cache,
     limit: Duration,
@@ -203,6 +205,7 @@ pub(super) fn serve(
             client: None,
             key: None,
         },
+        author: None,
         branch,
         limit,
         cache: Default::default(),
