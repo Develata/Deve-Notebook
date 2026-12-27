@@ -93,7 +93,12 @@ pub(crate) struct Disk {
     pub unreadable: OnceLock<Vec<PathBuf>>,
     state: Mutex<State>,
     ready: Condvar,
+    #[cfg(test)]
+    pub before_write: Mutex<Option<BeforeWrite>>,
 }
+
+#[cfg(test)]
+type BeforeWrite = Box<dyn FnMut(&Backup) -> io::Result<()> + Send>;
 
 impl Disk {
     pub fn open(
@@ -185,6 +190,13 @@ impl Disk {
     }
 
     fn run(&self, mut write: impl FnMut(&Backup) -> io::Result<()>, changed: impl Fn()) {
+        #[cfg(test)]
+        let mut write = |file: &Backup| {
+            if let Some(check) = self.before_write.lock().unwrap().as_mut() {
+                check(file)?;
+            }
+            write(file)
+        };
         let mut pause = Pause::default();
         loop {
             let mut s = self.state.lock().unwrap();

@@ -340,13 +340,11 @@ async fn record(
             .await
             .map_err(io::Error::other)?
     };
-    // Reconnecting cannot finish a local write. Only shutdown can
-    // detach it, and a detached writer never reports Refused.
+    // Only shutdown can detach an overdue local write.
     observe(&driver.hub, operation, false, |cx, slow| {
         slow || alarm.as_mut().poll(cx).is_ready()
     })
     .await
-    .map_err(|_| Lost::RecordStopped)
 }
 
 #[cfg(test)]
@@ -382,6 +380,38 @@ mod tests {
         w.hello(SignerKey([99; 32]));
         assert!(matches!(w.phase, Phase::Unknown));
         complete(doc.close(vec![])).unwrap();
+    }
+
+    #[test]
+    fn shutdown_waits_for_a_record_only_until_its_original_alarm() {
+        for expires in [false, true] {
+            let tmp = Scratch::new();
+            let b = example();
+            let files = Files::open(&tmp.0).unwrap();
+            let (client, driver) = client(b.repo, b.store, files.clone()).unwrap();
+            let (release, held) = mpsc::channel();
+            let (ring, alarm) = oneshot::channel();
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut pending = Box::pin(record(&driver, alarm, move |files| {
+                held.recv_timeout(Duration::from_secs(15))
+                    .map_err(io::Error::other)?;
+                files.record(b.key, [2; 16], [3; 32], b"refused", None)
+            }));
+            assert!(pending.as_mut().poll(&mut cx).is_pending());
+            client.shutdown();
+            assert!(pending.as_mut().poll(&mut cx).is_pending());
+            if expires {
+                ring.send(()).unwrap();
+                assert!(matches!(complete(pending), Err(Lost::RecordStopped)));
+                assert!(files.rejected().unwrap().is_empty());
+                release.send(()).unwrap();
+            } else {
+                release.send(()).unwrap();
+                assert!(matches!(complete(pending), Ok(Ok(None))));
+                assert_eq!(files.rejected().unwrap().len(), 1);
+            }
+            complete(driver.records.stop()).unwrap();
+        }
     }
 
     #[test]

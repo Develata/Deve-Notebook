@@ -175,7 +175,7 @@ fn publish(
     flush: impl Fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let sum = out.finish()?;
-    temp.file.sync_all()?;
+    super::sync_file(&temp.file)?;
     let name = format!("{}-{}-{}.rej", hex(&key.0), hex(&id), hex(&sum));
     temp.publish(files.path().join(name))?;
     flush(files.path())

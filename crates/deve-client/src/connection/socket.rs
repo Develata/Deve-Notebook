@@ -136,7 +136,7 @@ pub(super) async fn observe<T>(
         }
     };
     let out = poll_fn(|cx| {
-        if hub.ending() {
+        if interruptible && hub.ending() {
             return Poll::Ready(Err(Lost::Stop));
         }
         if let Poll::Ready(value) = op.as_mut().poll(cx) {
@@ -147,6 +147,11 @@ pub(super) async fn observe<T>(
             cx.waker().wake_by_ref();
         }
         let next = overdue(cx, slow);
+        // A record write gets the remainder of its original deadline.
+        // The alarm itself may be the last wake after shutdown.
+        if !interruptible && next && hub.ending() {
+            return Poll::Ready(Err(Lost::RecordStopped));
+        }
         if next != slow {
             slow = next;
             tell(slow);

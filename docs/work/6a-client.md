@@ -112,11 +112,13 @@ These are one case for the client: it holds bytes without a receipt and does not
   So a crash at any point, and one after it, offers nothing twice.
 - **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed. The marks are set for each file found by itself, before the texts are put together. A text without a mark is surely not in the document only if the ledger was not restored since the text was first sent (`6a-editor.md`, "The marks after a crash").
 - **A damaged file, or one of a newer version,** stays where it is. The document opens and the shell reports the paths from `Document::unreadable_backups` after start. A file with contradictory ownership is also left in place. An unreadable successor may have replaced an older file or submitted a draft. Mark every inherited text at that opening as possibly in the document, even without a request ID. Keep the marks in the takeover file. A file gone between listing and reading restarts the inventory from scratch. Four interrupted scans return `WouldBlock`.
-- **Without a host,** or when the document cannot be opened, the shell can still list the texts of the files, all marked.
+  Whoever defines the next file version must say how its reader learns that an older program ran in between.
+- **If a backup cannot be read** for an I/O reason other than disappearance, opening fails with `FileError::Unreadable(path)` before taking over any file. Retry after repair. Otherwise a temporarily hidden predecessor could outlive the only file that names it and offer an unmarked draft again.
+- **Without a host,** or when the document cannot be opened, the shell can still list the texts of the files, all marked. `Files::saved` reports read errors by path and continues.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
 
-**A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown stops waiting for a pending record, with no `Refused` promised. The worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work.
+**A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown waits for the current local write until it finishes or reaches its original 10-second deadline. It leaves an overdue write immediately and never waits for another page from the host. A detached worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work. No `Refused` is promised at shutdown.
 
 **What 6a shows of durability.** The directory is created when first needed, and its parent is fsynced before a file in it is relied on. The steps of taking over and replacing are one function. A model test runs it with a kill at each step and with the loss of any subset of what was not fsynced. On Linux and macOS a process is also killed at each step. Windows (replacing, flushing a directory), Android (the lock) and iOS are open until their shells.
 
@@ -294,9 +296,15 @@ call `Document::poll_next` and still send after `Pending`. The latest
 waker replaces the previous one. After a wake, drain events and poll
 again to arm the next wake. `next` uses that same poll, and all three
 calls consume one queue in `try_next` order. At close it hands over the current
-backup and waits for the disk. With backups disabled, before start or
+backup and waits for the disk. Close takes over the notification. If it
+fails or is cancelled before retirement, it wakes the last poller to
+register again. Successful retirement needs no wake. With backups disabled, before start or
 after retirement, pass an empty list. Other input then returns `Order`.
 `Client::shutdown` ends socket work and announces `Closed(ClientShutdown)`.
+From shutdown, `send` rejects every non-backup request with `Order`.
+When the host ends first, a submit before the shell takes `Closed` can
+still succeed locally so that abandon matches it. No new command leaves
+that ended window. After taking `Closed`, submit returns `Order`.
 A window still accepts backups until close or drop. Close each window
 before awaiting the driver at shutdown, since it drains their workers.
 A failed final write leaves the window available for retry. Without a host, `Files::saved` marks every text and
@@ -304,6 +312,17 @@ reports unreadable files. The shell lists and disposes of rejected
 records separately.
 
 ### Readings that affect recovery
+
+- Once the final text is durable, close waits for the worker to release
+  the file but succeeds even if a later digest rewrite fails. The editor
+  lists the in-flight edit before the unsent queue. Sent drafts behind
+  it already carry their warning. Without a digest, a stored receipt
+  normally gives `RequestConflict` and a pending send gives the first
+  `unknown`. Both are marked. A conflict can also give the next unsent
+  text a warning as the first unknown. The shell test forces a full
+  disk on the rewrite and restores both cases from the surviving file.
+  Before the fix these marks survived but close returned `StorageFull`
+  after retirement.
 
 - An edit waiting for its **first** reservation has sent nothing.
   Abandon or close can withdraw it. After admission even a closed
@@ -342,9 +361,21 @@ records separately.
 
 ### Review regressions
 
-- In `shell/tests.rs`, close on a missing directory fails without retirement. Repair and retry once. In `client_peer/backup.rs`, type before the timer, shut down and accept the last backup. Reopen the directory with a new client on success and after repair. Persistent failure leaves the text in the editor. A dropped window below its fence releases both its lane and its byte charge.
+- On Unix, `both_publishers_sync_the_file_then_its_directory` observes
+  successful syncs in `Window::save` and `Files::record`. Omitting
+  the file or directory call in either publisher failed the test
+  separately. This checks call order and descriptor types, not power loss.
+- The shell controls also caught a wake after success, removal of the
+  first-unknown warning, and accepting submit after shutdown or after
+  taking the host's `Closed`.
+
+- In `shell/tests.rs`, close on a missing directory fails without retirement. Repair and retry once. Both failure and cancellation gave zero wakes before the guard. Tests check the latest poller alone wakes, recovery restores write access and success is silent. In `client_peer/backup.rs`, type before the timer, shut down and accept the last backup. Reopen the directory with a new client on success and after repair. Persistent failure leaves the text in the editor. A dropped window below its fence releases both its lane and its byte charge.
 - `files/tests.rs` injects failed file and directory syncs, repeated disappearances, a future format and an interrupted takeover beside an ownership cycle. The old paths survived after excluding rejected ancestry. Removing either sync or retiring before the close fence failed its control.
-- `client_peer/records.rs`, `delivery.rs` and the protocol client tests distinguish contradictory receipts, short detail pages and incorrect proof versions from undecodable socket input. `connection/write.rs` holds a real worker and injects the deadline signal. Both windows pause and shutdown cancels the wait. This does not simulate a kernel hang or a power cut.
+- Denying a read of either file after publication and before unlink now
+  blocks takeover only. Before the fix the claim succeeded. The test
+  checks the reported path, both files byte for byte, and a single
+  offer on retry followed by none after clearing the draft.
+- `client_peer/records.rs`, `delivery.rs` and the protocol client tests distinguish contradictory receipts, short detail pages and incorrect proof versions from undecodable socket input. `connection/write.rs` holds a real worker and injects the deadline signal before or after shutdown. Both windows pause on a slow write. A timely write now publishes before the wait ends. Previously shutdown left it immediately. This does not simulate a kernel hang or a power cut.
 - The shell tests count wakes for all six event variants and replace the waker between polls. A burst can leave one notification in the waiter and one in the mailbox. Re-arming after only two polls caused an extra wake in the control.
 
 ### Execution and controls
