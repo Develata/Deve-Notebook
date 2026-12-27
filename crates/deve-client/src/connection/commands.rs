@@ -10,7 +10,7 @@ use crate::{
     policy::{Next, Pause},
     shell::Hub,
     submission::Frozen,
-    tree::{Commands, Due},
+    tree::{Commands, Due, Route},
 };
 use deve_editor::Code;
 use deve_model::{NodeId, wire::*};
@@ -112,14 +112,18 @@ impl TreeWork {
                     self.blocks = false;
                     return Ok(false);
                 }
-                Due::Ready(row, ask) => {
-                    if row.store != hub.store || row.key != socket.peer.key {
-                        commands.finish(row.id, TreeState::Unknown);
-                        return Ok(true);
-                    }
+                Due::Ready(row, route) => {
+                    let phase = match route {
+                        Route::End(state) => {
+                            commands.finish(row.id, state);
+                            return Ok(true);
+                        }
+                        Route::Status => Phase::Status,
+                        Route::Send => Phase::Send,
+                    };
                     self.active = Some(Current {
                         row,
-                        phase: if ask { Phase::Status } else { Phase::Send },
+                        phase,
                         loading: None,
                         work: None,
                         delay: Pause::default(),
@@ -293,13 +297,14 @@ impl Current {
                 self.phase = Phase::Record(Next::RecordConflict);
                 Step::Again
             }
-            Next::Send if self.row.state == TreeState::Abandoned => {
-                Step::Publish(TreeState::NotCarriedOut)
-            }
-            Next::Send => {
-                self.phase = Phase::Send;
-                Step::Again
-            }
+            Next::Send => match self.row.absent() {
+                Route::End(state) => Step::Publish(state),
+                Route::Send => {
+                    self.phase = Phase::Send;
+                    Step::Again
+                }
+                Route::Status => unreachable!("just asked"),
+            },
             Next::Status => Step::Again,
             Next::Retry(code) => self.later(commands, Phase::Send, code.name()),
             Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands),

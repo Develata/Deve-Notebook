@@ -189,3 +189,34 @@ pub struct TreeEntry {
     pub(crate) digest: Digest,
     pub(crate) size: usize,
 }
+
+/// A fresh hello and an absent receipt are different evidence. In
+/// particular an abandoned request gets one question, never another send.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Route {
+    Status,
+    Send,
+    End(TreeState),
+}
+
+impl TreeEntry {
+    pub(crate) fn route(&self, key: SignerKey, store: &Bytes, previous: bool) -> Option<Route> {
+        use TreeState::*;
+        match self.state {
+            Open | Abandoned | Held(_) if self.store != *store || self.key != key => {
+                Some(Route::End(Unknown))
+            }
+            Open | Abandoned if previous => Some(Route::Status),
+            Open => Some(Route::Send),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn absent(&self) -> Route {
+        match self.state {
+            TreeState::Abandoned => Route::End(TreeState::NotCarriedOut),
+            TreeState::Open => Route::Send,
+            _ => unreachable!("only a pending question"),
+        }
+    }
+}

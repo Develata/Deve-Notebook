@@ -3,7 +3,7 @@
 //! holds the state lock, even during a send.
 mod jobs;
 
-use super::{Port, TreeEntry, TreeEvent, TreeState};
+use super::{Port, Route, TreeEntry, TreeEvent, TreeState};
 use crate::{FileError, Files, identity::Point, submission::Frozen};
 use deve_editor::Code;
 use deve_model::{
@@ -107,25 +107,11 @@ impl Book {
         self.tell(slot.event());
         self.slots.insert(id, slot);
     }
-
-    fn ready(&self, slot: &Slot, peer: SignerKey, store: &Bytes) -> bool {
-        if slot.failed {
-            return false;
-        }
-        if slot.row.key != peer || slot.row.store != *store {
-            return true;
-        }
-        match slot.row.state {
-            TreeState::Open => true,
-            TreeState::Abandoned => slot.generation != Some(self.generation),
-            _ => false,
-        }
-    }
 }
 
 pub(crate) enum Due {
     Loading,
-    Ready(Box<TreeEntry>, bool),
+    Ready(Box<TreeEntry>, Route),
     Idle,
 }
 
@@ -272,16 +258,19 @@ impl Commands {
         }
         for (_, id) in &book.active {
             let slot = &book.slots[id];
-            if !book.ready(slot, peer, store) {
+            if slot.failed {
                 continue;
             }
+            let Some(route) = slot
+                .row
+                .route(peer, store, slot.generation != Some(book.generation))
+            else {
+                continue;
+            };
             if slot.changing != 0 {
                 return Due::Loading;
             }
-            return Due::Ready(
-                Box::new(slot.row.clone()),
-                slot.generation != Some(book.generation),
-            );
+            return Due::Ready(Box::new(slot.row.clone()), route);
         }
         Due::Idle
     }

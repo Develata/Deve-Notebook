@@ -4,6 +4,7 @@ mod command;
 mod submit;
 mod view;
 mod worker;
+pub(crate) use command::Route;
 pub use command::{TreeCommand, TreeEntry, TreeState};
 pub(crate) use view::Frame;
 pub(crate) use worker::{Commands, Due};
