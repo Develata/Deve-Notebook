@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from discovery import GROUPS, digests, target_key
 from exchange import Stop, context
 from live import Follow, Reset, Window
+from turns import SMALL
 
 
 @dataclass(frozen=True)
@@ -104,16 +105,19 @@ class Session:
                     yield None
                     continue
             pages = x.sender.cut.pages
-            yield "plan", (link.target, len(pages))
+            offered = sum(f.op.weight for f in x.sender.cut.eligible.values())
+            needs_place = offered > SMALL
+            yield "plan", (link.target, len(pages), offered)
             for number, ids in enumerate(pages):
                 # Only the sink lends a place. The reverse direction can
                 # continue even while this sender waits for its grant.
                 pool = sink.places
-                if not pool.ask(self.ticket):
-                    yield "queued", number
-                    while self.ticket not in pool.active:
-                        yield None
-                yield "ready", number
+                if needs_place:
+                    if not pool.ask(self.ticket):
+                        yield "queued", number
+                        while self.ticket not in pool.active:
+                            yield None
+                    yield "ready", number
                 request = x.request()
                 yield "page", (number, request.direct, ids)
                 if not request.direct:
@@ -133,7 +137,8 @@ class Session:
                     yield action, value
                 x.advance(request, holes)
                 del answer, frames, request
-                pool.release(self.ticket)
+                if needs_place:
+                    pool.release(self.ticket)
                 if holes:
                     yield "deferred", (number, tuple(k in holes for k in ids))
                 else:

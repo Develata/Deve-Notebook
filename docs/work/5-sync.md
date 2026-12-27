@@ -28,11 +28,12 @@ repairs. The sender keeps deferred changes and tries again.
 
 ## One person with four devices
 
-The proposal lets the server keep all four connected. Two can send
-a page to it at a time. Other senders see that they are waiting and
-take turns after each page. An idle phone uses no page. The estimate
-for sync alone is fourteen mebibytes while all four are caught up.
-Reserve eighteen to allow both pages at once. Temporary files and
+The proposal lets the server keep all four connected. Small transfers go
+straight through. For larger transfers two devices can upload at a
+time. Other senders see that they are waiting and take turns after
+each page. The estimated sync buffers for four devices take fourteen
+and a quarter mebibytes while caught up, eighteen and a quarter with
+both places in use. Temporary files and
 permanent history also need disk space.
 
 The full server still has to prove it fits its memory budget and
@@ -546,17 +547,22 @@ No in-session retries. Zero counts close empty sequences explicitly.
    u32 words of SHA-256(salt ‖ raw ID) modulo bit count on nonempty maps.
    Exceptions are sorted E or overflow. Drop receiver K after Hint and
    source K, marks and Hint after freezing the ordered plan.
-4. **Transfer.** → `Plan(position,pages,slots,skippedVersions)` for the cut,
+4. **Transfer.** → `Plan(position,pages,slots,bytes,skippedVersions)` for the cut,
    thereafter through §1's last included row (same generation, strictly
    increasing number).
    Report the mask of filtered rules even if none are common.
-   * When there are pages left, the receiver requests a local place for
+   Count all offered frame lengths before Want, including echoes.
+   Check the running sum against bytes before staging and equality at End.
+   * Up to and including 64 KiB in the **whole plan**, send Page
+     immediately after Plan, then after each page reply while pages
+     remain. Use the follower's private buffer. No Queued or Ready.
+   * Above that threshold the receiver requests a local place for
      exactly the next page. If it waits, send ← `Queued(index)` once.
      Send ← `Ready(index)` on allocation, immediately if possible. Both
-     cite Plan and use normal reply credit. Only Ready permits Page, once.
+     cite Plan and use normal reply credit. Each Ready permits one Page.
      Zero pages use neither. The first grant costs a round trip. A later
      one can follow the previous page's reply in the same flush.
-   * After Ready send → `Page(index,mode,[(OpId,length)])` with 1..b
+   * In either case send → `Page(index,mode,[(OpId,length)])` with 1..b
      slots, IDs unique within the plan, lengths ≥ 4+2+64 and sum ≤ W
      even if all wanted. Abort Limit on an unrepresentable original.
    * Exact gets ← `Want(mask)` for absences from **current** R. Direct
@@ -573,8 +579,8 @@ No in-session retries. Zero counts close empty sequences explicitly.
      slots and at least one. Require every other slot durable. This
      reply advances the page scan only. Remember any deferral through
      End even if a later page succeeds. Release page storage in either
-     case. Wait for the next Ready.
-5. **Finish.** → `End(pages,slots)` must match Plan and actual counts,
+     case. For larger plans await Ready before each further page.
+5. **Finish.** → `End(pages,slots,bytes)` must match Plan and actual counts,
    including zeros. With no deferral, recheck source heads locally for
    the cut. Return ← `Done(position,states,headGap?)` citing End.
    Only a matching Done advances the source. Drop the plan and release
@@ -707,14 +713,15 @@ timers and bookkeeping. Count spare capacity. Spill larger sets.
 ~~~text
 codec = (4M + 1 MiB) + 2(M + U) = 1,920 KiB
 follower = codec + U upgrade + M parse + M output + B part + 2M metadata
-         = 2.5 MiB
+         + 64 KiB small plan = 2.5625 MiB
 G(p, a) = 4 MiB shared engine scratch + p × follower + a × W
 ~~~
 
 Within 24 MiB reserve **six followers and two incoming pages**.
-[The model](../../experiments/sync-model/probe.py) gives 14 MiB for
-four followers with no active page, 18 MiB with both places in use,
-23 MiB at six with both places, 25.5 MiB at seven. Reserve for both
+[The model](../../experiments/sync-model/probe.py) gives 14.25 MiB for
+four followers without shared pages, 18.25 MiB with both places in use,
+23.375 MiB at six with both places (including 384 KiB for small plans),
+25.9375 MiB at seven. Reserve for both
 places even if free. Refuse a seventh connection before upgrade with
 the empty P6 HTTP 503. Retain the follower charge until the last
 owner releases it, including jobs left after disconnect. A failed
@@ -724,7 +731,7 @@ with Busy. Release by attempt, so a delayed close cannot cancel its
 successor. Idle connections still count toward six. There is no
 fairness promise for an excluded connection.
 
-Each **receiver** runs one FIFO across its connected peers. Give each
+Each **receiver** runs one FIFO for plans above 64 KiB. Give each
 connection attempt at most one ticket, held or waiting. At the tip,
 during comparison and between units it has none. Release the page
 after its last owner, including the writer, before waiting for further

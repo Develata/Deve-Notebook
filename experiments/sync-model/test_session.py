@@ -54,6 +54,8 @@ class Duplex(unittest.TestCase):
             trace = [e for e in self.finish(session) if e.lane == 0]
             self.assertEqual([e.value[0] for e in trace if e.kind == "plan"], [left.tip])
             self.assertEqual(sum(e.kind == "page" for e in trace), 1)
+            self.assertEqual([e.kind for e in trace if e.kind not in ("credit", "transaction")],
+                             ["plan", "page", "want", "part", "recorded", "end", "done"])
             self.assertEqual(left.peer.kept, right.peer.kept)
 
     def finish(self, session):
@@ -81,10 +83,10 @@ class Duplex(unittest.TestCase):
                 first.logs[0].commit(late)
         self.assertEqual({e.kind for e in trace}, {
             "hello", "cut", "diff", "dir", "heads", "have", "probe", "boundary",
-            "hint", "plan", "ready", "page", "want", "part", "transaction", "recorded",
+            "hint", "plan", "page", "want", "part", "transaction", "recorded",
             "end", "done", "credit",
         })
-        self.assertEqual((len(trace), sum(e.kind == "transaction" for e in trace)), (138, 6))
+        self.assertEqual((len(trace), sum(e.kind == "transaction" for e in trace)), (128, 6))
         self.assertTrue(any(e.kind == "want" and e.value for e in trace))
         self.assertTrue(any(e.kind == "want" and not e.value for e in trace))
         # Losing a message on an ordered connection delivers just the prefix
@@ -130,7 +132,7 @@ class Duplex(unittest.TestCase):
     @patch("discovery.token_bytes", bytes)
     def test_append_at_every_boundary_including_idle_and_both_handovers(self):
         trace = self.finish(connect(parked_fork()))
-        self.assertEqual(len(trace), 117)
+        self.assertEqual(len(trace), 109)
         for cut in range(len(trace) + 1):
             with self.subTest(cut=cut):
                 logs = parked_fork()

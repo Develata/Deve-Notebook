@@ -16,13 +16,13 @@ class Capacity(unittest.TestCase):
     def test_an_idle_pair_cannot_exclude_the_third_device(self):
         self.assertGreaterEqual(turns.FOLLOWERS, 4)
         self.assertEqual(turns.FOLLOWERS, 6)
-        self.assertEqual(turns.FOLLOWER, 2_621_440)
-        self.assertEqual(turns.cost(4, 0), 14 << 20)
-        self.assertEqual(turns.cost(4, 2), 18 << 20)
-        self.assertEqual(turns.cost(6, 2), 23 << 20)
+        self.assertEqual(turns.FOLLOWER, 2_686_976)
+        self.assertEqual(turns.cost(4, 0), 14 * turns.MIB + 256 * turns.KIB)
+        self.assertEqual(turns.cost(4, 2), 18 * turns.MIB + 256 * turns.KIB)
+        self.assertEqual(turns.cost(6, 2), 23 * turns.MIB + 384 * turns.KIB)
         self.assertLessEqual(turns.cost(turns.FOLLOWERS, 2), turns.POOL)
         self.assertGreater(turns.cost(turns.FOLLOWERS + 1, 2), turns.POOL)
-        self.assertEqual(turns.cost(7, 1), 23 * turns.MIB + 512 * turns.KIB)
+        self.assertEqual(turns.cost(7, 1), 23 * turns.MIB + 960 * turns.KIB)
         self.assertLessEqual(turns.cost(7, 1), turns.POOL)
         self.assertGreater(turns.cost(8, 1), turns.POOL)
 
@@ -103,7 +103,8 @@ class EngineTurns(unittest.TestCase):
 
 
 def link(source, hub):
-    return Session(source, hub, Limit(1, 8), part=2, window=3, slice_frames=1)
+    return Session(source, hub, Limit(1, turns.PAGE), part=turns.PART,
+                   window=turns.PAGE, slice_frames=1)
 
 
 def reach(s, kind, lane=0):
@@ -114,8 +115,28 @@ def reach(s, kind, lane=0):
 
 
 class SharedReceiver(unittest.TestCase):
+    def test_small_plan_bypasses_two_stalls_at_exact_limit(self):
+        hub = Delivery(Replica())
+        stalled = [link(Delivery(peer(Op(k, weight=65537))), hub) for k in (1, 2)]
+        for s in stalled:
+            self.assertEqual(reach(s, "plan")[1:], (1, 65537))
+            reach(s, "ready")
+        leaf = Delivery(peer(Op(3, weight=65536)))
+        s = link(leaf, hub)
+        events = [e for e in events_until_idle(s) if e.lane == 0 and e.kind != "credit"]
+        plan = next(e for e in events if e.kind == "plan")
+        self.assertEqual(plan.value[1:], (1, 65536))
+        self.assertEqual(events[events.index(plan) + 1].kind, "page")
+        self.assertEqual(hub.peer.kept, leaf.peer.kept)
+        self.assertEqual(hub.places.active, {other.ticket for other in stalled})
+        # Two pages individually small, but the cut as a whole needs places.
+        large = link(Delivery(peer(Op(4, weight=32768), Op(5, weight=32769))), hub)
+        self.assertEqual(reach(large, "plan")[1:], (2, 65537))
+        reach(large, "queued")
+        self.assertNotIn(4, hub.peer.kept)
+
     def test_one_follower_cannot_take_two_places_by_dialling_back(self):
-        leaf, hub = Delivery(peer(Op(1))), Delivery(Replica())
+        leaf, hub = Delivery(peer(Op(1, weight=65537))), Delivery(Replica())
         first = link(leaf, hub)
         reach(first, "ready")
         self.assertIs(leaf.places.live[first.ticket], hub.peer)
@@ -156,7 +177,7 @@ class SharedReceiver(unittest.TestCase):
 
     def test_six_links_with_one_stalled_and_one_waiter_lost(self):
         hub = Delivery(peer(Op(50)))
-        leaves = [Delivery(peer(Op(k, weight=3), Op(k + 1, (k,), weight=3)))
+        leaves = [Delivery(peer(Op(k, weight=65537), Op(k + 1, (k,), weight=65537)))
                   for k in range(0, 12, 2)]
         links = [link(leaf, hub) for leaf in leaves]
         for i, s in enumerate(links):

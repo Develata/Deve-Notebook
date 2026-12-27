@@ -52,7 +52,8 @@ python3 -I -B probe.py
   is no transport scheduler in that check.
 - [session.py](session.py) interleaves the two directions of §7, one
   delivered message, credit or writer visit at a time.
-  Each page requires a Ready, optionally after a Queued.
+  Plan gives all offered bytes. At most 64 KiB goes straight to Page.
+  Larger plans need Ready per page, optionally after Queued.
   Both local cuts are taken back to back after Hello. The existing
   discovery oracle supplies a transcript from those cuts. A page can
   span transactions and a transaction can wake earlier records. Both
@@ -138,16 +139,16 @@ ahead and reused numbers, missing rows, repeated and invalid credit acks
 and a commit larger than its credit window.
 
 [Duplex traces](test_session.py) check bursts of 1, 10 and 100 commits
-in one live plan each, plus four cases with injected page,
+of 300 bytes each in one live plan per burst (three round trips), plus four cases with injected page,
 window, part and slice limits. Fixing the salt makes prefixes repeatable.
 
 - Lose the connection at every boundary of a trace with an equal group
   of 257 heads, divergent edits and a late root. Check the exact records
   on each side, cursor movement only on Done and exactly the outstanding
-  bodies on reconnection. There are 132 message deliveries including
-  grants and credits and six transactions, giving 139 cuts including
+  bodies on reconnection. There are 122 message deliveries including
+  credits and six transactions, giving 129 cuts including
   the empty one.
-- At each of 118 boundaries of a second trace, including quiescence,
+- At each of 110 boundaries of a second trace, including quiescence,
   append on both sides, waking a parked op on one. Check both cursors
   reach their own tips with one comparison each, without echoing bodies.
 - Stop, abort or disconnect between the two slices of a three-body page.
@@ -166,23 +167,26 @@ admissions in 79 append cases.
 ### Sharing a receiver
 
 [turns.py](turns.py) charges one fixed reservation per connection
-including an idle codec, and a separate place per incoming page until
+including an idle codec and 64 KiB for small plans (384 KiB for six),
+and a separate place per incoming page of larger plans until
 the last transaction. Queued and Ready both use credit. A sender needs
-only the receiver's grant. The program estimates profile sizes with
+only the receiver's grant for those plans. The program estimates profile sizes with
 P6's high-water formula and compact P6 fields. The largest allowance
 is for a full hint. It simulates neither heap allocation nor a wire
 parser. The last table from `probe.py` gives the trial reservations.
 
 | Followers | No active page | One active page | Two active pages |
 |---:|---:|---:|---:|
-| 4 | 14 MiB | 16 MiB | 18 MiB |
-| 6 | 19 MiB | 21 MiB | 23 MiB |
-| 7 | 21.5 MiB | 23.5 MiB | 25.5 MiB |
+| 4 | 14.25 MiB | 16.25 MiB | 18.25 MiB |
+| 6 | 19.375 MiB | 21.375 MiB | 23.375 MiB |
+| 7 | 21.9375 MiB | 23.9375 MiB | 25.9375 MiB |
 
 Under 24 MiB with both places reserved, the last row fails.
 [test_turns.py](test_turns.py) checks six links to one hub, loss
 during a part and in the queue, progress in the opposite direction,
-handoff after a page, stale tickets, idle use and overflow. It repeats
+handoff after a page, stale tickets, idle use and overflow.
+Two stalled grants allow a 65,536-byte plan through while 65,537
+bytes queue even when divided into two small pages. It repeats
 all 720 arrival orders with either active peer releasing first and
 the other stalled. Each next grant must go to the oldest remaining
 waiter, even when the last holder asks again immediately.

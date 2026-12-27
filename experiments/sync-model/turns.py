@@ -16,7 +16,8 @@ MESSAGE = 2 * PART
 CODEC = 4 * MESSAGE + MIB + 2 * (MESSAGE + SLACK)
 # Keep codec high-water marks even at the tip. One parse, one output,
 # two lanes of metadata and a streaming send buffer need no receive place.
-FOLLOWER = CODEC + SLACK + 4 * MESSAGE + PART
+SMALL = 64 * KIB
+FOLLOWER = CODEC + SLACK + 4 * MESSAGE + PART + SMALL
 FRAME = 4 + MIB + 64
 PLACES = 2
 FOLLOWERS = (POOL - ENGINE - PLACES * PAGE) // FOLLOWER
