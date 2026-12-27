@@ -1,9 +1,12 @@
 //! One branch's tree on the shared connection. The shell owns its only
 //! index. The driver hands off complete, ordered versions through a queue.
 mod command;
+mod submit;
 mod view;
+mod worker;
 pub use command::{TreeCommand, TreeEntry, TreeState};
 pub(crate) use view::Frame;
+pub(crate) use worker::{Commands, Due};
 
 use crate::{
     ClientError,
@@ -11,8 +14,13 @@ use crate::{
     shell::{Activity, Hub, Inbox, Peer, Queue, Waiter},
 };
 use deve_editor::{Access, Code};
-use deve_model::{BranchId, NodeId, wire::Node};
+use deve_model::{
+    BranchId, NodeId,
+    wire::{Node, RequestId},
+};
 use std::{
+    collections::{BTreeSet, VecDeque},
+    path::PathBuf,
     sync::{Arc, Mutex},
     task::{Context, Poll},
     time::Duration,
@@ -29,6 +37,29 @@ pub enum TreeEvent {
     Changed(Vec<NodeId>),
     /// Current access on the shared connection.
     Access(Access),
+    /// A durable open command. Also sent for each recovered open or held command.
+    Given(Box<TreeEntry>),
+    /// No more sends. It can still take effect.
+    Abandoned(Box<TreeEntry>),
+    /// Present the outcome, then acknowledge it with [Tree::shown].
+    Ended(Box<TreeEntry>),
+    /// A request is delayed. Its file and row are still live.
+    Waiting {
+        /// Request being recovered.
+        id: RequestId,
+        /// Reason for the pause.
+        code: Code,
+    },
+    /// Local failure, separate from a recorded refusal. After an
+    /// uncertain publication inspect the files before trying again.
+    Failed {
+        /// None when the inventory itself failed.
+        id: Option<RequestId>,
+        /// ClientIo or ClientPublicationUncertain.
+        code: Code,
+    },
+    /// An unreadable file left in place.
+    Unreadable(PathBuf),
     /// No more events. The last view stays readable.
     Closed(Code),
 }
@@ -42,6 +73,7 @@ pub(crate) struct Port {
 
 struct Mail {
     queue: Queue<Frame>,
+    notices: VecDeque<TreeEvent>,
     peer: Option<Peer>,
     access: Access,
     slow: bool,
@@ -72,6 +104,7 @@ impl Port {
             ready: Arc::new(Notify::new()),
             mail: Mutex::new(Mail {
                 queue: Queue::default(),
+                notices: VecDeque::new(),
                 peer: None,
                 access: Access::Paused("Connecting".into()),
                 slow: false,
@@ -119,6 +152,20 @@ impl Port {
         self.mail.lock().unwrap().queue.full()
     }
 
+    fn notice(&self, event: TreeEvent) {
+        let mut mail = self.mail.lock().unwrap();
+        if mail.end.is_some() {
+            return;
+        }
+        if let TreeEvent::Waiting { id, .. } = &event {
+            mail.notices
+                .retain(|e| !matches!(e,TreeEvent::Waiting{id:other,..} if other==id));
+        }
+        mail.notices.push_back(event);
+        drop(mail);
+        self.ready.notify_one();
+    }
+
     pub fn push(&self, frame: Frame) {
         let mut mail = self.mail.lock().unwrap();
         if mail.end.is_none() {
@@ -140,6 +187,7 @@ pub struct Tree {
     peer: Option<Peer>,
     access: Option<Access>,
     waiter: Waiter,
+    presented: BTreeSet<RequestId>,
     ended: bool,
 }
 
@@ -164,6 +212,7 @@ impl Tree {
             peer: None,
             access: None,
             waiter: None,
+            presented: BTreeSet::new(),
             ended: false,
         }
     }
@@ -194,6 +243,12 @@ impl Tree {
             self.peer = mail.peer;
             self.access = Some(access.clone());
             return Some(TreeEvent::Access(access));
+        }
+        if let Some(event) = mail.notices.pop_front() {
+            if let TreeEvent::Ended(entry) = &event {
+                self.presented.insert(entry.id);
+            }
+            return Some(event);
         }
         if let Some(frame) = mail.queue.pop() {
             drop(mail);
@@ -230,7 +285,11 @@ impl Tree {
 
     /// Release the stream without waiting on the host.
     pub async fn close(&mut self) -> Result<(), ClientError> {
-        self.retire();
+        if self.place.is_some() {
+            let result = self.commands().flush().await;
+            self.retire();
+            result?;
+        }
         Ok(())
     }
 

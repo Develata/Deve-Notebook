@@ -71,9 +71,15 @@ fn check(f: impl FnOnce(&mut Tree)) {
         tree.try_next(),
         Some(TreeEvent::Access(Access::Paused(_)))
     ));
-    f(&mut tree);
-    complete(tree.close()).unwrap();
+    // Even a failing assertion must let the writer retire before the
+    // scratch directory is removed.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut tree)));
+    complete(tree.commands().stop());
     complete(d.records.stop()).unwrap();
+    if let Err(panic) = result {
+        std::panic::resume_unwind(panic);
+    }
+    complete(tree.close()).unwrap();
 }
 
 #[test]
@@ -190,3 +196,5 @@ fn latest_waker_and_one_terminal_event() {
         assert!(complete(t.next()).is_none());
     });
 }
+
+mod admission;

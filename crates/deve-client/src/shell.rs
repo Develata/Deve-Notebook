@@ -17,7 +17,7 @@ use std::{
     collections::BTreeSet,
     io,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     task::{Context, Poll, Waker},
@@ -50,6 +50,7 @@ pub fn client(repo: RepoId, store: Bytes, files: Files) -> Result<(Client, Drive
         store,
         files,
         lobby: Mutex::default(),
+        commands: OnceLock::new(),
         orders: Mutex::default(),
         places: Arc::new(Semaphore::new(WINDOWS)),
         wake: Arc::new(Notify::new()),
@@ -65,6 +66,7 @@ pub(crate) struct Hub {
     pub store: Bytes,
     files: Files,
     lobby: Mutex<Lobby>,
+    pub commands: OnceLock<tree::Commands>,
     pub orders: Mutex<Orders>,
     places: Arc<Semaphore>,
     pub wake: Arc<Notify>,
@@ -148,7 +150,13 @@ impl Client {
         if lobby.tree.is_some() {
             return Err(ClientError::Limit);
         }
+        // Creation is serialized by the lobby, with no file I/O here.
+        if hub.commands.get().is_none() {
+            let commands = tree::Commands::start(&hub.files, hub.repo, hub.wake.clone())?;
+            let _ = hub.commands.set(commands);
+        }
         let port = tree::Port::new(lobby.next, branch);
+        hub.commands.get().unwrap().attach(&port);
         lobby.next += 1;
         lobby.tree = Some(port.clone());
         drop(lobby);

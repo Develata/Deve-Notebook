@@ -229,6 +229,9 @@ impl Item<Submission> {
 #[derive(Default)]
 pub(crate) struct Orders {
     used: usize,
+    // One active tree command. Count the edit waiters ahead of it so a
+    // steady stream of small submissions cannot starve a wide command.
+    before_tree: Option<usize>,
     waiting: VecDeque<Item<Submission>>,
     pub ready: VecDeque<Item<Submission>>,
 }
@@ -238,7 +241,7 @@ impl Orders {
         if item.work.size > limit() {
             return Err(deve_model::wire::ErrorCode::RequestTooLarge);
         }
-        if self.waiting.is_empty() && self.reserve(item.work.size) {
+        if self.before_tree.is_none() && self.waiting.is_empty() && self.reserve(item.work.size) {
             self.ready.push_back(item);
             Ok(true)
         } else {
@@ -248,9 +251,15 @@ impl Orders {
     }
 
     pub fn next(&mut self) -> Option<Item<Submission>> {
+        if self.before_tree == Some(0) {
+            return None;
+        }
         let size = self.waiting.front()?.work.size;
         if !self.reserve(size) {
             return None;
+        }
+        if let Some(n) = &mut self.before_tree {
+            *n -= 1;
         }
         self.waiting.pop_front()
     }
@@ -272,13 +281,35 @@ impl Orders {
         true
     }
 
-    pub fn release(&mut self, size: usize) {
+    pub fn tree(&mut self, size: usize) -> bool {
+        if *self.before_tree.get_or_insert(self.waiting.len()) == 0 && self.reserve(size) {
+            self.before_tree = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn release_tree(&mut self, charged: usize) {
+        self.before_tree = None;
+        self.release(charged);
+    }
+
+    fn release(&mut self, size: usize) {
         self.used -= size;
     }
 
     /// An edit still waiting for its first byte of allowance has never
     /// been a request. Only this case can withdraw an unsent edit.
     pub fn withdraw(&mut self, owner: u64) {
+        if let Some(n) = &mut self.before_tree {
+            *n = self
+                .waiting
+                .iter()
+                .take(*n)
+                .filter(|s| s.owner != owner)
+                .count();
+        }
         self.waiting.retain(|s| s.owner != owner);
     }
 }

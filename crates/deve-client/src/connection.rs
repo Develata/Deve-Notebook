@@ -1,5 +1,6 @@
 //! The connector owns reaching and authenticating a host. The client
 //! owns recovery across those connections, including any report of damage.
+mod commands;
 mod exchange;
 pub(crate) mod opening;
 mod schedule;
@@ -84,7 +85,7 @@ impl Driver {
                     }
                     let outcome = deck.serve(&self, Socket::new(hub.clone(), client)).await;
                     let stable = deck.up.is_some_and(|at| at.elapsed() >= SLOW);
-                    deck.lost();
+                    deck.lost(hub);
                     if stable {
                         pauses = Pause::default();
                     }
@@ -95,9 +96,14 @@ impl Driver {
                             // The record thread still owns its files. Joining
                             // it here would undo cancellation of a hung write.
                             hub.drained().await;
+                            if let Some(commands) = hub.commands.get() {
+                                commands.stop().await;
+                            }
                             return;
                         }
-                        Err(Lost::Contradiction) => unreachable!("handled by the requesting edit"),
+                        Err(Lost::Contradiction) => {
+                            unreachable!("handled by the requesting window")
+                        }
                         Err(Lost::Drop) => ("Reconnecting".into(), SLOW, true),
                         Err(Lost::Connection {
                             code,
@@ -129,6 +135,9 @@ impl Driver {
         }
         if hub.ending() {
             hub.drained().await;
+        }
+        if let Some(commands) = hub.commands.get() {
+            commands.stop().await;
         }
         let _ = self.records.stop().await;
     }

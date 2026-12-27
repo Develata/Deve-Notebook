@@ -233,3 +233,29 @@ fn a_waiting_edit_is_bounded_also_across_splices() {
     assert!(make(0).is_ok());
     assert!(make(1).is_err());
 }
+
+#[test]
+fn one_allowance_and_wait_order_for_edits_and_the_tree() {
+    let point = version(0);
+    let mut orders = Orders::default();
+    assert!(orders.admit(write(1, &point, 7)).unwrap());
+    let old = orders.ready.pop_front().unwrap().freeze();
+    assert!(!orders.tree(limit()));
+    assert!(!orders.admit(write(2, &point, 8)).unwrap());
+    orders.settle(old.work);
+    assert!(orders.next().is_none());
+    assert!(orders.tree(limit()));
+    assert_eq!(orders.charged(), limit());
+    assert!(orders.next().is_none());
+    assert!(!orders.admit(write(3, &point, 1)).unwrap());
+    orders.release_tree(limit());
+    assert!(!orders.tree(limit()));
+    orders.withdraw(2);
+    let third = orders.next().unwrap().freeze();
+    assert_eq!(third.owner, 3);
+    assert!(!orders.tree(limit()));
+    orders.settle(third.work);
+    assert!(orders.tree(limit()));
+    orders.release_tree(limit());
+    assert_eq!(orders.charged(), 0);
+}

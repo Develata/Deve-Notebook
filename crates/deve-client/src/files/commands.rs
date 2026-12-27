@@ -239,7 +239,7 @@ impl CommandStore {
         self.files.commands(self.repo)
     }
 
-    fn path(&self, id: RequestId) -> PathBuf {
+    pub fn path(&self, id: RequestId) -> PathBuf {
         self.files
             .path()
             .join(format!("{}-{}.tree", hex(&self.repo.0), hex(&id)))

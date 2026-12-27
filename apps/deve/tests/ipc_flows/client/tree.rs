@@ -1,10 +1,11 @@
 //! Compare the shell's last taken tree to a separate read of the host.
+mod actions;
 use super::*;
 use common::{
     relay::{self, Fate, behind, method},
     streams::read_tree,
 };
-use deve_client::{ClientError, Tree, TreeEvent};
+use deve_client::{ClientError, Tree, TreeCommand as Action, TreeEntry, TreeEvent, TreeState};
 use std::{
     collections::BTreeMap,
     sync::atomic::{AtomicBool, Ordering},
@@ -146,4 +147,135 @@ fn tree_resume_or_atomic_replacement_after_a_lost_ack() {
             );
         }
     });
+}
+
+fn create(parent: NodeId, kind: NodeKind, name: &str) -> Action {
+    Action::Create {
+        parent,
+        kind,
+        name: name.into(),
+    }
+}
+
+async fn event(t: &mut Tree) -> TreeEvent {
+    time::timeout(common::WAIT, t.next())
+        .await
+        .expect("no tree event")
+        .expect("tree closed")
+}
+
+async fn given(t: &mut Tree, id: RequestId) -> TreeEntry {
+    for _ in 0..128 {
+        match event(t).await {
+            TreeEvent::Given(r) if r.id == id => {
+                assert_eq!(r.state, TreeState::Open);
+                return *r;
+            }
+            TreeEvent::Changed(_) | TreeEvent::Access(_) => (),
+            other => panic!("before Given {other:?}"),
+        }
+    }
+    panic!("no Given");
+}
+
+async fn ended(t: &mut Tree, id: RequestId) -> TreeEntry {
+    for _ in 0..128 {
+        match event(t).await {
+            TreeEvent::Ended(r) if r.id == id => return *r,
+            TreeEvent::Changed(_) | TreeEvent::Access(_) | TreeEvent::Snapshot => (),
+            other => panic!("before Ended {other:?}"),
+        }
+    }
+    panic!("no Ended");
+}
+
+async fn take_until(t: &mut Tree, condition: impl Fn(&Tree) -> bool) {
+    for _ in 0..128 {
+        if condition(t) {
+            return;
+        }
+        let e = event(t).await;
+        assert!(
+            matches!(
+                e,
+                TreeEvent::Changed(_) | TreeEvent::Access(_) | TreeEvent::Snapshot
+            ),
+            "{e:?}"
+        );
+    }
+    panic!("tree did not converge")
+}
+
+/// Check the state through a fresh disk read before acknowledging it.
+async fn result(app: &Shell, t: &mut Tree, command: Action) -> TreeState {
+    let id = t.submit(command.clone()).unwrap();
+    assert_eq!(given(t, id).await.command, command);
+    let end = ended(t, id).await;
+    assert_eq!(end.command, command);
+    assert!(app.files.commands(end.repo).unwrap().entries.contains(&end));
+    t.shown(id).unwrap();
+    assert_eq!(t.shown(id).unwrap_err().as_str(), "ClientRequestOrder");
+    end.state
+}
+
+async fn done(app: &Shell, t: &mut Tree, command: Action) -> NodeId {
+    let expected = command.target();
+    let state = result(app, t, command).await;
+    let TreeState::Done(id) = state else {
+        panic!("not done {state:?}")
+    };
+    if let Some(node) = expected {
+        assert_eq!(id, node);
+    }
+    id
+}
+
+/// All five commands have distinct targets. The last node is in trash.
+async fn five(f: &Fixture, p: &mut Peer) -> ([Action; 5], OpId, NodeId) {
+    let mut ids = vec![];
+    let mut heads = vec![];
+    for (i, name) in ["to", "other", "a", "b", "c", "d"].into_iter().enumerate() {
+        let op = make(
+            f,
+            p,
+            i as u16 + 1,
+            NodeKind::Dir,
+            NodeId::ROOT,
+            name,
+            &heads,
+        )
+        .await;
+        ids.push(node(op));
+        heads = vec![op];
+    }
+    let op = send(
+        f,
+        p,
+        7,
+        Command::TreeDelete {
+            node: ids[5],
+            base: base(7, &heads),
+        },
+    )
+    .await[0];
+    (
+        [
+            create(NodeId::ROOT, NodeKind::Doc, "fresh"),
+            Action::Rename {
+                node: ids[2],
+                name: "renamed".into(),
+            },
+            Action::Move {
+                node: ids[3],
+                dst: ids[0],
+            },
+            Action::Delete { node: ids[4] },
+            Action::Restore {
+                node: ids[5],
+                dst: ids[0],
+            },
+        ],
+        op,
+        ids[1],
+    )
 }

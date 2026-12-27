@@ -1,0 +1,350 @@
+//! One tree command at a time, even across a close and reopen. The
+//! socket needs only the checked summary to ask for a lost receipt.
+use super::{
+    exchange,
+    socket::{Lost, Round, Socket},
+};
+use crate::{
+    Driver, TreeEntry, TreeState,
+    files::Writing,
+    policy::{Next, Pause},
+    shell::Hub,
+    submission::Frozen,
+    tree::{Commands, Due},
+};
+use deve_editor::Code;
+use deve_model::{NodeId, wire::*};
+use std::io;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::oneshot,
+    time::Instant,
+};
+
+#[derive(Default)]
+pub(super) struct TreeWork {
+    active: Option<Current>,
+    pub blocks: bool,
+}
+
+struct Current {
+    row: Box<TreeEntry>,
+    phase: Phase,
+    loading: Option<oneshot::Receiver<io::Result<Frozen>>>,
+    work: Option<Frozen>,
+    delay: Pause,
+    retry: Option<Instant>,
+}
+
+enum Phase {
+    Status,
+    Send,
+    Parts,
+    Author,
+    Record(Next),
+    Detail(Box<Writing>, Code),
+}
+
+enum Step {
+    Waiting,
+    Again,
+    Retire,
+    Publish(TreeState),
+}
+
+impl TreeWork {
+    pub fn until(&self) -> Option<Instant> {
+        self.active.as_ref()?.retry
+    }
+
+    pub fn clicked(&mut self) -> Round<()> {
+        if let Some(w) = &mut self.active {
+            if matches!(w.phase, Phase::Author) {
+                return Err(Lost::Drop);
+            }
+            if matches!(w.phase, Phase::Send) {
+                w.retry = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn lost(&mut self, hub: &Hub) {
+        // A known conflict needs a local record even if the next hello
+        // finds a different host. It will never need a host call.
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|w| matches!(w.phase, Phase::Record(Next::RecordConflict)))
+        {
+            return;
+        }
+        self.release(hub);
+    }
+
+    fn release(&mut self, hub: &Hub) {
+        if let Some(w) = self.active.take() {
+            let charged = if w.loading.is_some() || w.work.is_some() {
+                w.row.size
+            } else {
+                0
+            };
+            hub.orders.lock().unwrap().release_tree(charged);
+            hub.wake.notify_one();
+        }
+    }
+
+    pub async fn turn<S: AsyncRead + AsyncWrite + Unpin>(
+        &mut self,
+        d: &Driver,
+        socket: &mut Socket<S>,
+        upload: &mut Option<RequestId>,
+    ) -> Round<bool> {
+        let hub = &d.hub;
+        let Some(commands) = hub.commands.get() else {
+            return Ok(false);
+        };
+        self.blocks = true;
+        if self.active.is_none() {
+            match commands.first(socket.peer.key, &hub.store) {
+                Due::Loading => return Ok(false),
+                Due::Idle => {
+                    self.blocks = false;
+                    return Ok(false);
+                }
+                Due::Ready(row, ask) => {
+                    if row.store != hub.store || row.key != socket.peer.key {
+                        commands.finish(row.id, TreeState::Unknown);
+                        return Ok(true);
+                    }
+                    self.active = Some(Current {
+                        row,
+                        phase: if ask { Phase::Status } else { Phase::Send },
+                        loading: None,
+                        work: None,
+                        delay: Pause::default(),
+                        retry: None,
+                    });
+                }
+            }
+        }
+        let w = self.active.as_mut().unwrap();
+        let id = w.row.id;
+        let step = match w.turn(commands, d, socket, upload).await {
+            Ok(step) => step,
+            Err(Lost::Contradiction) => {
+                if *upload == Some(id) {
+                    *upload = None;
+                }
+                w.hold(commands, "ClientProtocol")
+            }
+            Err(lost) => return Err(lost),
+        };
+        self.blocks = !matches!(w.phase, Phase::Author);
+        match step {
+            Step::Waiting => return Ok(false),
+            Step::Again => return Ok(true),
+            Step::Publish(state) => commands.finish(id, state),
+            Step::Retire => {}
+        }
+        self.release(hub);
+        if *upload == Some(id) {
+            // We cannot finish an abandoned upload or use its assembly
+            // for a different request.
+            return Err(Lost::Connection {
+                code: "Reconnecting".into(),
+                damage: false,
+            });
+        }
+        Ok(true)
+    }
+}
+
+impl Current {
+    fn later(&mut self, commands: &Commands, phase: Phase, why: &str) -> Step {
+        self.phase = phase;
+        self.retry = Some(Instant::now() + self.delay.next());
+        commands.waiting(self.row.id, why.into());
+        Step::Again
+    }
+
+    fn hold(&self, commands: &Commands, code: &str) -> Step {
+        if self.row.state == TreeState::Abandoned {
+            commands.defer(self.row.id, code.into());
+            Step::Retire
+        } else {
+            Step::Publish(TreeState::Held(code.into()))
+        }
+    }
+
+    fn author(&mut self, commands: &Commands) -> Step {
+        commands.waiting(self.row.id, "AuthorNotBound".into());
+        self.phase = Phase::Author;
+        Step::Waiting
+    }
+
+    /// Charge before reading. A worker wake, rather than a disk wait
+    /// here, makes another turn runnable.
+    fn prepare(&mut self, commands: &Commands, hub: &Hub) -> Option<Step> {
+        if self.work.is_some() {
+            return None;
+        }
+        let id = self.row.id;
+        if self.loading.is_none() {
+            if !hub.orders.lock().unwrap().tree(self.row.size) {
+                commands.waiting(id, "ClientRequestsFull".into());
+                return Some(Step::Waiting);
+            }
+            match commands.load(id) {
+                Ok(rx) => self.loading = Some(rx),
+                Err(_) => {
+                    hub.orders.lock().unwrap().release_tree(self.row.size);
+                    return Some(Step::Retire);
+                }
+            }
+        }
+        match self.loading.as_mut().unwrap().try_recv() {
+            Err(oneshot::error::TryRecvError::Empty) => Some(Step::Waiting),
+            Err(_) | Ok(Err(_)) => Some(Step::Retire),
+            Ok(Ok(work)) => {
+                self.loading = None;
+                self.work = Some(work);
+                None
+            }
+        }
+    }
+
+    async fn turn<S: AsyncRead + AsyncWrite + Unpin>(
+        &mut self,
+        commands: &Commands,
+        driver: &Driver,
+        socket: &mut Socket<S>,
+        upload: &mut Option<RequestId>,
+    ) -> Round<Step> {
+        let id = self.row.id;
+        // A receipt already matched to this command still wins, even
+        // when the user has since stopped waiting.
+        if !matches!(self.phase, Phase::Record(_) | Phase::Detail(..))
+            && !commands.current(&self.row)
+        {
+            return Ok(Step::Retire);
+        }
+        if self.retry.is_some_and(|t| t > Instant::now()) || matches!(self.phase, Phase::Author) {
+            return Ok(Step::Waiting);
+        }
+        self.retry = None;
+        if matches!(self.phase, Phase::Send | Phase::Parts)
+            && socket.peer.author != Some(self.row.author)
+        {
+            return Ok(self.author(commands));
+        }
+        if matches!(self.phase, Phase::Send | Phase::Parts | Phase::Record(_))
+            && let Some(step) = self.prepare(commands, &driver.hub)
+        {
+            return Ok(step);
+        }
+        let next = match std::mem::replace(&mut self.phase, Phase::Status) {
+            Phase::Status => {
+                let q = RequestStatus {
+                    request_id: id,
+                    digest: self.row.digest,
+                };
+                match exchange::status(socket, q).await? {
+                    Ok(next) => next,
+                    Err(code) => return Ok(self.later(commands, Phase::Status, code.name())),
+                }
+            }
+            phase @ (Phase::Send | Phase::Parts) => {
+                let work = self.work.as_ref().unwrap();
+                let parts = matches!(phase, Phase::Parts);
+                if (work.wide || parts) && upload.is_some_and(|other| other != id) {
+                    self.phase = phase;
+                    return Ok(Step::Waiting);
+                }
+                if !commands.current(&self.row) {
+                    return Ok(Step::Retire);
+                }
+                let Some(next) = exchange::send(socket, work, upload, parts, || {}).await? else {
+                    self.phase = Phase::Parts;
+                    return Ok(Step::Again);
+                };
+                next
+            }
+            Phase::Record(next) => {
+                let (io, reason) =
+                    exchange::reject(driver, self.work.as_ref().unwrap(), next).await?;
+                return Ok(self.written(commands, io, reason));
+            }
+            Phase::Detail(writing, reason) => {
+                return Ok(match exchange::page(socket, driver, writing).await? {
+                    Ok(io) => self.written(commands, io, Some(reason)),
+                    Err(code) => self.later(commands, Phase::Status, code.name()),
+                });
+            }
+            Phase::Author => unreachable!(),
+        };
+        Ok(match next {
+            Next::Committed(r) => Step::Publish(TreeState::Done(committed(&self.row, &r)?)),
+            Next::Record(_) | Next::RecordConflict => {
+                self.phase = Phase::Record(next);
+                Step::Again
+            }
+            Next::Hold(ErrorCode::RequestConflict) => {
+                self.phase = Phase::Record(Next::RecordConflict);
+                Step::Again
+            }
+            Next::Send if self.row.state == TreeState::Abandoned => {
+                Step::Publish(TreeState::NotCarriedOut)
+            }
+            Next::Send => {
+                self.phase = Phase::Send;
+                Step::Again
+            }
+            Next::Status => Step::Again,
+            Next::Retry(code) => self.later(commands, Phase::Send, code.name()),
+            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands),
+            Next::Hold(code) => self.hold(commands, code.name()),
+            Next::Invalid => return Err(Lost::Contradiction),
+            Next::Unknown => unreachable!("only a namespace change"),
+        })
+    }
+
+    fn written(
+        &mut self,
+        commands: &Commands,
+        result: io::Result<Option<Box<Writing>>>,
+        reason: Option<Code>,
+    ) -> Step {
+        match result {
+            Err(_) => self.later(
+                commands,
+                if reason.is_some() {
+                    Phase::Status
+                } else {
+                    Phase::Record(Next::RecordConflict)
+                },
+                "ClientIo",
+            ),
+            Ok(Some(w)) => {
+                self.phase = Phase::Detail(w, reason.expect("only a rejection has pages"));
+                Step::Again
+            }
+            Ok(None) => Step::Publish(TreeState::Refused(
+                reason.unwrap_or_else(|| "RequestConflict".into()),
+            )),
+        }
+    }
+}
+
+/// The protocol already matched repo, key, request ID and digest. Also
+/// check the action-specific shape before publishing a result to the user.
+fn committed(row: &TreeEntry, r: &Receipt) -> Round<NodeId> {
+    let detail = &r.detail.as_ref().ok_or(Lost::Contradiction)?.0;
+    match (row.command.target(), r.detail_tag, r.ops.as_slice()) {
+        (Some(node), 0, [_]) | (Some(node), 1, []) if detail.is_empty() => Ok(node),
+        (None, 2, [op]) if detail.as_slice() == op.op.0 && !NodeId(op.op.0).is_reserved() => {
+            Ok(NodeId(op.op.0))
+        }
+        _ => Err(Lost::Contradiction),
+    }
+}

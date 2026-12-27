@@ -1,6 +1,7 @@
 //! A turn advances at most one command, page, subscription or install.
 //! Empty windows release all stream state. Frozen requests stay charged.
 use super::{
+    commands::TreeWork,
     socket::{Lost, Round, Socket},
     stream::{Endpoint, Stream},
     write::Open,
@@ -109,6 +110,7 @@ impl Lane {
 #[derive(Default)]
 pub(crate) struct Deck {
     lanes: VecDeque<Lane>,
+    tree: TreeWork,
     upload: Option<RequestId>,
     pub up: Option<Instant>,
 }
@@ -203,9 +205,11 @@ impl Deck {
         self.lanes
             .retain(|l| l.live.is_some() || l.retired.is_some() || !l.writes.is_empty());
         self.lanes.iter().any(Lane::busy)
+            || hub.commands.get().is_some_and(crate::tree::Commands::busy)
     }
 
-    pub fn lost(&mut self) {
+    pub fn lost(&mut self, hub: &Hub) {
+        self.tree.lost(hub);
         for lane in &mut self.lanes {
             if let Some(doc) = &mut lane.live {
                 doc.lost();
@@ -217,6 +221,7 @@ impl Deck {
     }
 
     fn clicked(&mut self) -> Round<()> {
+        self.tree.clicked()?;
         for lane in &mut self.lanes {
             for w in &mut lane.writes {
                 if w.needs_author() {
@@ -254,6 +259,10 @@ impl Deck {
         mut socket: Socket<S>,
     ) -> Round<()> {
         let mut clicks = d.hub.clicks();
+        let mut ahead = 0usize;
+        if let Some(commands) = d.hub.commands.get() {
+            commands.connected();
+        }
         for lane in &mut self.lanes {
             for w in &mut lane.writes {
                 w.hello(socket.peer.key);
@@ -284,13 +293,28 @@ impl Deck {
                     _ => return Err(Failure::Protocol.into()),
                 }
             }
-            let mut ran = false;
-            for _ in 0..self.lanes.len() {
-                let lane = self.lanes.front_mut().unwrap();
-                ran = lane.turn(d, &mut socket, &mut self.upload).await?;
-                self.lanes.rotate_left(1);
-                if ran {
-                    break;
+            // Commands form one more lane, even while the tree is closed.
+            // Offer each existing stream one turn before its next call.
+            let skipped = ahead > 0;
+            let mut ran = !skipped && self.tree.turn(d, &mut socket, &mut self.upload).await?;
+            if ran {
+                ahead = self.lanes.len();
+            } else {
+                for _ in 0..self.lanes.len() {
+                    let lane = self.lanes.front_mut().unwrap();
+                    let settling = self.tree.blocks
+                        && lane.live.as_ref().is_some_and(|s| {
+                            matches!(s.port, Endpoint::Tree(_)) && s.subscription.is_none()
+                        });
+                    ran = !settling && lane.turn(d, &mut socket, &mut self.upload).await?;
+                    self.lanes.rotate_left(1);
+                    ahead = ahead.saturating_sub(1);
+                    if ran {
+                        break;
+                    }
+                }
+                if !ran {
+                    ahead = 0;
                 }
             }
             if self.lanes.iter().filter_map(|l| l.live.as_ref()).any(|s| {
@@ -298,10 +322,14 @@ impl Deck {
             }) {
                 continue;
             }
-            let until = if ran {
+            let until = if ran || skipped {
                 Some(Instant::now())
             } else {
-                self.lanes.iter().filter_map(Lane::until).min()
+                self.lanes
+                    .iter()
+                    .filter_map(Lane::until)
+                    .chain(self.tree.until())
+                    .min()
             };
             if let Some(event) = socket.event(until).await? {
                 self.receive(event, &socket.limits)?;
