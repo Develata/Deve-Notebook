@@ -443,7 +443,9 @@ impl Document {
         if self.point.is_none() || self.retired || self.ended {
             return Poll::Ready(None);
         }
-        loop {
+        // One wake can be in the waiter and one more in Notify.
+        // Consume both and arm again. Yield under continuous churn.
+        for _ in 0..3 {
             if let Some(event) = self.try_next() {
                 return Poll::Ready(Some(event));
             }
@@ -458,6 +460,8 @@ impl Document {
             }
             waiter.as_mut().set(ready.clone().notified_owned());
         }
+        cx.waker().wake_by_ref();
+        Poll::Pending
     }
 
     /// Wait for the next event after start. None after the terminal event.

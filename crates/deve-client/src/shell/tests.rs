@@ -37,6 +37,9 @@ fn setup(tmp: &Scratch) -> (Client, Driver) {
 
 pub(crate) fn begin(client: &Client, backups: bool) -> Document {
     let mut doc = client.open(example().address, backups).unwrap();
+    // The real driver waits for the disk claim before starting.
+    complete(doc.port.ready.notified());
+    doc.port.disk.opening().unwrap().unwrap();
     let p = Point::after(None, vec![OpId([0; 32])], [7; 32], Bytes(vec![1]), 0).unwrap();
     doc.port.access(
         Some(Peer {
@@ -53,20 +56,11 @@ pub(crate) fn begin(client: &Client, backups: bool) -> Document {
     doc
 }
 
-fn opened(doc: &Document) {
-    complete(async {
-        while doc.port.disk.opening().is_none() {
-            doc.port.ready.notified().await;
-        }
-    });
-}
-
 #[test]
 fn shutdown_keeps_the_editors_last_backup() {
     let tmp = Scratch::new();
     let (client, driver) = setup(&tmp);
     let mut doc = begin(&client, true);
-    opened(&doc);
     let start = Start::new(Revision(0), Text::default(), Names::default());
     let mut editor = deve_editor::Editor::open(start, 0).unwrap();
     editor.insert(0, "typed").unwrap();
@@ -92,7 +86,6 @@ fn shutdown_close_cannot_succeed_on_a_broken_disk() {
     let tmp = Scratch::new();
     let (client, driver) = setup(&tmp);
     let mut doc = begin(&client, true);
-    opened(&doc);
     let held = Scratch::new();
     std::fs::rename(&tmp.0, &held.0).unwrap();
     client.shutdown();
@@ -129,7 +122,6 @@ fn stopped_below_fence_returns_the_bytes_and_releases_the_lane() {
     let tmp = Scratch::new();
     let (client, driver) = setup(&tmp);
     let mut doc = begin(&client, true);
-    opened(&doc);
     let held = Scratch::new();
     std::fs::rename(&tmp.0, &held.0).unwrap();
     doc.send(Request::Backup(vec![example().entries.remove(0).text]))
@@ -159,7 +151,6 @@ fn first_close_after_repair_reports_its_own_write() {
         let tmp = Scratch::new();
         let (client, driver) = setup(&tmp);
         let mut doc = begin(&client, true);
-        opened(&doc);
         let held = Scratch::new();
         std::fs::rename(&tmp.0, &held.0).unwrap();
         if shutdown {
@@ -212,7 +203,6 @@ fn poll_next_replaces_the_waker_and_wakes_once_for_each_kind() {
     let tmp = Scratch::new();
     let (client, _driver) = setup(&tmp);
     let mut doc = begin(&client, true);
-    opened(&doc);
     let stale = Arc::new(Wakes::default());
     let live = Arc::new(Wakes::default());
     for event in [
@@ -267,7 +257,6 @@ fn poll_next_allows_send_and_shares_order_with_try_next() {
     let tmp = Scratch::new();
     let (client, _driver) = setup(&tmp);
     let mut doc = begin(&client, true);
-    opened(&doc);
     let live = Arc::new(Wakes::default());
     assert!(poll(&mut doc, &live).is_pending());
     doc.send(edit(1)).unwrap();
@@ -291,11 +280,19 @@ fn poll_next_allows_send_and_shares_order_with_try_next() {
     ));
     assert!(matches!(doc.try_next(), Some(HostEvent::Unknown { .. })));
     assert!(poll(&mut doc, &live).is_pending());
+    assert_eq!(live.0.load(Ordering::Relaxed), 1);
+    doc.port.access(None, Access::ReadWrite);
+    assert_eq!(live.0.load(Ordering::Relaxed), 2);
+    assert!(matches!(
+        doc.try_next(),
+        Some(HostEvent::Access(Access::ReadWrite))
+    ));
+    assert!(poll(&mut doc, &live).is_pending());
     complete(doc.close(vec![])).unwrap();
     assert!(matches!(poll(&mut doc, &live), Poll::Ready(None)));
 }
 
-fn edit(n: u64) -> Request {
+pub(crate) fn edit(n: u64) -> Request {
     Request::Submit {
         edit: EditId(n),
         step: StepId(n),

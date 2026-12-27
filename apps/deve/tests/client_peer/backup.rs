@@ -16,6 +16,63 @@ fn kept(n: u64, s: &str) -> Kept {
 }
 
 #[test]
+fn shutdown_before_the_backup_timer_survives_restart_or_reports_failure() {
+    run(async {
+        for failures in 0..=2 {
+            let mut test = Test::new();
+            let mut d = test.client.open(DOC, true).unwrap();
+            let mut p = test.connect().await;
+            p.snapshot().await;
+            let mut editor = deve_editor::Editor::open(d.start().await.unwrap(), 0).unwrap();
+            p.applied().await;
+            editor.insert(0, "last").unwrap();
+            assert!(editor.requests().is_empty());
+            test.client.shutdown();
+            let closed = d.next().await.unwrap();
+            assert!(
+                matches!(&closed, HostEvent::Closed { code } if code.as_str()=="ClientShutdown")
+            );
+            editor.take(0, closed);
+            let path = test.home.path().join("client");
+            let held = test.home.path().join("held");
+            if failures > 0 {
+                fs::rename(&path, &held).unwrap();
+            }
+            for request in editor.requests() {
+                d.send(request).unwrap();
+            }
+            for _ in 0..failures {
+                assert!(matches!(
+                    d.close(editor.backup()).await,
+                    Err(deve_client::ClientError::Files(_))
+                ));
+            }
+            if failures == 2 {
+                assert_eq!(editor.backup()[0].words[0].come, "last");
+                drop(d);
+                test.finish().await;
+                continue;
+            }
+            if failures == 1 {
+                fs::rename(&held, &path).unwrap();
+            }
+            d.close(editor.backup()).await.unwrap();
+            drop(d);
+            let mut test = test.restart().await;
+            let mut d = test.client.open(DOC, true).unwrap();
+            let mut p = test.connect().await;
+            p.snapshot().await;
+            let earlier = d.start().await.unwrap().earlier;
+            assert_eq!(earlier.len(), 1);
+            assert_eq!(earlier[0].words[0].come, "last");
+            p.applied().await;
+            d.close(earlier).await.unwrap();
+            test.finish().await;
+        }
+    });
+}
+
+#[test]
 fn a_failed_backup_fences_its_submit_and_a_newer_one_can_release_it() {
     run(async {
         let mut test = Test::new();

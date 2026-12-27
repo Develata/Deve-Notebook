@@ -56,10 +56,9 @@ impl Open {
     }
 
     pub fn hello(&mut self, key: SignerKey) {
-        if matches!(
-            self.phase,
-            Phase::Conflict | Phase::Unknown | Phase::Invalid
-        ) {
+        if matches!(self.phase, Phase::Conflict | Phase::Unknown)
+            || matches!(self.phase, Phase::Invalid) && self.item.work.identity().0 == key
+        {
             return;
         }
         let blocked = match self.phase {
@@ -367,6 +366,23 @@ mod tests {
         time::Duration,
     };
     use tokio::sync::oneshot;
+
+    #[test]
+    fn contradictory_request_is_held_only_in_its_original_namespace() {
+        let tmp = Scratch::new();
+        let b = example();
+        let (client, driver) = client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap();
+        let mut doc = begin(&client, false);
+        doc.send(crate::shell::tests::edit(1)).unwrap();
+        let item = driver.hub.orders.lock().unwrap().ready.pop_front().unwrap();
+        let mut w = Open::new(item.freeze());
+        w.invalidate();
+        w.hello(b.key);
+        assert!(w.held() && !w.ready(None));
+        w.hello(SignerKey([99; 32]));
+        assert!(matches!(w.phase, Phase::Unknown));
+        complete(doc.close(vec![])).unwrap();
+    }
 
     #[test]
     fn stalled_record_warns_both_windows_and_shutdown_can_leave_it() {

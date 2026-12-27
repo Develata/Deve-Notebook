@@ -97,7 +97,18 @@ pub struct Test {
 
 impl Test {
     pub fn new() -> Self {
-        let home = tempfile::tempdir().unwrap();
+        Self::at(tempfile::tempdir().unwrap())
+    }
+
+    pub async fn restart(self) -> Self {
+        self.client.shutdown();
+        self.task.await.unwrap();
+        drop(self.client);
+        drop(self.files);
+        Self::at(self.home)
+    }
+
+    fn at(home: tempfile::TempDir) -> Self {
         let files = Files::open(home.path().join("client")).unwrap();
         let (client, driver) = client(REPO, store(), files.clone()).unwrap();
         let (tx, attempts) = mpsc::unbounded_channel();

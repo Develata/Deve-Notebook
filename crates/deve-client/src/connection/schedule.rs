@@ -22,7 +22,7 @@ struct Lane {
     id: u64,
     live: Option<Box<Stream>>,
     retired: Option<u32>,
-    writes: Vec<Open>,
+    writes: VecDeque<Open>,
 }
 
 impl Lane {
@@ -79,7 +79,7 @@ impl Lane {
             let result = match self.writes[i].turn(socket, d, upload).await {
                 Ok(None) => return Ok(true),
                 Ok(Some(result)) => {
-                    let work = self.writes.remove(i).item.work;
+                    let work = self.writes.remove(i).unwrap().item.work;
                     d.hub.orders.lock().unwrap().settle(work);
                     result
                 }
@@ -124,7 +124,7 @@ impl Deck {
                     id,
                     live: None,
                     retired: None,
-                    writes: Vec::new(),
+                    writes: VecDeque::new(),
                 });
                 self.lanes.len() - 1
             });
@@ -157,7 +157,7 @@ impl Deck {
             if let Some(peer) = peer {
                 open.hello(peer.key);
             }
-            lane.writes.push(open);
+            lane.writes.push_back(open);
         }
         if let Some(peer) = peer {
             for lane in &mut self.lanes {
@@ -176,11 +176,16 @@ impl Deck {
         // Nothing below the fence could ever have reached the socket.
         // A stopped worker can no longer advance it. Wake any waiter
         // that missed the allowance earlier in this same collection.
-        for lane in &mut self.lanes {
-            for lost in lane.writes.extract_if(.., |w| {
-                let status = w.item.disk.status();
-                status.stopped && status.durable < w.item.fence
-            }) {
+        for lane in self.lanes.iter_mut().filter(|l| l.live.is_none()) {
+            // Each lane has one worker and fences in submission order.
+            let Some(last) = lane.writes.back() else {
+                continue;
+            };
+            let status = last.item.disk.status();
+            if !status.stopped {
+                continue;
+            }
+            while let Some(lost) = lane.writes.pop_back_if(|w| status.durable < w.item.fence) {
                 hub.orders.lock().unwrap().settle(lost.item.work);
                 hub.wake.notify_one();
             }
