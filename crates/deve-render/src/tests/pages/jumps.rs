@@ -34,6 +34,22 @@ fn a_jump_that_arrived_does_not_run_again() {
     }
 }
 
+/// A report that differs has another stamp, also if nothing on screen moves.
+#[test]
+fn a_jump_that_begins_or_ends_is_news() {
+    let mut pane = Pane::new("abc", Mode::Source, 120.0, 36.0);
+    pane.settings.flow = paper(100.0, 16.0, 1, 1.0);
+    pane.update(Scroll::Keep);
+    pane.finish();
+    let old = pane.update(Scroll::Keep);
+    assert_eq!(pane.update(Scroll::Keep), old);
+    let with = pane.update(Scroll::Page(0));
+    let without = pane.update(by(0.0));
+    assert_eq!(with.scroll.offset, old.scroll.offset);
+    assert!(with.scroll.jump.is_some() && without.scroll.jump.is_none());
+    assert!(with.stamp != old.stamp && without.stamp != with.stamp);
+}
+
 #[test]
 fn a_pending_jump_goes_on_in_another_text_area() {
     let mut pane = Pane::new(&words(80), Mode::Preview, 160.0, 150.0);
@@ -48,18 +64,30 @@ fn a_pending_jump_goes_on_in_another_text_area() {
     assert_eq!(pane.show().page(20).unwrap().rect.y, 0.0);
 }
 
+/// Another flow is another setting, and no movement.
 #[test]
-fn a_jump_ends_where_there_are_no_pages() {
-    let mut pane = Pane::new(&words(80), Mode::Preview, 160.0, 150.0);
-    pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
-    let pages = pane.settings.flow;
-    pane.update(Scroll::Page(20));
-    pane.settings.flow = crate::Flow::Scroll;
-    assert_eq!(jump(&mut pane, Scroll::Keep), None);
-    pane.settings.flow = pages;
-    assert_eq!(jump(&mut pane, Scroll::Keep), None);
-    let shown = pane.screen();
-    pane.finish();
-    assert_eq!(jump(&mut pane, Scroll::Keep), None);
-    assert_eq!(pane.screen()[0], shown[0]);
+fn a_pending_jump_waits_while_there_are_no_pages() {
+    for end in [None, Some(by(0.0)), Some(Scroll::Keep)] {
+        let mut pane = Pane::new(&words(80), Mode::Preview, 160.0, 150.0);
+        pane.settings.flow = paper(100.0, 100.0, 1, 1.0);
+        let pages = pane.settings.flow;
+        pane.update(Scroll::Page(20));
+        pane.settings.flow = crate::Flow::Scroll;
+        // There is no page to go to, and none is reported.
+        assert_eq!(jump(&mut pane, Scroll::Keep), None);
+        // A movement ends it here too, and so does a press.
+        if let Some(scroll) = end {
+            pane.is_down = scroll == Scroll::Keep;
+            assert_eq!(jump(&mut pane, scroll), None);
+            pane.is_down = false;
+        }
+        pane.settings.flow = pages;
+        let state = end.is_none().then_some((20, JumpState::Pending));
+        assert_eq!(jump(&mut pane, Scroll::Keep), state);
+        pane.finish();
+        let state = end.is_none().then_some((20, JumpState::Arrived));
+        assert_eq!(jump(&mut pane, Scroll::Keep), state);
+        let is_there = pane.show().page(20).unwrap().rect.y == 0.0;
+        assert_eq!(is_there, end.is_none());
+    }
 }

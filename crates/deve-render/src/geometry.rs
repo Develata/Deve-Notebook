@@ -128,6 +128,39 @@ pub struct Rect {
     pub height: f32,
 }
 
+impl Rect {
+    /// From the origin.
+    pub(crate) fn of(size: Size) -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            width: size.width(),
+            height: size.height(),
+        }
+    }
+
+    /// The part of it that is inside of another one. If there is none, it has no width
+    /// or no height, and lies at the nearest edge.
+    pub(crate) fn within(self, other: Self) -> Self {
+        let cut = |at: f32, long: f32, start: f32, size: f32| {
+            let end = start + size;
+            if at >= start && at + long <= end {
+                return (at, long);
+            }
+            let from = at.clamp(start, end);
+            (from, (at + long).clamp(start, end) - from)
+        };
+        let (x, width) = cut(self.x, self.width, other.x, other.width);
+        let (y, height) = cut(self.y, self.height, other.y, other.height);
+        Self {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

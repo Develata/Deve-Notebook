@@ -221,10 +221,10 @@ pub struct ScrollState {
 }
 ```
 
-- **One line stays where it is:** the line of the main selection's head while it is on screen, otherwise the first visible one. Heights far away are estimates, and an absolute position would jump when one is corrected; the spike did so. Reveals, previews, late sizes, changes by others and corrected heights all move the other lines around this one. It moves only by `Scroll`, when its text is deleted (then to the place the deletion left), or at the ends of the document.
+- **One line stays where it is:** the line of the main selection's head while it is on screen, otherwise the first visible one. That can be a row in which no caret stands, of the text in place of a long image. Heights far away are estimates, and an absolute position would jump when one is corrected; the spike did so. Reveals, previews, late sizes, changes by others and corrected heights all move the other lines around this one. It moves only by `Scroll`, when its text is deleted (then to the place the deletion left), or at the ends of the document.
 - **It follows the edits** by `Document::map` with `After`. If the way is too long, `Report::anchor` says `Reset`: the view then shows the line that has the old offset, cut to the length of the text. A host that knows better sends `To`.
 - **A hidden pane** needs no layout. `follow` moves its anchor along and drops its layout, in O(replacements since the last call); the next `update` makes a new one. A host that calls it now and then never sees a `Reset`; one that does not may see it after 8,192 changes.
-- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. The view goes there once: from then on one line stays as always, also if another text changes what is on that page. `jump` goes on to say how it ended until the next movement. That also ends one that is pending, and so does a press (D146); another text area or other settings do not. A page is not an error of the call, because a host cannot know the count before it is exact.
+- **A jump to a page** goes where the page is by what is known. `jump` is `Pending` until its place is exact, and the view keeps the top of that page in place while `advance` finds the breaks above. Then it is `Arrived`, or `NoSuchPage` if the document turns out to be shorter; the last page is shown in that case. The view goes there once: from then on one line stays as always, also if another text changes what is on that page. `jump` goes on to say how it ended until the next movement. That also ends one that is pending, and so does a press (D146), also as the first update of a view; another text area or other settings do not. The flow `Scroll` is one of these: it reports no jump, and the one that is pending goes on when the pages are back. A page is not an error of the call, because a host cannot know the count before it is exact.
 
 ### What is revealed
 
@@ -402,8 +402,8 @@ pub struct Link<'a> { pub range: Range<usize>, pub class: TargetClass, pub targe
 
 - **"Not laid out", "not broken yet" and "nothing there" are different answers** in every query. The first group can meet a place without a layout and says so; the second is about the viewport and has an answer for every input. No query lays out, and none guesses.
 - **A `Need` is the question itself,** with its stamp. `prepare` lays out until the question has an answer, also if it leads over several blocks that show nothing. So the same query under the same stamp then succeeds, and one round is enough. What is prepared stays at least until the next `update`. It costs the block of the place, for `step` and `snap` also the ones after it up to the next stop, and for `paint_page` those of one page. It never looks for page breaks: that can take the whole document, so it is `advance`'s, in portions, and the answer until then is `NotBroken`.
-- **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop. If no sheet on screen has a line, as when a preview fills one, that line is on the nearest sheet that has.
-- **`caret` outside the screen** gives the rectangle where it would be. `exact` is false while a height between it and the screen is an estimate or, in `Pages`, a break. To bring it on screen, the host sends `Scroll::To`.
+- **`hit` takes every point.** One outside the text goes to the nearest line and there to the nearest stop. If no sheet on screen has a line, as when a preview fills one or the screen is beside the last sheet, it is the nearest of all, by its distance in both directions. A point outside of the screen then counts as the one at its edge.
+- **`caret` outside the screen** gives the rectangle where it would be. `exact` is false while a height between it and the screen is an estimate or, in `Pages`, a break. To bring it on screen, the host sends `Scroll::To`: that goes to where the caret stands, for a place between two paragraphs too, which can be on another page.
 - **`Caret::x` is about the text and not about the screen.** It counts from the left edge of the text area in which the place stands: that of its page in `Pages`, that of the flow in `Scroll`. All pages have the same one. So it is right also where `rect` is not exact, and no pan, zoom or change of the column changes it. The editor keeps the one from before the first key and gives it to each `Up { x }` and `Down { x }`.
 - **`rects`** gives the visible part of a range, so an empty result means that nothing of it is on screen.
 
@@ -451,13 +451,13 @@ Paper, margins, columns, gap and zoom are settings. Columns, zoom and scrolling 
 
 `DisplayList` is one batch of flat arrays: glyph runs, glyphs, rectangles, paths, external rectangles, and the order to paint them. The caller keeps the value and its memory from frame to frame. It has two layers, **backgrounds** and **content**: the host paints the first, then its own selections and marks from `rects`, then the second, then the caret. Colours are already resolved from the palette. An external rectangle carries its `ExternalId`.
 
-**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of the content, before what belongs to a sheet. The background has none today, since nothing in it leaves the text area. Every painter, the host's own too, does this:
+**Clips (D139).** In `Pages` the ink of one sheet never reaches another sheet or the gap between them. The list says so by itself: `Draw::Clip(i)` stands in the order of the content, before what belongs to a sheet. The background has none today: its rectangles end at the edge of their sheet, also where a letter is wider than the paper. Every painter, the host's own too, does this:
 
 - Each layer begins with the viewport as its clip.
 - `Draw::Clip(i)` paints nothing. From there on, everything of this layer goes only inside of `rectangles()[i].rect` and the viewport, up to the next `Clip`, which replaces it.
 - That holds for the host's pixels of a `Draw::External` too. A host that paints these apart from the order takes the last `Clip` before each.
 
-What the host adds between the layers needs no clip, since `rects` are inside of their sheet. A float stands over all sheets, after a `Clip` with the whole viewport. A list of `Scroll` or of `paint_page` has none.
+What the host adds between the layers needs no clip, since `rects` are inside of their sheet, like every rectangle of a line, a link or a caret. A float stands over all sheets, after a `Clip` with the whole viewport. A list of `Scroll` or of `paint_page` has none.
 
 `raster::draw(&DisplayList, &mut Resources, Target)` paints a layer with tiny-skia into the host's `&mut [u8]`. A host with its own painter reads the arrays instead.
 
@@ -785,7 +785,7 @@ The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument 
 
 **The default of an optional argument (2026-12-26)** was the same fault once more: the handler of `\deve@optional` copied it at every call. A formula of 33 KB with a default of 30,000 letters and 900 calls took seconds. Now the replacement of the command holds the default behind `\deve@optional`, so RaTeX counts each copy before it is made, as for any macro, and the handler moves it. `a_default_spends_the_parsers_copy_budget_at_each_call` failed before, also for a body that has no use for the argument.
 
-- **A call is three of the 1,000 expansions** that RaTeX allows in one formula. A first form of this repair took four, so 251 calls were too many. 300 are tested.
+- **A call is three of the 1,000 expansions** that RaTeX allows in one formula. A first form of this repair took four, so 251 calls were too many. The definition is one too, so 333 calls work and the 334th gives an error. Both are tested.
 - **The body has a name with a blank in it,** which no formula can write. Before, it was `\foo@body`. RaTeX takes `@` into a name, so a formula that defined `\foo@body` itself changed `\foo`.
 
 **Work that RaTeX does not count (2026-12-26).** Two handlers did more than their arguments are long:
@@ -793,7 +793,7 @@ The handlers for `\sideset` and ordered `\dv` and `\pdv` now move each argument 
 - `\providecommand` wrote out the old definition to compare it with what an unknown command draws. 900 times a definition of 30,000 letters were 27 MB. It now compares token by token and stops at the first difference.
 - `*{n}{…}` in the columns of an array repeated up to 256 tokens of any length: 10 MB for a command of 40,000 letters. Now each 32 bytes of a token count as one.
 
-What the others do beside RaTeX's count grows with what they read. They move their arguments, and may write a sign as a few tokens. `\begin` and `\end` also copy the names of the open environments, and look ahead to the end of theirs: RaTeX reads at most 32 levels, and expands at most 1,000 macros.
+What the others do beside RaTeX's count grows with what they read. They move their arguments, and may write a sign as a few tokens. `\begin` and `\end` also copy the names of the open environments, and look ahead to the end of theirs. An end that comes out of a macro is not seen, so each of many environments could read all that is left. What a formula reads ahead in total is therefore limited to 262,144 tokens, four times its longest text; beyond that it is an error like those of RaTeX's own limits. What a handler notes in the macro table has a name with a blank, which no formula can write.
 
 Twelve planted defects are caught, one of them only since a case was added: an empty column, repeated without a limit.
 
@@ -1490,9 +1490,11 @@ at that block. The next unchanged block with the same input ends it, even
 if every page number after it changed. A new width discards the layout.
 Columns, zoom, gap and pan change only where each sheet stands.
 The view keeps the layouts of visible sheets and about one screen on
-each side for keyboard movement. If nothing on screen has a line, it doubles
-that distance until it goes one screen beyond the nearest line, which then
-answers a hit. These are whole rows, also the columns beside the screen, since
+each side for keyboard movement. If no sheet on screen has a line, it doubles
+that distance until some line is not further than that from any point on the
+screen, in both directions. What is not laid out is further away, so the nearest
+line for a hit is there. It costs at most twice the way from the nearest line to the
+far edge of the screen. These are whole rows, also the columns beside the screen, since
 the lower row of two depends on every sheet between them. The view finds the
 first estimate there by index and fills from it with the new measurements.
 Reflow reconciles the provisional cuts before the next lookup.
@@ -1676,6 +1678,44 @@ The first round had more survivors. They led to the fourth property, to two chec
 (no gap between known pages, and without a pointer the run is what is near the
 screen), to seven cases, and to the removal of rules that nothing needed: the
 offset that was carried along when a sheet came in above, and two notes of news.
+
+**Third review, 2026-12-27.** A static review of the renderer with the editor had
+nine findings and two notes. All of them hold, and each finding has a test that failed
+on `5ec2e64aa`. The one for 7 has another scene since then (below).
+
+| | What was wrong | Now |
+|---|---|---|
+| 1 | Where no sheet on screen has a line, a hit went to the line that is nearest in height, however far away at the side | The distance counts in both directions, for the hit and for what is laid out |
+| 2 | The line that stays was the one with the next place for a caret. In the text in place of a long image that can be many rows below, so each scroll with the pointer down brought in more sheets and went further | It is the row that is seen, named by how many rows it is above that place |
+| 3 | A press as the first update, or together with another text that cannot be followed, left a jump pending | The pointer alone ends it, whether something is held or not |
+| 4 | A pending jump was lost in the flow `Scroll`. The test demanded that, against the contract above | It waits. The test was wrong too |
+| 5 | A movement to the space between two paragraphs showed the space, and the caret stood outside of the screen | It goes to where the caret stands |
+| 6 | An `\end` out of a macro is not seen ahead, so each `\begin` read all that was left | A limit for what a formula reads ahead in total ("R2") |
+| 7 | Each sheet looked at all lines of its block to find the nearest one | It looks at its own rows |
+| 8 | `Report::wanted` came from a walk over the pictures of all open texts | They are kept by text |
+| 9 | On paper narrower than a letter the panel of code, selections, links and carets went over its edge | They end there, links of formulas too |
+
+The two notes: a formula could define `\deve@open` and make every `\intertext` copy
+it. The names of these notes have a blank now, and that handler copies nothing. And
+the test that a definition is read only as far as needed counted the reads of the
+comparison, not those of its caller. It now asks `is_defined` itself.
+
+Tests are in `held.rs`, `jumps.rs`, `nearest.rs` and `clip.rs` of `tests/pages/`, in
+`externals.rs` and in `math/macros.rs`. Two are properties: a hit against all lines
+of a view that shows every sheet, and the caret on screen after each movement to a
+place. Two older tests in `held.rs` had expected the line that is nearest in height.
+The work in 6, 7 and 8 is counted, not timed.
+
+Of 31 planted defects 23 were caught at once. Seven more have a case since then. For
+one, a filter of parts of a selection that are beside the sheet, no case could be
+found, and the filter is gone. The test of 7 was among the seven: after the repair of
+1 its scene no longer came to the search. Its new scene, between two rows of 400
+sheets, was checked against the old way to search, planted in the new code.
+
+20,000 cases of each property here and of the five in `tests/pages/run.rs` passed
+once in the development profile (seeds plus 1 and plus 23). An earlier run of them
+found a caret at -0.000002, so the test allows 0.01 at the left edge. The heavy
+versions have not run, and nothing of this has run on Linux.
 
 An independent walk checks page ownership and source ranges with
 positive gaps, insertions and reversals. A grid is built only for a
