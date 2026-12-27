@@ -1,7 +1,7 @@
 # Phase 6a: `deve-render`
 
 - **Phase:** 6a, the library half that D112 starts beside the main line. The other half is `deve-editor` (`6a-editor.md`).
-- **Status:** R1 through R8 are built on the integration branch. At `39e691bb9` all 13 heavy library checks passed in release on Linux arm64. The [R1 record](#tests-of-r1) gives the workload and memory conditions. Two other ignored functions write tables and pictures for review. The app checks and phase acceptance remain open. D127 accepts the interface. The final code review covers the interface and subsequent repairs together. The first two reviews took place on 2026-12-25.
+- **Status:** R1 through R8 are built on the integration branch. At `39e691bb9` all 13 heavy library checks passed in release on Linux arm64. The [R1 record](#tests-of-r1) gives the workload and memory conditions. Two other ignored functions write tables and pictures for review. The app checks and phase acceptance remain open. [L1](#l1-a-line-outside-of-a-document) was added on 2026-12-27 and reviewed by Codex on the same day; [its nine findings](#review-of-l1) are taken in. D127 accepts the interface. The final code review covers the interface and subsequent repairs together. The first two reviews took place on 2026-12-25.
   - Codex on `ecb8b36c9`: 18 blockers, eight of them in the interface.
   - Two fresh Opus agents on `03e086ce5`, one for the interface and one for the code. The one for the interface found two blockers, the one for the code four (a panic, the end of a comment, `\providecommand`, unfinished definitions). Each of the four failed a new test first. All findings are taken in below, but for one that is a known limit now. **This was no cross-model review:** the agents are of the same model family as the author. Codex's safety filter had stopped its run after nine minutes, without a report.
 - **Decided before this spec,** and cited here, not restated: ADR 0020 (the stack), ADR 0021 with D82 to D84 (live rendering, tables, previews, partial math), ADR 0022 §4 to §6 (dialect, activation, edits), ADR 0023 (platform conventions), ADR 0026 (the boundary, one layout, batched calls), D21 (math delimiters), D60 (pages), D66 (clicks and Backspace on a formula, late results), D68 (no measurement before 6a's acceptance), D87 (LaTeX is the reference), D127 (what this crate draws, and with what).
@@ -25,6 +25,7 @@ Markdown and math become a laid-out, drawable, queryable page of text. The crate
 | R6 | Pages: breaking, reflow, the arrangement of pages | R3 |
 | R7 | Syntax commands that need the parse: delimiter conversion, `set_checked`, list continuation | R1; built after R3 |
 | R8 | Equation numbers through the document, `\label`, `\ref` and `\eqref` (D127) | R2, R3; built after R3 and before R5 |
+| L1 | A line of text outside of a document, for the desktop shell ([6b-4](6b.md#what-other-crates-lack), D152) | R3, R4 |
 
 R7 is in none of the parts of the brief. ADR 0022 puts it here ("Syntax-aware commands compute their edits in `deve-render` with comrak"), so it is named. It adds one output shape to the interface, an edit list against a revision. The Enter *primitive* of ADR 0022 §2 needs no parse and belongs to `deve-editor`.
 
@@ -461,6 +462,32 @@ What the host adds between the layers needs no clip, since `rects` are inside of
 
 `raster::draw(&DisplayList, &mut Resources, Target)` paints a layer with tiny-skia into the host's `&mut [u8]`. A host with its own painter reads the arrays instead.
 
+### A line outside of a document
+
+```rust
+impl Label {                                                             // Clone, Send
+    pub fn new(text: &str, font: &Type, width: Length, res: &mut Resources)
+        -> Result<Self, DocumentError>;
+    pub fn natural_width(&self) -> f32;       // if nothing were cut
+    pub fn width(&self) -> f32;               // never more than was asked
+    pub fn baseline(&self) -> f32;            // down from the upper edge of the line
+    pub fn height(&self) -> f32;              // the line of its Type
+    pub fn is_cut(&self) -> bool;
+}
+pub fn raster::label(label: &Label, at: Point, color: Color, res: &mut Resources, target: Target<'_>) -> Result<(), raster::Error>;
+```
+
+A `Label` is a name in a tree, a title or the text of a button: one text in one type on one line. It is set like a paragraph of a document, by the same code: faces, order of characters, tabs, boxes for what no font has, baseline.
+
+- **What is wider than asked is cut** between two clusters and ends with `…`. So a ligature or a letter with its marks is there or not. The ellipsis stands where the text goes on: at the right, or at the left in a text from right to left. If it has no room either, nothing is drawn, the width is 0, and `is_cut` says so.
+- **Blanks at the end are left away.** One with a mark shows something, so it counts. Laid out in its natural width, a label is whole. A long text can be wider than any `Length` (65,536).
+- **A line break is shown as `↩`,** `\r\n` as one. It never makes a second line. `…` and `↩` are both in the built-in fonts, so they are there whatever the host has. The sign stays a grapheme of its own, as the line break was: no emoji or mark beside it takes it in.
+- **A text of 4 GiB is refused** with `DocumentError::TooLong`, like a document. The signs for the line breaks count, and nothing is allocated before.
+- **`at` is the upper left corner of the line.** Where a label stands in a wider space, also one from right to left, is for the host to say.
+- **The colour comes with the drawing,** so a chosen row is not laid out again. The scale is that of the target, as for a document. Both painters refuse one over 2¹⁰⁰: a letter could have places there that are no numbers, and nothing would be drawn. The target's layer has no meaning for a label.
+- **Only the surface clips it.** A letter with many marks can reach the line above, as in a document. What lies over a label is drawn after it.
+- **The host keeps the labels it shows.** There is no store of them. Drawing one again lays nothing out. `new` takes O(n) for n bytes, also if little of them is shown, since it measures all.
+
 ### Fonts
 
 `Resources::new(fonts, limits)`. A font is `Arc<dyn AsRef<[u8]> + Send + Sync>` with a face index, so a host can hand over a mapped file: a system CJK font of 100 MB must not be copied to the heap. The order of the list is the order of fallback. A face with unusable metrics is refused by index; the spike met one with infinite advances. The fonts of formulas are built in.
@@ -637,7 +664,7 @@ Outside of this section three names depend on it: `Place` in `caret`, `Hit::at` 
 ### Reserved, not built
 
 - **Damaged regions** for repainting only what changed.
-- **A line of text with formulas outside a document,** for titles in the file tree and the outline.
+- **Formulas in a line outside of a document,** for titles in the file tree and the outline. `Label` shows their source.
 
 ## R1: source to blocks
 
@@ -1051,7 +1078,11 @@ So there is still one engine that breaks lines, for text and formulas alike:
 
 Horizontal caret movement uses this same order. For example, in the preview of `אבג![](#a)a` followed by U+FEFF and 😀 at width 90, two zero-width cells of opposite directions share a coordinate. Sorting by x then by the direction of just one cell gave contradictory comparisons. Going left from the end of the Hebrew text and back landed eight units away. Each cell now keeps its cluster's resolved level in the byte that held the direction. A reversal keeps the cells of a cluster together. They reverse within it an odd number of times exactly at an odd level. This gives the order of placement even for ligatures. The order takes one walk per level and two temporary arrays (one byte and one index per cell). Walking it backwards reuses the index array. The regression is in `tests::query::visual_step_returns_past_a_zero_width_cell_at_a_bidi_boundary` and a separate recursive ordering checks generated rows in `text::tests::visual_steps_visit_clusters_in_paint_order`.
 
-This is O(n) for a unit of n bytes, with the levels of direction as a factor, at most 126.
+This is O(n) for a unit of n bytes, with the levels of direction as a factor, at most 126, and for marks that no face has the number of faces.
+
+**Widths are added in `f64`.** Glyphs and results stay in `f32`. A sum of `f32` depends on the order, and a row is measured in that of the text and placed in that of sight. For 20,000 letters of two directions the two differed by 12 units.
+
+**A tab goes to the next stop,** and never by less than a thousandth of the distance between two. It does so inside of a word too: no line breaks between a tab and a comma or a mark behind it. **A blank that no font has** is 0.6 em wide and draws no box.
 
 **A formula** has the size of the text around it. One that is wider than its row is made smaller, together with its number. One without a picture is its source, in the type of code.
 
@@ -1085,7 +1116,7 @@ One pass over the pieces, O(pieces), gives the places for a width. So a new widt
 
 The host's list is grouped into families by the names in the fonts. A character is drawn by the family of its `Type` if that has it, else by the first family of the list that has it, and at last by the formula fonts, which have Latin letters and signs. Then it is a box. Within a family the face nearest in slant and weight counts; a bold or slanted one that is missing is made from the other. A character with its marks is one piece and takes one face. One that asks for a picture (U+FE0F) takes a face with colours first.
 
-**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and only characters that this face has are given to it. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none. One case is left where it looks: a mark that no face has together with its character.
+**cosmic-text never looks for a font.** Each face has a name of its own there, every text names its face, and only characters that this face has are given to it. Its own fallback cannot follow the order of the list, since it goes by weight and slant first and by lists for each system. And it loads one face after the other for a character that is in none. One case is left where it looks: a mark that no face has together with its character. For n of them its search takes n² steps. So it gets less than 8 KiB at once: a stretch that has 4 KiB takes nothing more in, and a grapheme over 4 KiB is one box. A word of more than 4 KiB loses the kerning, a ligature or the joined form of an Arabic letter where it is divided.
 
 A face is refused, with its index, if it cannot be read, has no name, or has no units in an em. All are read once in `new`. The data stays the host's.
 
@@ -1953,6 +1984,60 @@ prefix. It checks the original author's runs, the eight receipt operations,
 undo, redo and the reopened heads. It uses explicit splices. Editor backup
 and restoring a selection after process death remain open. The renderer
 change adds no UI policy or acceptance row (D86).
+
+## L1: a line outside of a document
+
+Built 2026-12-27 on `3a6e00d99`. The interface is [above](#a-line-outside-of-a-document).
+
+**Why not a `Document`.** A document of one line in source mode, with its view, holds about ten times as much, and cannot do it. It breaks a line that is too wide and has no ellipsis, shows a line break as a second line, and takes its type and colour from a whole `Settings`.
+
+| Text | `Document` and `View` | `Label` |
+|---|---:|---:|
+| 5 letters | 5,033 bytes | 168 bytes |
+| 22 letters | 6,024 bytes | 576 bytes |
+| 48 letters | 7,356 bytes | 1,200 bytes |
+
+The left column is what an allocator counted for each of 100 of them with shared `Resources`, together with the 2,800 bytes of the two values. The right one is 48 bytes and 24 for each sign, on a 64-bit machine. Neither has the outlines, which are in the store of `Resources` once for all. So the 40 names on screen hold about 23 KB. That was all that was measured (D68).
+
+**How it is cut.** All of the text is shaped once, and the levels of direction are those of all of it, as when a paragraph is broken into rows (UAX 9). As many clusters are kept from its start as have room with the ellipsis behind them. The ellipsis has the level of the paragraph. No cluster has a lower one, so it stands at the outer end, and the two parts need no common order. The rest is not shaped a second time: an Arabic letter at the cut keeps the form that joins the next one, and the widths that were compared are those that are drawn.
+
+**No ellipsis in the middle.** The inventory asks for one at the end, with the full text on hover ("侧栏、标签、菜单超长时省略并悬停显示全文", and `DW-english-windows.png`: "External change candi…"), and the spec of the shell names no other.
+
+### Tests of L1
+
+- `tests/label.rs`: against a document, 300 random names (Latin, Chinese, Hebrew, marks, ligatures, pictures, signs for the direction, tabs, characters that no font has) have the glyphs of the paragraph with the same text, each within 0.01 of its place, in preview and in source. Four texts have the same pixels at two scales. By hand: sizes, cuts, both directions, each kind of line break, family and weight, both signs with the built-in fonts alone, targets that are refused, places as far as `f32::MAX`, bytes. For 300 random texts and widths: never wider than asked, the start of the whole with the ellipsis behind it, whole in its natural width.
+- `text/tests.rs`: for 600 random texts the row ends between two clusters, as late as the ellipsis allows, by a second way to find that place.
+- **Record, 2026-12-27.** 25 planted defects in the cut, the text, the type and the painter are all caught. The two properties of the cut also passed with four seeds of 20,000 cases each. The first of these runs failed, by one assertion of the test and not by the code: a mark that its font lacks is a box, and stands out to the left of the blank before it, as in a document. A picture with the fonts of macOS (SF, PingFang SC, Menlo, Apple Color Emoji, SF Hebrew and Arabic) was looked at by the author, for ten names in three widths. It is not kept.
+
+### Review of L1
+
+Codex read the patch on 2026-12-27 without a run, and found five blockers and four smaller faults. By D149 none held the merge up: a name has at most 255 bytes. A title or a line of a document has no such limit. Seven were reproduced first, on `dcae3bf30`. B3, which needs a text of 1.4 GB, and the one on `scale.round()` were confirmed by reading. None was refused.
+
+| Finding | Seen before | Now |
+|---|---|---|
+| **B1.** Marks that no face has take n² steps | Documents too: a line with 160,000 times `a` and U+1AB0 took 25 s, and four times the text took 16 times as long | 0.4 s, and four times the text takes four times as long. Less than 8 KiB are shaped at once. The graphemes of a stretch are found with a cursor |
+| B1, found while testing | The same in one grapheme, such as U+0600 with 40,000 times U+0605, which an Arabic font can lack: 2 s | A grapheme over 4 KiB is one box |
+| **B2.** Blanks at the end | 1,000 boxes for U+3000 in a width of 0. 25 MB for 1 MiB of spaces | They are left away before the text is shaped. A blank that no font has draws no box, in documents too |
+| **B3.** Offsets past `u32` | `at + 3` past the end of `u32`, and then a wrong offset | The text with its signs is counted first, and refused as in a document |
+| **B4.** A cut label wider than asked | 63,997.6 reported, and a letter at 64,009.9 | Widths are added in `f64`, in documents too |
+| **B5.** `↩` taken into an emoji | One box for both | U+200B on both sides of it |
+| A tab stop that does not move | From the third on no tab had a width, at a size of 12.4 | The next stop, in documents too |
+| The same, found while testing | A tab before a comma or a mark had no width | It has one |
+| A scale of `f32::MAX` | `Ok`, and nothing drawn | `Error::Scale` over 2¹⁰⁰, for documents too |
+| The natural width can be no `Length` | 67,584 | The text above says so |
+| `scale.round()` would pass all tests | Only whole scales were drawn | The pixels are compared at 1.25 and 1.5 too. The paragraphs also begin with a Hebrew letter, and boxes are compared by their outline |
+
+**The times are of one Mac with the formula fonts alone.** cosmic-text still asks each face for such a mark, so the number of faces is a factor: 1.3 s with seven fonts of macOS, and 0.12 ms for each mark with all of its 757 faces, which would be 19 s for this line. **What would end that** is to forbid the search. cosmic-text has a trait for it, `Fallback`, but it names a type of `unicode-script` that cosmic-text does not export. That crate is in the tree already, so it would be a line in `Cargo.toml`. It is a new dependency of this crate, so it was not added. The cost would be a letter with an accent of its own that only another font has as one sign, such as é: it would be e with a box. No test measures time: `the_search_for_missing_marks_grows_with_the_text` counts the bytes that are shaped together.
+
+**Record, 2026-12-27, on `2a7e19782`.** 505 library tests and the 32 in `tests/` pass on macOS. Clippy is clean for the host and for Linux, and so are the documentation, the boundary script, the checks for wasm32 and iOS, and `lint` of the matrix. The 12 heavy tests that lay text out passed in release, once each: numbers, pages (5), pointer, preview, query, reveal, view (2). The other heavy tests read source, formulas or displayed text, and nothing of that changed.
+
+21 defects were planted, one at a time. 20 are caught, two of these properly only after a test was made stricter: no tab had ended beside its stop, and a mark after `↩` was compared by the text of the constant alone. The last one is no defect: the cursor may begin at the second grapheme of a stretch, since the first is never looked for.
+
+The 25 defects of L1 were planted again, since some of its tests have changed, and are still caught. The two properties of the cut passed with two seeds of 20,000 cases each. These results are for the code at that commit, not for each of the three before it.
+
+**Left:** a label that is not cut keeps a glyph for each character without a width, such as U+200B. A text of many of them takes 24 bytes for each and shows nothing. Each line break has two.
+
+Not run: the workspace gates, the tests on Linux, a text of 4 GiB.
 
 ## Boundaries
 

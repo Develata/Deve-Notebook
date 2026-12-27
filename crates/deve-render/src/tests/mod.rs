@@ -5,6 +5,7 @@ mod blocks;
 mod drawing;
 mod externals;
 pub(crate) mod font;
+mod label;
 mod numbers;
 mod pages;
 mod pane;

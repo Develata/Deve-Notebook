@@ -13,6 +13,52 @@ use crate::{
 
 use super::{Draw, ExternalRect, Glyph, GlyphRun, Pen, rect};
 
+/// The outline of an empty box, and how thick its line is.
+fn frame(x: f32, y: f32, w: f32, h: f32) -> ([Segment; 5], f32) {
+    let outline = [
+        Segment::Move([x, y]),
+        Segment::Line([x + w, y]),
+        Segment::Line([x + w, y + h]),
+        Segment::Line([x, y + h]),
+        Segment::Close,
+    ];
+    (outline, w.min(h) * 0.1)
+}
+
+/// What a painter draws for a glyph of a row.
+pub(crate) enum Ink {
+    Glyph(Glyph),
+    /// The box for a character that no face has, and how thick its line is.
+    Missing([Segment; 5], f32),
+}
+
+impl text::Glyph {
+    /// Of a row whose left edge and baseline are at `origin`.
+    pub(crate) fn ink(&self, origin: [f32; 2]) -> Ink {
+        let (x, y) = (origin[0] + self.x, origin[1] - self.y);
+        if self.id == 0 {
+            let size = self.size;
+            let (x, y) = (x + 0.04 * size, y - 0.7 * size);
+            let (outline, stroke) = frame(x, y, size * 0.5, size * 0.7);
+            return Ink::Missing(outline, stroke);
+        }
+        Ink::Glyph(Glyph { id: self.id, x, y })
+    }
+
+    /// Its look, for a run without glyphs yet.
+    pub(crate) fn run(&self, color: Color) -> GlyphRun {
+        GlyphRun {
+            face: self.face,
+            size: self.size,
+            weight: self.weight,
+            embolden: self.embolden,
+            slant: self.slant,
+            color,
+            glyphs: 0..0,
+        }
+    }
+}
+
 impl Pen<'_> {
     pub(super) fn block(&mut self, laid: &Laid, left: f32, top: Units) {
         let local = |y| units((y - self.origin[1]) / self.scale) - top;
@@ -194,33 +240,10 @@ impl Pen<'_> {
     fn text(&mut self, glyphs: &[text::Glyph], left: f32, baseline: f32, base: Base) {
         for g in glyphs {
             let color = self.ink(g.style, base);
-            let glyph = Glyph {
-                id: g.id,
-                x: left + g.x,
-                y: baseline - g.y,
-            };
-            if g.id == 0 {
-                self.box_at(
-                    glyph.x + 0.04 * g.size,
-                    glyph.y - 0.7 * g.size,
-                    g.size * 0.5,
-                    g.size * 0.7,
-                    color,
-                );
-                continue;
+            match g.ink([left, baseline]) {
+                Ink::Missing(outline, stroke) => self.path(outline, color, Some(stroke), false),
+                Ink::Glyph(glyph) => self.glyph(glyph, g.run(color)),
             }
-            self.glyph(
-                glyph,
-                GlyphRun {
-                    face: g.face,
-                    size: g.size,
-                    weight: g.weight,
-                    slant: g.slant,
-                    embolden: g.embolden,
-                    color,
-                    glyphs: 0..0,
-                },
-            );
         }
     }
 
@@ -264,18 +287,8 @@ impl Pen<'_> {
     }
 
     fn box_at(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
-        self.path(
-            [
-                Segment::Move([x, y]),
-                Segment::Line([x + w, y]),
-                Segment::Line([x + w, y + h]),
-                Segment::Line([x, y + h]),
-                Segment::Close,
-            ],
-            color,
-            Some(w.min(h) * 0.1),
-            false,
-        );
+        let (outline, stroke) = frame(x, y, w, h);
+        self.path(outline, color, Some(stroke), false);
     }
 
     fn object(&mut self, laid: &Laid, set: &Set, left: f32, baseline: f32) {

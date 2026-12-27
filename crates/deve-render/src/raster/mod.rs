@@ -7,7 +7,9 @@ mod glyphs;
 use std::sync::Arc;
 use tiny_skia::{FillRule, Paint, PathBuilder, PixmapMut, Rect, Stroke, StrokeDash, Transform};
 
-use crate::{Color, DisplayList, Draw, Layer, Path, Resources, Segment};
+use crate::{
+    Color, DisplayList, Draw, Label, Layer, Path, Point, Resources, Segment, drawing::Ink,
+};
 
 use clip::Clip;
 pub(crate) use glyphs::Glyphs;
@@ -26,18 +28,28 @@ pub struct Target<'a> {
     pub layer: Layer,
 }
 
-/// An invalid argument of [`draw`].
+/// An invalid argument of [`draw`] or [`label`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     /// Invalid pixel dimensions or byte count.
     #[error("empty or unrepresentable surface, or a wrong number of bytes")]
     Surface,
-    /// An invalid scale.
-    #[error("the scale must be positive and the scaled viewport finite")]
+    /// A scale that is not greater than 0, or greater than 2¹⁰⁰.
+    #[error("the scale must be greater than 0 and at most 2^100")]
     Scale,
     /// Different fonts from those of the layout.
     #[error("the list and the glyph store use different resources")]
     Resources,
+}
+
+/// From here on a letter could have places that are no numbers, and nothing would
+/// be drawn. Its size is below 2¹⁴, its outline reaches 2¹¹ times as far at most,
+/// and tiny-skia draws up to 2¹²⁶.
+const MOST_SCALE: f32 = (1_u128 << 100) as f32;
+
+fn check(scale: f32) -> Result<(), Error> {
+    let fits = scale > 0.0 && scale <= MOST_SCALE;
+    fits.then_some(()).ok_or(Error::Scale)
 }
 
 /// Draws one layer, clipped to the viewport and the surface. A host draws its
@@ -64,18 +76,10 @@ pub fn draw(list: &DisplayList, res: &mut Resources, target: Target<'_>) -> Resu
     {
         return Err(Error::Resources);
     }
+    check(scale)?;
     let w = list.viewport().width() * scale;
     let h = list.viewport().height() * scale;
-    if scale <= 0.0 || !scale.is_finite() || !w.is_finite() || !h.is_finite() {
-        return Err(Error::Scale);
-    }
-    let bytes = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4));
-    if bytes != Some(pixels.len()) {
-        return Err(Error::Surface);
-    }
-    let surface = PixmapMut::from_bytes(pixels, width, height).ok_or(Error::Surface)?;
+    let surface = surface(pixels, width, height)?;
     if w == 0.0 || h == 0.0 {
         return Ok(());
     }
@@ -120,6 +124,67 @@ pub fn draw(list: &DisplayList, res: &mut Resources, target: Target<'_>) -> Resu
         }
     }
     Ok(())
+}
+
+/// Draws a label over the pixels of a target, in one colour. `at` is the upper
+/// left corner of the line, in logical units from that of the surface. The layer
+/// of the target has no meaning here.
+///
+/// Nothing but the surface clips it: as in a document, a mark can stand above or
+/// below the line. What lies over the label is drawn after it.
+///
+/// # Errors
+///
+/// As for [`draw`].
+pub fn label(
+    label: &Label,
+    at: Point,
+    color: Color,
+    res: &mut Resources,
+    target: Target<'_>,
+) -> Result<(), Error> {
+    let Target {
+        pixels,
+        width,
+        height,
+        scale,
+        layer: _,
+    } = target;
+    if !Arc::ptr_eq(&label.book, &res.fonts.book) {
+        return Err(Error::Resources);
+    }
+    check(scale)?;
+    let mut canvas = Canvas {
+        surface: surface(pixels, width, height)?,
+        clip: Clip::new([width, height], [width as f32, height as f32]),
+        scale,
+    };
+    let origin = [at.x(), at.y() + label.baseline()];
+    for glyph in &label.glyphs {
+        match glyph.ink(origin) {
+            Ink::Glyph(one) => canvas.glyphs(&glyph.run(color), &[one], res),
+            Ink::Missing(outline, stroke) => {
+                let style = Path {
+                    segments: 0..outline.len(),
+                    color,
+                    stroke: Some(stroke),
+                    dashed: false,
+                };
+                canvas.path(&style, &outline, Transform::from_scale(scale, scale));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn surface(pixels: &mut [u8], width: u32, height: u32) -> Result<PixmapMut<'_>, Error> {
+    let bytes = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4));
+    if bytes != Some(pixels.len()) {
+        return Err(Error::Surface);
+    }
+    PixmapMut::from_bytes(pixels, width, height).ok_or(Error::Surface)
 }
 
 fn paint([r, g, b, a]: Color) -> Paint<'static> {
