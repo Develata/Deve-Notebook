@@ -1,5 +1,7 @@
 # cli_export_inspect.md - CLI 导出与检查链
 
+> P8 (D117): cli_export_inspect.a: replaced, "The operations of one document" (cli_reads.rs::every_listing_is_what_a_raw_client_reads); cli_export_inspect.b: replaced, "One document to a chosen file" (cli_checkout.rs::a_version_goes_to_one_new_file). Stays: cli_export_inspect.c: "The whole ledger as JSON Lines" (Phase 5); cli_export_inspect.d: "The whole notebook as Markdown files" (Phase 3).
+
 ## Metadata
 
 - `Flow ID`: `flow.cli.export-inspect`

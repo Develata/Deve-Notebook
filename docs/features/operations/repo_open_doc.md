@@ -1,5 +1,7 @@
 # repo_open_doc.md - 打开文档操作流示例
 
+> P8 (D117): repo_open_doc.a: replaced, "A document chosen by its ID arrives whole" (ipc_streams.rs::ipc_stream_install). Stays: repo_open_doc.b: "Quick Open" (Phase 6).
+
 ## Metadata
 
 - `Flow ID`: `flow.repo.open-doc`

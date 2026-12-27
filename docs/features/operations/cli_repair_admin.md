@@ -1,5 +1,7 @@
 # cli_repair_admin.md - CLI 修复与管理链
 
+> P8 (D117): cli_repair_admin.a: replaced, "Rebuild what is derived" (cli_recover.rs::cli_recover_derived); cli_repair_admin.b: replaced, "Check a store without changing it" (cli_recover.rs::check::original_is_read_only_on_success_and_refusal, ::check::verify_recorded_blocks_and_tables_even_when_the_header_matches); cli_repair_admin.d: retired (R8), "Simulate peers and seed their data". Stays: cli_repair_admin.c: "Restore the files of the Markdown folder" (Phase 3).
+
 ## Metadata
 
 - `Flow ID`: `flow.cli.repair-admin`

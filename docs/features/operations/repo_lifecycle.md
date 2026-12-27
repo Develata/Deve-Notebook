@@ -1,5 +1,7 @@
 # repo_lifecycle.md - Host-owned Repo Lifecycle 操作流
 
+> P8 (D117): repo_lifecycle.a: replaced, "Create as a job whose repetition gives the first answer" (initialization.rs::durable_record_card_and_identical_retry, ipc_init.rs::a_host_killed_during_the_first_request_leaves_it_to_settle_once). Stays: repo_lifecycle.b: "Prepare, execute and query a removal" (Phase 6).
+
 ## Metadata
 
 - `Flow ID`: `flow.repo.lifecycle`

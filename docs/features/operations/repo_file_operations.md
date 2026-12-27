@@ -1,5 +1,7 @@
 # repo_file_operations.md - 文档结构写操作流
 
+> P8 (D117): repo_file_operations.a: replaced, "Create a document or a directory" (ipc_reads.rs::a_directory_and_a_document_made_in_it_are_listed_by_another_connection); repo_file_operations.b: replaced, "Rename and move" (commands/tree_change/mod.rs::rename_keeps_doc_id_and_current_parent, ipc_flows.rs::a_move_from_a_stale_base_keeps_a_concurrent_rename); repo_file_operations.c: replaced, "Delete" (ipc_flows.rs::a_deleted_document_is_restored_by_id_into_another_directory); repo_file_operations.e: retired (R1), "A spectator cannot send any of them". Stays: repo_file_operations.d: "Copy a document" (Phase 6); repo_file_operations.f: "A broken Markdown folder stops them" (Phase 3).
+
 ## Metadata
 
 - `Flow ID`: `flow.repo.file-operations`

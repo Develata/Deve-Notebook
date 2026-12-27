@@ -2,6 +2,7 @@
 
 ```markdown
 - case_id: STORE-001
+  # P8 (D117): STORE-001a: replaced, "Creating a store makes what a repository needs, once" (host.rs::descriptor_creates_the_store_only_when_it_matches_the_pin, store_cases/lifecycle.rs::publication_races_create_one_bound_store); STORE-001b: retired (R1), "Folders for local and for remote repositories". Stays: STORE-001c: "The locator of the Markdown folder" (Phase 3).
   goal: Trinity Isolation 与 Projection Locator 结构存在。
   preconditions:
     - CLI init 与 core ledger init 可在临时目录运行
@@ -16,6 +17,7 @@
     - cli_assert: ledger_local_remotes_bound true
 
 - case_id: STORE-002
+  # P8 (D117): STORE-002a: replaced, "The identity does not depend on where the files are" (host_rows.rs::ipc_two_databases_one_repo_id). Stays: STORE-002b: "Folder names of two repositories do not collide" (Phase 3); STORE-002c: "A display name shared by two repositories is refused as a selector" (Phase 6).
   goal: 重复 host-local alias 不改变 RepoId 或 workspace identity，歧义 alias selector fail-closed。
   preconditions:
     - 两个 Repo 同名不同 URL
@@ -29,6 +31,7 @@
     - cli_assert: ambiguous_host_alias_selector_fails_closed true
 
 - case_id: STORE-003
+  # P8 (D117): STORE-003a: replaced, "Open requires each table and its row count. Swapping one height row for an orphan keeps the count. The dependent delivery then refuses the missing height" (derived_tables.rs::derived_open_reports_missing_table_even_at_zero_rows, ::derived_open_refuses_each_short_table, ::derived_open_refuses_each_long_table, ::derived_open_count_allows_compensating_faults, settlement/storage.rs::open_refuses_a_store_without_claim_ops); STORE-003b: replaced, "A store with another schema version, or with none, is refused" (store_cases/lifecycle.rs::open_refusals_and_create_cleanup, ::empty_and_missing_meta_are_refused).
   goal: Redb 索引表存在，且 shadow 索引悬空时读取 fail-closed。
   preconditions:
     - 至少一个 .redb 文件
@@ -44,6 +47,7 @@
     - cli_assert: shadow_doc_index_requires_matching_ledger_row true
 
 - case_id: STORE-004
+  # P8 (D117): STORE-004a: retired (R2), "Snapshot tables and their pruning"; STORE-004b: replaced, "A kept state equals a full replay of the ledger" (hot/lifecycle.rs::hot_differential_three_budgets_and_raise_after_hold, views/commits.rs::views_random_delivery_commit_condition_v).
   goal: Snapshot 双表与修剪。
   preconditions:
     - snapshot_depth=3
@@ -57,6 +61,7 @@
     - cli_assert: snapshot_candidate_matches_full_ledger_rebuild true
 
 - case_id: STORE-005
+  # P8 (D117): STORE-005a: replaced, "One order of commits, kept on disk whole or not at all" (store_cases/delivery.rs::abbreviation_moves_the_boundary_and_the_next_commit_continues_the_chain, settlement/commits.rs::one_number_for_multiple_admissions_and_a_wake, ipc_kills.rs::ipc_commit_atomicity); STORE-005b: replaced, "Content and history rebuilt from the operations are the same" (views/reads.rs::views_closure_first_and_branch_theorem, ::views_history_positions_heights_and_rebuild, derived_tables.rs::derived_online_and_two_causal_rebuild_orders); STORE-005c: replaced, "An entry has a format version, and one without is refused" (encoding_vectors.rs::framing_edges, ::rules_version_zero, ::unsupported_version_whatever_its_length).
   goal: Ledger-First 与原子持久化。
   preconditions:
     - 存在一个可编辑文档 <doc>
@@ -72,6 +77,7 @@
     - cli_assert: unversioned_ledger_entry_rejected true
 
 - case_id: STORE-006
+  # P8 (D117): STORE-006a: replaced, "A document leaves the ledger as its own text, with nothing added" (cli_checkout.rs::a_version_goes_to_one_new_file). Stays: STORE-006b: "The same for the files of the Markdown folder" (Phase 3).
   goal: Clean File Policy。
   preconditions:
     - 文档含 Frontmatter
@@ -169,6 +175,7 @@
     - cli_assert: projection_rebuild_uses_authority_facts true
 
 - case_id: STORE-009
+  # P8 (D117): STORE-009a: replaced, "A document is opened by its ID" (cli_reads.rs::a_node_has_two_spellings_and_an_id, ipc_flows.rs::a_deleted_document_is_restored_by_id_into_another_directory); STORE-009b: replaced, "A request for another repository is refused" (ipc_writes.rs::ipc_repository_mismatch_single, cli_frame.rs::the_repository_of_a_store); STORE-009c: replaced, "A path does not override an ID" (commands/tree_change/mod.rs::stale_delete_spares_replacement, cli_frame.rs::argument_errors).
   goal: UUID-First Retrieval。
   preconditions:
     - 文档打开与历史读取使用 repo-scoped DocId
@@ -183,6 +190,7 @@
     - cli_assert: path_hint_does_not_override_doc_id true
 
 - case_id: STORE-010
+  # P8 (D117): retired (R3), "Stored paths use /, also from Windows input".
   goal: 路径规范化。
   preconditions:
     - Windows 路径输入
@@ -217,6 +225,7 @@
     - degraded_mode_allows_read_and_snapshot_pull: true
 
 - case_id: STORE-012
+  # P8 (D117): retired (R4), "A structure request without the session's current scope number is refused".
   goal: Document structure WS scope gate。
   preconditions:
     - Browser session has current `scope_nonce`
@@ -229,6 +238,7 @@
     - cli_assert: repo_file_ops_baseline_bound true
 
 - case_id: STORE-013
+  # P8 (D117): STORE-013c: retired (R5), "The same block for staging, the old merge and a plugin's source control". Stays: STORE-013a: "What a broken projection or watcher blocks, and what it must leave alone" (Phase 3); STORE-013b: "One repository's failure leaves the others writable; a server with none mounted still answers" (Phase 5).
   goal: Degraded projection 与 workspace ingestion readiness 统一阻断相关 local mutation。
   preconditions:
     - local repo 已被标记为 projection degraded
@@ -278,6 +288,7 @@
     - cli_assert: jsonl_export_includes_structure_facts true
 
 - case_id: STORE-014B
+  # P8 (D117): retired (R6), "A read-only export of a schema 2 development store".
   goal: schema v2 只能通过显式离线只读导出，不得进入正常 runtime 或伪造 v3 来源。
   preconditions:
     - 临时目录中存在格式合法的 v2 repo fixture，server 未运行
@@ -293,6 +304,7 @@
     - cli_assert: legacy_markdown_fails_closed_on_invalid_structure true
 
 - case_id: STORE-014A
+  # P8 (D117): STORE-014A.a: replaced, "A repository is created once, also after a lost answer or a kill" (ipc_init.rs::create_against_a_running_host_commits_the_first_grant_once, initialization.rs::durable_record_card_and_identical_retry, ::killed_processes_recover_at_publication_and_transaction_boundaries); STORE-014A.f: retired (R7), "Remote Import's part in a removal". Stays: STORE-014A.b: "A display name for a repository; its import and export" (Phase 6); STORE-014A.c: "A local repository is removed safely: preview, one-use confirmation, what is kept, repair" (Phase 6); STORE-014A.d: "A list of repositories, a server with none, sessions that move between them" (Phase 5); STORE-014A.e: "The outcome when the watcher cannot start for a new repository" (Phase 3); STORE-014A.g: "The desktop screens for all this" (Phase 6); STORE-014A.h: "The first create on Android with one touch" (Phase 8).
   goal: 本地 Repo 新增、host-local alias、安全移除与 watcher mount partial outcome。
   preconditions:
     - WebLightPeer 已认证
@@ -438,6 +450,7 @@
     - cli_assert: concurrent_same_repo_id_readmission_has_one_reopening_reservation_and_generation true
 
 - case_id: STORE-015
+  # P8 (D117): STORE-015b: replaced, "A client's operation is recorded with its commit, so a resend settles once" (commands/settle.rs::resend_after_commit_before_reply, ipc_kills.rs::ipc_resend). Stays: STORE-015a: "A committed edit stays confirmed when its file cannot be written, and the fault is durable until repaired" (Phase 3).
   goal: Writeback failure 后 Ledger Ack 仍成立。
   preconditions:
     - ledger append 已成功
@@ -490,6 +503,7 @@
     - receipt_assert: watcher_windows_linux_real_fs_and_chrome_lifecycle_evidence_bind_same_head true
 
 - case_id: STORE-017
+  # P8 (D117): retired (R1), "The catalog of remote repositories and its quarantine".
   goal: Repo catalog hard fail / quarantine。
   preconditions:
     - local/remote repo catalog 可被测试夹具破坏
@@ -505,6 +519,7 @@
     - cli_assert: nil_shadow_repo_quarantined_not_deleted true
 
 - case_id: STORE-018
+  # P8 (D117): retired (R7), "Remote Projection: push".
   goal: Remote Projection push 只上传 Markdown Projection Workspace files，且 provider 结果不产生 authority effect。
   preconditions:
     - local Projection Workspace 已通过 Projection Locator 与 `.notegit` identity marker gate
@@ -525,6 +540,7 @@
     - cli_assert: remote_projection_push_revalidates_open_handle_identity_and_content_before_upload true
 
 - case_id: STORE-019
+  # P8 (D117): retired (R7), "Remote Import: prepare".
   goal: Remote Import Prepare 将远端输入封存为 immutable manifest/blob/candidate，不预写 workspace 或 authority。
   preconditions:
     - B1 已实现 durable session store 与 host-only artifact publication
@@ -540,6 +556,7 @@
     - api_assert: remote_import_prepare_enforces_single_active_session_and_resource_budgets true
 
 - case_id: STORE-020
+  # P8 (D117): retired (R7), "Remote Import: review".
   goal: Remote Import Review 只投影 backend-generated change kind、typed blocker、entry_id 与 display label。
   preconditions:
     - STORE-019 已产生 immutable session candidate
@@ -554,6 +571,7 @@
     - api_assert: remote_import_any_blocker_disables_whole_session_apply true
 
 - case_id: STORE-021
+  # P8 (D117): retired (R7), "Remote Import: apply".
   goal: Remote Import Apply 以 whole-session sealed transaction exactly-once 写 Ledger，提交后才 writeback Projection。
   preconditions:
     - Ready session 无 blocker，repo health healthy 且 watcher Mounted
@@ -577,6 +595,7 @@
     - api_assert: projection_settlement_retry_does_not_reappend_ledger true
 
 - case_id: STORE-022
+  # P8 (D117): retired (R7), "Remote Projection: S3 profiles".
   goal: Remote Projection transport 的 push/source acquisition 只允许显式 S3-compatible profile binding；未绑定或不匹配时 fail-closed。
   preconditions:
     - locator uses `s3+https://` custom endpoint
@@ -595,6 +614,7 @@
     - cli_assert: projection_backup_s3_custom_endpoint_explicit_profile_can_enable_cli_io true
 
 - case_id: STORE-023
+  # P8 (D117): retired (R7), "Remote Import: refresh, discard, repair".
   goal: Remote Import Refresh/Discard/Repair/retention/cleanup 生命周期具有真实 producer 证据。
   preconditions:
     - B1 已实现 durable recovery、retention 与 dry-run repair inventory

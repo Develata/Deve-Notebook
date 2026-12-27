@@ -25,6 +25,8 @@
 
 ### 2.1 Repo Identity
 
+> P8 (D117): replaced (ipc_writes.rs::ipc_repository_mismatch_single, store_cases/lifecycle.rs::open_refusals_and_create_cleanup).
+
 - `RepoId` 是仓库不可变的跨宿主权威身份，UUID-first。
 - full peer 互认 logical repo 时只交换并核对 `RepoId` 与既有 genesis / ledger identity；不得同步 repo alias。RepoId 相同仍必须验证 authenticated source，不得把碰撞概率低误当作授权。
 - `HostRepoAlias` 是绑定到 `RepoId` 的可变 host-local 显示别名，不是身份、同步事实或 workspace authority。
@@ -76,11 +78,15 @@ JSON import/export schema 固定为：
 
 ### 2.2 Branch Identity
 
+> P8 (D117): retired (R1).
+
 - `Local Branch` = `ledger/local/*.redb` 中的本地 repo 事实集合。
 - `Remote Branch` = `ledger/remotes/<PeerId>/*.redb` 中的远端镜像事实集合。
 - Branch 是 writer identity 的作用域，不是任意命名的 git-style feature branch。
 
 ### 2.2.1 Remote Branch Readonly Contract {#remote-branch-readonly-contract}
+
+> P8 (D117): retired (R1).
 
 - Remote Branch 是本机保存的 peer force-mirror / shadow 输入，不是可写工作分支。
 - Remote Branch 对所有用户操作、Editor、Source Control、Merge、plugin-host writer 与 Web UI action **MUST** 保持纯只读语义。
@@ -90,6 +96,8 @@ JSON import/export schema 固定为：
 - 需要从 Remote Branch 合并内容时，Remote Branch 只能作为只读 source；用户必须处于 matching Local Branch，并通过 Local Branch writer gate 后选择 peer source。
 
 ### 2.3 Tree Identity
+
+> P8 (D117): replaced by the tests of STORE-009 and repo_file_operations.b.
 
 - `NodeId` 是文件树节点的权威主键。
 - `DocId` 是文件内容实体的权威主键。
@@ -127,6 +135,8 @@ RepoHealth::Healthy && RepoMountState::Mounted
 ```
 
 ### 2.5 Selector Inputs and Logical Identity {#repo-selector-resolution-contract}
+
+> P8 (D117): retired (R9).
 
 - repo 的逻辑身份基于 `RepoId`；`URL` 或其他 characteristic parameter 仅作为辅助识别线索。
 - `RepoName` 相同但 `URL/RepoId` 不同的实例 **MUST** 视为完全不同的 repo。
@@ -178,6 +188,8 @@ RepoHealth::Healthy && RepoMountState::Mounted
 
 ### 3.3 Catalog Rule {#repo-catalog-contract}
 
+> P8 (D117): retired (R1, R9).
+
 - local repo catalog 与 remote repo catalog 是 selector / listing / switcher 的输入层，不是业务真值层。
 - catalog 损坏时 **MUST** 进入 repair 或 fail-closed，不得静默把错误 repo 绑定到当前 scope。
 - catalog entry 必须是可读 repo DB 文件，且文件名、repo header、repo metadata 中的 `RepoId` 必须一致。
@@ -188,6 +200,8 @@ RepoHealth::Healthy && RepoMountState::Mounted
 - workspace admission 必须读取 `.notegit` identity marker 并验证其 `repo_id == resolved RepoId`；路径名匹配但 marker 缺失或不一致时不得进入 mounted write path。
 
 ### 3.4 Tree State Storage Model
+
+> P8 (D117): replaced (views/pages.rs::views_tree_resolve_and_list_directory_children, ipc_streams.rs::ipc_stream_install_tree).
 
 - tree projection 的推荐内存结构为 flat map：
 
@@ -249,6 +263,8 @@ Unmounted
 
 ### 4.2 Scope Binding
 
+> P8 (D117): the session's scope number is retired (R4), and so is what REPO-FEAT-02 and 03 ask of a remote branch (R1). The rest stays with REPO-FEAT-01 (Phase 5).
+
 ```text
 BootstrapUnbound(scope_nonce = 0)
   -> SwitchingRepo(switch_nonce > 0)
@@ -292,6 +308,8 @@ Degraded* -> Quarantined
 
 ### 4.4 Spectator / Readonly Branch State
 
+> P8 (D117): retired (R1).
+
 ```text
 LocalWritable
 RemoteReadonly
@@ -309,11 +327,15 @@ ReadonlyDegraded
 
 ### 5.1 Authority Rule
 
+> P8 (D117): replaced, with 3.4.
+
 - 树的权威来源是 Structure Facts，不是 path 表。
 - `CreateDoc / RenameDoc / MoveDoc / DeleteDoc` 的最终业务事实必须先入 ledger，再由 projection 导出 tree。
 - 本地结构批量写入中，ledger append 与 projection apply 必须处于同一个写事务；任一结构事实校验或 projection 失败时，不得留下前序 op 或 path/node projection 残留。
 
 ### 5.2 Projection Rule
+
+> P8 (D117): replaced, with 3.4.
 
 - `TreeManager` 是内存 projection，不是 authority。
 - `TreeDelta` 是 projection diff，不是业务写路径。
@@ -322,11 +344,15 @@ ReadonlyDegraded
 
 ### 5.3 Fallback Rule
 
+> P8 (D117): retired (R10).
+
 - docs-only fallback 只能作为受控降级手段。
 - fallback 生效时 repo health **MUST** 标记为 `DegradedProjection`。
 - fallback 不得被长期视为正常最终状态。
 
 ### 5.4 TreeDelta Contract
+
+> P8 (D117): replaced, with 3.4.
 
 - `TreeDelta` 只能表达 projection 变化，不是 authority mutation。
 - 支持的 delta 类别：
@@ -401,6 +427,8 @@ ReadonlyDegraded
 
 ### 7.1 Selector Recovery
 
+> P8 (D117): retired (R9).
+
 - 如果用户提供 `RepoName`，系统 **MAY** 做别名解析。
 - 如果解析结果不唯一或不一致，系统 **MUST** fail-closed。
 - 从 `Remote -> Local` 返回时，系统 **SHOULD** 优先恢复最近一次稳定本地 repo。
@@ -409,12 +437,16 @@ ReadonlyDegraded
 
 ### 7.2 Catalog Repair {#repo-catalog-repair-contract}
 
+> P8 (D117): retired (R1, R9).
+
 - local / remote repo catalog repair 只能修复 catalog、blank selector、duplicate metadata 与 canonical RepoId machine-field diagnostics；不得从任何历史人类名称恢复 alias。
 - repair 不得修改 ledger authority 本身。
 - repair 可以补全缺失 URL、分配安全物理文件名；但如果会合并两个 logical repo，必须 fail-closed。host-local alias store 只能由 alias runtime 的显式 set/import/repair command 变更。
 - repair 后仍无法形成唯一 `RepoId / URL / filename` 映射时，repo 必须保持 degraded 或 quarantined。
 
 ### 7.3 Projection Repair
+
+> P8 (D117): replaced (cold_replay/corruption.rs::trusted_corrupt_tree_missing_parent, cli_recover.rs::cli_recover_derived).
 
 - structure projection 缺 parent、断链、脏 path cache 时，必须通过 rebuild / repair 处理。
 - rebuild / repair 只允许重建 projection tables 与 workspace projection，不得修改 Structure Facts authority。
@@ -478,12 +510,16 @@ ReadonlyDegraded
 
 ### 7.6.1 Remote Import Repo Lifecycle {#remote-import-repo-lifecycle}
 
+> P8 (D117): retired (R7).
+
 - provider task 绑定 `(RepoId, provider_generation, CatalogMembershipToken)`。acquire 必须在 provider slot mutex 内 exact-compare caller 提供的 membership token，并把 token 固化进 task slot；completion 必须再次 exact-compare catalog membership、session identity 与 generation。stale acquire/completion 只能 fail-closed 或 cleanup 自己的临时 capture，不得发布 session、写 Ledger 或改变 mount slot。
 - remove 在 authority Quiescing、catalog cut 与 locator cleanup 之前，必须先 quiesce 对应 provider task，再执行 watcher E2 final-state reconcile。quiesce 不能持有 supervisor map mutex、catalog/repo permit、mutation lane 或 publication lane。
 - host-local alias 修改不参与 provider generation，也不改变 head/locator/ignore snapshot；它不得把 candidate 转为 `Stale`。
 - create/remove 的 partial outcome 必须按 `RepoId` 重读 catalog、metadata、locator、workspace marker 与 Remote Import owner removal state。只有 pre/post truth 唯一一致时才能继续 mount、capture 或 exact cleanup；混合事实进入 repair，禁止猜测删除、回滚或重绑。
 
 ### 7.7 Catalog Conflict Repair
+
+> P8 (D117): retired (R1, R9).
 
 - 同名 display repo 但不同 logical identity 时，只允许修复 catalog/name hint drift，不得合并 authority。
 - remote repo selector 若只能唯一解析到一个健康 remote repo，可做受控 fallback；一旦出现歧义，必须 fail-closed。
@@ -582,6 +618,8 @@ Create/remove 的事实矩阵固定如下；catalog membership record 是唯一 
 
 ## 8. Forbidden Patterns
 
+> P8 (D117): retired (R11). docs/design/core.md and architecture.md §5 give what holds now.
+
 - 直接用 `RepoName` 或 `Path` 驱动底层业务算子。
 - 在 switcher / listing handler 里静默选择“第一个可用 repo”。
 - 让 projection fallback 长期替代真正 repair。
@@ -596,6 +634,8 @@ Create/remove 的事实矩阵固定如下；catalog membership record 是唯一 
 
 ### 9.1 Authority Layer
 
+> P8 (D117): retired (R11).
+
 职责：
 
 - repo facts
@@ -603,6 +643,8 @@ Create/remove 的事实矩阵固定如下；catalog membership record 是唯一 
 - append validation
 
 ### 9.2 Projection / Repair Layer
+
+> P8 (D117): retired (R11).
 
 职责：
 
@@ -640,12 +682,16 @@ Create/remove 的事实矩阵固定如下；catalog membership record 是唯一 
 
 ### 9.4 View Layer
 
+> P8 (D117): retired (R11).
+
 职责：
 
 - 仅展示与发出切换意图
 - 不得自行推断 repo authority
 
 ## 10. Refactor Target
+
+> P8 (D117): retired (R11).
 
 长期 repo 逻辑保留四个 repository core runtime：
 
