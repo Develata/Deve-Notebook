@@ -119,54 +119,136 @@ pub(in crate::folder) struct Piece {
 }
 
 impl Piece {
-    /// Characters already gone from the version under consideration are
-    /// irrelevant. Between retained characters, a deletion breaks the run.
-    pub(super) fn shows(&self, among: &Text, deleted: &Deleted<'_>, trace: usize) -> (bool, bool) {
+    /// Each long insertion stands alone. Adjacent short insertions
+    /// count together even if they cross the threshold in total.
+    /// A returning deletion is judged as one text.
+    pub(super) fn parts(self, trace: usize) -> Vec<Self> {
+        if !self.came || self.value.len() < trace || self.runs.len() < 2 {
+            return vec![self];
+        }
+        let mut parts: Vec<Self> = Vec::new();
+        let mut start = self.start;
+        let mut chars = self.value.chars();
+        let mut short = false;
+        for group in self.runs.chunk_by(|a, b| a.op == b.op) {
+            let len = group.iter().map(|r| r.len).sum::<u32>();
+            let rest = chars.as_str();
+            chars.by_ref().take(len as usize).for_each(drop);
+            let value = &rest[..rest.len() - chars.as_str().len()];
+            if short && value.len() < trace {
+                let part = parts.last_mut().unwrap();
+                part.value.push_str(value);
+                part.runs.extend_from_slice(group);
+            } else {
+                parts.push(Self {
+                    came: true,
+                    start,
+                    value: value.to_owned(),
+                    runs: group.to_vec(),
+                });
+            }
+            short = value.len() < trace;
+            start += len;
+        }
+        parts
+    }
+
+    /// Characters already gone do not count. Only the save can
+    /// interrupt a run. Earlier app insertions between two surviving
+    /// characters do not interrupt it, even if MAIN has advanced.
+    pub(super) fn shows(&self, among: &Text, changes: &Changes<'_>, trace: usize) -> (bool, bool) {
         let mut all = true;
         let mut any = false;
         let mut consecutive = 0;
+        let mut previous = None;
         let ids = self
             .runs
             .iter()
             .flat_map(|r| (r.offset..r.offset + r.len).map(|offset| CharId { op: r.op, offset }));
         for (id, ch) in ids.zip(self.value.chars()) {
-            if among.pos(id).is_none() {
-                continue;
-            }
+            let Some(pos) = among.pos(id) else { continue };
             any = true;
-            if deleted.contains(id) {
+            if changes.deleted(id) {
                 consecutive = 0;
                 all = false;
             } else {
+                if previous.is_some_and(|last| changes.between(last, pos)) {
+                    consecutive = 0;
+                }
                 consecutive += ch.len_utf8();
                 if consecutive >= trace {
                     return (true, true);
                 }
             }
+            previous = Some(pos);
         }
         (all, any)
     }
 }
 
-pub(super) struct Deleted<'a> {
+pub(super) struct Changes<'a> {
     base: &'a Text,
     bits: Vec<u64>,
+    insertions: Vec<u32>,
 }
 
-impl<'a> Deleted<'a> {
+impl<'a> Changes<'a> {
     pub(super) fn new(base: &'a Text, edits: &Script) -> Self {
         let mut bits = vec![0; base.value.len().div_ceil(64)];
+        let mut insertions = Vec::new();
         for (h, _) in edits.iter() {
-            for p in h.pos..h.pos + h.del {
+            let end = h.pos + h.del;
+            for p in h.pos..end {
                 bits[p as usize / 64] |= 1 << (p % 64);
             }
+            if !h.ins.is_empty() && end > 0 {
+                insertions.push(end);
+            }
         }
-        Self { base, bits }
+        Self {
+            base,
+            bits,
+            insertions,
+        }
     }
 
-    fn contains(&self, id: CharId) -> bool {
+    /// Translate gaps in the base into gaps in MAIN in one pass. An
+    /// insertion is immediately after its left origin, before a run
+    /// added by the app at the very same gap.
+    pub(super) fn on_main(mut self, delta: &[DiffRun]) -> Self {
+        let mut gaps = self.insertions.iter_mut().peekable();
+        let (mut base, mut main) = (0, 0);
+        for &run in delta {
+            if gaps.peek().is_none() {
+                break;
+            }
+            let len = match run {
+                DiffRun::Same { len } | DiffRun::Lost { len, .. } => len,
+                DiffRun::New { len } => {
+                    main += len;
+                    continue;
+                }
+            };
+            let same = matches!(run, DiffRun::Same { .. });
+            while let Some(p) = gaps.next_if(|p| **p <= base + len) {
+                *p = if same { main + (*p - base) } else { main };
+            }
+            base += len;
+            if same {
+                main += len;
+            }
+        }
+        self
+    }
+
+    fn deleted(&self, id: CharId) -> bool {
         self.base
             .pos(id)
             .is_some_and(|p| self.bits[p as usize / 64] & (1 << (p % 64)) != 0)
+    }
+
+    fn between(&self, a: u32, b: u32) -> bool {
+        let n = self.insertions.partition_point(|&p| p <= a);
+        self.insertions.get(n).is_some_and(|&p| p <= b)
     }
 }

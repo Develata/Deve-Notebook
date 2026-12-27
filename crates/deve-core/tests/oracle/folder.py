@@ -46,8 +46,12 @@ def lines():
         vector(name, doc.old, doc.text)
 
 
-def bases():
-    b = model("2026-12-24-projection-diff", "bases")
+def bases(walks=False):
+    if walks:
+        examples = model("2026-12-24-projection-diff", "marks")
+        b = examples.bases
+    else:
+        b = model("2026-12-24-projection-diff", "bases")
     decide = b.decide
 
     def vector(log, versions, main, draft, *args, **kwargs):
@@ -58,18 +62,23 @@ def bases():
             result = "known"
         else:
             def mark(m):
-                index, _, came, chars = m
+                _, index, came, chars = m
                 at = index + (not came)
                 pos = log.ids(versions[at][0]).index(chars[0][0])
                 return at, pos, pos + len(chars)
             result = [next(i for i, (v, _) in enumerate(versions) if v == choice),
-                      hunks, [mark(m) for m in marks]]
+                      hunks, [mark(m) for m in b.marks_of(log, versions, main, choice, hunks, marks)]]
         masks = [(i, c, sum(1 << j for j, (v, _) in enumerate(versions) if i in v)
                   | (int(i in main) << len(versions))) for i, c in log.seq]
         send(b.TRACE, [who == "save" for _, who in versions], masks, draft, result)
         return answer
 
     b.decide = vector
+    if walks:
+        cases = examples.replay("the rule")
+        assert [(seed, gone, named) for seed, gone, named, _ in cases] == [
+            ("2006", True, True), ("19", True, True)]
+        return
     b.small_cases()
     for args in [("a",), ("aa",), ("a", "xy", 1)]:
         b.every_small_history(*args)
@@ -151,4 +160,4 @@ def names():
 if __name__ == "__main__":
     if hasattr(signal, "alarm"):
         signal.alarm(60)
-    {"lines": lines, "bases": bases, "names": names}[sys.argv[1]]()
+    {"lines": lines, "bases": bases, "marks": lambda: bases(True), "names": names}[sys.argv[1]]()

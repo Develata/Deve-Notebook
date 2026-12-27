@@ -8401,6 +8401,18 @@ tests = [
 ]
 
 [[flows]]
+id = "folder_old_file_and_app"
+outcome = "A second save from a stale buffer marks the adjacent app passage from the same publish and history still contains it after restart."
+surface = "cli"
+due = "M3"
+spec = "docs/work/3-intake.md#Several writers in one publish"
+quote = "It is entered, and published together with what the app wrote meanwhile."
+covers = ["folder.scan", "folder.marks", "folder.marks.show", "TakenBack", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_old_file_and_app" }]
+
+[[flows]]
 id = "folder_candidates"
 outcome = "A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
 surface = "cli"

@@ -17,7 +17,16 @@ struct Handle {
     unlinked: bool,
 }
 
+fn tags(text: &str) -> BTreeSet<u64> {
+    text.split("(a")
+        .skip(1)
+        .filter_map(|s| s.split([' ', ')']).next()?.parse().ok())
+        .collect()
+}
+
 pub(super) struct Outside {
+    // An editor removed this passage from its own loaded buffer.
+    pub(super) deleted: BTreeSet<u64>,
     root: PathBuf,
     rng: Rng,
     buffers: [Option<String>; 2],
@@ -31,6 +40,7 @@ impl Outside {
     pub(super) fn new(root: &Path, seed: u64) -> Self {
         Self {
             root: root.to_path_buf(),
+            deleted: BTreeSet::new(),
             rng: Rng(seed ^ 0x00ab_cdef),
             buffers: [None, None],
             held: vec![],
@@ -132,6 +142,7 @@ impl Outside {
             std::fs::remove_file(&back).unwrap();
             self.log.push(format!("backup {b} {text:?}"));
         }
+        self.deleted.extend(tags(&old).difference(&tags(&text)));
         self.live.insert(text.clone());
         self.buffers[b] = Some(text);
     }

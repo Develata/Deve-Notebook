@@ -343,3 +343,13 @@ Bind the CLI rows to the product tests, including the platform-specific volume t
 Use the real limits for a 16 MiB plus one byte file and 65 consecutive invalid versions. Even an explicit restore must leave the uncopied bytes in place across restart. Check the pending app edit after the large file is replaced. For the 65th version discard the first, export the newly retained bytes and require a fresh restore decision. Check the export again after restart.
 
 The new base case first failed without the injected bound. Raising the retention count, reporting invalid UTF-8 for the oversized file and removing the body limit failed all three cases. Restored the sources exactly. All five product limit tests and 18 core retention tests passed.
+
+### Several writers in one publish (D151)
+
+Compare a published passage one insertion at a time when each insertion supplies at least 24 bytes. Join shorter neighbours before testing. Consecutive runs of one insertion still belong together across a gap in its offsets. Only adjacent marks of the same kind from the same original passage join. Returning deletions retain their original extents. None of this changes a stored row.
+
+A save can insert between two retained characters. That ends the run of matching bytes even when no character was removed there. Translate these gaps from the chosen base to MAIN for the second check. Earlier app insertions do not end the run. Keeping every character is still sufficient. This insertion rule is in the spec and absent from the Python model. The accepted limit remains for adjacent short insertions from several writers.
+
+Walks 19 and 2006 first lost the app's passage without a mark. Check every app passage in those schedules except one removed from an editor's own buffer. Replay both original histories from `marks.py` independently of the calls each volume needs. The product also lost the eight Chinese characters at the start of a combined publish. With and without a restart before the next save, `marks show` now gives those eight and a checkout at the original heads gives the complete publish. Test both sides of 24 bytes in English and Chinese, a 60-byte passage interrupted by insertions, an earlier app change, the gap witness and touching ranges in different visits.
+
+Disabling the cut failed the exact model replays and both scheduled walks. Joining across visits, separating a returning deletion and dropping insertion boundaries failed five checks. Splitting one op at a missing offset and ignoring the shift of the app's prefix failed two. All changes were restored and compared.

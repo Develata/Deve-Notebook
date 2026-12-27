@@ -10,7 +10,7 @@ use crate::diff::lines::{self, Budget, Script, lines};
 use deve_ledger::store::{DiffRun, StoreError, codec::RangeReason};
 use deve_model::Frontier;
 use evidence::Windows;
-use text::Deleted;
+use text::Changes;
 pub(super) use text::{Piece, Text};
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +80,7 @@ pub(super) struct Save<'a> {
 
 struct News {
     at: usize,
+    group: usize,
     piece: Piece,
     lost: bool,
 }
@@ -122,36 +123,48 @@ impl Save<'_> {
         let mut news = vec![];
         let mut shows_piece = false;
         {
-            let removed = Deleted::new(self.last, &last);
+            let changes = Changes::new(self.last, &last);
             let returns = nearby::Returns::new(&self.last.value, e, &last, trace);
             for at in 0..self.held.len() - 1 {
-                for piece in history.pieces(at)? {
-                    budget.read(piece.value.chars().count());
-                    if budget.spent {
-                        return Ok(Decision::Ask(Reason::TooMuchWork, last));
-                    }
-                    let lost = if piece.came {
-                        let (shown, present) = piece.shows(self.last, &removed, trace);
-                        shows_piece |= shown && present;
-                        !shown
-                    } else {
-                        let returned = returns.brings_back(&piece.value, &mut budget);
+                for whole in history.pieces(at)? {
+                    let group = news.len();
+                    for piece in whole.parts(trace) {
+                        budget.read(piece.value.chars().count());
                         if budget.spent {
                             return Ok(Decision::Ask(Reason::TooMuchWork, last));
                         }
-                        returned
-                    };
-                    news.push(News { at, piece, lost });
+                        let lost = if piece.came {
+                            let (shown, present) = piece.shows(self.last, &changes, trace);
+                            shows_piece |= shown && present;
+                            !shown
+                        } else {
+                            let returned = returns.brings_back(&piece.value, &mut budget);
+                            if budget.spent {
+                                return Ok(Decision::Ask(Reason::TooMuchWork, last));
+                            }
+                            returned
+                        };
+                        news.push(News {
+                            at,
+                            group,
+                            piece,
+                            lost,
+                        });
+                    }
                 }
             }
             if self.cut && !shows_piece {
-                for piece in history.pieces(self.held.len() - 1)? {
+                for piece in history
+                    .pieces(self.held.len() - 1)?
+                    .into_iter()
+                    .flat_map(|p| p.parts(trace))
+                {
                     budget.read(piece.value.chars().count());
                     if budget.spent {
                         return Ok(Decision::Ask(Reason::TooMuchWork, last));
                     }
                     let undone = if piece.came {
-                        !piece.shows(self.last, &removed, trace).0
+                        !piece.shows(self.last, &changes, trace).0
                     } else {
                         let returned = returns.brings_back(&piece.value, &mut budget);
                         if budget.spent {
@@ -247,18 +260,25 @@ impl Save<'_> {
         if evidence::twice(script, e, self.main, &delta) {
             return Ok(Decision::Ask(Reason::StandsTwice, last));
         }
-        let mut marks = vec![];
+        let mut marks: Vec<Mark> = vec![];
         if !news.is_empty() {
-            let removed = Deleted::new(base, script);
+            let changes = Changes::new(base, script).on_main(&delta);
             let fresh = evidence::fresh(script, e, &delta);
             let gained: Vec<_> = fresh
                 .iter()
                 .filter(|s| s.len() >= trace)
                 .map(|s| Windows::new(s, trace))
                 .collect();
-            for News { at, piece, lost } in news {
+            let mut previous = None;
+            for News {
+                at,
+                group,
+                piece,
+                lost,
+            } in news
+            {
                 let after = if piece.came {
-                    !piece.shows(self.main, &removed, trace).0
+                    !piece.shows(self.main, &changes, trace).0
                 } else {
                     piece.value.len() >= trace
                         && gained.iter().any(|s| {
@@ -277,12 +297,24 @@ impl Save<'_> {
                     } else {
                         Kind::TakenBack
                     };
-                    marks.push(Mark {
-                        kind,
-                        at: at + usize::from(!piece.came),
-                        start: piece.start,
-                        end: piece.start + piece.value.chars().count() as u32,
-                    });
+                    let end = piece.start + piece.value.chars().count() as u32;
+                    // A range for a deletion points into the previous
+                    // version. Its end can coincide with another visit.
+                    if previous == Some(group)
+                        && let Some(last) = marks.last_mut()
+                        && last.kind == kind
+                        && last.end == piece.start
+                    {
+                        last.end = end;
+                    } else {
+                        marks.push(Mark {
+                            kind,
+                            at: at + usize::from(!piece.came),
+                            start: piece.start,
+                            end,
+                        });
+                    }
+                    previous = Some(group);
                 }
             }
         }

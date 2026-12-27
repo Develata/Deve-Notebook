@@ -152,6 +152,7 @@ struct Scheduled<'a> {
     w: &'a World,
     id: Token,
     entered: &'a mut Entered,
+    passages: &'a mut Vec<(u64, String)>,
     inject: Option<(usize, u64, Rng)>,
 }
 impl Writer for Scheduled<'_> {
@@ -164,7 +165,8 @@ impl Writer for Scheduled<'_> {
     ) -> store::Result<T> {
         if let Some((n, number, mut rng)) = self.inject.take() {
             if n == 0 {
-                app(self.e, self.w, number, &mut rng);
+                let t = app(self.e, self.w, number, &mut rng);
+                self.passages.push((number, t));
             } else {
                 self.inject = Some((n - 1, number, rng));
             }
@@ -360,6 +362,7 @@ fn walk(seed: u64, way: Strategy, ask: bool) -> std::result::Result<(), String> 
     let mut now = T0;
     let steps = 10 + rng.below(10);
     let mut number = 0;
+    let mut passages = Vec::new();
     let mut trail: Vec<String> = vec![];
     for step in 0..steps + QUIET {
         let calm = step >= steps;
@@ -373,6 +376,7 @@ fn walk(seed: u64, way: Strategy, ask: bool) -> std::result::Result<(), String> 
                 number += 1;
                 let t = app(&mut e, &w, number, &mut rng);
                 trail.push(format!("app {t:?}"));
+                passages.push((number, t));
             }
         }
         fs.calls.borrow_mut().clear();
@@ -398,6 +402,7 @@ fn walk(seed: u64, way: Strategy, ask: bool) -> std::result::Result<(), String> 
             w: &w,
             id,
             entered: &mut entered,
+            passages: &mut passages,
             inject,
         };
         let ran = catch_unwind(AssertUnwindSafe(|| {
@@ -478,6 +483,18 @@ fn walk(seed: u64, way: Strategy, ask: bool) -> std::result::Result<(), String> 
             trail.join("\n")
         ));
     }
+    if matches!(seed, 19 | 2006) {
+        let named = marked_passages(&e, d);
+        for (n, text) in passages {
+            let passage = text.trim_end();
+            if !end.contains(passage) && !outside.borrow().deleted.contains(&n) {
+                assert!(
+                    named.iter().any(|s| s.contains(passage)),
+                    "seed {seed} {way:?}: lost {passage} without a mark, {end:?}, {named:?}"
+                );
+            }
+        }
+    }
     let record = snap.record.unwrap().doc.unwrap();
     assert_eq!(record.observed, Fingerprint::of(end.as_bytes()));
     for ((branch, version), verified) in entered {
@@ -491,6 +508,31 @@ fn walk(seed: u64, way: Strategy, ask: bool) -> std::result::Result<(), String> 
     Ok(())
 }
 
+// Read the actual marked range at its own cut, even after
+// another edit or a restart.
+fn marked_passages(e: &Engine, d: DocId) -> Vec<String> {
+    let mut marks = Vec::new();
+    e.reader()
+        .folder(|v| {
+            v.visit::<Mark>(&d.0, |_, m| {
+                marks.push(m);
+                Ok(true)
+            })
+        })
+        .unwrap();
+    marks
+        .into_iter()
+        .map(|m| {
+            intake::text(e.reader(), d, &m.heads, BranchId::MAIN)
+                .unwrap()
+                .chars()
+                .skip(m.range.start as usize)
+                .take((m.range.end - m.range.start) as usize)
+                .collect()
+        })
+        .collect()
+}
+
 fn run(seed: u64) {
     for way in [Strategy::Exchange, Strategy::TwoRenames] {
         eprintln!("folder save walk: seed {seed}, {way:?}");
@@ -501,8 +543,18 @@ fn run(seed: u64) {
 }
 
 #[test]
+fn app_passage_in_walk_19() {
+    run(19);
+}
+
+#[test]
+fn app_passage_in_walk_2006() {
+    run(2006);
+}
+
+#[test]
 fn every_outside_save_has_a_file_or_a_verified_version() {
-    for seed in [19, 2006, 5001, 5006, 5008] {
+    for seed in [5001, 5006, 5008] {
         run(seed);
     }
 }

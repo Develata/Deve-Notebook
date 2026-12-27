@@ -336,6 +336,7 @@ folder_not_utf8_new required
 folder_not_utf8_old_file required
 folder_not_utf8_resumes required
 folder_not_utf8_tracked required
+folder_old_file_and_app required
 folder_old_files required
 folder_one_host required
 folder_open_file required

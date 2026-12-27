@@ -330,3 +330,70 @@ fn an_old_clear_cannot_remove_a_later_mark_at_the_same_number() {
     authors(&f, "/a.md", 1, 3);
     stop(host);
 }
+
+#[test]
+fn folder_old_file_and_app() {
+    use super::child::Child;
+    use std::io::Write;
+    for restart in [false, true] {
+        let f = super::restarts::prepared();
+        let host = Child::start(&f, "fast");
+        scan(&f);
+        let path = notes(&f).join("a.md");
+        let mut old = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        let own = "[the program saved this passage]\n";
+        let app = "甲乙丙丁戊己庚辛";
+        assert_eq!(app.len(), 24);
+        edit(&f, "/a.md", 10, 0, "x");
+        scan(&f);
+        both(&f, "a.md", "begin\nend\nx");
+        host.arm(&f, "Look", false);
+        let buffer = format!("{own}begin\nend\n");
+        old.write_all(buffer.as_bytes()).unwrap();
+        old.sync_all().unwrap();
+        drop(old);
+
+        // Stop just before the old file's save reaches the public file.
+        // The app writes beside that save and the next publish brings both.
+        host.hear("Look");
+        assert_eq!(text(&f, "/a.md"), format!("{buffer}x"));
+        assert_eq!(fs::read(&path).unwrap(), b"begin\nend\nx");
+        let at = edit(&f, "/a.md", 0, 0, app);
+        drop(host);
+        let mut host = Child::start(&f, "fast");
+        scan(&f);
+        let joined = format!("{app}{buffer}x");
+        both(&f, "a.md", &joined);
+        if restart {
+            host.terminate();
+            host = Child::start(&f, "fast");
+            scan(&f);
+        }
+        let again = format!("{buffer}!");
+        fs::write(&path, &again).unwrap();
+        scan(&f);
+        both(&f, "a.md", &again);
+        host.terminate();
+        let host = root(&f);
+        scan(&f);
+        both(&f, "a.md", &again);
+        authors(&f, "/a.md", 3, 2);
+        assert!(command(&f, "candidates").is_empty());
+        assert_eq!(
+            done(ask(&f, &["checkout"], &["--path", "/a.md", "--at", &at])),
+            joined
+        );
+        let list = command(&f, "marks");
+        let mut passages = list
+            .lines()
+            .filter(|s| s.contains("TakenBack") && s.ends_with(" 0..8"));
+        let mark = passages
+            .next()
+            .unwrap_or_else(|| panic!("missing app passage in {list:?}"));
+        assert!(passages.next().is_none());
+        let note = mark.split_whitespace().next().unwrap();
+        let passage = done(ask(&f, &["folder", "marks", "show"], &[note]));
+        assert_eq!(passage.trim_end(), format!("TakenBack [0..8] {app:?}"));
+        stop(host);
+    }
+}
