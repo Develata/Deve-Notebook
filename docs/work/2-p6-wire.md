@@ -1189,7 +1189,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | Field | Type | Meaning |
 |---|---|---|
 | `key` | `SignerKey` | The session's key from now on |
-| `author?` | `ActorId` | For the host's own key keep the author read at `hello`, including none, whatever grants came or went. Absent for another key. |
+| `author?` | `ActorId` | For the host's own key keep the author read at `hello`, including none, whatever grants came or went. Absent for another key, but for a held agent's (D150, [erratum](#agent-binding-erratum-d150)). |
 
 **Its own checks:** `BindNotAllowed` (`AlreadySent`, `AfterWrite`, `RootKey`, in this order), then `BadSessionProof`.
 

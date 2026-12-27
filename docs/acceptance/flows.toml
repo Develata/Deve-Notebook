@@ -2250,7 +2250,7 @@ tests = [
 
 [[flows]]
 id = "engine_session_author_lifetime"
-outcome = "On an initialized store, the author read when a session of the host's key opens stays bound in it while grants arrive or are revoked. A new creation command that passes its other checks commits for the bound author while a grant covering its branch and capability is neither revoked nor expired; once every grant covering them is revoked it gets the recorded SigningRefused:Revoked, naming S2's near-candidates and their revocations. Another author, or any author in a session opened without one, gets the unrecorded AuthorNotBound until a new session is opened. A settled request still returns its receipt. A session of another key has no author, and its new commands get CommandNeedsHostSession."
+outcome = "On an initialized store, the author read when a session of the host's key opens stays bound in it while grants arrive or are revoked. A new creation command that passes its other checks commits for the bound author while a grant covering its branch and capability is neither revoked nor expired; once every grant covering them is revoked it gets the recorded SigningRefused:Revoked, naming S2's near-candidates and their revocations. Another author, or any author in a session opened without one, gets the unrecorded AuthorNotBound until a new session is opened. A settled request still returns its receipt. A session of another key that the host does not hold as an agent's (D150) has no author, and its new commands get CommandNeedsHostSession."
 surface = "engine"
 due = "P5-6"
 spec = "docs/work/2-s2.md#1.2 Local identity and session binding"
@@ -3866,7 +3866,7 @@ tests = [{ binary = "deve::ipc_multipart_shape", test = "ipc_multipart_broken" }
 
 [[flows]]
 id = "ipc_bound_session_command"
-outcome = "Given an initialized store and a session that bound another device's key, a well-formed command under a new request ID naming that key gets CommandNeedsHostSession, and a fresh status read under that key finds no claim or record."
+outcome = "Given an initialized store and a session that bound another device's key, which the host does not hold as an agent's (D150), a well-formed command under a new request ID naming that key gets CommandNeedsHostSession, and a fresh status read under that key finds no claim or record."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-s2.md#1.3 Admission"

@@ -137,6 +137,18 @@ fn the_agent_signs_its_own_command_and_never_an_alias() {
     persisted(&db.reopen(e), &r);
 }
 
+/// The host's key stays the host's when it also lies among the agents' keys.
+#[test]
+fn the_hosts_key_held_as_an_agents_keeps_the_hosts_session() {
+    let db = Db::host();
+    let mut e = db.engine();
+    e.set_agent_keys(|k| (k == key("K")).then(|| Box::new(Signer("K")) as Box<dyn DeviceSigner>));
+    let host = e.open_session(key("K")).unwrap();
+    assert_eq!(host.author(), Some(actor("P")));
+    let made = committed(&mut e, 1, &create("person"));
+    assert_eq!(op(&e, made.inline_ops[0].id).signer, key("K"));
+}
+
 #[test]
 fn a_lease_is_checked_by_signing_and_a_missing_or_different_key_cannot_sign() {
     let db = Db::host();
