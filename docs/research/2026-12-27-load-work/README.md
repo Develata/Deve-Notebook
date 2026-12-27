@@ -293,7 +293,7 @@ again [P, C: [`moves.py`](moves.py)]. So I know no quadratic bound for a text wi
 | Undos that differ by little: edits from one parent or base | the edits | parity blocks: order `n²` edits, whatever the bases (§3.1) | the edits, or each chain of them | needs Q1; an error spreads along the chain |
 | Compressed cover: rank on `h` chains | `O(h(n+E))` | an antichain, many keys | `O(n)` per chain | needs Q1 |
 
-All but the first still pay Theorem 6 if they must give counts.
+All of them pay Theorem 6 if they must give counts, the pass too, with its factor 1/64 (Theorem 12).
 
 ### 4.4 Today's stored state, given back
 
@@ -371,7 +371,11 @@ part:
 | Text, deletes | order `nρ`, cubic at worst; `nρ' + n²` if shared | `ρ`, or `ρ'` if shared: quadratic at worst either way | yes, for siblings that delete the same text. It is not enough for all |
 
 A pause bounds how long one step holds the thread. It frees no memory. So A also needs a stop when a load passes its
-memory budget. That stop is local, says "not loaded here" and is no verdict on any op.
+memory budget, and **where it strikes, A has the fault of B**: that device cannot show, edit or export the text as
+Markdown, and cannot judge later ops of it. They stay recorded without a verdict there. It can still export the raw
+log, send what it admitted, and use every other document. Two things differ from B. The stop is local: a device with
+more memory still loads the text. And it is no rule about the graph: a larger budget or a better loader ends it. Only
+texts with many deletes should meet it, since a tree's load needs linear memory.
 
 **B. A limit on the stored graph.** Everything is admitted and synced. A target over `f(n, E, g, Σ M_K U_K)`, with `f`
 monotone, is not materialized. This does not fit together as it stands: to judge a later op of that target needs the
@@ -395,19 +399,22 @@ It is local, comes before anything is stored, and is no verdict on the op.
 `n`, `E`, `g` and `U` at once (Theorem 12). For a text Theorem 10 alone cannot certify an answer. The budget has to
 count the ranges visited, the peak memory of the walker, and the cold loads and wake-ups that the delivery sets off,
 as `5-sync.md` says. If a bound is over the budget, a trial load with a meter for these decides before anything
-irreversible. If that is over too, the answer is Limit. **Until A is built** the engine can only try:
-apply the delivery to a scratch replica, count the units of §1, and answer Limit at the budget. A refusal then costs
-up to the budget, again at each retry, and the memory of a second replica. The meter has to sit inside `propagate` and
+irreversible. If that is over too, the answer is Limit. **Until A is built** the engine can only try: apply the
+delivery to a scratch replica, count the units of §1, and answer Limit at the budget. A refusal then costs up to the
+budget, again at each retry, and the memory of a second replica. The meter has to sit inside `propagate` and
 `rebuild`, since one call can take order `k⁴`. The static bound `n⁴E/8` would refuse ordinary histories. I advise
-against B. It turns a slow target into a closed one, by the act of one member.
+against B. It turns a slow target into a closed one, for everybody and for good, by the act of one member.
 
 ### 5.3 The owner's questions
 
 **Q1. May a load find what each old undo covers by a pass over the stored graph, in place of index questions?** This
-is more than asking the index less. The owner signed the opposite for P2c: "membership by the index", "no past is ever
-walked". The state after a load stays what it is, and so do the errors of §4.4. Counts and stored covers are back at
-the end of the same load, before anyone can read the tree, for at most the word steps of Theorem 12: 13.6 million in
-place of 144 million index questions for 12,000 moves and as many undos. These sentences would change:
+is more than asking the index less. P2c offered two ways, the index or a walk that counts as materialization, and the
+owner signed the index (item 1, 2026-12-07). D114 (2) then allowed one pass over the replica's own graph, but only to
+find a stored cover *again*. Q1 asks for the way not taken then, for loads alone. The state after a load
+stays what it is, and so do the errors of §4.4. Counts and stored covers are back at the end of the same load, before
+anyone can read the tree, for at most the word steps of Theorem 12: 13.6 million in place of 144 million index
+questions for 12,000 moves and as many undos. These sentences would change. They are quoted from the baseline,
+`1852f6e3d`:
 
 | Signed text | Today | With the pass |
 |---|---|---|
@@ -419,11 +426,17 @@ place of 144 million index questions for 12,000 moves and as many undos. These s
 | Tests, group B, and the stop rule | questions equal the candidates and targets; "never a walk" | questions equal the targets |
 | *Texts only:* the text table's `EmptyUndo`; the postcondition's `stats()`, `internal_records`, `internal_base` and "after each step"; a load type like `TreeLoad` in the public API | the entry works event by event and equals `apply` after each | equal in text, undo state and continuation at the end of the load |
 
+`main` (read at `d96b49a67`) has D114 in its decision log, but not yet its wording in these two files: there the
+exception "found again", the amendment to "Membership", step 6 and its counter are missing, and rows 1, 4 and 5 change
+the older sentences of 2026-12-07. The question is the same on both.
+
 S1 §9 stays: it lets the entry "maintain undo state". A wrong index answer could then no longer widen a stored cover
 in a load (D121, 3), and a load would no longer notice a damaged index row that only a cover would have met.
 *Options:* (a) no change: loads stay as §2 says. (b) Trees only. (c) Trees and texts. *Recommended:* (b) now: the
 first six amendments, a numbering and one function in `TreeLoad`, no public change. (c) needs §4.2 as well and a spec
-of its own. Until the owner has decided, nothing of §4 is built.
+of its own. *Cost of (b):* a signed choice is reversed for loads; the kernel then has two ways to find a cover, the
+index for a live op and the pass for a load, which a differential test must keep equal; 8 bytes per event and 4 per
+link of scratch memory during a load. Until the owner has decided, nothing of §4 is built.
 
 **Q2. Which least service must survive a load under way?** Today none: `open` loads the judging tree before it
 returns. *Options:* (a) none, with progress shown. (b) What needs no replica: raw export and sending admitted frames
@@ -431,7 +444,7 @@ to peers. (c) Also reading a document by ID once its own text is loaded, marked 
 (c). All that needs paths or a judgment waits: listing, moving, creating, every edit, and taking frames from others. A
 peer that sends gets Limit. As `5-sync.md` says, nothing is then acknowledged that is not recorded, and the peer asks
 again later, so a Limit is a "not now" and never a receipt. A damaged store still stops everything as it does today: a
-load that waits must not look like one that failed. The cost is a second state of the engine in every caller, and a
+load that waits must not look like one that failed. *Cost of (c):* a second state of the engine in every caller, and a
 reader who sees a text without its place.
 
 **Q3. May sibling deletes share their ranges in the walker?** Today each delete keeps its own: `m` deletes of the same
@@ -440,7 +453,9 @@ changes. Q3 is no condition for the tree half of A. For the text half it decides
 devices that all delete one text, is quadratic or cubic in time, and linear or quadratic in memory. It does not bound
 every history (§4.2). *Options:* (a) leave it, and rely on the memory stop. (b) Share equal lists. (c) One bit per
 delete and range, about a hundredth of the bytes, the same order. *Recommended:* (b) as a part of the text's work
-item, with the stop and C's meter beside it in any case, before a server loads others' texts.
+item, with the stop and C's meter beside it in any case, before a server loads others' texts. *Cost of (b):* a table
+of lists in the walker, a count per list of its deletes that are present and not undone, kept in the order of Theorem
+10, one lookup per delete in every history, and a differential test against today's walker.
 
 ## 6. The two code ideas
 
@@ -464,8 +479,8 @@ Eleven planted defects were caught.
 From this folder, each within a minute:
 
     gtimeout 55s python3 -B check.py     # first model, 1.5 s
-    gtimeout 55s python3 -B verify.py    # second model, bounds, reductions, 17 controls, 4 s
-    gtimeout 55s python3 -B restore.py   # Theorem 12 and the errors that stay, 3 controls, 5 s
+    gtimeout 55s python3 -B verify.py    # second model, bounds, reductions, 19 controls, 4 s
+    gtimeout 55s python3 -B restore.py   # Theorem 12 and the errors that stay, 4 controls, 5 s
     gtimeout 55s python3 -B moves.py     # Theorems 10, 13, 14, 5 controls, 4 s
     gtimeout 100s python3 -B kernel.py   # the Rust kernels, 15 s, see its header
 
@@ -480,7 +495,8 @@ From this folder, each within a minute:
   planted defects include each counterexample of the review: both wrong orders of a move, a meter for each cascade,
   bits read off half-changed counts, a pass without the question about a `Revert`'s target, one bit for a count, a
   fixed list of IDs called symmetric, a coordinate that no `b` has, isolated vertices, the reads of the rounds left in
-  the formula without rounds.
+  the formula without rounds, a first scan that is not charged, a `Revert` over two intents, a measure that falls when
+  the graph grows.
 
 **Refuted on the way [R].** A quadratic bound for policy A on texts with deletes (§4.2). "No admission limit can bound
 a load" without the premise of symmetry (§5.1). One bit per op as enough for what a load must leave (§4.4). A meter

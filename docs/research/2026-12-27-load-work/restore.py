@@ -74,7 +74,8 @@ def restore(ev, text, limit, defect=None):
             if ev[v][1] == "R":
                 units += len(ev[v][4])
                 for t in ev[v][4] if effective[v] else ():
-                    counts[t] += 1
+                    if defect != "one key" or ev[t][3] == ev[ev[v][4][0]][3]:
+                        counts[t] += 1
     order = (lambda o: o) if text else (lambda o: (lamport[o], ev[o][0]))
     ops, low, kept = {}, [None]*n, {}
     for v in sorted((v for v in range(n) if ev[v][1] in "ID"), key=order):
@@ -237,6 +238,19 @@ def twice_undone():
     return L.plain(h)
 
 
+def two_keys():
+    """One Revert cancels undos of two intents, and a later one brings them back."""
+    h = H.History()
+    a = h.put(key=0)
+    b = h.put(parents=[a], key=1)
+    u = h.put("U", [b], 0)
+    v = h.put("U", [u], 1)
+    r = h.put("R", [v], targets=[u, v])
+    yield L.plain(h)
+    h.put("R", [r], targets=[r])
+    yield L.plain(h)
+
+
 def refused(check, ev, defect=None):
     try:
         restore(ev, False, 8, defect)
@@ -252,6 +266,8 @@ def controls():
          lambda d: refused("revert: target outside past", concurrent_target(), d), "no question"),
         ("a bit is taken for the count of undos", "restore: undone_by",
          lambda d: same(twice_undone(), defect=d), "bit for count"),
+        ("a Revert acts on the undos of one key only", "restore: undone_by",
+         lambda d: [same(ev, defect=d) for ev in two_keys()], "one key"),
         ("the window starts one op late", "restore: stored covers",
          lambda d: same(L.plain(H.line(5, 3, False)), defect=d), "short window"),
     ]

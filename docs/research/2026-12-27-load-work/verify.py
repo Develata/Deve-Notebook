@@ -469,6 +469,18 @@ def controls():
         s = k + k*(k+1)//2
         need(x["visits"] == (65+k)*((k+2)*s + extra), "closed form: text V, no rounds")
 
+    def scan(first):
+        lone = L.plain(H.line(1, 0, False))  # one op, no undo, no batch
+        need(L.sweep(lone, range(1))[2] == first*len(lone), "sweep: units")
+
+    def never_falls(size):
+        h, last = H.History(), 0
+        for parents in ((), (), (), (0, 1, 2)):  # three roots and their join
+            h.put(parents=parents)
+            now = size(len(h), sum(len(e.parents) for e in h))
+            need(now >= last, "limit: a measure of the graph never falls")
+            last = now
+
     def budget(equal):
         need(limits()[0] == equal, "limit: a budget is the same in every order")
 
@@ -505,6 +517,9 @@ def controls():
          lambda: budget(False), lambda: budget(True)),
         ("a list of IDs fixed in advance is called symmetric", "limit: a fixed list treats siblings alike",
          lambda: allowlist(False), lambda: allowlist(True)),
+        ("the first scan is not charged", "sweep: units", lambda: scan(1), lambda: scan(0)),
+        ("2n - E is taken for a measure that never falls", "limit: a measure of the graph never falls",
+         lambda: never_falls(lambda n, links: n + links), lambda: never_falls(lambda n, links: 2*n - links)),
         ("a coordinate that B lacks settles the answer", "OV: empty cover",
          lambda: ov_covers(*lacking), lambda: ov_covers(*lacking, "unused coordinate")),
         ("an isolated vertex keeps its copies", "triangle: linear size",
