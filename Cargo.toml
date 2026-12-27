@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/deve-desktop", "crates/deve-shell", "crates/deve-local", "apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor", "crates/deve-render", "crates/deve-client"]
+members = ["apps/deve-desktop", "crates/deve-shell", "crates/deve-local", "apps/deve", "crates/deve-model", "crates/deve-crdt", "crates/deve-ledger", "crates/deve-core", "crates/deve-proto-bench", "crates/deve-protocol", "crates/deve-editor", "crates/deve-render", "crates/deve-client", "crates/deve-i18n"]
 # Evidence tools with heavy dependencies stay out of the workspace gates.
 exclude = ["tools/loro-diff"]
 resolver = "3"
@@ -13,6 +13,9 @@ repository = "https://github.com/Develata/Deve-Notebook.git"
 publish = false
 
 [workspace.dependencies]
+# ADR 0023: read catalogues at build time and in generator tests only.
+# No parser or TOML data structure in a client or on the server.
+toml = { version = "=1.2.3", default-features = false, features = ["parse", "serde", "std"] }
 # macOS desktop only. AppKit window, run loop, mapped system fonts and
 # two IOSurfaces per visible panel. No additional server memory.
 memmap2 = "=0.9.12"
