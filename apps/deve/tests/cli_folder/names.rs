@@ -473,3 +473,38 @@ fn a_kill_while_parked_cannot_strand_a_late_write_behind_two_occupied_names() {
         store.close().unwrap();
     }
 }
+
+#[test]
+fn an_outside_change_of_case_or_unicode_spelling_is_still_a_rename() {
+    let f = folder();
+    let host = root(&f);
+    let id = create(&f, "/café.md");
+    edit(&f, "/café.md", 0, 0, "note");
+    scan(&f);
+    stop(host);
+    let dir = notes(&f);
+    let initial = outside(&f, "").pop().unwrap();
+    let requested = if initial == "café.md" {
+        "cafe\u{301}.md"
+    } else {
+        "CAFÉ.md"
+    };
+    fs::rename(dir.join(&initial), dir.join("via")).unwrap();
+    fs::rename(dir.join("via"), dir.join(requested)).unwrap();
+    let mut actual = outside(&f, "").pop().unwrap();
+    if initial == actual {
+        fs::rename(dir.join(&initial), dir.join("via")).unwrap();
+        fs::rename(dir.join("via"), dir.join("CAFÉ.md")).unwrap();
+        actual = outside(&f, "").pop().unwrap();
+    }
+    assert_ne!(initial, actual);
+    let current = format!("/{actual}");
+    for _ in 0..2 {
+        let host = root(&f);
+        scan(&f);
+        assert_eq!(resolve(&f, &current), id);
+        both(&f, &actual, "note");
+        authors(&f, &current, 1, 0);
+        stop(host);
+    }
+}

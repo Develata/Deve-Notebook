@@ -17,7 +17,58 @@ pub(super) struct Pass<'a, F: Files> {
     pub report: &'a mut Report,
 }
 
-type Homes = BTreeMap<(NodeId, String, NodeKind), NodeId>;
+type Slots = BTreeMap<(NodeKind, u64, Option<Time>), NodeId>;
+
+#[derive(Default)]
+struct Proposals {
+    names: BTreeMap<(String, NodeKind), NodeId>,
+    slots: Option<Slots>,
+}
+
+#[derive(Default)]
+pub(super) struct Homes(BTreeMap<NodeId, Proposals>);
+
+impl Homes {
+    // Use the volume's definition of "taken", including its spelling
+    // of a composed character. This compares two lookups in this scan,
+    // never an inode from a past scan on a volume without identity.
+    pub fn get(
+        &mut self,
+        parent: NodeId,
+        fs: &impl Files,
+        walk: &Walk,
+        i: usize,
+    ) -> Option<NodeId> {
+        use crate::folder::files::Kind as FileKind;
+        let group = self.0.get_mut(&parent)?;
+        let dir = walk.paths[i].parent()?;
+        let slots = group.slots.get_or_insert_with(|| {
+            let mut slots = Slots::new();
+            for ((name, kind), &node) in &group.names {
+                let Ok(stat) = fs.stat(&dir.join(name)) else {
+                    continue;
+                };
+                if !matches!(
+                    (*kind, stat.kind, stat.links),
+                    (NodeKind::Doc, FileKind::File, 1) | (NodeKind::Dir, FileKind::Directory, _)
+                ) {
+                    continue;
+                }
+                let key = (*kind, stat.id.inode, stat.id.birth);
+                slots
+                    .entry(key)
+                    .and_modify(|n| *n = (*n).min(node))
+                    .or_insert(node);
+            }
+            slots
+        });
+        let entry = &walk.listing.entries[i];
+        slots
+            .get(&(entry.kind, entry.file.inode, entry.file.birth))
+            .or_else(|| group.names.get(&(entry.name.clone(), entry.kind)))
+            .copied()
+    }
+}
 
 pub(super) fn mark(record: &Record, kind: Kind) -> Option<Mark> {
     let heads = record
@@ -38,12 +89,18 @@ pub(super) fn mark(record: &Record, kind: Kind) -> Option<Mark> {
 }
 
 pub(super) fn homes(tree: &Tree, catalog: &Catalog) -> Homes {
-    let mut homes = Homes::new();
+    let mut homes = Homes::default();
     for &id in &tree.live {
         if !catalog.rows.contains_key(&id) && !catalog.opens.contains_key(&id) {
             let node = &tree.nodes[&id];
             if let Some(name) = proposals(id, node.kind, &node.at.name, false).next() {
-                homes.entry((node.at.parent, name, node.kind)).or_insert(id);
+                homes
+                    .0
+                    .entry(node.at.parent)
+                    .or_default()
+                    .names
+                    .entry((name, node.kind))
+                    .or_insert(id);
             }
         }
     }
@@ -52,7 +109,7 @@ pub(super) fn homes(tree: &Tree, catalog: &Catalog) -> Homes {
 
 impl<F: Files> Pass<'_, F> {
     pub fn prepare(&mut self) -> Result<names::Scan> {
-        let homes = homes(self.tree, self.catalog);
+        let mut homes = homes(self.tree, self.catalog);
         let necessary = self.walk.necessary(self.pairs);
         let mut owner = BTreeMap::new();
         for (i, entry) in self.walk.listing.entries.iter().enumerate() {
@@ -64,7 +121,7 @@ impl<F: Files> Pass<'_, F> {
                     Some(index) => owner.get(&index).copied(),
                 };
                 if let Some(Parent::Existing(parent)) = parent
-                    && let Some(&id) = homes.get(&(parent, entry.name.clone(), entry.kind))
+                    && let Some(id) = homes.get(parent, self.fs, self.walk, i)
                 {
                     self.report.busy.insert(id, self.walk.stats[i]);
                 }
@@ -109,7 +166,7 @@ impl<F: Files> Pass<'_, F> {
                     .insert(self.walk.paths[i].clone(), *code);
                 continue;
             } else {
-                self.new_file(parent, i, &homes)?
+                self.new_file(parent, i, &mut homes)?
             };
             if entry.kind == NodeKind::Dir {
                 owner.insert(i, assigned);
@@ -118,10 +175,10 @@ impl<F: Files> Pass<'_, F> {
         self.absences()
     }
 
-    fn new_file(&mut self, parent: Parent, i: usize, homes: &Homes) -> Result<Parent> {
+    fn new_file(&mut self, parent: Parent, i: usize, homes: &mut Homes) -> Result<Parent> {
         let entry = &self.walk.listing.entries[i];
         if let Parent::Existing(dir) = parent
-            && let Some(&id) = homes.get(&(dir, entry.name.clone(), entry.kind))
+            && let Some(id) = homes.get(dir, self.fs, self.walk, i)
         {
             let at = Place {
                 parent: dir,

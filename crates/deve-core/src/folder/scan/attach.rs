@@ -106,7 +106,7 @@ impl<F: Files> Bound<'_, F> {
             ..Preview::default()
         };
         let mut send = visible(&tree, &catalog, &rules);
-        let homes = incoming::homes(&tree, &catalog);
+        let mut homes = incoming::homes(&tree, &catalog);
         let mut dirs = BTreeMap::new();
         // Fold each frontier while it is on the reader. Do not hold
         // every document's heads in memory for a large empty export.
@@ -132,7 +132,7 @@ impl<F: Files> Bound<'_, F> {
             };
             let home = tracked
                 .map(|r| r.node)
-                .or_else(|| homes.get(&(parent?, item.name.clone(), item.kind)).copied());
+                .or_else(|| homes.get(parent?, self.fs, &walk, i));
             if item.kind == NodeKind::Dir {
                 if let Some(id) = home {
                     dirs.insert(i, id);

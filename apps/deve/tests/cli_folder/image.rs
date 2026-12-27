@@ -187,3 +187,110 @@ fn folder_attach_refused() {
         stop(host);
     });
 }
+
+fn operations(f: &Fixture) -> usize {
+    let store = f.open();
+    let n = store.table_rows("ops").unwrap().len();
+    store.close().unwrap();
+    n
+}
+
+#[test]
+fn hfs_directory_spelling_is_not_a_tree_move() {
+    volume("HFS+", |mount| {
+        let f = with_editor();
+        let host = root(&f);
+        commits(&f, &["dir", "create"], &["--path", "/café"]);
+        let folder = resolve(&f, "/café");
+        let doc = create(&f, "/café/été.md");
+        edit(&f, "/café/été.md", 0, 0, "first");
+        let flat = create(&f, "/café.md");
+        edit(&f, "/café.md", 0, 0, "second");
+        stop(host);
+        let before = operations(&f);
+        let dir = mount.join("notes");
+        fs::create_dir(&dir).unwrap();
+        std::os::unix::fs::symlink(&dir, notes(&f)).unwrap();
+        bind(&f, &dir);
+        for _ in 0..2 {
+            let host = root(&f);
+            scan(&f);
+            let listed = |here: &Path| {
+                fs::read_dir(here)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert!(listed(&dir).contains(&"cafe\u{301}.md".into()));
+            assert!(listed(&dir).contains(&"cafe\u{301}".into()));
+            assert!(listed(&dir.join("café")).contains(&"e\u{301}te\u{301}.md".into()));
+            assert_eq!(resolve(&f, "/café"), folder);
+            assert_eq!(resolve(&f, "/café/été.md"), doc);
+            assert_eq!(resolve(&f, "/café.md"), flat);
+            both(&f, "café/été.md", "first");
+            both(&f, "café.md", "second");
+            stop(host);
+            assert_eq!(operations(&f), before);
+        }
+        let host = root(&f);
+        commits(
+            &f,
+            &["tree", "rename"],
+            &["--id", &flat, "--name", "résumé.md"],
+        );
+        commits(
+            &f,
+            &["tree", "rename"],
+            &["--id", &folder, "--name", "dépôt"],
+        );
+        edit(&f, "/dépôt/été.md", 5, 0, " app");
+        scan(&f);
+        stop(host);
+        assert_eq!(operations(&f), before + 3);
+        fs::rename(dir.join("résumé.md"), dir.join("user.md")).unwrap();
+        let host = root(&f);
+        scan(&f);
+        assert_eq!(resolve(&f, "/user.md"), flat);
+        assert_eq!(resolve(&f, "/dépôt/été.md"), doc);
+        both(&f, "dépôt/été.md", "first app");
+        both(&f, "user.md", "second");
+        stop(host);
+        assert_eq!(operations(&f), before + 4);
+    });
+}
+
+#[test]
+fn an_equal_existing_hfs_path_binds_without_a_second_node_or_an_alias() {
+    volume("HFS+", |mount| {
+        let f = with_editor();
+        let host = root(&f);
+        commits(&f, &["dir", "create"], &["--path", "/café"]);
+        let doc = create(&f, "/café/été.md");
+        edit(&f, "/café/été.md", 0, 0, "initial");
+        let flat = create(&f, "/café.md");
+        edit(&f, "/café.md", 0, 0, "flat");
+        stop(host);
+        let dir = mount.join("notes");
+        fs::create_dir_all(dir.join("café")).unwrap();
+        fs::write(dir.join("café/été.md"), "initial").unwrap();
+        fs::write(dir.join("café.md"), "flat").unwrap();
+        std::os::unix::fs::symlink(&dir, notes(&f)).unwrap();
+        let before = operations(&f);
+        let host = root(&f);
+        let count = super::attach::attach(&f, &dir);
+        assert!(count.contains("0 incoming, 0 outgoing, 2 equal"), "{count}");
+        stop(host);
+        for _ in 0..2 {
+            let host = root(&f);
+            scan(&f);
+            assert_eq!(resolve(&f, "/café/été.md"), doc);
+            assert_eq!(resolve(&f, "/café.md"), flat);
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+            assert_eq!(fs::read_dir(dir.join("café")).unwrap().count(), 1);
+            both(&f, "café/été.md", "initial");
+            both(&f, "café.md", "flat");
+            stop(host);
+            assert_eq!(operations(&f), before);
+        }
+    });
+}

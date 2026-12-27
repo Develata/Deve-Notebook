@@ -116,6 +116,9 @@ impl Rename {
             if !tried.insert(leaf.clone()) {
                 continue;
             }
+            let Some(leaf) = spelling(fs, leaf)? else {
+                continue;
+            };
             let path = self.to.with_file_name(&leaf);
             if rules.ignored(&path, dir) {
                 continue;
@@ -124,7 +127,6 @@ impl Rename {
                 Ok(Some(_)) => continue,
                 Err(Error::Io(e)) if invalid_spelling(&e) => continue,
                 Err(e) => return Err(e),
-                Ok(None) if !accepts(fs, &leaf)? => continue,
                 Ok(None) => {}
             }
             self.to = path;

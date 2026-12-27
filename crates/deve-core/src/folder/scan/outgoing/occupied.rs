@@ -73,7 +73,10 @@ pub(in crate::folder::scan) fn split<F: Files>(
                 info.at.clone()
             } else {
                 let mut found = None;
-                for name in proposals(id, NodeKind::Doc, &info.at.name, false) {
+                for proposal in proposals(id, NodeKind::Doc, &info.at.name, false) {
+                    let Some(name) = spelling(fs, proposal)? else {
+                        continue;
+                    };
                     if !rules.ignored(&to.join(&name), false)
                         && stat(fs, &to.join(&name))?.is_none()
                     {

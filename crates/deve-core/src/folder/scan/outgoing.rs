@@ -18,24 +18,36 @@ fn invalid_spelling(error: &std::io::Error) -> bool {
     )
 }
 
-// On APFS, stat of an unassigned scalar can return ENOENT, then
-// rename or mkdir rejects exactly the same leaf with EILSEQ. Probe
-// a new non-ASCII spelling in the private staging area first. O_EXCL
-// protects any earlier file. A crash leaves an ordinary unused stage.
-fn accepts(fs: &impl Files, leaf: &str) -> Result<bool> {
+// APFS can reject a name at create after stat reported ENOENT.
+// HFS+ can accept it but return a different byte spelling. Ask this
+// directory's volume about both before we put the name in an open row.
+// O_EXCL protects earlier stages. A kill leaves an unused stage.
+fn spelling(fs: &impl Files, leaf: String) -> Result<Option<String>> {
     if leaf.is_ascii() {
-        return Ok(true);
+        return Ok(Some(leaf));
     }
-    let probe = Path::new(publish::NEW).join(leaf);
-    match fs.create(&probe, &[], 0o600, None) {
-        Ok(_) => {
-            fs.remove(&probe, false)?;
-            Ok(true)
+    let dir = Path::new(publish::NEW);
+    let probe = dir.join(&leaf);
+    let made = match fs.create(&probe, &[], 0o600, None) {
+        Ok(file) => file,
+        Err(e) if invalid_spelling(&e) || e.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Ok(None);
         }
-        Err(e) if invalid_spelling(&e) => Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
-        Err(e) => Err(e.into()),
-    }
+        Err(e) => return Err(e.into()),
+    };
+    let observed = (|| {
+        for item in fs.list(dir)? {
+            if item == leaf.as_str() {
+                return Ok(Some(leaf));
+            }
+            if fs.stat(&dir.join(&item))?.id == made.id {
+                return item.into_string().map(Some).map_err(|_| BLOCKED);
+            }
+        }
+        Err(Error::Stale)
+    })();
+    fs.remove(&probe, false)?;
+    observed
 }
 
 struct Project<'a, 'fs, F: Files, W: Writer> {
@@ -389,14 +401,25 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                 if taken && tried.len() == 1 {
                     continue;
                 }
-                let at = Place {
+                let mut at = Place {
                     parent: node.at.parent,
                     name,
                 };
-                let path = self.catalog.path(&at)?;
+                let mut path = self.catalog.path(&at)?;
                 if self.rules.ignored(&path, node.kind == NodeKind::Dir) {
                     return Err(Error::Code(Code::Ignored));
                 }
+                let Some(written) = spelling(fs, at.name)? else {
+                    ascii_only = true;
+                    continue;
+                };
+                if path.file_name() != Some(written.as_ref()) {
+                    path.set_file_name(&written);
+                    if self.rules.ignored(&path, node.kind == NodeKind::Dir) {
+                        return Err(Error::Code(Code::Ignored));
+                    }
+                }
+                at.name = written;
                 if (missing || source.as_ref() != Some(&path)) && self.claimed.contains(&path) {
                     continue;
                 }
@@ -425,10 +448,6 @@ impl<F: Files, W: Writer> Project<'_, '_, F, W> {
                     Ok(Some(_)) => continue,
                     Err(Error::Io(e)) if invalid_spelling(&e) => continue,
                     Err(e) => return Err(e),
-                    Ok(None) if !accepts(fs, &at.name)? => {
-                        ascii_only = true;
-                        continue;
-                    }
                     Ok(None) => {}
                 }
                 selected = Some((at, path));
