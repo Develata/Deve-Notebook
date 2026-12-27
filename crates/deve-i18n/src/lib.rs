@@ -6,7 +6,10 @@
 
 #![forbid(unsafe_code)]
 
+mod errors;
 mod time;
+
+pub use errors::error;
 
 /// The two catalogues shipped with Deve.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
