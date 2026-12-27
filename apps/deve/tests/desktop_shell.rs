@@ -510,6 +510,7 @@ fn refuse(s: &mut Shell, w: &str) {
 }
 fn late(s: &mut Shell) {
     let before = read(s);
+    let count = s.refused().len();
     for c in [
         Call::Insert("late".into(), None),
         Call::Mark("late".into(), 0..0, None),
@@ -518,7 +519,203 @@ fn late(s: &mut Shell) {
         assert_eq!(ime(s, c), Answer::None);
     }
     assert_eq!(read(s), before);
+    assert_eq!(s.refused().len(), count);
 }
+#[test]
+fn composition_candidate_rect() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, long_text()).await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Scroll(0., 3000.));
+        assert!(s.offset().unwrap().0 > 500.);
+        mark(&mut s, "ni");
+        let Answer::Rect(r, Some(span)) = ime(&mut s, Call::Rect(Some(0..2))) else {
+            panic!("no candidate rectangle");
+        };
+        assert_eq!(span, 0..2);
+        let frame = s.panels()[PanelId::Field as usize].frame.unwrap();
+        assert!(r.y >= frame.y && r.y < frame.y + frame.height);
+        assert!(s.caret().is_some());
+        // The first part of a long preedit has scrolled out of the field.
+        let word = "a".repeat(5000);
+        ime(&mut s, Call::Mark(word, 5000..5000, None));
+        let Answer::Rect(end, _) = ime(&mut s, Call::Rect(None)) else {
+            panic!("no preedit caret");
+        };
+        assert_eq!(ime(&mut s, Call::At(end.x, end.y)), Answer::Index(5000));
+        ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn discard_requires_a_visible_refusal() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "ni");
+        drop(a);
+        drop(host);
+        until(&mut s, |_, m| m.contains("paused")).await;
+        assert!(!s.enabled(DiscardRefused));
+        s.handle(0, Event::Command(DiscardRefused));
+        assert_eq!(ime(&mut s, Call::Marked), Answer::Range(0..2));
+        commit(&mut s, "你");
+        assert_eq!(s.refused().next(), Some("你"));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn discard_updates_backup() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        mark(&mut s, "abc");
+        ime(&mut s, Call::Insert("甲".into(), Some(1..2)));
+        assert_eq!(read(&mut s).0, "body");
+        assert_eq!(s.refused().next(), Some("甲"));
+        refuse(&mut s, "乙");
+        assert!(s.lines().any(|l| l == "Not in the document (2)  甲"));
+        let backups = std::rc::Rc::new(std::cell::Cell::new(0));
+        let log = backups.clone();
+        s.observe_handoff(move |request| {
+            if let deve_editor::Request::Backup(kept) = request {
+                assert_eq!(kept.len(), 1);
+                assert!(!kept[0].perhaps && kept[0].edit.is_none());
+                assert_eq!(kept[0].words[0].come, "乙");
+                log.set(log.get() + 1);
+            }
+        });
+        s.handle(0, Event::Command(DiscardRefused));
+        assert_eq!(backups.get(), 1);
+        assert!(s.lines().any(|l| l == "Not in the document (1)  乙"));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn discard_during_leave() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "留");
+        s.handle(0, Event::Insert("z".into()));
+        s.handle(0, Event::Close);
+        assert_eq!(ime(&mut s, Call::Key), Answer::None);
+        assert!(!s.enabled(DiscardRefused));
+        s.handle(0, Event::Command(DiscardRefused));
+        assert_eq!(s.refused().next(), Some("留"));
+        assert_eq!(decision(&mut s, 1).await, Effect::Quit);
+        t.await.unwrap();
+    });
+}
+
+#[test]
+fn discard_after_backup_failure() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        let home = f.base.path().join("client");
+        common::mode(&home, 0o500);
+        refuse(&mut s, "你好");
+        until(&mut s, |_, m| {
+            m.contains("Retrying the local backup") || m == "Saved"
+        })
+        .await;
+        assert!(read(&mut s).1.contains("Retrying the local backup"));
+        assert!(!s.enabled(DiscardRefused));
+        common::mode(&home, 0o700);
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn composition_exact_commit() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Mode(Mode::Split));
+        mark(&mut s, "字");
+        ime(&mut s, Call::Unmark);
+        assert_eq!(read(&mut s).0, "字body");
+        mark(&mut s, "a\nb");
+        s.handle(0, Event::Press(600., 55., 1, false));
+        assert_eq!(read(&mut s).0, "字a\nbbody");
+        assert!(read(&mut s).1.contains("Preview"));
+        assert!(!s.enabled(Paste));
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn put_has_own_undo() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (mut s, t) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "b");
+        s.handle(0, Event::Insert("a".into()));
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(read(&mut s).0, "abbody");
+        until(&mut s, |_, m| m == "Saved").await;
+        s.handle(0, Event::Command(Undo));
+        until(&mut s, |_, m| m == "Saved").await;
+        assert_eq!(read(&mut s).0, "abody");
+        close(&mut s, t).await;
+    });
+}
+
+#[test]
+fn put_reports_handoff_failure() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut a, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut a, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
+        until(&mut s, |_, m| m == "Saved").await;
+        refuse(&mut s, "b");
+        s.handle(0, Event::Insert("a".into()));
+        // Putting back flushes the earlier typing with the new backup.
+        // After shutdown the client can still take the backup alone.
+        app.shutdown();
+        s.handle(0, Event::Command(PutRefused));
+        assert_eq!(read(&mut s).0, "abbody");
+        assert!(read(&mut s).1.contains("Not saved"));
+        assert!(!s.enabled(Paste));
+        close(&mut s, task).await;
+    });
+}
+
 #[test]
 fn composition_focus_and_late_calls() {
     run(async {
@@ -553,6 +750,7 @@ fn composition_focus_and_late_calls() {
         s.handle(0, Event::Press(layer.x + 1., layer.y + 1., 1, false));
         assert_eq!(read(&mut s).0, "body");
         ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        assert_eq!(read(&mut s).1, "Saved");
         ime(&mut s, Call::Key);
         assert_eq!(read(&mut s).1, "Saved");
         mark(&mut s, "甲");
@@ -599,6 +797,7 @@ fn composition_survives_empty_mark_in_pause() {
         drop(host);
         until(&mut s, |_, m| m.contains("paused")).await;
         ime(&mut s, Call::Mark(String::new(), 0..0, None));
+        ime(&mut s, Call::Unmark);
         commit(&mut s, "你");
         commit(&mut s, "ignored");
         assert_eq!(s.refused().collect::<Vec<_>>(), ["你"]);
@@ -624,6 +823,33 @@ fn composition_survives_empty_mark_in_pause() {
         close(&mut s, t).await;
     })
 }
+#[test]
+fn empty_callbacks_leave_the_commit_open() {
+    run(async {
+        for call in [
+            Call::Insert(String::new(), None),
+            Call::Command("cancelOperation:".into()),
+            Call::Command("moveLeft:".into()),
+        ] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut a, _) = host.client().await;
+            let (doc, _) = make_doc(&f, &mut a, "body").await;
+            let (mut s, t) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            mark(&mut s, "ni");
+            drop(a);
+            drop(host);
+            until(&mut s, |_, m| m.contains("paused")).await;
+            ime(&mut s, Call::Mark(String::new(), 0..0, None));
+            ime(&mut s, call.clone());
+            commit(&mut s, "你");
+            assert_eq!(s.refused().collect::<Vec<_>>(), ["你"], "{call:?}");
+            close(&mut s, t).await;
+        }
+    });
+}
+
 #[test]
 fn composition_too_large_to_put_stays_available() {
     run(async {
@@ -691,6 +917,8 @@ fn refused_survives_close_and_disk_failure() {
         common::mode(&home, 0o500);
         s.handle(0, Event::Close);
         assert_eq!(decision(&mut s, 1).await, Effect::Stay);
+        assert!(read(&mut s).1.contains("close again"));
+        assert!(!s.enabled(DiscardRefused));
         assert!(matches!(clipboard(&mut s,CopyRefused),Some(Effect::Write(_,w)) if w=="你好"));
         common::mode(&home, 0o700);
         close(&mut s, t).await;
@@ -1226,10 +1454,13 @@ fn leave_after_a_failed_send_skips_the_wait_but_keeps_the_text() {
         s.handle(0, Event::Insert("word".into()));
         // The client now rejects Submit but accepts Backup. End the batch
         // before polling the terminal notification.
+        mark(&mut s, "ni");
         app.shutdown();
         s.handle(0, Event::Front(false));
         assert!(read(&mut s).1.contains("Not saved"));
         assert!(!s.enabled(Paste));
+        commit(&mut s, "你");
+        assert_eq!(s.refused().next(), Some("你"));
         s.handle(0, Event::Close);
         assert_eq!(s.next_wake(), Some(10000));
         assert_eq!(decision(&mut s, 0).await, Effect::Quit);
@@ -1287,6 +1518,7 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             }
             arrived.notified().await;
             if end {
+                refuse(&mut s, "留");
                 app.shutdown();
                 until(&mut s, |_, m| m.contains("ClientShutdown")).await;
                 assert!(read(&mut s).1.contains("Undo"), "{}", read(&mut s).1);
@@ -1294,6 +1526,11 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
                 assert_eq!(read(&mut s).1, "Saving…");
             }
             s.handle(0, Event::Close);
+            if end {
+                // The delegate requested quit. Stay is synchronous here,
+                // but the application has not polled for its answer yet.
+                s.handle(0, Event::Command(CopyRefused));
+            }
             assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
             assert!(read(&mut s).1.contains("Close again"));
             s.handle(1001, Event::Close);

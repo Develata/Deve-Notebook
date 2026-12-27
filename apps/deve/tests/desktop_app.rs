@@ -252,15 +252,17 @@ mod cases {
         if let Some(raw) = std::env::var_os("DEVE_REPLAY") {
             traces.push(raw.into());
         }
-        let bad = fs::read_to_string(root.join("ranges.jsonl"))
-            .unwrap()
-            .replace("[4,5]", "[3,5]");
-        {
+        let good = fs::read_to_string(root.join("ranges.jsonl")).unwrap();
+        for bad in [
+            good.replace("[4,5]", "[3,5]"),
+            good.replace("😀你好", "😀错"),
+        ] {
+            assert_ne!(bad, good);
             let text = "中a😀be\u{301}文";
             let (f, p, doc, _) = page_with(text);
             let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
             wait(&app, Role::TextRun, text);
-            assert!(app.replay(&bad).is_err(), "accepted wrong marked range");
+            assert!(app.replay(&bad).is_err(), "accepted a corrupted trace");
             close(app);
         }
         for path in traces {
@@ -432,10 +434,15 @@ mod cases {
         assert!(after.1 > before.1);
         app.insert("late", None);
         assert_eq!(body(&app), "z中文");
+        let calls = app.activity().2;
         app.key();
+        assert!(app.activity().2 > calls);
+        app.insert("a", None);
+        assert_eq!(body(&app), "za中文");
         assert_eq!(status(&app), "Saving…");
         app.front(false);
         wait(&app, Role::Status, "Saved");
+        app.command("deleteBackward:");
         app.command("deleteBackward:");
         assert_eq!(status(&app), "Saving…");
         app.front(false);
