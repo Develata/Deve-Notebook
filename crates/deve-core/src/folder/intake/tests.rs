@@ -310,7 +310,7 @@ fn a_late_file_write_uses_its_own_version_even_if_the_document_advanced() {
     assert_eq!(std::fs::read(root.join(p)).unwrap(), b"base plus");
     assert!(matches!(
         changed
-            .retire(&active, &mut e, Some(TIME + 800_000))
+            .retire(&mut active, &mut e, Some(TIME + 800_000))
             .unwrap(),
         publish::Inspection::Retire(_)
     ));

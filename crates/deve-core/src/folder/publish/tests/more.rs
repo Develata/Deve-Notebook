@@ -37,7 +37,7 @@ fn a_live_descriptor_and_a_mapping_can_still_write_after_the_exchange() {
         } else {
             NOW + WAIT - 1
         };
-        let held = old.retire(&active, &mut writer, Some(later)).unwrap();
+        let held = old.retire(&mut active, &mut writer, Some(later)).unwrap();
         assert!(matches!(held, Inspection::Waiting { .. }), "{held:?}");
         if let Some(mut mapping) = mapping {
             mapping.write_first(b'X').unwrap();
@@ -48,7 +48,7 @@ fn a_live_descriptor_and_a_mapping_can_still_write_after_the_exchange() {
         }
         drop(handle);
         assert!(matches!(
-            old.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            old.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
             Inspection::Changed(_)
         ));
         assert_eq!(text(&fs, &old.path()), BEFORE.replacen('m', "X", 1));
@@ -83,13 +83,15 @@ fn hfs_plus_publishes_both_names_durably_without_an_exchange() {
         assert_eq!(text(fs, p), AFTER);
         assert!(fs.stat(p).unwrap().mtime.seconds >= first.mtime.seconds + 2);
         drop(active);
-        let active = Bound::start(fs, &mut writer, |_| {}).unwrap();
+        let mut active = Bound::start(fs, &mut writer, |_| {}).unwrap();
         assert_eq!(
             snapshot(&active, &writer).record.unwrap().file,
             fs.stat(p).unwrap().id
         );
         assert!(matches!(
-            displaced.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            displaced
+                .retire(&mut active, &mut writer, Some(LATER))
+                .unwrap(),
             Inspection::Retire(_)
         ));
     });
@@ -239,18 +241,18 @@ fn unknown_open_state_never_exceeds_the_count_or_rate_and_never_forgets_before_s
     ));
     let file = files.iter().min_by_key(|f| f.row.since).unwrap();
     assert!(matches!(
-        file.retire(&active, &mut writer, None).unwrap(),
+        file.retire(&mut active, &mut writer, None).unwrap(),
         Inspection::Waiting { timed: true }
     ));
     fs.calls.borrow_mut().clear();
     // stat, fingerprint, stat, remove, then failed directory sync
     fs.fail.set(Some(5));
-    assert!(file.retire(&active, &mut writer, Some(LATER)).is_err());
+    assert!(file.retire(&mut active, &mut writer, Some(LATER)).is_err());
     fs.fail.set(None);
     assert!(stat(&fs, &file.path()).unwrap().is_none());
     assert_eq!(old(&active, &writer).len(), 21);
     assert_eq!(
-        file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
         Inspection::Retire(None)
     );
     assert_eq!(old(&active, &writer).len(), 20);
@@ -458,14 +460,14 @@ fn an_external_save_survives_every_stop_after_the_rename_takes_it() {
                 if let Failure::Power(power) = failure {
                     fs.power(power);
                 }
-                let active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
+                let mut active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
                 recover(&active, &mut writer).unwrap();
                 let p = Path::new(P);
                 let mut count =
                     usize::from(stat(&fs, p).unwrap().is_some() && text(&fs, p) == EDIT);
                 for item in old(&active, &writer) {
                     if matches!(
-                        item.retire(&active, &mut writer, Some(LATER)).unwrap(),
+                        item.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
                         Inspection::Changed(_)
                     ) {
                         assert_eq!(text(&fs, &item.path()), EDIT);
@@ -567,7 +569,7 @@ fn a_negative_process_list_cannot_authorize_unlinking_an_open_file() {
             .publish(&mut writer, || Some(NOW))
             .unwrap();
         let file = old(&active, &writer).pop().unwrap();
-        let seen = file.retire(&active, &mut writer, Some(LATER));
+        let seen = file.retire(&mut active, &mut writer, Some(LATER));
         assert!(
             matches!(seen, Ok(Inspection::Waiting { .. })),
             "{how:?} {seen:?}"
@@ -576,7 +578,7 @@ fn a_negative_process_list_cannot_authorize_unlinking_an_open_file() {
         assert_eq!(old(&active, &writer).len(), 1);
         drop(handle);
         assert!(matches!(
-            file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
             Inspection::Retire(_)
         ));
         assert!(old(&active, &writer).is_empty());

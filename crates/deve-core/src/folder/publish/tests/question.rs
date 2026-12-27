@@ -29,7 +29,7 @@ fn the_question_precedes_the_read_and_both_unlinks_are_guarded() {
     let (_dir, mut writer, _) = fixture();
     for way in [Strategy::Exchange, Strategy::TwoRenames] {
         let fs = Faults::new();
-        let (active, file) = displaced(&fs, &mut writer, way);
+        let (mut active, file) = displaced(&fs, &mut writer, way);
         let path = file.path();
         let link = second(&file);
         // Group permission used to force a ten minute wait even when
@@ -41,7 +41,7 @@ fn the_question_precedes_the_read_and_both_unlinks_are_guarded() {
         .unwrap();
         let outcome = file
             .retire(
-                &active,
+                &mut active,
                 &mut Scheduled {
                     engine: &mut writer,
                     fs: &fs,
@@ -104,12 +104,13 @@ fn einval_in_the_trial_gives_a_timed_plain_unlink() {
     let file = old(&active, &writer).pop().unwrap();
     fs.calls.take();
     assert_eq!(
-        file.retire(&active, &mut writer, Some(NOW + WAIT - 1))
+        file.retire(&mut active, &mut writer, Some(NOW + WAIT - 1))
             .unwrap(),
         Inspection::Waiting { timed: true }
     );
     assert!(matches!(
-        file.retire(&active, &mut writer, Some(NOW + WAIT)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(NOW + WAIT))
+            .unwrap(),
         Inspection::Retire(Some(_))
     ));
     let trace = fs.calls.take();
@@ -123,28 +124,72 @@ fn einval_in_the_trial_gives_a_timed_plain_unlink() {
 }
 
 #[test]
-fn only_a_denied_question_can_start_the_grace_period() {
+fn unsupported_in_service_corrects_the_binding_and_waits_ten_minutes() {
+    for errno in [libc::EINVAL, libc::ENOTSUP, libc::ENOSYS] {
+        let (_root, mut writer, _) = fixture();
+        let fs = Faults::new();
+        let (mut active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
+        fs.link_error.set(Some(errno));
+        assert_eq!(
+            file.retire(&mut active, &mut writer, Some(NOW + WAIT - 1))
+                .unwrap(),
+            Inspection::Waiting { timed: true }
+        );
+        assert!(!active.row.can_ask);
+        assert!(!jobs::attached(&writer).unwrap().1.can_ask);
+        assert_eq!(text(&fs, &file.path()), BEFORE);
+        fs.link_error.set(Some(libc::EIO));
+        fs.calls.take();
+        {
+            let mut batch = active.batch(&mut writer, &fs.location().unwrap()).unwrap();
+            batch
+                .stage(
+                    &mut writer,
+                    target(),
+                    heads(3),
+                    BEFORE,
+                    Some(NOW + WAIT - 1),
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            file.retire(&mut active, &mut writer, Some(NOW + WAIT))
+                .unwrap(),
+            Inspection::Retire(Some(_))
+        ));
+        assert!(
+            !fs.calls
+                .borrow()
+                .iter()
+                .any(|(op, _)| matches!(*op, "link" | "remove idle"))
+        );
+    }
+}
+
+#[test]
+fn denial_is_local_and_io_failure_does_not_start_the_grace_period() {
     let (_root, mut writer, _) = fixture();
     let fs = Faults::new();
-    let (active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
+    let (mut active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
     for errno in [libc::EPERM, libc::EACCES] {
         fs.link_error.set(Some(errno));
         assert_eq!(
-            file.retire(&active, &mut writer, Some(NOW + WAIT - 1))
+            file.retire(&mut active, &mut writer, Some(NOW + WAIT - 1))
                 .unwrap(),
             Inspection::Waiting { timed: true }
         );
     }
     fs.link_error.set(Some(libc::EIO));
     assert!(matches!(
-        file.retire(&active, &mut writer, Some(LATER)),
+        file.retire(&mut active, &mut writer, Some(LATER)),
         Err(Error::Io(e)) if e.raw_os_error()==Some(libc::EIO)
     ));
     assert_eq!(old(&active, &writer).len(), 1);
     assert_eq!(text(&fs, &file.path()), BEFORE);
     fs.link_error.set(Some(libc::EPERM));
     assert!(matches!(
-        file.retire(&active, &mut writer, Some(NOW + WAIT)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(NOW + WAIT))
+            .unwrap(),
         Inspection::Retire(Some(_))
     ));
     assert!(fs.calls.borrow().contains(&("remove idle", file.path())));
@@ -155,7 +200,7 @@ fn only_a_denied_question_can_start_the_grace_period() {
 fn only_a_proved_second_name_is_ours_at_restart() {
     let (_dir, mut writer, _) = fixture();
     let fs = Faults::new();
-    let (active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
+    let (mut active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
     let link = second(&file);
     let root = fs.disk.location().unwrap();
     let extra = Path::new(NEW).join(format!("held-{}", hex(&[5; 16])));
@@ -171,7 +216,7 @@ fn only_a_proved_second_name_is_ours_at_restart() {
         assert_eq!(text(&fs, p), BEFORE);
     }
     assert_eq!(
-        file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
         Inspection::Waiting { timed: false }
     );
     fs.create(&link, b"something else", 0o600, None).unwrap();
@@ -229,7 +274,7 @@ fn interruption_during_busy_cleanup_preserves_the_writer_and_its_save() {
         }),
     ] {
         let fs = Faults::new();
-        let (active, file) = displaced(&fs, &mut writer, Strategy::TwoRenames);
+        let (mut active, file) = displaced(&fs, &mut writer, Strategy::TwoRenames);
         let path = file.path();
         let mut fd = std::fs::OpenOptions::new()
             .write(true)
@@ -237,7 +282,7 @@ fn interruption_during_busy_cleanup_preserves_the_writer_and_its_save() {
             .unwrap();
         let busy = Inspection::Waiting { timed: false };
         assert_eq!(
-            file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
             busy
         );
         let trace = fs.calls.take();
@@ -252,7 +297,7 @@ fn interruption_during_busy_cleanup_preserves_the_writer_and_its_save() {
             _ => fs.stop.set(Some(at)),
         }
         let result = catch_unwind(AssertUnwindSafe(|| {
-            file.retire(&active, &mut writer, Some(LATER))
+            file.retire(&mut active, &mut writer, Some(LATER))
         }));
         assert_eq!(
             result.is_err(),
@@ -266,18 +311,18 @@ fn interruption_during_busy_cleanup_preserves_the_writer_and_its_save() {
         if let Failure::Power(power) = fail {
             fs.power(power);
         }
-        let active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
+        let mut active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
         recover(&active, &mut writer).unwrap();
         assert_eq!(fs.disk.stat(&path).unwrap().links, 1);
         assert_eq!(
-            file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
             busy
         );
         fd.write_all(b"MY").unwrap();
         fd.sync_all().unwrap();
         drop(fd);
         assert!(matches!(
-            file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
             Inspection::Changed(_)
         ));
         assert_eq!(text(&fs, &path), "MY original words\n");
@@ -293,9 +338,9 @@ fn interruption_at_each_question_read_and_retirement_boundary() {
     let (_root, mut writer, _) = fixture();
     let count = {
         let fs = Faults::new();
-        let (active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
+        let (mut active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
         file.retire(
-            &active,
+            &mut active,
             &mut Scheduled {
                 engine: &mut writer,
                 fs: &fs,
@@ -321,7 +366,7 @@ fn interruption_at_each_question_read_and_retirement_boundary() {
     ] {
         for index in 1..=count {
             let fs = Faults::new();
-            let (active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
+            let (mut active, file) = displaced(&fs, &mut writer, Strategy::Exchange);
             match fail {
                 Failure::Before => fs.fail.set(Some(index)),
                 Failure::After => fs.fail_after.set(Some(index)),
@@ -329,7 +374,7 @@ fn interruption_at_each_question_read_and_retirement_boundary() {
             }
             let result = catch_unwind(AssertUnwindSafe(|| {
                 file.retire(
-                    &active,
+                    &mut active,
                     &mut Scheduled {
                         engine: &mut writer,
                         fs: &fs,
@@ -351,7 +396,7 @@ fn interruption_at_each_question_read_and_retirement_boundary() {
             if let Failure::Power(power) = fail {
                 fs.power(power);
             }
-            let active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
+            let mut active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
             let path = file.path();
             let remaining = old(&active, &writer);
             if fs.disk.stat(&path).is_ok() {
@@ -366,7 +411,7 @@ fn interruption_at_each_question_read_and_retirement_boundary() {
             for item in remaining {
                 assert!(
                     matches!(
-                        item.retire(&active, &mut writer, Some(NOW)).unwrap(),
+                        item.retire(&mut active, &mut writer, Some(NOW)).unwrap(),
                         Inspection::Retire(_)
                     ),
                     "{fail:?} {index}: {trace:?}"

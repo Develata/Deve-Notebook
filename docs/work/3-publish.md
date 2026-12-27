@@ -228,6 +228,7 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 | It cannot be asked, or the answer was wrong at `attach` (macOS 15, overlayfs) | **10 minutes** after it was displaced |
 | The host may not ask for this file, because it belongs to another user | the same 10 minutes |
 
+- **If the system no longer supports the question,** the host clears the binding’s stored capability and applies the same ten minutes. A denial affects that file only. An I/O error stops the operation.
 - **The ten minutes protect** a save that was under way at the swap, and a program that keeps the file open and writes again within them. **They do not protect** one that writes later than that: its text is lost, without a sign. The model reproduces this limit. Each editor that was tried opens the file for the save and closes it. A program that appends to a log does not, and one that maps the file may not.
 - **On macOS a list of the processes would not do here.** It leaves out those of other users, without an error, and once it missed one of the same user ([tried](../../experiments/projection-trials/RESULTS.md#a-file-that-is-open-while-it-is-replaced)). It stays for two uses where a wrong answer loses no text: whether [`P` is quiet](3-intake.md#when-a-text-is-taken), since a second name would change that file's ctime and its number of names, and who has a file open, for `status`.
 - **A crash while macOS is asked** leaves the second name in `new/`, which is emptied at the start. The file keeps its name in `old/`, which is durable before the row exists.

@@ -197,7 +197,7 @@ fn failure_does_not_acknowledge_the_bytes_or_authorize_overwriting_them() {
     assert_eq!(saved.row.expected, Fingerprint::of(&bytes));
     assert!(matches!(
         saved
-            .retire(&active, &mut e, Some(FIRST + 600_000))
+            .retire(&mut active, &mut e, Some(FIRST + 600_000))
             .unwrap(),
         publish::Inspection::Retire(_)
     ));
@@ -349,7 +349,15 @@ fn late_text_in_a_paused_old_file_is_not_an_edit_until_resume() {
     assert_eq!(before, e.store.table_rows("ops").unwrap());
     let pending = Displaced::read(&e, active.id, name).unwrap();
     assert!(matches!(
-        pending.inspect(&fs, false, Some(FIRST + 700_000)).unwrap(),
+        pending
+            .inspect(
+                &fs,
+                &mut e,
+                active.id,
+                &mut active.row,
+                Some(FIRST + 700_000)
+            )
+            .unwrap(),
         publish::Inspection::Changed(_)
     ));
     assert_eq!(std::fs::read(root.join(&path)).unwrap(), b"after");
@@ -454,7 +462,7 @@ fn a_kept_old_pause_outlasts_a_missing_public_file() {
     observe(&mut active, &mut e, node, item.path(), Some(name)).unwrap();
     Displaced::read(&e, active.id, name)
         .unwrap()
-        .retire(&active, &mut e, Some(FIRST + 600_000))
+        .retire(&mut active, &mut e, Some(FIRST + 600_000))
         .unwrap();
     assert!(!root.join(item.path()).exists());
     let before = e.store.table_rows("ops").unwrap();

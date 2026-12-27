@@ -9061,7 +9061,7 @@ tests = [
 
 [[flows]]
 id = "folder_old_files"
-outcome = "Unknown private files survive while grace periods, the 21-file limit, the old-file budget and the store reserve can delay publishing without blocking edits."
+outcome = "Unknown private files survive. Grace periods also apply when the open probe becomes unsupported. File count and space limits delay publishing without blocking edits."
 surface = "cli"
 due = "M2"
 spec = "docs/work/3-publish.md#The disk it costs"

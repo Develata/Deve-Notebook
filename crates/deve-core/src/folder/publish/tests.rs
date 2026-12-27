@@ -140,13 +140,13 @@ fn exact_bytes_and_later_mtime_then_no_second_write() {
         );
         assert_eq!(
             displaced
-                .retire(&active, &mut writer, Some(NOW + WAIT - 1))
+                .retire(&mut active, &mut writer, Some(NOW + WAIT - 1))
                 .unwrap(),
             Inspection::Waiting { timed: true }
         );
         assert!(matches!(
             displaced
-                .retire(&active, &mut writer, Some(NOW + WAIT))
+                .retire(&mut active, &mut writer, Some(NOW + WAIT))
                 .unwrap(),
             Inspection::Retire(Some(_))
         ));
@@ -224,7 +224,7 @@ enum Failure {
 
 // Only the quiet suffix can advance the clock and try again. Never
 // retry inside the numbered fault schedule or accept a changed file.
-fn finish_old(active: &Bound<'_, Faults>, writer: &mut Engine, now: u64) {
+fn finish_old(active: &mut Bound<'_, Faults>, writer: &mut Engine, now: u64) {
     'files: for file in old(active, writer) {
         let path = file.path();
         for pass in 0..3 {
@@ -319,7 +319,7 @@ fn an_open_file_can_delay_the_last_unlink_after_recovery() {
         fs.calls.borrow_mut().clear();
         recover(&active, &mut writer).unwrap();
         assert_eq!(
-            saved.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            saved.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
             Inspection::Waiting { timed: false }
         );
         let calls = fs.calls.take();
@@ -440,7 +440,7 @@ fn outside_save_after_look_is_never_disposed_of_as_staged() {
                     state::commit(&mut writer, active.id, &active.row, vec![changed]).unwrap();
                 }
                 drop(active);
-                let active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
+                let mut active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
                 recover(&active, &mut writer).unwrap();
                 assert_eq!(text(&fs, Path::new(P)), AFTER);
                 let files = old(&active, &writer);
@@ -452,7 +452,7 @@ fn outside_save_after_look_is_never_disposed_of_as_staged() {
                     (!close).then(|| Fingerprint::of(AFTER.as_bytes()))
                 );
                 assert!(matches!(
-                    file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+                    file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
                     Inspection::Changed(_)
                 ));
                 assert_eq!(text(&fs, &file.path()), outside);
@@ -493,13 +493,17 @@ fn in_the_gap_a_new_file_wins_the_exclusive_rename() {
     assert_eq!(text(&fs, p), "inside gap");
     let previous = Displaced::read(&writer, active.id, name).unwrap();
     assert!(matches!(
-        previous.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        previous
+            .retire(&mut active, &mut writer, Some(LATER))
+            .unwrap(),
         Inspection::Changed(_)
     ));
     assert_eq!(text(&fs, &previous.path()), "just before");
     let staged = Displaced::read(&writer, active.id, stage).unwrap();
     assert!(matches!(
-        staged.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        staged
+            .retire(&mut active, &mut writer, Some(LATER))
+            .unwrap(),
         Inspection::Retire(Some(_))
     ));
 }
@@ -597,13 +601,13 @@ fn the_last_link_and_a_late_write_both_matter() {
     let file = old(&active, &writer).pop().unwrap();
     fs.opened.set(Some(false));
     assert!(matches!(
-        file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
         Inspection::Waiting { .. }
     ));
     std::fs::remove_file(other).unwrap();
     fs.opened.set(Some(true));
     assert_eq!(
-        file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
         Inspection::Waiting { timed: false }
     );
     let late = "L".repeat(BEFORE.len());
@@ -611,7 +615,7 @@ fn the_last_link_and_a_late_write_both_matter() {
     fs.opened.set(Some(false));
     fs.calls.borrow_mut().clear();
     assert!(matches!(
-        file.retire(&active, &mut writer, Some(LATER)).unwrap(),
+        file.retire(&mut active, &mut writer, Some(LATER)).unwrap(),
         Inspection::Changed(_)
     ));
     assert_eq!(text(&fs, &saved), late);
@@ -677,7 +681,9 @@ fn space_is_reserved_before_staging_and_unknown_names_are_never_reused() {
     assert_eq!(files[0].name, n5);
     assert_eq!(text(&fs, &private(OLD, n1)), "");
     assert_eq!(text(&fs, &private(NEW, n2)), "unknown");
-    files[0].retire(&active, &mut writer, Some(LATER)).unwrap();
+    files[0]
+        .retire(&mut active, &mut writer, Some(LATER))
+        .unwrap();
     assert_eq!(text(&fs, &private(OLD, n1)), "");
 }
 

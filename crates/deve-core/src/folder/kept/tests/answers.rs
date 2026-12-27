@@ -107,11 +107,12 @@ fn an_old_copy_without_quota_stays_on_disk_until_its_bytes_can_be_kept() {
     assert!(matches!(got, Taken::Paused(Code::KeptFull)), "{got:?}");
     assert!(kept(&e, node, &next).is_none());
     drop(active);
-    let active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
     let old = Displaced::read(&e, active.id, name).unwrap();
     assert_eq!(old.row.expected, Fingerprint::of(&first));
     assert!(matches!(
-        old.retire(&active, &mut e, Some(FIRST + 601_000)).unwrap(),
+        old.retire(&mut active, &mut e, Some(FIRST + 601_000))
+            .unwrap(),
         publish::Inspection::Changed(_)
     ));
     assert_eq!(std::fs::read(root.join(old.path())).unwrap(), next);
@@ -131,7 +132,8 @@ fn an_old_copy_without_quota_stays_on_disk_until_its_bytes_can_be_kept() {
     let old = Displaced::read(&e, active.id, name).unwrap();
     assert_eq!(old.row.expected, Fingerprint::of(&next));
     assert!(matches!(
-        old.retire(&active, &mut e, Some(FIRST + 601_000)).unwrap(),
+        old.retire(&mut active, &mut e, Some(FIRST + 601_000))
+            .unwrap(),
         publish::Inspection::Retire(_)
     ));
     assert!(document(&e, active.id, node).pause.unwrap().old);

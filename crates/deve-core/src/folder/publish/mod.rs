@@ -356,15 +356,16 @@ impl<F: Files> Batch<'_, F> {
         let previous = change.before.record.as_ref();
         let last = previous.and_then(|r| r.doc.as_ref()?.published);
         let old = self.inventory.old(target.node);
-        let mut fallback = !self.row.can_ask;
+        let mut fallback = false;
         for &name in old {
             let old = Displaced::read(writer, self.id, name)?;
-            match old.inspect(self.fs, self.row.can_ask, now)? {
+            match old.inspect(self.fs, writer, self.id, self.row, now)? {
                 Inspection::Waiting { timed } => fallback |= timed,
                 Inspection::Retire(_) => {}
                 Inspection::Changed(_) => return Err(Error::Stale),
             }
         }
+        fallback |= !self.row.can_ask;
         if same {
             let file = file.expect("equal file exists");
             // Already there, possibly by the hand of another program.
