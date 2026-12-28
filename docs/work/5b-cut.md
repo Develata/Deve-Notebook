@@ -1,6 +1,6 @@
 # Phase 5b: a person deletes a document's old history
 
-- **Status:** draft 1, 2026-12-29, by Claude. Not reviewed, not signed, nothing is built.
+- **Status:** draft 2, 2026-12-29, by Claude. **Not checked:** the study and its review covered reports that travel outside the ledger and one trusted issuer. Here they are three ops of the ledger. The model runs in this form first ([§11](#11-what-has-to-be-shown-before-code)), then comes a review, then the owner. Nothing is built.
 - **From** D162, the [study](../research/2026-12-28-epoch-model/manual-cut.md) by Codex and its review by Claude (no blocker; its eight points are worked in here).
 - **It replaces** the epoch protocol of [epochs-v2.md](epochs-v2.md) for the first release: no archive, no receipts, no seal over the repository.
 - **It needs a new rules version** (D31), the same one as adoption or one of its own.
@@ -35,14 +35,16 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 | Kind | Who | Holds | Valid, from its own past V = L(·) alone |
 |---|---|---|---|
 | `Ask` | a key with the right `CUT` | d, the heads of C₀ | C₀ is safe in V and larger than B(V). No other ask for d is open in V |
-| `Promise` | every key that may write or read `MAIN` | the ask | The ask is in V and open. The signer has promised no other open ask for d in V |
+| `Promise` | every key with a grant for `MAIN`. It needs no further right, so a server that may add nothing can sign it | the ask | The ask is in V and open. The signer has promised no other open ask for d in V |
 | `Cut` | the key that asked | the ask, the heads of C, a digest of the start's text | The ask is in V and open. Either C = B(V), which only ends the ask. Or C = S(C₀, V) ≠ B(V), and **every key with a grant for `MAIN` in V has promised in V, or all its grants are revoked in V** |
 
-An ask is *open* in V when V holds no `Cut` for it.
+An ask is *open* in V when V holds no `Cut` for it and no ask that replaces it ([§5](#5-ending-an-ask)).
+
+**Which keys.** Validity reads no clock. So a key whose grants have all ended, and that nobody revoked, has to promise too, or the owner revokes it. A host signs for each agent key that it holds. A device in remote mode signs for itself, after its outbox is settled, since it shows work that no host has yet.
 
 **Each names everything it has.** The signer puts the heads of all text ops of d that it has admitted into the dependencies of an `Ask`, a `Promise` and a `Cut`, and its host refuses with "too many forks" if they do not fit. So V = L(cut) holds everything that anybody who promised had admitted, and nobody has to send lists. **T(L(cut)) decides everything:** who has the cut has these ops, and computes C and the digest itself. A cut that does not match is refused.
 
-**Why nobody has to be in charge.** An honest key promises one open ask at a time. Two cuts on the same start would need the promise of every member that is not revoked, for both asks. So one honest member is enough to prevent the second.
+**Why nobody has to be in charge.** An honest key promises one open ask at a time. Two cuts on the same start would need the promise of every member that is not revoked, for both asks. So one honest member is enough to prevent the second, unless the one ask replaces the other ([§5](#5-ending-an-ask)).
 
 ## 4. What an op meets
 
@@ -52,7 +54,7 @@ For a text op o of d that arrives, or is made here:
 2. **This device has promised the ask, and has no cut for it yet.** The ops in the past of its own promise are in. Another op is taken if C₀ ⊆ R(o) and reach(o) ∩ C₀ = ∅. Any other op waits, and is stored. When a `Cut` for the ask arrives that has it in its past, it is taken with it.
    *The device that asked does not wait:* until it signs the cut it takes everything, since all that it has goes into V.
 3. **The cut c is in, and o ∉ L(c):**
-   - if c ∈ L(o): C ⊆ R(o) must hold, else o is invalid (`BelowStart`). Its reach leaves out C by definition.
+   - if c ∈ L(o): C ⊆ R(o) must hold, and a `Revert` names no op of C, else o is invalid (`BelowStart`). Its reach leaves out C by definition. A host that redoes several undos leaves out those of C and says so.
    - if c ∉ L(o): it is taken if C ⊆ R(o) and reach(o) ∩ C = ∅. Else it is **late:** not taken, and the sender hears so.
 
 Rule 3 uses only o, its past and c. So all who have c and the same ops judge alike, in every order of arrival. Rule 2 never takes what rule 3 would refuse, because C ⊆ C₀, or o is in L(c).
@@ -65,7 +67,9 @@ Rule 3 uses only o, its past and c. So all who have c and the same ops judge ali
 
 - **Two asks at once.** Neither gets the other's promise. The key whose ask has the larger ID ends its own (a `Cut` with C = B), then promises the other.
 - **The person changes their mind:** the same.
-- **The device that asked is gone.** The owner revokes it. Then an ask is open only as long as nobody asks anew: a second `Ask` is valid beside the first if all grants of the first one's key are revoked in V, and a promise for it is a refusal of the first. If somebody has the first one's cut, it is in the past of their promise, comes to all with it, and counts. If nobody has it, it is void when it comes later.
+- **The device that asked is gone.** The owner revokes it, and somebody asks anew. An ask a′ *replaces* the ask a when a is in L(a′), has no cut there, and all grants of a's key are revoked there. Only then is a′ valid beside a, and a promise for a′ may follow one for a.
+  - **If a member has a's cut,** its promise for a′ has that cut in its past. So the cut comes to all with it, and a′ goes on from the start that it made.
+  - **If the cut for a′ does not have a's cut in its past,** a's cut is void for everybody who has both, whichever came first. A device that had already deleted by it takes the start of a′ from a member. Edits that only a's cut had in its past are judged by rule 4.3.
 
 **What a stuck ask costs:** undo below C₀ and edits on older copies wait. Nothing else does, and nothing is lost.
 
@@ -86,10 +90,10 @@ After taking the cut, a device computes the start, compares the digest, writes t
 **Stays:**
 - the start: the visible letters in order, each with its original ID and its author,
 - the ID of each op of C, 32 bytes, to know a repeated or a late one,
-- once: the heads of C with their height and rules version, and the distinct intents of C, by which rule 4.3 finds a reach without the history,
+- once: the heads of C with their height and rules version, one frontier for its past in the other histories, and the distinct intents of C with their authors, by which rule 4.3 finds a reach without the history,
 - the three ops, all grants, the tree, the request records.
 
-So about 32 bytes per op stay in place of 866 to 1,446, plus the text and about 20 bytes per intent. This is on paper. **Who undid what below the start is gone,** which changes the undo spec's §8. It is part of the history that the person deletes (D162).
+So about 32 bytes per op stay in place of 866 to 1,446, plus the text and about 20 bytes per intent. This is on paper, and the review derived it without testing more than the text part. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Proposed:* 32, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8, and an op of another document or of the tree that names an op inside C can no longer be judged and is refused. *To the owner,* [§10](#10-to-the-owner).
 
 **The file gets smaller** only when the store is compacted, which needs the store for itself. Until then the space is used again. The program offers it, and does not do it unasked.
 
@@ -112,15 +116,17 @@ So about 32 bytes per op stay in place of 866 to 1,446, plus the text and about 
 
 1. **The right to delete** is one of its own, off for every agent until you turn it on. *Asked on 2026-12-29.*
 2. **Names:** a cut by the owner can go past a named version, which then no longer shows this document. An agent and the setting stop there. *The other way:* keep a full copy of the text for each name, which keeps D6 as it is, and needs one more kind of content in the store and in sync.
+3. **Who undid what in the deleted part** goes too, if the model confirms that nothing later needs it: 32 bytes stay for each op in place of 100. *The other way:* keep it, so that it can still be shown for text that is still there.
 
 ## 11. What has to be shown before code
 
-The study checked reports that travel outside the ledger. Here they are ops, so the model has to be run again in this form:
+The model of the study is run again in this form, then the text is reviewed across model families.
 
-- **Equal judgement:** all who have the same ops and cuts show the same text, in every order of arrival.
+- **Equal judgement:** all who have the same ops and cuts show the same text, in every order of arrival, also with a cut that is void.
 - **Nothing shown is taken back** on a member that kept the rules and was not removed.
-- **At most one cut** on a start, if one member that is not revoked is honest. Also with two asks at once, an asker that is gone, and a key that comes in meanwhile.
+- **At most one cut counts** on a start: with two asks at once, an asker that is gone, one that is revoked or stolen and signs its cut late with all promises in hand, and a key that comes in meanwhile.
 - **An end:** if all stay online and quiet, every ask ends.
-- **The kept facts are enough** for rule 4.3, names, new devices, a second cut and repair.
+- **The outbox:** a device in remote mode that has shown work which no host has.
+- **The kept facts are enough** for rule 4.3, names, new devices, a second cut and repair. If 32 bytes are not, say which question needs more.
 
-Each rule of §§2 to 5 left out once must fail, and so must the seven faults that the study's tests did not notice.
+Each rule of §§2 to 5 left out once must fail, and so must the five faults that the study's tests did not notice and that matter.
