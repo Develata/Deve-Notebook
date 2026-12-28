@@ -110,12 +110,16 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut Socket<S>,
     ports: &[Port; 2],
     work: impl Future<Output = Result<()>>,
+    follower: &Follower,
 ) -> Result<()> {
     let mut work = std::pin::pin!(work);
     let mut first = 0;
     let by = &ports[0].source;
     let peer = &ports[1].source;
     poll_fn(|cx| {
+        if follower.attempt.cancelled() {
+            return Poll::Ready(Err(Abort::Reset));
+        }
         if let Poll::Ready(done) = work.as_mut().poll(cx) {
             return Poll::Ready(done);
         }

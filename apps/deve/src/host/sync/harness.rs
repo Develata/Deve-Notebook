@@ -46,7 +46,7 @@ impl Host {
                 queue: self.worker.queue.clone(),
                 tip: self.worker.tip.clone(),
                 reader: self.reader.clone(),
-                attempt: Default::default(),
+                follower: self.places.enter().unwrap(),
                 pool: MemoryShare::new(4096).follower(1 << 24, files),
                 permit: Admission::new(Default::default())
                     .unwrap()
@@ -179,6 +179,7 @@ fn run(f: impl Future<Output = ()>) {
 struct Host {
     worker: Worker,
     files: super::scratch::Files,
+    places: super::places::Places,
     reader: Reader,
     dir: tempfile::TempDir,
 }
@@ -234,6 +235,7 @@ impl Host {
         Self {
             worker,
             files,
+            places: super::places::Places::new(6),
             reader,
             dir,
         }

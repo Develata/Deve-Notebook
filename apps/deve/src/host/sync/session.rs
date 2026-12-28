@@ -2,8 +2,9 @@
 //! connection so dropping it also drops partial input and pending replies.
 mod io;
 use self::io::Port;
+use super::places::{Follower, Ticket};
 use super::{intake::Intake, scratch::Witness};
-use crate::host::engine::{Queue, turns::Attempt};
+use crate::host::engine::Queue;
 use deve_core::sync::{Error, Frozen, Offers, Receiver, Scratch, Source, want};
 use deve_ledger::{
     State,
@@ -49,7 +50,7 @@ pub(super) struct Session {
     pub queue: Queue,
     pub tip: watch::Receiver<u64>,
     pub reader: Reader,
-    pub attempt: Arc<Attempt>,
+    pub follower: Arc<Follower>,
     pub pool: Scratch,
     pub permit: Reservation,
     pub caps: Pending,
@@ -59,7 +60,7 @@ pub(super) struct Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.attempt.cancel();
+        self.follower.attempt.cancel();
         self.pool.cancel();
     }
 }
@@ -83,7 +84,13 @@ impl Session {
         };
         let ports =
             [self.local.clone(), remote].map(|e| Port::new(self.binding.0, e, self.queue.repo));
-        io::pump(&mut socket, &ports, self.exchange(&ports)).await
+        io::pump(
+            &mut socket,
+            &ports,
+            self.exchange(&ports),
+            self.follower.as_ref(),
+        )
+        .await
     }
     async fn exchange(&self, [tx, rx]: &[Port; 2]) -> Result<()> {
         let mut supported = Bytes(vec![0; 8192]);
@@ -276,11 +283,16 @@ impl Session {
             }
             let mut states = 0;
             for index in 0..pages {
+                let ticket = Arc::new(self.follower.ticket(bytes, false).ok_or(Abort::Busy)?);
                 if bytes > PART as u64 {
+                    if ticket.queued() {
+                        port.send(Body::Queued { index }, Some(plan)).await?;
+                        ticket.ready().await
+                    }
                     port.send(Body::Ready { index }, Some(plan)).await?
                 }
                 let (m, page) = port.recv().await;
-                let (mask, seen) = self.page(port, m, page).await?;
+                let (mask, seen) = self.page(port, m, page, ticket).await?;
                 states |= seen;
                 let receipt = if mask.0.iter().any(|&b| b != 0) {
                     progress.gap = true;
@@ -316,7 +328,13 @@ impl Session {
         }
     }
 
-    async fn page(&self, port: &Port, m: u64, page: Body) -> Result<(Bytes, u8)> {
+    async fn page(
+        &self,
+        port: &Port,
+        m: u64,
+        page: Body,
+        ticket: Arc<Ticket>,
+    ) -> Result<(Bytes, u8)> {
         let Body::Page { mode, slots, .. } = &page else {
             return Err(Abort::Protocol);
         };
@@ -326,7 +344,7 @@ impl Session {
             let request = page.clone();
             let selection = self
                 .queue
-                .visit(&self.attempt, true, move |_| {
+                .visit(&self.follower.attempt, true, move |_| {
                     match want(&reader, &request) {
                         Err(Error::Store(e)) => Err(e),
                         r => Ok(r),
@@ -358,9 +376,11 @@ impl Session {
             })?;
             let caps = self.caps;
             for _ in 0..slots.len() {
+                let guard = ticket.clone();
                 let result = self
                     .queue
-                    .visit(&self.attempt, true, move |engine| {
+                    .visit(&self.follower.attempt, true, move |engine| {
+                        let _guard = guard;
                         let input: Vec<_> = frames
                             .iter()
                             .skip(page_state.consumed)
@@ -388,7 +408,7 @@ impl Session {
         let ids: Vec<_> = slots.iter().map(|s| s.id).collect();
         let mask = page_state.withheld;
         self.queue
-            .visit(&self.attempt, true, move |_| {
+            .visit(&self.follower.attempt, true, move |_| {
                 reader.at_cut(|view| {
                     let mut states = 0;
                     for (i, id) in ids.into_iter().enumerate() {
