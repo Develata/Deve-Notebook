@@ -223,6 +223,9 @@ pub struct IdSet {
 }
 
 impl IdSet {
+    pub(super) fn levels_empty(&self) -> bool {
+        self.levels.is_empty()
+    }
     /// An empty witness set.
     pub fn new(pool: &Scratch) -> Self {
         Self {
