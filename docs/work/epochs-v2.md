@@ -1,6 +1,6 @@
 # Rules v2: epochs, compaction and the undo horizon
 
-> **Superseded for the first release** by [ADR 0028](../adr/0028-deleting-old-history.md) and [5b-cut.md](5b-cut.md) (D162, D164, D166). Kept as the record of the older design.
+> **Superseded for the first release** by [ADR 0028](../adr/0028-deleting-old-history.md) and [5b-cut.md](5b-cut.md) (D162, D164, D166, D167). Kept as the record of the older design.
 
 - **Phase:** roadmap Phase 5b.
 - **Step 1, 2026-12-28:** [bounded protocol study](../research/2026-12-28-epoch-model/README.md)

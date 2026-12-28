@@ -73,4 +73,4 @@ documents say.
 | [0025](./0025-op-v1.md) | Op v1: rules version 1, frozen | Accepted (D42) |
 | [0026](./0026-embeddable-editor-and-renderer.md) | An independent project with an embeddable editor and renderer | Accepted (D57) |
 | [0027](./0027-embedding-the-whole-notebook.md) | Another application can embed the whole notebook | Proposed |
-| [0028](./0028-deleting-old-history.md) | A person deletes a document's old history | Accepted (D162, D164, D166) |
+| [0028](./0028-deleting-old-history.md) | A device deletes a document's old history from itself | Accepted (D162, D164, D166, D167) |

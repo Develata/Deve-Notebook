@@ -361,7 +361,7 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 
 ## 8. Interplay with compaction
 
-> **Changed by D162 and D166 (ADR 0028).** The first release has no horizon and no archive. A person can delete a document's old history, and [5b-cut.md](5b-cut.md) says what an undo may still reach then and what is kept. Of the list below, which control op acted on what in the deleted part is not kept. The rest of this section describes the older design.
+> **Changed by D162, D166 and D167 (ADR 0028).** The first release has no horizon and no archive. A device can delete a document's old history from itself. What an undo means does not change by it: a device does not sign one that reaches into what it has deleted, and for one that it receives it gets that history back ([5b-cut.md](5b-cut.md)). Of the list below, which control op acted on what in the deleted part is not kept. The rest of this section describes the older design.
 
 [1b-compaction.md](1b-compaction.md) owns:
 
