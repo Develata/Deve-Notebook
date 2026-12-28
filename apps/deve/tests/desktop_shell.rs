@@ -1096,6 +1096,25 @@ fn composition_quit_in_both_orders() {
     })
 }
 #[test]
+fn typing_does_not_scan() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        let _ = s.scan();
+        for i in 1..=10 {
+            s.handle(i, Event::Insert("x".into()));
+        }
+        s.handle(11, Event::Front(false));
+        until_time(&mut s, 1500, |_, m| m == "Saved").await;
+        assert_eq!(s.scan(), None);
+        close(&mut s, task).await;
+    })
+}
+#[test]
 fn dismiss_only_second_record() {
     use deve_model::{
         IntentId,

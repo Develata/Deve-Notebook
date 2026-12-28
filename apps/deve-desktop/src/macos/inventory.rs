@@ -5,7 +5,27 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, mpsc},
     task::Waker,
+    time::{Duration, Instant},
 };
+
+fn delay(last: Option<Instant>, now: Instant) -> Duration {
+    last.map_or(Duration::ZERO, |at| {
+        Duration::from_secs(1).saturating_sub(now.saturating_duration_since(at))
+    })
+}
+#[test]
+fn scan_spacing() {
+    let now = Instant::now();
+    assert_eq!(delay(None, now), Duration::ZERO);
+    assert_eq!(
+        delay(Some(now), now + Duration::from_millis(300)),
+        Duration::from_millis(700)
+    );
+    assert_eq!(
+        delay(Some(now), now + Duration::from_secs(1)),
+        Duration::ZERO
+    );
+}
 
 pub(super) struct Reader {
     tx: mpsc::Sender<Scan>,
@@ -24,7 +44,19 @@ impl Reader {
         let worker = std::thread::Builder::new()
             .name("desktop-inventory".into())
             .spawn(move || {
-                for scan in jobs {
+                let mut last = None;
+                while let Ok(scan) = jobs.recv() {
+                    // drive keeps at most one job outstanding. A disconnect
+                    // interrupts the delay without a timer on an idle window.
+                    let wait = delay(last, Instant::now());
+                    if !wait.is_zero() {
+                        match jobs.recv_timeout(wait) {
+                            Err(mpsc::RecvTimeoutError::Timeout) => {}
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Ok(_) => unreachable!("another scan before the first reply"),
+                        }
+                    }
+                    last = Some(Instant::now());
                     if results.send(Arc::new(scan.run(&files))).is_err() {
                         break;
                     }

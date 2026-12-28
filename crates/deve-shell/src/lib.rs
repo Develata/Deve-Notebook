@@ -438,7 +438,9 @@ impl Shell {
             let Some(Poll::Ready(Some(event))) = self.tree.as_mut().map(|t| t.poll_next(cx)) else {
                 break;
             };
-            self.offline.dirty = true;
+            use deve_client::TreeEvent::*;
+            self.offline.dirty |=
+                matches!(&event, Given(_) | Abandoned(_) | Ended(_) | Failed { .. });
             self.news(event);
             if i == 255 {
                 cx.waker().wake_by_ref();
@@ -1198,6 +1200,7 @@ impl Opening {
                         return None;
                     };
                     self.editor = Some(editor);
+                    self.inventory_changed = true;
                     changed = true;
                 }
             }
@@ -1218,12 +1221,21 @@ impl Opening {
                     return None;
                 }
                 match document.poll_next(cx) {
-                    Poll::Ready(event) => event,
+                    Poll::Ready(event) => {
+                        self.inventory_changed |= matches!(
+                            &event,
+                            Some(
+                                HostEvent::Refused { .. }
+                                    | HostEvent::Unknown { .. }
+                                    | HostEvent::Closed { .. }
+                            )
+                        );
+                        event
+                    }
                     Poll::Pending => None,
                 }
             },
         );
-        self.inventory_changed |= changed || news;
         if changed || news {
             let scroll = if let Some(place) = self.restore.take() {
                 place.restore(editor, now)

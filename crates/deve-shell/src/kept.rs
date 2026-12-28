@@ -8,7 +8,7 @@ enum Source {
     Draft(DraftId, Half),
     Earlier(usize),
     Input(usize),
-    Offline(usize),
+    Offline(deve_model::RepoId, Address, usize),
     Disk,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -290,7 +290,9 @@ impl Opening {
                     )
                 }
             }
-            (Source::Offline(_) | Source::Disk, _) => return Err(deve_editor::InputError::NoDraft),
+            (Source::Offline(..) | Source::Disk, _) => {
+                return Err(deve_editor::InputError::NoDraft);
+            }
             (Source::Earlier(i), true) => {
                 e.put_in(now, i)?;
             }
@@ -314,6 +316,9 @@ impl Opening {
 }
 impl Shell {
     pub(super) fn drawer(&mut self, open: bool) {
+        if !open {
+            self.offline.close()
+        }
         self.kept = Drawer {
             open,
 
@@ -661,17 +666,14 @@ impl Shell {
                     extra.push((m::gone(l).into(), None))
                 }
                 extra.push((m::read(l).into(), button(Button::Read(repo, d.address))));
-                if let Some((r, a, texts)) = &data.read
-                    && *r == repo
-                    && *a == d.address
-                {
+                if let Some(texts) = self.offline.reading(repo, d.address) {
                     let rows = texts
                         .iter()
                         .enumerate()
                         .map(|(j, t)| Row {
                             target: self.active.input.id,
                             words: t.words.clone(),
-                            source: Source::Offline(j),
+                            source: Source::Offline(repo, d.address, j),
                             marked: true,
                         })
                         .collect();
@@ -837,7 +839,7 @@ impl Shell {
             }
             return;
         }
-        if !matches!(row.source, Source::Offline(_)) && !self.active.kept_rows().contains(row) {
+        if !matches!(row.source, Source::Offline(..)) && !self.active.kept_rows().contains(row) {
             d.changed = true;
             return;
         }
