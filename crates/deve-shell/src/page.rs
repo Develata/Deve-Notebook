@@ -190,6 +190,7 @@ impl Shell {
                 return true;
             }
             Event::Key(KeyPress::Enter) => self.page.focus,
+            Event::Press(_, _, n, _) if n > 1 => return true,
             Event::Press(x, y, ..) => match self
                 .active
                 .panel

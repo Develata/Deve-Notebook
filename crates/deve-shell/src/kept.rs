@@ -873,7 +873,7 @@ impl Shell {
                 let i = d.focus;
                 self.kept_press(i)
             }
-            Event::Press(x, y, ..)
+            Event::Press(x, y, count, _)
                 if p.layers[PanelId::Recovery as usize].frame.is_some_and(|r| {
                     x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
                 }) && (!self.page.start
@@ -881,6 +881,9 @@ impl Shell {
                         .iter()
                         .any(|w| matches!(w.action, Action::Line(_)) && w.hit(x, y))) =>
             {
+                if count > 1 {
+                    return true;
+                }
                 if let Some(Action::Line(i)) = p
                     .widgets
                     .iter()
@@ -1126,6 +1129,59 @@ fn recovery_leaves_status_bar_clickable() {
         assert!(!s.kept_event(&press(r.y + r.height)));
         assert!(s.kept_event(&press(r.y + r.height - 1.)));
     })
+}
+#[test]
+fn drawer_click_series() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active
+            .input
+            .refused
+            .extend(["first".into(), "second".into()]);
+        s.drawer(true);
+        show(s);
+        let r = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .find(|w| w.name == m::put(EN))
+            .unwrap()
+            .rect;
+        let click = |n| Event::Press(r.x + 3., r.y + 3., n, false);
+        s.handle(0, click(1));
+        // The fixture has no running driver. Model a successful handoff.
+        s.active.failed = false;
+        s.sync_ui();
+        s.handle(0, click(1));
+        assert_eq!(s.active.count_kept(), 1);
+        show(s);
+        s.handle(1, click(2));
+        assert_eq!(s.active.count_kept(), 1);
+        show(s);
+        s.handle(2, click(1));
+        assert_eq!(s.active.count_kept(), 0);
+    });
+}
+#[test]
+fn drawer_start_series() {
+    let mut s = Fonts::new(vec![]).unwrap().start_page(EN, str::cmp);
+    s.welcome(vec![], false);
+    let r = s
+        .active
+        .panel
+        .widgets
+        .iter()
+        .find(|w| w.action == Action::Page(0))
+        .unwrap()
+        .rect;
+    for n in 1..=3 {
+        s.handle(0, Event::Press(r.x + 1., r.y + 1., n, false));
+        assert_eq!(
+            s.desktop_action(),
+            (n == 1).then_some(DesktopAction::Folder)
+        );
+    }
 }
 #[test]
 fn double_press_keeps_text() {
