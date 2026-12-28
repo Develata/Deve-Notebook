@@ -200,10 +200,8 @@ impl Sidebar {
         self.folder(id) && !self.expanded.contains(&id)
     }
     pub fn expand(&mut self, id: Id) {
-        if self.folder(id) {
-            if self.expanded.insert(id) {
-                self.cache = None
-            }
+        if self.folder(id) && self.expanded.insert(id) {
+            self.cache = None
         }
     }
     fn root(&self) -> Option<Id> {

@@ -39,9 +39,8 @@ fn a_refusal_after_the_warning() {
             e.end_step(0);
         }
         // Both words are in the document.
-        let mut rev = 0;
-        let mut len = 0;
-        for _ in 0..2 {
+        for rev in 0..2 {
+            let len = rev as u32 * 3;
             let edit = e.pending().next().map(|p| p.edit);
             let Some(edit) = edit else { break };
             let _ = e.requests();
@@ -76,8 +75,6 @@ fn a_refusal_after_the_warning() {
                     }),
                 },
             );
-            rev += 1;
-            len += 3;
         }
         assert!(e.undo(0).unwrap() && e.undo(0).unwrap());
         let _ = e.requests();
