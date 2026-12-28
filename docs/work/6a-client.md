@@ -235,6 +235,9 @@ therefore delay shutdown. The 10-second deadline in
 
 At most 64 open (including held) or publishing commands per repository. Abandoned and ended
 commands take no such place. Unseen results and abandoned files can accumulate.
+Each new hello collects outstanding final questions once. A turn checks
+only the first unasked or earliest delayed final question alongside the
+open commands. A deferred or answered question leaves this queue.
 Only the current send consumes the shared allowance. Snapshot, queue, retry and
 stream limits apply as above.
 

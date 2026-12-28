@@ -122,6 +122,28 @@ impl Slot {
         }
     }
 
+    fn needs_final(&self, generation: u64) -> bool {
+        self.row.state == TreeState::Abandoned
+            && self.generation != Some(generation)
+            && self.changing.is_none()
+            && !self.blocked()
+    }
+
+    fn prompt(&mut self, now: Instant) {
+        if let Some(q) = &mut self.question {
+            q.at = now;
+            q.first = false;
+        }
+    }
+
+    fn question_key(&self) -> (Option<Instant>, u64, RequestId) {
+        (
+            self.question.as_ref().map(|q| q.at),
+            self.row.seq,
+            self.row.id,
+        )
+    }
+
     fn open(&self) -> bool {
         matches!(self.row.state, TreeState::Open | TreeState::Held(_))
     }
@@ -138,8 +160,12 @@ struct Book {
     last: u64,
     pending: BTreeMap<RequestId, (Option<NodeId>, u64)>,
     slots: BTreeMap<RequestId, Slot>,
-    // Old unseen ends have no cost on the socket's hot path.
+    // Only open and held rows take one of the MAX_OPEN places.
     active: BTreeSet<(u64, RequestId)>,
+    // One final question per abandonment per new hello. Unasked
+    // first in publication order, followed by the earliest retry.
+    finals: BTreeSet<(Option<Instant>, u64, RequestId)>,
+    finals_hold_until: Option<Instant>,
     unreadable: Vec<PathBuf>,
     inventory_error: Option<io::ErrorKind>,
     publication_error: Option<io::ErrorKind>,
@@ -188,9 +214,6 @@ impl Book {
         if row.state == TreeState::ShownUnknown {
             return;
         }
-        if !row.state.is_end() {
-            self.active.insert((row.seq, row.id));
-        }
         let id = row.id;
         let waiting = (row.state == TreeState::Open && self.unbound.contains(&row.author))
             .then(|| Code::from("AuthorNotBound"));
@@ -210,6 +233,20 @@ impl Book {
             self.tell(TreeEvent::Waiting { id, code });
         }
         self.slots.insert(id, slot);
+        self.index(id);
+    }
+
+    fn index(&mut self, id: RequestId) {
+        let slot = &self.slots[&id];
+        let key = (slot.row.seq, id);
+        if slot.open() {
+            self.active.insert(key);
+        } else {
+            self.active.remove(&key);
+        }
+        if slot.needs_final(self.generation) {
+            self.finals.insert(slot.question_key());
+        }
     }
 }
 
@@ -284,17 +321,15 @@ impl Commands {
         if !book.loaded {
             return Err("ClientIo".into());
         }
-        let mut count = book.pending.len();
+        let count = book.pending.len() + book.active.len();
         let target = new.row.command.target();
-        let mut duplicate = target.is_some() && book.pending.values().any(|(n, _)| *n == target);
-        for (_, id) in &book.active {
-            let slot = &book.slots[id];
-            if slot.open() {
-                count += 1;
-                duplicate |= target.is_some() && slot.row.command.target() == target;
-            }
-        }
-        if duplicate {
+        if target.is_some()
+            && (book.pending.values().any(|(n, _)| *n == target)
+                || book
+                    .active
+                    .iter()
+                    .any(|(_, id)| book.slots[id].row.command.target() == target))
+        {
             return Err("ClientCommandPending".into());
         }
         if count >= MAX_OPEN {
@@ -362,11 +397,22 @@ impl Commands {
         book.generation += 1;
         book.unbound.clear();
         book.reconnect = false;
-        let Book { active, slots, .. } = &mut *book;
-        for (_, id) in active.iter() {
-            let slot = slots.get_mut(id).unwrap();
-            slot.waiting = None;
-            slot.question = None;
+        book.finals_hold_until = None;
+        let Book {
+            generation,
+            slots,
+            finals,
+            ..
+        } = &mut *book;
+        finals.clear();
+        for slot in slots.values_mut() {
+            if !slot.row.state.is_end() {
+                slot.waiting = None;
+                slot.question = None;
+                if slot.needs_final(*generation) {
+                    finals.insert(slot.question_key());
+                }
+            }
         }
     }
 
@@ -416,13 +462,22 @@ impl Commands {
 
     pub fn prompt_questions(&self) {
         let mut book = self.state.lock().unwrap();
-        let Book { active, slots, .. } = &mut *book;
+        book.finals_hold_until = None;
+        let Book {
+            active,
+            slots,
+            finals,
+            ..
+        } = &mut *book;
         let now = Instant::now();
         for (_, id) in active.iter() {
-            if let Some(q) = &mut slots.get_mut(id).unwrap().question {
-                q.at = now;
-                q.first = false;
-            }
+            slots.get_mut(id).unwrap().prompt(now);
+        }
+        // Unasked and already due questions keep their places.
+        for (_, _, id) in finals.split_off(&(Some(now), 0, [0; 16])) {
+            let slot = slots.get_mut(&id).unwrap();
+            slot.prompt(now);
+            finals.insert(slot.question_key());
         }
     }
 
@@ -440,13 +495,12 @@ impl Commands {
     pub fn busy(&self) -> bool {
         let book = self.state.lock().unwrap();
         !book.pending.is_empty()
+            || !book.finals.is_empty()
             || !book.loaded
             || book.active.iter().any(|(_, id)| {
                 let s = &book.slots[id];
                 !s.blocked()
                     && (s.changing.is_some()
-                        || s.row.state == TreeState::Abandoned
-                            && s.generation != Some(book.generation)
                         || s.row.state == TreeState::Open
                             && (book.reconnect || !book.unbound.contains(&s.row.author)))
             })
@@ -459,7 +513,11 @@ impl Commands {
         }
         let mut send = None;
         let mut next = None;
-        for (_, id) in &book.active {
+        let first_final = book.finals.first().map(|(_, _, id)| id);
+        for id in first_final
+            .into_iter()
+            .chain(book.active.iter().map(|(_, id)| id))
+        {
             let slot = &book.slots[id];
             if slot.blocked() || slot.changing.is_some() {
                 continue;
@@ -502,11 +560,13 @@ impl Commands {
     pub fn checking(&self) -> bool {
         let book = self.state.lock().unwrap();
         book.recovering_publications()
+            || matches!(book.finals.first(), Some((None, _, _)))
+            || book.finals_hold_until.is_some_and(|at| at > Instant::now())
             || book.active.iter().any(|(_, id)| {
                 let s = &book.slots[id];
                 !s.blocked()
                     && s.changing.is_none()
-                    && matches!(s.row.state, TreeState::Open | TreeState::Abandoned)
+                    && s.row.state == TreeState::Open
                     && s.generation != Some(book.generation)
                     && s.question
                         .as_ref()
@@ -522,10 +582,21 @@ impl Commands {
         if s.row.state != row.state || s.changing.is_some() {
             return;
         }
+        let old = s.question_key();
         let first = s.question.is_none();
         let mut delay = s.question.take().map(|q| q.delay).unwrap_or_default();
         let at = Instant::now() + delay.next();
         s.question = Some(Question { at, delay, first });
+        if row.state == TreeState::Abandoned {
+            let new = s.question_key();
+            book.finals.remove(&old);
+            book.finals.insert(new);
+            if first {
+                // All first pauses have the same length. No retry
+                // can extend the wait for the stream.
+                book.finals_hold_until = Some(at);
+            }
+        }
         drop(book);
         self.waiting(row.id, code);
     }
@@ -534,8 +605,10 @@ impl Commands {
         let mut book = self.state.lock().unwrap();
         let generation = book.generation;
         if let Some(s) = book.slots.get_mut(&id) {
+            let old = s.question_key();
             s.generation = Some(generation);
             s.question = None;
+            book.finals.remove(&old);
         }
     }
 
@@ -563,6 +636,8 @@ impl Commands {
         }
         if self.post(Job::Change(id, state)).is_ok() {
             s.changing = Some(Pending::Other);
+            let key = s.question_key();
+            book.finals.remove(&key);
         }
     }
 
@@ -626,85 +701,5 @@ impl Commands {
     }
 }
 
-#[test]
-fn a_reconnect_waits_for_a_publication_in_progress() {
-    let mut book = Book {
-        loaded: true,
-        ..Book::default()
-    };
-    book.pending.insert([1; 16], (None, 0));
-    let commands = Commands {
-        state: Arc::new(Mutex::new(book)),
-        jobs: Mutex::new(None),
-        stopped: watch::channel(()).1,
-    };
-    assert!(!commands.checking());
-    commands.connected();
-    assert!(commands.checking());
-    let b = crate::backup::example();
-    assert!(matches!(commands.first(b.key, &b.store), Due::Loading));
-}
-
-#[test]
-fn status_blocks_only_for_one_pause_and_never_permits_a_send() {
-    use std::time::Duration;
-    crate::tree::with_given(|hub, row| {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_time()
-            .start_paused(true)
-            .build()
-            .unwrap()
-            .block_on(async {
-                let ledger = hub.commands.get().unwrap();
-                let next = || ledger.first(row.key, &row.store);
-                assert!(matches!(next(), Due::Ready(_, Route::Send)));
-                ledger.connected();
-                assert!(ledger.checking());
-                for ms in [100, 200, 400] {
-                    assert!(matches!(next(), Due::Ready(_, Route::Status)));
-                    ledger.retry_question(&row, "ResourceExhausted:Versions".into());
-                    let Due::Paused(at) = next() else {
-                        panic!("sent without an answer")
-                    };
-                    assert_eq!(at - Instant::now(), Duration::from_millis(ms));
-                    assert_eq!(ledger.checking(), ms == 100);
-                    tokio::time::advance(Duration::from_millis(ms)).await;
-                    assert!(!ledger.checking());
-                }
-                assert!(matches!(next(), Due::Ready(_, Route::Status)));
-                ledger.answered(row.id);
-                assert!(matches!(next(), Due::Ready(_, Route::Send)));
-            });
-    });
-}
-
-#[test]
-fn an_abandon_in_flight_at_hello_still_needs_its_question() {
-    crate::tree::with_given(|hub, row| {
-        let commands = hub.commands.get().unwrap();
-        // Stop at the same state as a posted abandon whose disk job
-        // has yet to return. Only the old connection may skip it.
-        let book = &commands.state;
-        book.lock()
-            .unwrap()
-            .slots
-            .get_mut(&row.id)
-            .unwrap()
-            .changing = Some(Pending::Abandon);
-        assert!(!commands.checking());
-        commands.connected();
-        assert!(commands.checking());
-        {
-            let mut book = book.lock().unwrap();
-            let slot = book.slots.get_mut(&row.id).unwrap();
-            slot.row.state = TreeState::Abandoned;
-            slot.completed(&TreeState::Abandoned);
-        }
-        assert!(matches!(
-            commands.first(row.key, &row.store),
-            Due::Ready(_, Route::Status)
-        ));
-        commands.answered(row.id);
-        assert!(!commands.checking());
-    });
-}
+#[cfg(test)]
+mod tests;

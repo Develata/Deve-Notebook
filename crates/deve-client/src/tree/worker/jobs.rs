@@ -205,6 +205,8 @@ impl Worker {
                     let slot = book.slots.get_mut(&id).unwrap();
                     slot.unreadable = Some(path.clone());
                     slot.waiting = None;
+                    let key = slot.question_key();
+                    book.finals.remove(&key);
                     book.tell(failed(id, false));
                     book.tell(TreeEvent::Unreadable(path));
                 }
@@ -233,11 +235,8 @@ impl Worker {
                 slot.error = None;
                 slot.applied = None;
                 slot.unreadable = None;
-                let seq = slot.row.seq;
                 let event = slot.event();
-                if slot.row.state.is_end() {
-                    book.active.remove(&(seq, id));
-                }
+                book.index(id);
                 book.tell(event);
             }
             Err(e) => {
