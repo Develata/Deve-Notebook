@@ -13,7 +13,9 @@ mod signals;
 pub(crate) mod size;
 mod stream;
 /// Disposable comparison storage.
+#[cfg_attr(not(test),allow(dead_code,reason="no Open authority until 5-5"))]
 pub mod sync {
+    pub(super) mod resources;
     pub mod scratch;
     mod intake;
     mod session;

@@ -52,10 +52,12 @@ impl Source {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
 #[path = "sync/turns.rs"]
 pub(super) mod turns;
 
 pub(super) enum Job {
+    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
     Sync(turns::Visit),
     Register {
         conn: u64,
@@ -75,6 +77,7 @@ pub(super) enum Job {
         reader: Option<u64>,
     },
     FolderFailed(StoreError),
+    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
     StoreFailed(StoreError),
     RequestStatus(u64, Ticket, RequestStatus),
     RequestDetail(u64, Ticket, RequestDetail),
@@ -117,6 +120,7 @@ pub(super) struct Queue {
     pub hooks: Arc<dyn Hooks>,
 }
 impl Queue {
+    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
     pub fn failure_sender(&self) -> mpsc::Sender<Job> {
         self.tx.clone()
     }
@@ -153,6 +157,7 @@ pub(super) struct Services {
 pub(super) type Opening = Result<Session, ErrorCode>;
 
 pub(super) struct Worker {
+    pub sync: Option<super::sync::resources::Resources>,
     pub queue: Queue,
     /// Carries the code of the cause that stops the host.
     pub stopped: oneshot::Receiver<&'static str>,
@@ -264,6 +269,7 @@ impl Worker {
                 writer.failure.map_or(closed, Err)
             })?;
         Ok(Self {
+            sync: None,
             queue,
             stopped,
             binding,

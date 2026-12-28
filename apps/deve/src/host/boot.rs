@@ -229,6 +229,16 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     }
     .map_err(store_failure)?;
     hooks.reached(Point::StoreOpened);
+    let mut sweep = None;
+    // Only a previously enabled host has a directory before 5-5.
+    let resources = super::sync::resources::Resources::prepare(
+        &store,
+        &config,
+        dir.path(),
+        name.as_str(),
+        false,
+        |r| sweep = Some(r),
+    );
     let context = Context {
         repo: config.repo,
         host_key,
@@ -273,6 +283,9 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
+    if let Some(result) = sweep {
+        log.event(Event::SyncScratch(result.map_err(|e| e.kind())))
+    }
     let device_dir = config.device_dir.clone();
     let agent_log = log.clone();
     engine.set_agent_keys(move |key| {
@@ -292,6 +305,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     let mut worker = Worker::start(engine, session, host_key, &config, instance, services)
         .map_err(|e| io_failure("Worker::start", e))?;
+    worker.sync = resources;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),

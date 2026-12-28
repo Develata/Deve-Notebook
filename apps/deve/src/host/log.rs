@@ -63,6 +63,7 @@ pub(super) enum Event {
     CloseFailed,
     /// The store stops the host: the first cause's code.
     StoreFailed(&'static str),
+    SyncScratch(Result<usize, io::ErrorKind>),
     PublishFailed,
     /// The host could not build a stream's push: a defect. The stream is reset.
     Stream(&'static str),
@@ -153,6 +154,8 @@ impl Log {
             Closed(ms) => sink.line(format_args!("closed ms={ms}")),
             CloseFailed => sink.line(format_args!("close_failed")),
             StoreFailed(cause) => sink.line(format_args!("store_failed cause={cause}")),
+            SyncScratch(Ok(n)) => sink.line(format_args!("sync_scratch retained={n}")),
+            SyncScratch(Err(reason)) => sink.line(format_args!("sync_disabled scratch={reason:?}")),
             PublishFailed => sink.line(format_args!("publish_failed")),
             Stream(what) => sink.line(format_args!("stream_defect {what}")),
             AnchorCheck { request, total } => sink.line(format_args!(

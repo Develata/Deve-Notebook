@@ -63,6 +63,7 @@ pub(super) struct Session {
     pub reader: Reader,
     pub follower: Arc<Follower>,
     pub pool: Scratch,
+    pub memory: deve_core::sync::MemoryShare,
     pub permit: Reservation,
     pub caps: Pending,
     pub slots: usize,
@@ -444,18 +445,26 @@ impl Session {
             let caps = self.caps;
             for _ in 0..slots.len() {
                 let guard = ticket.clone();
+                let budget = self.memory.clone();
                 let result = self
                     .queue
                     .visit(&self.follower.attempt, true, move |engine| {
                         let _guard = guard;
-                        let input: Vec<_> = frames
-                            .iter()
-                            .skip(page_state.consumed)
-                            .map(|(s, wire)| PeerFrame {
+                        let count = frames.iter().count() - page_state.consumed;
+                        let Ok(_charge) = budget.reserve(
+                            count
+                                * (std::mem::size_of::<PeerFrame>()
+                                    + std::mem::size_of::<Option<deve_ledger::Response>>()),
+                        ) else {
+                            return Ok((Err(Abort::Limit), page_state, frames));
+                        };
+                        let mut input = Vec::with_capacity(count);
+                        input.extend(frames.iter().skip(page_state.consumed).map(|(s, wire)| {
+                            PeerFrame {
                                 wire,
                                 received: s.received,
-                            })
-                            .collect();
+                            }
+                        }));
                         let answer = page_state.slice(engine, &input, caps, Default::default())?;
                         Ok((answer, page_state, frames))
                     })

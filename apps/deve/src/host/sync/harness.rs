@@ -41,6 +41,95 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 }
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
+#[test]
+fn locked_sweep_and_exhaustion() {
+    use std::{
+        fs,
+        io::{BufRead, Write},
+        process::{Command, Stdio},
+    };
+    const CHILD: &str = "DEVE_TURNS_CHILD";
+    let tmp = tempfile::tempdir().unwrap();
+    let root = std::env::var_os(CHILD)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| tmp.path().to_owned());
+    let path = root.join("store");
+    let repo = support::repo("R1");
+    let cfg = Config::new(path.clone(), repo, root.join("keys"));
+    let scratch = root.join("case.sync");
+    let stale = scratch.join(format!(".deve-compare-{:032x}", 55));
+    if std::env::var_os(CHILD).is_some() {
+        fs::create_dir(&path).unwrap();
+        let mut store = Store::create(
+            &path,
+            &Descriptor {
+                root_key: support::key("R"),
+                nonce: [0; 16],
+            },
+            repo,
+            Default::default(),
+            &|| Some(42),
+        )
+        .unwrap();
+        store
+            .deliver(&frame(support::World::build().get("g1")), &|| Some(42))
+            .unwrap();
+        let mut resources = Resources::prepare(&store, &cfg, &root, "case", true, |r| {
+            assert_eq!(r.unwrap(), 0)
+        })
+        .unwrap();
+        assert!(resources.exhausted());
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&stale)
+            .unwrap();
+        println!("held");
+        io::stdout().flush().unwrap();
+        std::io::Read::read_exact(&mut io::stdin(), &mut [0]).unwrap();
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "host::sync::harness::locked_sweep_and_exhaustion",
+            "--nocapture",
+        ])
+        .env(CHILD, &root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ready = io::BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .take(12)
+        .any(|l| l.unwrap().ends_with("held"));
+    let open = || Store::open(&path, repo, Default::default(), &|| Some(42));
+    let restart = || {
+        let store = open()?;
+        let _host = Resources::prepare(&store, &cfg, &root, "case", false, |r| {
+            assert_eq!(r.unwrap(), 0)
+        })
+        .unwrap();
+        Ok::<_, deve_ledger::store::StoreError>(store)
+    };
+    let locked = matches!(restart(), Err(deve_ledger::store::StoreError::StoreLocked));
+    let kept = stale.exists();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(ready && locked && kept);
+    let store = restart().unwrap();
+    assert!(!stale.exists());
+    assert!(
+        store
+            .state(&support::World::build().id("g1"))
+            .unwrap()
+            .is_some()
+    );
+    store.close().unwrap();
+}
 
 impl Host {
     async fn append(&self, frame: Vec<u8>) {
@@ -135,39 +224,32 @@ fn final_wake_in_both_directions() {
         b.close();
     })
 }
+use super::resources::Resources;
 use super::session::{Binding, Progress, Session};
-use deve_core::sync::MemoryShare;
 use deve_model::wire::sync::EndPoint;
-use deve_protocol::{server::Admission, sync::Socket};
+use deve_protocol::sync::Socket;
 use tokio::sync::mpsc;
 type Reports = mpsc::UnboundedReceiver<(bool, Progress)>;
 impl Host {
     fn session(&self, local: EndPoint, n: u8) -> (Session, Reports) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let files = self.files.clone();
-        (
-            Session {
-                retry: self.retry.clone(),
-                comparison: self.comparison.clone(),
-                binding: Binding::fixture(n),
+        let mut session = self
+            .worker
+            .sync
+            .as_ref()
+            .unwrap()
+            .open(
+                &self.worker,
+                Binding::fixture(n),
                 local,
-                queue: self.worker.queue.clone(),
-                tip: self.worker.tip.clone(),
-                reader: self.reader.clone(),
-                follower: self.places.enter().unwrap(),
-                pool: MemoryShare::new(4096).follower(1 << 24, files),
-                permit: Admission::new(Default::default())
-                    .unwrap()
-                    .reserve()
-                    .unwrap(),
-                caps: deve_ledger::store::Pending::PEER_LIMITS,
-                slots: 1,
-                report: Box::new(move |out, p| {
+                self.retry.clone(),
+                move |out, p| {
                     let _ = tx.send((out, p.clone()));
-                }),
-            },
-            rx,
-        )
+                },
+            )
+            .unwrap();
+        session.slots = 1;
+        (session, rx)
     }
 }
 fn start(
@@ -299,9 +381,7 @@ fn run(f: impl Future<Output = ()>) {
 
 struct Host {
     worker: Worker,
-    files: super::scratch::Files,
-    places: super::places::Places,
-    comparison: super::comparison::Comparison,
+
     retry: Rc<super::session::Retry>,
     reader: Reader,
     dir: tempfile::TempDir,
@@ -344,12 +424,13 @@ impl Host {
                 .unwrap();
         }
         let reader = store.reader();
-        let files =
-            super::scratch::Files::prepare(&store, &dir.path().join("runs"), 0, |_| {}).unwrap();
+        let resources = Resources::prepare(&store, &cfg, dir.path(), "test", true, |r| {
+            assert_eq!(r.unwrap(), 0)
+        });
         let engine =
             Engine::new(store, &path, 1 << 20, Box::new(key), Box::new(|| Some(42))).unwrap();
         let session = engine.open_session(host).unwrap();
-        let worker = Worker::start(
+        let mut worker = Worker::start(
             engine,
             session,
             host,
@@ -363,11 +444,9 @@ impl Host {
             },
         )
         .unwrap();
+        worker.sync = resources;
         Self {
             worker,
-            files,
-            places: super::places::Places::new(6),
-            comparison: super::comparison::Comparison::start(6).unwrap(),
             retry: Default::default(),
             reader,
             dir,
