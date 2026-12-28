@@ -352,7 +352,9 @@ fn walk(seed: u64, way: Strategy, ask: bool) -> std::result::Result<(), String> 
     admit(&mut e, &op, "D1");
     let mut entered = Entered::new();
     let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
-    assert_eq!(active.row.can_ask, ask);
+    // Even without a forced denial the mapping trial can fail on overlayfs.
+    assert!(ask || !active.row.can_ask);
+    let ask = active.row.can_ask;
     let mut row = active.row.clone();
     row.strategy = way;
     active.set(&mut e, row).unwrap();

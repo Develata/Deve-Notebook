@@ -221,6 +221,30 @@ fn fixture() -> Example {
 }
 
 #[test]
+fn a_saved_piece_surviving_an_older_base_is_kept() {
+    // abcd -> Sabcd (save) -> SabPcd (publish). A stale buffer
+    // appends W to abcd. Both later insertions survive the merge.
+    let mut ex = Example {
+        seq: "SabPcd"
+            .chars()
+            .zip([11, 15, 15, 9, 15, 15])
+            .enumerate()
+            .map(|(i, (ch, mask))| (i as u64, ch, mask))
+            .collect(),
+        count: 3,
+        older_reads: 0,
+    };
+    let held = [Source::Publish, Source::Save, Source::Publish];
+    let Decision::Edit { at, marks, .. } = ex.decide(&held, "abcdW", 24, false, None, NORMAL)
+    else {
+        panic!("expected a merge");
+    };
+    assert_eq!(at, 2);
+    assert_eq!(marks.len(), 2);
+    assert!(marks.iter().all(|m| m.kind == Kind::Kept), "{marks:?}");
+}
+
+#[test]
 fn unknown_retained_and_already_observed() {
     let mut ex = fixture();
     let held = [Source::Publish; 2];

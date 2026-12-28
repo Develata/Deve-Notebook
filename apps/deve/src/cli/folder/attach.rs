@@ -1,7 +1,10 @@
 //! A negative answer never installs the trial directory. A positive
 //! answer names the preview the person saw. Only --yes bypasses it.
 use super::*;
-use crate::{cli::entry::Notices, session::Link};
+use crate::{
+    cli::entry::Notices,
+    session::{Link, within},
+};
 use deve_model::wire::{FolderAttach, FolderAttachment};
 use std::path::PathBuf;
 
@@ -24,6 +27,34 @@ pub(in crate::cli) async fn attach(
     path: PathBuf,
     yes: bool,
 ) -> Answer {
+    let offer = within(found.until, bind(found, link, out, path, yes)).await??;
+    out.concluded(crate::cli::Outcome::Done);
+    // Wait for the initial export before a possible immediate detach.
+    // Once attached, even a deadline here is only a scan notice.
+    let scan = async {
+        let client = link.client().await?;
+        match client
+            .call(&Call::FolderScan(FolderScan { full: false }))
+            .await
+            .map_err(CallError::from)?
+        {
+            Response::Result(Reply::FolderScan(_)) => Ok(()),
+            other => Err(crate::session::Stopped::from(unexpected(other))),
+        }
+    };
+    if let Err(stopped) = within(found.until, scan).await.and_then(|r| r) {
+        out.first_scan_failed(found.why(stopped).code);
+    }
+    Ok(Some(Box::new(offer)))
+}
+
+async fn bind(
+    found: &Found,
+    link: &mut Link,
+    out: &mut Output<'_>,
+    path: PathBuf,
+    yes: bool,
+) -> Result<FolderAttachment, End> {
     out.notices(Notices::counted(write::open(found)?));
     let location = std::path::absolute(&path).map_err(Failure::host_io)?;
     let name = line(&location.to_string_lossy());
@@ -86,27 +117,7 @@ pub(in crate::cli) async fn attach(
                 hex(&id)
             )
         })?;
-        // attach to an empty directory followed immediately by detach
-        // must leave a complete export, even without a watcher.
-        match client
-            .call(&Call::FolderScan(FolderScan { full: false }))
-            .await
-            .map_err(CallError::from)?
-        {
-            Response::Result(Reply::FolderScan(_)) => {}
-            Response::Error(e @ (Error::FolderRestored(_) | Error::FolderHalted(_))) => {
-                out.people(|paper| {
-                    writeln!(
-                        paper,
-                        "{}: review folder status before resuming",
-                        e.code().name()
-                    )
-                })?;
-                out.page(&e.code(), |_| Ok(()))?;
-            }
-            other => return Err(unexpected(other).into()),
-        }
-        return Ok(Some(Box::new(offer)));
+        return Ok(offer);
     }
     Err(inconsistent())
 }

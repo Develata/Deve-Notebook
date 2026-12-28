@@ -8,7 +8,7 @@ use super::{
 use deve_core::folder::{self, Clock, Connection, Directory, Progress, Run};
 use deve_model::{
     code::Code,
-    wire::{Empty, Error, ErrorCode, FolderAttachment, FolderDetached, Reply},
+    wire::{Empty, Error, ErrorCode, FolderAttachment, FolderDetached, FolderScanResult, Reply},
 };
 use deve_protocol::server::Ticket;
 use std::{
@@ -64,7 +64,7 @@ pub(super) struct Worker {
     mailbox: Mailbox,
     started: Instant,
     review: review::Review,
-    scans: Vec<(u64, Ticket)>,
+    scans: Vec<(u64, Ticket, u64)>,
     #[cfg(feature = "testkit")]
     hooks: Arc<dyn super::super::Hooks>,
 }
@@ -121,10 +121,10 @@ impl Worker {
     }
 
     fn ready(&mut self, fault: Option<&Error<'static>>) {
-        for (id, ticket) in std::mem::take(&mut self.scans) {
+        for (id, ticket, candidates) in std::mem::take(&mut self.scans) {
             let answer = match fault {
                 Some(error) => Err(error.clone()),
-                None => Ok(Reply::FolderScan(Empty {})),
+                None => Ok(Reply::FolderScan(FolderScanResult { candidates })),
             };
             self.send(id, ticket, answer);
         }
@@ -317,6 +317,10 @@ impl Worker {
                 retry = self.now().now.saturating_add(30_000);
             }
             let time = self.now();
+            #[cfg(feature = "testkit")]
+            if self.hooks.folder_overflow() {
+                Watch::lost_batch(&mut run);
+            }
             if run.due(&self.writer, time) {
                 if watch.is_none() && time.now >= retry && matches!(events, Ok(true)) {
                     watch = Watch::start(run.root()).ok();
@@ -325,6 +329,10 @@ impl Worker {
                 let watching = watch.is_some() || matches!(events, Ok(false));
                 self.update(run.warning(), watching, true, None);
                 let outcome = run.scan(&mut self.writer, &self.store, time, watching);
+                // Requests can join on different passes and survive a folder move.
+                for (_, _, count) in &mut self.scans {
+                    *count += run.candidates_created();
+                }
                 let fault = match outcome {
                     Err(folder::Error::Store(e)) if !e.is_folder_error() => return Err(e.into()),
                     Err(e) => Some(e),
@@ -374,7 +382,7 @@ impl Worker {
                 if self.scans.len() >= 32 {
                     self.send(conn, ticket, Err(super::refusal(Code::FolderIo)));
                 } else {
-                    self.scans.push((conn, ticket));
+                    self.scans.push((conn, ticket, 0));
                     run.request(scan.full);
                 }
                 return;

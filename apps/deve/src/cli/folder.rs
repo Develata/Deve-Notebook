@@ -42,6 +42,11 @@ pub(super) async fn status(client: &mut Client, out: &mut Output<'_>) -> Answer 
             "watcher: {}\nscanning: {}",
             state.watcher, state.scanning
         )?;
+        writeln!(
+            paper,
+            "{} open candidates: deve folder candidates",
+            state.candidates
+        )?;
         if let Some(time) = state.last_scan {
             writeln!(paper, "last scan: {time}")?;
         }
@@ -400,6 +405,16 @@ pub(super) async fn control(
                 "This copy is still referenced by a folder record or an old file.".into();
             Err(CallError::Refused(refusal).into())
         }
+        Response::Result(Reply::FolderScan(done)) => {
+            out.people(|p| {
+                writeln!(
+                    p,
+                    "folder.scan completed, {} saves put in candidates: deve folder candidates",
+                    done.candidates
+                )
+            })?;
+            Ok(Some(Box::new(done)))
+        }
         Response::Result(Reply::FolderDetach(detached)) => {
             out.people(|p| {
                 writeln!(
@@ -414,7 +429,6 @@ pub(super) async fn control(
             Reply::FolderResume(done)
             | Reply::FolderRestore(done)
             | Reply::FolderMove(done)
-            | Reply::FolderScan(done)
             | Reply::FolderDiscard(done)
             | Reply::FolderMarkClear(done),
         ) => {

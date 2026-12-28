@@ -7,14 +7,14 @@ use common::{
 };
 use deve_model::{
     BranchId, Frontier, IntentId, NodeId, NodeKind, NodeRef, Op, OpId, Target, TreeMove,
-    wire::{At, Call, Empty, FolderScan, Reply},
+    wire::{At, Call, FolderScan, Reply},
 };
 use deve_protocol::{
     client::{Client, Response},
     limits::HostLimits,
 };
 
-async fn connect(f: &Fixture) -> Peer {
+pub(super) async fn connect(f: &Fixture) -> Peer {
     let sock = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
     let mut client = Client::connect(sock, &HostLimits::default(), f.repo, f.instance())
         .await
@@ -31,7 +31,7 @@ async fn full(peer: &mut Peer) {
         .await
         .unwrap();
     assert!(
-        matches!(reply, Response::Result(Reply::FolderScan(Empty {}))),
+        matches!(reply, Response::Result(Reply::FolderScan(_))),
         "{reply:?}"
     );
 }

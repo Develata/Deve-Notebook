@@ -170,7 +170,7 @@ It starts when the text of `MAIN` is not what the record says is in the file, at
 | 2 Stage | Create `S` in `new/` under a random name that is not taken, and write the text of `MAIN` to it, with the mode of `P` and an mtime of now, or 2 seconds after the one that step 1 saw at `P`, if that is later. `fsync` `S` and `new/` | the same |
 | 3 Open | One transaction: the open publish, with this version | the same |
 | 4 Move | Rename `S` into `old/`, without replacing. `fsync` both | the same |
-| 5 Swap | Exchange `S` and `P`. If `P` is missing, only 5c | a. Rename `P` to a second name in `old/`, without replacing. b. `fsync` `old/` and the directory of `P`. c. Rename `S` to `P`, without replacing |
+| 5 Swap | Exchange `S` and `P`. If replacing a recorded file and it disappears (also during exchange or 5a), end the attempt and scan. For creation or a known gap, only 5c | a. Rename `P` to a second name in `old/`, without replacing. b. `fsync` `old/` and the directory of `P`. c. Rename `S` to `P`, without replacing |
 | 6 Durable | `fsync` `old/` and the directory of `P` | the same |
 | 7 Close | One transaction: the record names the version of step 3; the old file gets a row that expects the bytes that the record named before; the open publish goes | the same |
 | 8 Old file | It [goes](#how-an-old-file-goes), or is taken in first | the same |
@@ -205,7 +205,7 @@ What `P` holds then (the states that ADR 0022 §3 asks for), with or without a s
 | The text of the record | No op. The document is published again |
 | Another text | An [intake](3-intake.md#which-version-it-is-an-edit-of), once |
 | Bytes that are no text | They are kept, and the document [pauses](#bytes-that-are-not-a-text) |
-| Nothing | The document is published again. The host cannot tell its own gap from a deletion |
+| Nothing | Scan for a move first. Only a file under the second name reserved by this open row proves a gap after 5a. Refill that gap by 5c alone. Otherwise a missing recorded file follows the usual absence rules. A first publish or an already requested refill remains pending |
 
 - **`P` can be missing** from step 5a until the next publish of the document, which is the first thing that the host does for it. If the folder can no longer be written, that lasts as long as the fault, and `status` names the document.
 - **After a loss of power the list can lack a version that was in the file.** If the power fails between steps 5 and 6, the swap can be undone, and nobody knows whether a program had read the new text. The next publish puts that version on the list, unless `MAIN` has gone on by then. An editor may keep its unsaved text in a backup of its own and save it after the start. Then the text is compared with the versions before, and brings along what the app wrote: as a rule it is [asked](3-intake.md#the-rule), and where the diff cuts it another way a passage can stand twice. No text is lost.
@@ -228,6 +228,7 @@ Everything in `old/` leaves the disk by this procedure and by no other. In this 
 | It cannot be asked, or the answer was wrong at `attach` (macOS 15, overlayfs) | **10 minutes** after it was displaced |
 | The host may not ask for this file, because it belongs to another user | the same 10 minutes |
 
+- **If the system no longer supports the question,** the host clears the binding’s stored capability and applies the same ten minutes. A denial affects that file only. An I/O error stops the operation.
 - **The ten minutes protect** a save that was under way at the swap, and a program that keeps the file open and writes again within them. **They do not protect** one that writes later than that: its text is lost, without a sign. The model reproduces this limit. Each editor that was tried opens the file for the save and closes it. A program that appends to a log does not, and one that maps the file may not.
 - **On macOS a list of the processes would not do here.** It leaves out those of other users, without an error, and once it missed one of the same user ([tried](../../experiments/projection-trials/RESULTS.md#a-file-that-is-open-while-it-is-replaced)). It stays for two uses where a wrong answer loses no text: whether [`P` is quiet](3-intake.md#when-a-text-is-taken), since a second name would change that file's ctime and its number of names, and who has a file open, for `status`.
 - **A crash while macOS is asked** leaves the second name in `new/`, which is emptied at the start. The file keeps its name in `old/`, which is durable before the row exists.
@@ -264,7 +265,7 @@ ADR 0022 §3 fixes the properties. A tracked file, or an old file, that is not v
 | In an old file, after a swap or by a late write | The same transaction for the old file, whose row then expects these bytes. The record stays as step 7 left it | Only by `deve folder resume DOC`. That ends the pause and does nothing else. What `P` holds is taken in after it |
 
 - **The pause is durable with the bytes,** in one transaction, and a version of the bytes counts as observed when that has returned. If another program replaces them before, or a crash comes between, they were overwritten outside before the host had them. This is what ADR 0022 means by an observed version (D125).
-- **Two more ways out for bytes at `P`,** since they are kept. If the user deletes the file, the pause ends and the rule for a [missing file](3-names.md#a-file-is-gone) applies. `deve folder restore DOC` writes the document's text. The file becomes an old file, and its row expects the bytes that were kept, so they do not pause the document again.
+- **Two more ways out for bytes at `P`,** since they are kept. If the user deletes the file, the rule for a [missing file](3-names.md#a-file-is-gone) applies. Refilling an empty path ends the public pause. A trashed document retains it if the same bytes return, even under another name. `deve folder restore DOC` writes the document's text. The file becomes an old file, and its row expects the bytes that were kept, so they do not pause the document again.
 - **While a document is paused** no op comes from its file and nothing is written to it. Edits in the app go on. Other documents are not affected.
 - **Every version that was observed stays** in `folder_kept`, also a later one through an old descriptor, until `deve folder kept discard`. `deve folder kept export` writes one out byte for byte. They lie in the store, so a backup has them.
 - **What is not copied is not written over either:** a file over 16 MiB (`FileTooLarge`), and every further version once 64 of them or 256 MB are kept (`KeptFull`). An old file with it is not deleted. It ends when the user makes the file smaller or discards something.

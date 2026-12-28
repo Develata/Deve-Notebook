@@ -80,8 +80,19 @@ fn the_pid_for_status_is_only_a_hint() {
     let file = File::create(dir.path().join(path)).unwrap();
     file.set_permissions(Permissions::from_mode(0o600)).unwrap();
     let disk = Disk::open(dir.path()).unwrap();
-    assert_eq!(disk.holder(path), Some(std::process::id()));
-    drop(file);
+    // libproc can skip our process when another test closes a lower
+    // descriptor during enumeration. Keep the holder's fd table still.
+    // cat waits on its input pipe with the file open as stdout.
+    use std::process::{Command, Stdio};
+    let mut holder = Command::new("cat")
+        .stdin(Stdio::piped())
+        .stdout(file)
+        .spawn()
+        .unwrap();
+    let found = disk.holder(path);
+    // wait closes the only writer of the input pipe before reaping.
+    assert!(holder.wait().unwrap().success());
+    assert_eq!(found, Some(holder.id()));
     assert_eq!(disk.holder(path), None);
 }
 

@@ -396,6 +396,45 @@ fn a_displaced_file_protects_its_expected_bytes_until_retirement() {
 }
 
 #[test]
+fn a_return_after_confirmed_absence_still_needs_an_answer() {
+    for name in ["held.md", "returned.md"] {
+        let f = folder();
+        let host = root(&f);
+        let id = create(&f, "/held.md");
+        edit(&f, "/held.md", 0, 0, "body");
+        scan(&f);
+        let path = notes(&f).join("held.md");
+        fs::write(&path, [255, 8]).unwrap();
+        scan(&f);
+        invalid(&f, "held.md", &[255, 8], &id);
+        stop(host);
+
+        let aside = notes(&f).join(".save");
+        fs::rename(&path, &aside).unwrap();
+        let mut worker = super::child::Child::start(&f, "miss");
+        worker.hear("scan 0");
+        worker.tick(11_000);
+        worker.hear("scan 11000");
+        assert!(done(ask(&f, &["tree", "list"], &["--trash"])).contains("held.md"));
+        drop(worker);
+        fs::rename(&aside, notes(&f).join(name)).unwrap();
+        let host = root(&f);
+        scan(&f);
+        let place = format!("/{name}");
+        assert_eq!(resolve(&f, &place), id);
+        edit(&f, &place, 4, 0, " in app");
+        scan(&f);
+        invalid(&f, name, &[255, 8], &id);
+        assert_eq!(text(&f, &place), "body in app");
+        assert_eq!(copies(&f).len(), 1);
+        done(ask(&f, &["folder", "restore"], &[&id]));
+        scan(&f);
+        both(&f, name, "body in app");
+        stop(host);
+    }
+}
+
+#[test]
 fn one_missing_scan_does_not_authorize_writing_over_a_returned_file() {
     let f = folder();
     let host = root(&f);

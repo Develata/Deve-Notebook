@@ -121,6 +121,9 @@ impl Hooks for Tools {
             _ => Ok(true),
         }
     }
+    fn folder_overflow(&self) -> bool {
+        self.mode == "miss" && fs::remove_file(self.base.join("overflow")).is_ok()
+    }
     fn folder_scan(&self, now: u64) {
         if matches!(self.mode.as_str(), "miss" | "fail" | "idle") {
             send(&format!("scan {now}"));
@@ -166,10 +169,10 @@ fn instrumented_folder_host() {
     let mut cfg = Config::new(base.join("store"), repo, base.join("device"));
     cfg.runtime_dir = Some(base.join("run"));
     let mut env = Env::product().unwrap();
-    let wall = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+    let wall = env::var("DEVE_TEST_FOLDER_WALL")
         .unwrap()
-        .as_millis() as u64;
+        .parse::<u64>()
+        .unwrap();
     if matches!(mode.as_str(), "idle" | "expire") {
         cfg.spawned = true;
         assert_eq!(cfg.idle, Duration::from_secs(600));
@@ -216,6 +219,21 @@ pub(super) struct Child {
 
 impl Child {
     pub(super) fn start(f: &Fixture, mode: &str) -> Self {
+        Self::after(f, mode, 0)
+    }
+
+    // Advance the wall clock across a restart independently of the
+    // worker's monotonic clock. A binding without an open query spaces
+    // publishes by 30 seconds and keeps old files for ten minutes.
+    pub(super) fn after(f: &Fixture, mode: &str, elapsed: u64) -> Self {
+        let wall = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        Self::at(f, mode, wall + elapsed)
+    }
+
+    pub(super) fn at(f: &Fixture, mode: &str, wall: u64) -> Self {
         let mut cmd = Command::new(env::current_exe().unwrap());
         cmd.args([
             "--include-ignored",
@@ -225,6 +243,7 @@ impl Child {
         ])
         .env("DEVE_TEST_FOLDER_CHILD", f.base.path())
         .env("DEVE_TEST_FOLDER_MODE", mode)
+        .env("DEVE_TEST_FOLDER_WALL", wall.to_string())
         .stdin(Stdio::piped());
         // SAFETY: only the new host inherits the mask. As in the
         // product entry, it applies before opening a socket or store.

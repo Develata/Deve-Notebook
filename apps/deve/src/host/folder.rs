@@ -75,6 +75,7 @@ pub(super) fn run(
                 exchange: s.exchange,
                 identity: s.identity,
                 can_ask: s.can_ask,
+                candidates: s.candidates,
                 code: s
                     .code
                     .and_then(|c| ErrorCode::from_name(c.name()))

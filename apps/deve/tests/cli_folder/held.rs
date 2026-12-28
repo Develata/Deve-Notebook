@@ -253,8 +253,16 @@ fn folder_second_name() {
     assert!(old.exists());
     fs::remove_file(&link).unwrap();
     scan(&f);
-    assert!(!old.exists());
+    let state = common::cli::result(ask(&f, &["folder", "status"], &[]));
+    let can_ask = state["can_ask"].as_bool().unwrap();
+    assert_eq!(old.exists(), !can_ask);
     stop(host);
+    if !can_ask {
+        let worker = Child::after(&f, "miss", 600_000);
+        scan(&f);
+        assert!(!old.exists());
+        drop(worker);
+    }
     let host = root(&f);
     scan(&f);
     both(&f, "a.md", "Second app next");

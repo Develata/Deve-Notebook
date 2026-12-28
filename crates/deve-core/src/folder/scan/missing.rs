@@ -42,7 +42,14 @@ impl<F: Files> incoming::Pass<'_, F> {
             self.plan.update(change, None, None);
             return Ok(true);
         }
-        let interrupted = change.before.open.is_some();
+        // Only the second name reserved by this open row proves 5a.
+        // The stage alone can still be in old/ before the swap.
+        let interrupted = match &change.before.open {
+            Some(Publish::Write { old, .. }) => {
+                old.is_some_and(|token| change.displaced.iter().any(|(name, _)| *name == token))
+            }
+            other => other.is_some(),
+        };
         if (live && (restore || interrupted || record.gone || requested || needed)) || revive {
             let movement =
                 revive.then(|| (Parent::Existing(record.at.parent), record.at.name.clone()));
@@ -89,15 +96,9 @@ impl<F: Files> incoming::Pass<'_, F> {
         let mut movement = None;
         let mut note = None;
         let mut gone = false;
-        // An editor may put the very same bytes back between two
-        // scans. Only a settled absence ends a public-file pause.
-        let absence = names::missing(age, settled, !live, pending);
-        if matches!(absence, Missing::Keep | Missing::Trash)
-            && let Some(doc) = record.doc.as_mut()
-        {
-            doc.pause = None;
-        }
-        match absence {
+        // Trash retains the observation for a return under either name.
+        // A refill alone needs permission to publish into an empty path.
+        match names::missing(age, settled, !live, pending) {
             Missing::First => {
                 self.plan.first_miss = true;
                 record.missing = self.now;
@@ -112,6 +113,7 @@ impl<F: Files> incoming::Pass<'_, F> {
                 record.present = None;
                 if let Some(doc) = record.doc.as_mut() {
                     doc.read = None;
+                    doc.pause = None;
                 }
                 note = incoming::mark(record, Kind::Kept);
                 self.report.fill.insert(id);

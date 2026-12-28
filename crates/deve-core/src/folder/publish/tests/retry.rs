@@ -63,14 +63,16 @@ fn restart_is_retryable_at_every_barrier_including_close() {
         }
         assert!(finished);
         drop(active);
-        let active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
+        let mut active = Bound::start(&fs, &mut writer, |_| {}).unwrap();
         recover(&active, &mut writer).unwrap();
         assert_eq!(text(&fs, Path::new(P)), AFTER);
         let files = old(&active, &writer);
         assert_eq!(files.len(), 1);
         let displaced = &files[0];
         assert!(matches!(
-            displaced.retire(&active, &mut writer, Some(LATER)).unwrap(),
+            displaced
+                .retire(&mut active, &mut writer, Some(LATER))
+                .unwrap(),
             Inspection::Changed(_)
         ));
         assert_eq!(text(&fs, &displaced.path()), "my original");

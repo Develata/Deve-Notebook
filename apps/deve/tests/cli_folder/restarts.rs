@@ -182,6 +182,7 @@ fn folder_recovery_states() {
             let f = prepared();
             let host = Child::start(&f, "fast");
             scan(&f);
+            let id = resolve(&f, "/a.md");
             host.arm(&f, "Swap", false);
             edit(&f, "/a.md", 10, 0, "app\n");
             host.hear("Swap");
@@ -200,6 +201,16 @@ fn folder_recovery_states() {
             let leading = saved.is_some_and(|s| s.starts_with(b"other"));
             let prefix = if leading { "other\n" } else { "" };
             let want = format!("{prefix}begin\nend\napp\n{tail}");
+            if saved.is_none() && !newer {
+                // Swap had already shown the last edit. Deleting P after it
+                // is an outside deletion, not the gap between 5a and 5c.
+                assert!(!file.exists());
+                assert!(done(ask(&f, &["tree", "list"], &["--trash"])).contains("a.md"));
+                assert_eq!(done(ask(&f, &["checkout"], &["--id", &id])), want);
+                let history = done(ask(&f, &["history"], &["--id", &id]));
+                check_authors(&history, 2, 0);
+                continue;
+            }
             assert_eq!(text(&f, "/a.md"), want);
             if saved == Some(&[0xff][..]) {
                 assert_eq!(fs::read(&file).unwrap(), [0xff]);

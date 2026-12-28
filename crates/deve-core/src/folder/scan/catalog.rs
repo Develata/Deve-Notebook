@@ -79,8 +79,8 @@ impl Catalog {
     // the folder answer can carry the decision over a crash.
     pub fn awaiting_answer(
         &self,
-        binding: &Bound<'_, impl Files>,
-        writer: &impl Writer,
+        binding: &mut Bound<'_, impl Files>,
+        writer: &mut impl Writer,
         now: Option<u64>,
         report: &mut Report,
     ) -> Result<bool> {
@@ -90,7 +90,7 @@ impl Catalog {
             }
             for &name in names {
                 let item = publish::Displaced::read(writer, binding.id, name)?;
-                match item.inspect(binding.fs, binding.row.can_ask, now) {
+                match item.inspect(binding.fs, writer, binding.id, &mut binding.row, now) {
                     Ok(publish::Inspection::Retire(_) | publish::Inspection::Waiting { .. }) => {}
                     Ok(publish::Inspection::Changed(sample)) if cfg!(target_os = "macos") => {
                         report.old_save = Some((name, sample));

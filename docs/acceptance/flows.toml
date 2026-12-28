@@ -8925,7 +8925,7 @@ tests = [
 
 [[flows]]
 id = "folder_attach_refused"
-outcome = "A refused attach leaves the folder alone and an interrupted first attach can be repeated."
+outcome = "A refused attach leaves the folder alone. An interrupted first attach can be repeated. A scan timeout preserves the completed attachment receipt."
 surface = "cli"
 due = "M1"
 spec = "docs/work/3-publish.md#The folder"
@@ -8936,6 +8936,7 @@ lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::attach::a_stranger_or_an_ordinary_deve_directory_is_never_adopted" },
     { binary = "deve::cli_folder", test = "product::attach::interrupted_initial_attachment_is_repeatable" },
+    { binary = "deve::cli_folder", test = "product::attach::first_scan_timeout_keeps_the_attachment_receipt" },
     { binary = "deve::cli_folder", test = "product::attach::the_second_handle_must_not_take_the_exclusive_lock" },
 ]
 
@@ -9101,7 +9102,7 @@ tests = [
 
 [[flows]]
 id = "folder_old_files"
-outcome = "Unknown private files survive while grace periods, the 21-file limit, the old-file budget and the store reserve can delay publishing without blocking edits."
+outcome = "Unknown private files survive. Grace periods also apply when the open probe becomes unsupported. File count and space limits delay publishing without blocking edits."
 surface = "cli"
 due = "M2"
 spec = "docs/work/3-publish.md#The disk it costs"
@@ -9160,7 +9161,7 @@ tests = [{ binary = "deve::cli_folder", test = "product::restarts::folder_cut_sh
 
 [[flows]]
 id = "folder_stale_buffer"
-outcome = "A stale save retains independent edits with a mark, and competing changes go to a candidate."
+outcome = "A stale save retains independent insertions from saves and publishes with Kept marks. Competing changes go to a candidate."
 surface = "cli"
 due = "M3"
 spec = "docs/work/3-intake.md#Which version it is an edit of"
@@ -9239,16 +9240,17 @@ tests = [{ binary = "deve::cli_folder", test = "product::intake::folder_old_file
 
 [[flows]]
 id = "folder_candidates"
-outcome = "A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
+outcome = "Scan counts new candidates and status counts open ones. A restarted host lists candidate details and differences, with one branch for each distinct uncertain text."
 surface = "cli"
 due = "M3"
 spec = "docs/work/3-intake.md#Asked: a candidate"
 quote = "One save that is asked is one branch and one row."
-covers = ["folder.candidates", "folder.candidates.show", "folder.scan"]
+covers = ["folder.candidates", "folder.candidates.show", "folder.scan", "folder.status"]
 state = "required"
 lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::restarts::folder_candidates" },
+    { binary = "deve::cli_folder", test = "product::intake::folder_ambiguous" },
     { binary = "deve::cli_folder", test = "product::intake::equally_near_saved_and_published_versions_leave_a_candidate" },
 ]
 
@@ -9360,7 +9362,7 @@ tests = [{ binary = "deve::cli_folder", test = "product::names::folder_inside" }
 
 [[flows]]
 id = "folder_renamed_outside"
-outcome = "Movement, a name swap or an interrupted rename preserves identity, handles unread changes and marks uncertain matches."
+outcome = "Moves including those during publish, swaps and interrupted renames preserve identity, handle unread changes and mark uncertain matches."
 surface = "cli"
 due = "M4"
 spec = "docs/work/3-names.md#What a scan finds"
@@ -9508,6 +9510,7 @@ state = "required"
 lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::invalid::folder_not_utf8_tracked" },
+    { binary = "deve::cli_folder", test = "product::invalid::a_return_after_confirmed_absence_still_needs_an_answer" },
     { binary = "deve::cli_folder", test = "product::invalid::one_missing_scan_does_not_authorize_writing_over_a_returned_file" },
     { binary = "deve::cli_folder", test = "product::invalid::a_restore_killed_before_publish_needs_an_answer_for_a_later_broken_save" },
 ]
@@ -9611,7 +9614,7 @@ tests = [{ binary = "deve::cli_folder", test = "product::image::a_same_tick_rewr
 
 [[flows]]
 id = "folder_missed_event"
-outcome = "A scan recovers a missed save exactly once under the external editor."
+outcome = "A watcher loss signal requests an immediate scan. A missed save is recovered exactly once under the external editor."
 surface = "cli"
 due = "M6"
 spec = "docs/work/3-host.md#Watcher and scan"
@@ -9621,6 +9624,7 @@ state = "required"
 lane = "linux+macos"
 tests = [
     { binary = "deve::cli_folder", test = "product::events::folder_missed_event" },
+    { binary = "deve::cli_folder", test = "product::events::lost_batch_requests_a_scan_before_the_periodic_deadline" },
     { binary = "deve::cli_folder", test = "product::events::real_event_updates_an_idle_host_without_a_scan_request" },
 ]
 

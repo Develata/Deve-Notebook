@@ -142,7 +142,7 @@ fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
         Command::Attach(common, path, yes) => {
             at_host(env, form, *common, async |found, link, output| {
-                within(found.until, folder::attach(found, link, output, path, yes)).await?
+                folder::attach(found, link, output, path, yes).await
             })
         }
         Command::AtHost(common, ask) => at_host(env, form, *common, async |found, link, output| {

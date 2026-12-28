@@ -37,6 +37,21 @@ fn no_event(mode: &str, period: u64) {
 }
 
 #[test]
+fn lost_batch_requests_a_scan_before_the_periodic_deadline() {
+    let f = prepared();
+    let mut worker = Child::start(&f, "miss");
+    ordinary_scan(&f);
+    worker.tick(1);
+    fs::write(notes(&f).join("a.md"), "begin\nnew\nend\n").unwrap();
+    fs::write(f.base.path().join("overflow"), "").unwrap();
+    worker.hear("scan 1");
+    worker.tick(2_001);
+    worker.hear("scan 2001");
+    assert_eq!(text(&f, "/a.md"), "begin\nnew\nend\n");
+    authors(&f, "/a.md", 1, 1);
+}
+
+#[test]
 fn folder_missed_event() {
     no_event("miss", 300_000);
 }
@@ -52,15 +67,19 @@ fn real_event_updates_an_idle_host_without_a_scan_request() {
     let host = root(&f);
     scan(&f);
     assert!(status(&f).contains("watcher: true"));
-    fs::write(notes(&f).join("a.md"), "file was saved").unwrap();
-    // An actual product event must complete before the first periodic scan.
-    let until = Instant::now() + WAIT;
-    for _ in 0..256 {
-        if text(&f, "/a.md") == "file was saved" {
-            break;
-        }
-        assert!(Instant::now() < until, "{}", status(&f));
-    }
+    // The CLI can finish 256 checkouts before the quiet interval ends.
+    // Subscribe before the save. WAIT is shorter than a periodic scan.
+    common::async_test_within(WAIT, async {
+        use deve_model::{NodeId, wire::Scope};
+        let mut peer = super::ipc::connect(&f).await;
+        let docs = common::writes::listing(&mut peer, NodeId::ROOT).await;
+        assert_eq!(docs.len(), 1);
+        let mut reader = common::streams::Follower::open(peer, Scope::Doc(docs[0].2)).await;
+        assert_eq!(reader.held.string(), "begin\nend\n");
+        fs::write(notes(&f).join("a.md"), "file was saved").unwrap();
+        reader.commit().await;
+        assert_eq!(reader.held.string(), "file was saved");
+    });
     both(&f, "a.md", "file was saved");
     stop(host);
     let host = root(&f);
@@ -290,7 +309,7 @@ fn an_in_place_writer_does_not_prevent_a_different_file_from_following_main() {
     create(&f, "/b.md");
     scan(&f);
     stop(host);
-    let mut worker = Child::start(&f, "miss");
+    let mut worker = Child::after(&f, "miss", 30_000);
     worker.hear("scan 0");
     let busy = f.base.path().join("busy");
     fs::write(&busy, []).unwrap();
@@ -382,7 +401,7 @@ fn a_changing_new_file_waits_while_a_stable_import_and_an_edit_finish() {
     create(&f, "/b.md");
     scan(&f);
     stop(host);
-    let mut worker = Child::start(&f, "miss");
+    let mut worker = Child::after(&f, "miss", 30_000);
     worker.hear("scan 0");
     let busy = f.base.path().join("busy");
     fs::write(notes(&f).join("a.md"), "busy").unwrap();
@@ -426,7 +445,7 @@ fn unreadable_markers_retry_without_a_choice_and_block_the_pending_publish() {
         let host = root(&f);
         scan(&f);
         stop(host);
-        let mut child = Child::start(&f, "miss");
+        let mut child = Child::after(&f, "miss", 30_000);
         child.hear("scan 0");
         let marker = notes(&f).join(relative);
         let before = fs::read(&marker).unwrap();

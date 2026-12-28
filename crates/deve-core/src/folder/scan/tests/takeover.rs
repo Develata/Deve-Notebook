@@ -16,6 +16,60 @@ fn app_insert(e: &mut Engine, w: &World, node: NodeId, line: &str) {
     admit(e, &op, "D1");
 }
 
+#[test]
+fn m6_a_rename_during_a_publish() {
+    use crate::folder::drive::converge;
+    for dest in ["b.md", "d/b.md"] {
+        for at in 1..=400 {
+            let (_store, mut e, w) = fixture();
+            let fs = Faults::new();
+            let root = fs.location().unwrap();
+            let mut active = Bound::attach(&fs, &mut e, |_| {}).unwrap();
+            fs::create_dir(root.join("d")).unwrap();
+            put(&fs, "a.md", "first line\n");
+            converge(&mut active, &mut e, &root, NOW).unwrap();
+            let a = id(&e, "a.md");
+            let saved = e
+                .reader()
+                .at_cut(|cut| cut.heads(Target::Doc(a), BranchId::MAIN))
+                .unwrap();
+            app_insert(&mut e, &w, a, "app\n");
+            let dir = root.clone();
+            let start = fs.calls.borrow().len();
+            fs.before_call.replace(Some((
+                start + at,
+                Box::new(move || {
+                    fs::rename(dir.join("a.md"), dir.join(dest)).unwrap();
+                }),
+            )));
+            let _ = converge(&mut active, &mut e, &root, NOW + 155_000);
+            if fs.before_call.take().is_some() {
+                assert!(at > 1);
+                break;
+            }
+            assert!(at < 400, "did not exhaust the pass");
+            converge(&mut active, &mut e, &root, NOW + 600_000).unwrap();
+            let t = tree(&e);
+            assert_eq!(
+                t.live
+                    .iter()
+                    .filter(|n| t.nodes[n].kind == NodeKind::Doc)
+                    .count(),
+                1,
+                "{dest} at {at}"
+            );
+            assert_eq!(id(&e, "b.md"), a);
+            assert!(!root.join("a.md").exists());
+            assert_eq!(
+                intake::text(e.reader(), a, &saved, BranchId::MAIN).unwrap(),
+                "first line\n"
+            );
+            assert_eq!(read(&e, a), "app\nfirst line\n");
+            assert_eq!(fs::read_to_string(root.join(dest)).unwrap(), read(&e, a));
+        }
+    }
+}
+
 fn install(active: &mut Bound<'_, Faults>, e: &mut Engine, target: publish::Target, now: u64) {
     let node = target.node;
     let heads = e

@@ -31,34 +31,48 @@ impl From<Stat> for Sample {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn question(
     fs: &impl Files,
     path: &Path,
     name: Token,
     before: Stat,
+    unsupported: impl FnOnce() -> Result<()>,
 ) -> Result<(Option<bool>, Stat)> {
-    let second = Path::new(NEW).join(format!("held-{}", hex(&name)));
-    let held = match crate::folder::files::ask(fs, path, &second) {
+    #[cfg(target_os = "macos")]
+    let answer = crate::folder::files::ask(
+        fs,
+        path,
+        &Path::new(NEW).join(format!("held-{}", hex(&name))),
+    );
+    #[cfg(target_os = "linux")]
+    let answer = {
+        let _ = name;
+        fs.open_elsewhere(path)
+    };
+    let held = match answer {
         Ok(held) => Some(held),
         Err(e) if e.kind() == io::ErrorKind::PermissionDenied => None,
+        Err(e)
+            if e.kind() == io::ErrorKind::Unsupported
+                || matches!(
+                    e.raw_os_error(),
+                    Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
+                )
+                || e.raw_os_error() == Some(libc::EOPNOTSUPP) =>
+        {
+            unsupported()?;
+            None
+        }
         Err(e) => return Err(e.into()),
     };
+    #[cfg(target_os = "macos")]
     let file = fs.stat(path)?;
+    #[cfg(target_os = "linux")]
+    let file = before;
     if file.kind != Kind::File || file.id != before.id || file.links != 1 {
         return Err(Error::Stale);
     }
     Ok((held, file))
-}
-
-#[cfg(target_os = "linux")]
-fn question(
-    fs: &impl Files,
-    path: &Path,
-    _name: Token,
-    file: Stat,
-) -> Result<(Option<bool>, Stat)> {
-    Ok((fs.open_elsewhere(path).ok(), file))
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -92,7 +106,15 @@ impl Displaced {
         Ok(Self { name, row })
     }
 
-    pub fn inspect(&self, fs: &impl Files, can_ask: bool, now: Option<u64>) -> Result<Inspection> {
+    pub fn inspect(
+        &self,
+        fs: &impl Files,
+        writer: &mut impl Writer,
+        id: Token,
+        folder: &mut Folder,
+        now: Option<u64>,
+    ) -> Result<Inspection> {
+        let can_ask = folder.can_ask;
         let path = self.path();
         let Some(file) = stat(fs, &path)? else {
             return Ok(Inspection::Retire(None));
@@ -103,7 +125,15 @@ impl Displaced {
         let single = file.links == 1;
         let before = file.ctime;
         let (open, file) = if single && can_ask {
-            question(fs, &path, self.name, file)?
+            question(fs, &path, self.name, file, || {
+                // Permission can vary by file. A missing kernel operation
+                // invalidates the trial for the entire binding.
+                let mut next = folder.clone();
+                next.can_ask = false;
+                jobs::replace(writer, id, Some(folder.clone()), next.clone(), false)?;
+                *folder = next;
+                Ok(())
+            })?
         } else {
             (None, file)
         };
@@ -169,17 +199,17 @@ impl Displaced {
     /// writer can have written between that pass and closing its file.
     pub fn retire(
         &self,
-        binding: &Bound<'_, impl Files>,
+        binding: &mut Bound<'_, impl Files>,
         writer: &mut impl Writer,
         now: Option<u64>,
     ) -> Result<Inspection> {
         let fs = binding.fs;
         let id = binding.id;
-        let folder = binding.row.clone();
-        if folder.halt.is_some() || Self::read(writer, id, self.name)?.row != self.row {
+        if binding.row.halt.is_some() || Self::read(writer, id, self.name)?.row != self.row {
             return Err(Error::Stale);
         }
-        let found = self.inspect(fs, folder.can_ask, now)?;
+        let found = self.inspect(fs, writer, id, &mut binding.row, now)?;
+        let folder = binding.row.clone();
         match &found {
             Inspection::Retire(file) => {
                 if !self.unlink(fs, *file, folder.can_ask)? {

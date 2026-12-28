@@ -253,6 +253,10 @@ fn folder_section_anew() {
     n.replace_range(last.., app);
     scan(&f);
     visits.push(hash(&n));
+    // The accelerated clock can be hours ahead of real time by now.
+    // Preserve the interval between publishes across the restart.
+    let state = common::cli::result(ask(&f, &["folder", "status"], &[]));
+    let last_scan: u64 = state["last_scan"].as_str().unwrap().parse().unwrap();
     host.terminate();
     let check_history = || {
         let store = f.open();
@@ -282,7 +286,7 @@ fn folder_section_anew() {
     let mut plain = n.clone();
     plain.replace_range(..6_000, &"b".repeat(6_000));
     let lost = &plain[..last];
-    let host = Child::start(&f, "fast");
+    let host = Child::at(&f, "fast", last_scan + 30_000);
     fs::write(&path, lost).unwrap();
     scan(&f);
     let proposals = command(&f, "candidates");
@@ -299,7 +303,7 @@ fn folder_section_anew() {
 
     // The same 256 published versions. This save retains every app
     // change, so exhausting the latest comparison alone is harmless.
-    let host = Child::start(&f, "fast");
+    let host = Child::at(&f, "fast", last_scan + 30_000);
     fs::write(&path, &plain).unwrap();
     scan(&f);
     let again = command(&f, "candidates");

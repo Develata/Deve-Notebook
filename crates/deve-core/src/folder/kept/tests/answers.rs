@@ -107,11 +107,12 @@ fn an_old_copy_without_quota_stays_on_disk_until_its_bytes_can_be_kept() {
     assert!(matches!(got, Taken::Paused(Code::KeptFull)), "{got:?}");
     assert!(kept(&e, node, &next).is_none());
     drop(active);
-    let active = Bound::start(&fs, &mut e, |_| {}).unwrap();
+    let mut active = Bound::start(&fs, &mut e, |_| {}).unwrap();
     let old = Displaced::read(&e, active.id, name).unwrap();
     assert_eq!(old.row.expected, Fingerprint::of(&first));
     assert!(matches!(
-        old.retire(&active, &mut e, Some(FIRST + 601_000)).unwrap(),
+        old.retire(&mut active, &mut e, Some(FIRST + 601_000))
+            .unwrap(),
         publish::Inspection::Changed(_)
     ));
     assert_eq!(std::fs::read(root.join(old.path())).unwrap(), next);
@@ -131,7 +132,8 @@ fn an_old_copy_without_quota_stays_on_disk_until_its_bytes_can_be_kept() {
     let old = Displaced::read(&e, active.id, name).unwrap();
     assert_eq!(old.row.expected, Fingerprint::of(&next));
     assert!(matches!(
-        old.retire(&active, &mut e, Some(FIRST + 601_000)).unwrap(),
+        old.retire(&mut active, &mut e, Some(FIRST + 601_000))
+            .unwrap(),
         publish::Inspection::Retire(_)
     ));
     assert!(document(&e, active.id, node).pause.unwrap().old);
@@ -139,7 +141,7 @@ fn an_old_copy_without_quota_stays_on_disk_until_its_bytes_can_be_kept() {
 }
 
 #[test]
-fn deleting_a_public_invalid_file_only_ends_its_own_pause() {
+fn a_trashed_record_keeps_its_public_pause() {
     let (_dir, mut e, _) = fixture();
     let fs = files();
     let (mut active, node) = start(&fs, &mut e);
@@ -148,10 +150,10 @@ fn deleting_a_public_invalid_file_only_ends_its_own_pause() {
     std::fs::remove_file(fs.location().unwrap().join(P)).unwrap();
     let report = names(&mut active, &mut e, FIRST + 1);
     assert!(report.missing.contains(&node));
-    assert!(document(&e, active.id, node).pause.is_some());
+    let pause = document(&e, active.id, node).pause.unwrap();
     assert_eq!(kept(&e, node, &bytes).unwrap(), bytes);
     names(&mut active, &mut e, FIRST + 10_001);
-    assert!(document(&e, active.id, node).pause.is_none());
+    assert_eq!(document(&e, active.id, node).pause, Some(pause));
     assert!(
         Snapshot::read(&e, active.id, node)
             .unwrap()
