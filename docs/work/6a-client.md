@@ -53,7 +53,11 @@
   - **If it connects,** what it heard on the way does not count, since that can be the same host on its way out. Damage on the new connection is the second report.
   - A call that neither connects nor hears damage, as with HTTP 503, has met no damaged host. It is `Later` like any other, and the count stays at one.
 - **What the count is still for.** Under D138 a store whose block failed its checksum does not start again, so the next attempt is `Final` by itself. The count is for what a start does not see: damage above the blocks, such as a row that cannot be decoded, and a host that was killed before it could leave its checksums. Without it the client would start such a host for ever.
-- **"Try now"** ends a pause: that of Waiting, or the one before the same bytes go again.
+- **"Try now"** ends the current retry pause for connecting, subscriptions,
+  status questions, sends, reads and records. It also wakes backup,
+  tree inventory and end retries without a socket. Keep the phase and the evidence still
+  needed, the snapshot deadline and the next backoff. It does not interrupt
+  disk I/O or repeat an action that needs explicit user confirmation.
   - **If an answer is overdue** (O2), that of an acknowledgement included, it drops the connection and with it the call that waits.
   - **If only a new connection can help** (`AuthorNotBound`), it drops the connection too, but lets a call that is not overdue end first.
   - **After such a drop** the connector is called again after 10 s, and no further click shortens that. This limits the rate, no more: a host that hangs keeps every dropped connection, so its 12 places can still fill up.

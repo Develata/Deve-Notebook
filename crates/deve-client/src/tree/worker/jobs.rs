@@ -139,6 +139,16 @@ impl Worker {
                     }
                 }
             }
+            Job::TryNow => {
+                // One job per known end and one inventory. Preserve
+                // their backoffs if the next attempt still fails.
+                let now = Instant::now();
+                self.retries = std::mem::take(&mut self.retries)
+                    .into_iter()
+                    .map(|((_, id), retry)| ((now, id), retry))
+                    .collect();
+                state.lock().unwrap().prompting_disk = false;
+            }
             Job::Give(new, generation) => {
                 let id = new.row.id;
                 let result = new.publish(store);
@@ -251,4 +261,48 @@ impl Worker {
             }
         }
     }
+}
+
+#[test]
+fn clicks_prompt_both_disk_retries_without_a_socket() {
+    use crate::{backup::example, client, files::tests::Scratch, shell::tests::complete};
+    let dir = Scratch::new();
+    let files = Files::open(&dir.0).unwrap();
+    let b = example();
+    let (app, d) = client(b.repo, b.store, files.clone()).unwrap();
+    let (send, jobs) = mpsc::channel();
+    let state = Arc::new(Mutex::new(Book::default()));
+    assert!(
+        d.hub
+            .commands
+            .set(Commands {
+                state: state.clone(),
+                jobs: Mutex::new(Some(send)),
+                stopped: watch::channel(()).1,
+            })
+            .is_ok()
+    );
+    let id = [3; 16];
+    let later = Instant::now() + crate::policy::SLOW;
+    let mut worker = Worker {
+        store: files.claim_commands(b.repo).unwrap(),
+        state,
+        wake: Arc::new(Notify::new()),
+        retries: BTreeMap::from([
+            ((later, None), (Job::Inventory, Pause::default())),
+            (
+                (later, Some(id)),
+                (Job::Change(id, TreeState::Unknown), Pause::default()),
+            ),
+        ]),
+    };
+    app.try_now();
+    worker.handle(
+        jobs.try_recv().expect("no disk wake"),
+        Pause::default(),
+        false,
+    );
+    assert_eq!(worker.retries.len(), 2);
+    assert!(worker.retries.keys().all(|(at, _)| *at <= Instant::now()));
+    complete(d.records.stop()).unwrap();
 }

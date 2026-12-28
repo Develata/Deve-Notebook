@@ -224,13 +224,14 @@ impl Deck {
     fn clicked(&mut self, hub: &Hub) -> Round<()> {
         self.tree.clicked(hub)?;
         for lane in &mut self.lanes {
+            if let Some(stream) = &mut lane.live {
+                stream.prompt();
+            }
             for w in &mut lane.writes {
                 if w.needs_author() {
                     return Err(Lost::Drop);
                 }
-                if w.interruptible() {
-                    w.retry = None;
-                }
+                w.retry = None;
             }
         }
         Ok(())
@@ -350,4 +351,61 @@ pub(super) fn pause(hub: &Hub, code: deve_editor::Code) {
     for port in hub.live() {
         port.access(None, Access::Paused(code.clone()));
     }
+}
+
+#[test]
+fn clicks_shorten_stream_and_edit_pauses_together() {
+    use crate::{
+        Files,
+        backup::example,
+        client,
+        files::tests::Scratch,
+        shell::tests::{begin, complete, edit},
+    };
+    let tmp = Scratch::new();
+    let b = example();
+    let (app, d) = client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap();
+    let mut doc = begin(&app, false);
+    doc.send(edit(1)).unwrap();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut deck = Deck::default();
+            assert!(deck.collect(&d.hub, None));
+            let lane = deck.lanes.front_mut().unwrap();
+            let write = &mut lane.writes[0];
+            let work = &write.item.work;
+            work.ticket.sent.set(work.frozen.identity()).unwrap();
+            write.hello(b.key);
+            assert!(write.status_first());
+            write.retry = Some(Instant::now() + crate::policy::SLOW);
+            let stream = lane.live.as_mut().unwrap();
+            let reset = Event::Reset {
+                subscription: 1,
+                code: ErrorCode::ResourceExhaustedVersions,
+                limit: None,
+            };
+            assert!(
+                stream
+                    .receive(reset, &deve_protocol::limits::HostLimits::default().wire)
+                    .is_ok()
+            );
+            let later = Instant::now() + crate::policy::SLOW;
+            assert!(stream.until().is_some_and(|t| t < later));
+            assert!(deck.clicked(&d.hub).is_ok());
+            let lane = &deck.lanes[0];
+            assert!(
+                lane.live
+                    .as_ref()
+                    .unwrap()
+                    .until()
+                    .is_none_or(|t| t > later)
+            );
+            assert!(lane.writes[0].retry.is_none());
+        });
+    complete(doc.close(vec![])).unwrap();
+    complete(d.records.stop()).unwrap();
 }

@@ -328,3 +328,29 @@ fn damaged_request_is_not_runnable() {
         assert_eq!(fs::read(path).unwrap(), b"damaged");
     });
 }
+
+#[test]
+fn a_click_wakes_an_idle_author_wait_without_unbinding_the_guard() {
+    let tmp = Scratch::new();
+    let b = example();
+    let (app, d) = client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap();
+    let mut t = app.tree(BranchId::MAIN).unwrap();
+    ready(&mut t);
+    let row = given(&mut t);
+    let commands = d.hub.commands.get().unwrap();
+    commands.unbound(row.author);
+    complete(t.close()).unwrap();
+    drop(t);
+    assert!(!commands.busy());
+    app.try_now();
+    assert!(commands.busy());
+    assert!(commands.needs_author());
+    assert!(matches!(commands.first(row.key, &row.store), Due::Idle));
+    commands.connected();
+    assert!(matches!(
+        commands.first(row.key, &row.store),
+        Due::Ready(_, Route::Status)
+    ));
+    complete(commands.stop());
+    complete(d.records.stop()).unwrap();
+}

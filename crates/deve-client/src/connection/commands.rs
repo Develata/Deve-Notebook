@@ -66,12 +66,14 @@ impl TreeWork {
     }
 
     pub fn clicked(&mut self, hub: &Hub) -> Round<()> {
-        if hub.commands.get().is_some_and(Commands::needs_author) {
-            return Err(Lost::Drop);
+        if let Some(commands) = hub.commands.get() {
+            if commands.needs_author() {
+                return Err(Lost::Drop);
+            }
+            commands.prompt_questions();
         }
-        if let Some(w) = &mut self.active
-            && matches!(w.phase, Phase::Send)
-        {
+        self.next_question = None;
+        if let Some(w) = &mut self.active {
             w.retry = None;
         }
         Ok(())
@@ -439,5 +441,62 @@ fn a_read_pause_releases_bytes_but_keeps_the_conflict() {
         assert!(matches!(w.phase, Phase::Record(Next::RecordConflict)));
         assert!(w.retry.is_some() && w.loading.is_none());
         assert_eq!(hub.orders.lock().unwrap().charged(), 0);
+    });
+}
+
+#[test]
+fn clicks_resume_every_tree_phase() {
+    crate::tree::with_given(|hub, row| {
+        for phase in [
+            Phase::Send,
+            Phase::Parts,
+            Phase::Status,
+            Phase::Record(Next::RecordConflict),
+        ] {
+            let mut tree = TreeWork::default();
+            let mut w = Current {
+                row: row.clone(),
+                phase,
+                loading: None,
+                work: None,
+                delay: Pause::default(),
+                retry: None,
+            };
+            w.pause(hub.commands.get().unwrap(), "ClientIo");
+            tree.active = Some(w);
+            assert!(tree.until().is_some());
+            assert!(tree.clicked(hub).is_ok());
+            assert!(tree.until().is_none());
+        }
+    });
+}
+
+#[test]
+fn clicking_a_status_never_skips_the_question() {
+    crate::tree::with_given(|hub, row| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let commands = hub.commands.get().unwrap();
+                commands.connected();
+                commands.retry_question(&row, "ResourceExhausted:Versions".into());
+                let Due::Paused(at) = commands.first(row.key, &row.store) else {
+                    panic!("no pause")
+                };
+                let mut tree = TreeWork {
+                    next_question: Some(at),
+                    ..Default::default()
+                };
+                assert!(tree.clicked(hub).is_ok());
+                assert!(!commands.checking());
+                assert!(tree.until().is_none());
+                assert!(matches!(
+                    commands.first(row.key, &row.store),
+                    Due::Ready(_, Route::Status)
+                ));
+            });
     });
 }

@@ -32,6 +32,7 @@ pub(super) struct New {
 
 enum Job {
     Inventory,
+    TryNow,
     Give(Box<New>, u64),
     Change(RequestId, TreeState),
     Shown(RequestId),
@@ -132,6 +133,8 @@ struct Book {
     generation: u64,
     loaded: bool,
     unbound: BTreeSet<ActorId>,
+    reconnect: bool,
+    prompting_disk: bool,
     last: u64,
     pending: BTreeMap<RequestId, (Option<NodeId>, u64)>,
     slots: BTreeMap<RequestId, Slot>,
@@ -358,6 +361,7 @@ impl Commands {
         let mut book = self.state.lock().unwrap();
         book.generation += 1;
         book.unbound.clear();
+        book.reconnect = false;
         let Book { active, slots, .. } = &mut *book;
         for (_, id) in active.iter() {
             let slot = slots.get_mut(id).unwrap();
@@ -400,6 +404,28 @@ impl Commands {
         }
     }
 
+    // Wake local work and an idle driver even with no stream. The
+    // author restriction itself lasts until a new hello.
+    pub fn try_now(&self) {
+        let mut book = self.state.lock().unwrap();
+        book.reconnect = !book.unbound.is_empty();
+        if !book.prompting_disk {
+            book.prompting_disk = self.post(Job::TryNow).is_ok();
+        }
+    }
+
+    pub fn prompt_questions(&self) {
+        let mut book = self.state.lock().unwrap();
+        let Book { active, slots, .. } = &mut *book;
+        let now = Instant::now();
+        for (_, id) in active.iter() {
+            if let Some(q) = &mut slots.get_mut(id).unwrap().question {
+                q.at = now;
+                q.first = false;
+            }
+        }
+    }
+
     pub fn needs_author(&self) -> bool {
         let book = self.state.lock().unwrap();
         book.active.iter().any(|(_, id)| {
@@ -421,7 +447,8 @@ impl Commands {
                     && (s.changing.is_some()
                         || s.row.state == TreeState::Abandoned
                             && s.generation != Some(book.generation)
-                        || s.row.state == TreeState::Open && !book.unbound.contains(&s.row.author))
+                        || s.row.state == TreeState::Open
+                            && (book.reconnect || !book.unbound.contains(&s.row.author)))
             })
     }
 
