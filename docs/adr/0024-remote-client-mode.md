@@ -13,6 +13,7 @@
   - **Amended 2026-12-17 (D58):** iOS and iPadOS join remote mode. The changes: decision 1 (remote mode only on iOS at first, since iOS allows no resident host process; decision 8 does not apply there), decision 2's shared client crate, decision 4's device key (left open), the storage line of decision 6, and the gates (the two-mode rows are scoped to platforms with both modes).
   - **Amended 2026-12-24 (D111):** iOS and iPadOS have both modes from the first version; full mode runs the engine inside the app's process. The changes: decision 1; decision 8 and the rows for platforms with both modes now apply there.
   - **Amended 2026-12-29 (D163):** the outbox of a revoked device is taken only after a new grant, as in sync (D153 (4)). The change: decision 4, "The outbox is kept".
+  - **Amended 2026-12-29 ([ADR 0028](0028-deleting-old-history.md), D167):** a host can have deleted a document's old history, under rules v1 too. Where this text says that nothing is reclaimed, read it with that.
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.

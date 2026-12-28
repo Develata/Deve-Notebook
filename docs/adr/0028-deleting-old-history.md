@@ -2,7 +2,7 @@
 
 - Status: Accepted (D162, D164, D166, D167, 2026-12-29). The decisions are the owner's, the wording is Claude's. What two devices have to tell each other for it goes to the owner before any code.
 - Date: 2026-12-29
-- Amends: ADR 0019 (sealed epochs, cold archive, named versions as boundaries)
+- Amends: ADR 0019 (sealed epochs, cold archive, named versions as boundaries). ADR 0024 where it says that nothing is reclaimed under rules v1: a host can have deleted old history, and then refuses an outbox entry that needs it. The signed statement is a further purpose of the device key.
 
 ## Context
 
