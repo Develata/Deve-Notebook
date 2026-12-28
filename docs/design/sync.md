@@ -147,6 +147,10 @@ Exhaustion, damaged scratch and cancellation discard the attempt. Ledger errors
 return through the reader gate. No scratch survives as a cursor.
 
 Prepare Files once under the store lock and clone it for every follower.
+Its startup callback reports only the retained count or the reason sync is
+unavailable. Local editing remains independent. Sweep only private, singly
+linked regular files matching the token and marker, including a zero-length
+file from interruption before the marker. Keep unreadable and foreign entries.
 The directory serializes free-space checks at file and block growth with the
 host's floor (supplied in 5-4). Use one MemoryShare per host including writer
 reservations, one Scratch per follower with independent disk and cancellation

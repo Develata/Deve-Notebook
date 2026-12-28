@@ -89,7 +89,7 @@ fn encoded_lane_and_reconnect() {
     let pools = [(&a, &da), (&b, &db)].map(|(s, d)| {
         deve_core::sync::MemoryShare::new(72).follower(
             1 << 24,
-            Files::prepare(s, &d.path().join("runs"), 0).unwrap(),
+            Files::prepare(s, &d.path().join("runs"), 0, |r| assert_eq!(r.unwrap(), 0)).unwrap(),
         )
     });
     for stop in 0..=5 {
@@ -245,11 +245,11 @@ fn many_documents(n: usize, share: usize) {
     }
     let pool = deve_core::sync::MemoryShare::new(share).follower(
         512 << 20,
-        Files::prepare(&a, &d.path().join("runs"), 0).unwrap(),
+        Files::prepare(&a, &d.path().join("runs"), 0, |r| assert_eq!(r.unwrap(), 0)).unwrap(),
     );
     let sink = deve_core::sync::MemoryShare::new(share).follower(
         512 << 20,
-        Files::prepare(&b, &e.path().join("runs"), 0).unwrap(),
+        Files::prepare(&b, &e.path().join("runs"), 0, |r| assert_eq!(r.unwrap(), 0)).unwrap(),
     );
     let x = Arc::new(Frozen::capture(&a.reader(), &pool, &false.into()).unwrap());
     let y = Arc::new(Frozen::capture(&b.reader(), &sink, &false.into()).unwrap());

@@ -55,53 +55,89 @@ impl Directory {
 }
 impl Files {
     /// The caller holds the corresponding open store's exclusive lock.
-    pub fn prepare(_owner: &Store, path: &Path, floor: u64) -> io::Result<Self> {
-        Self::prepare_directory(path, floor)
+    /// Report the retained count or reason for disabling sync to the host log.
+    pub fn prepare(
+        _owner: &Store,
+        path: &Path,
+        floor: u64,
+        log: impl FnOnce(io::Result<usize>),
+    ) -> Option<Self> {
+        let mut retained = 0;
+        match Self::prepare_directory(path, floor, |n| retained = n) {
+            Ok(files) => {
+                log(Ok(retained));
+                Some(files)
+            }
+            Err(e) => {
+                log(Err(e));
+                None
+            }
+        }
     }
 
     #[cfg(test)]
     fn sweep(path: &Path) -> io::Result<Self> {
-        Self::prepare_directory(path, 0)
+        Self::prepare_directory(path, 0, |_| {})
     }
-    fn prepare_directory(path: &Path, floor: u64) -> io::Result<Self> {
+    fn prepare_directory(path: &Path, floor: u64, report: impl FnOnce(usize)) -> io::Result<Self> {
         match fs::DirBuilder::new().mode(0o700).create(path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             result => result?,
         }
         let meta = path.symlink_metadata()?;
-        if !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+        if !meta.is_dir()
+            || meta.uid() != deve_local::key_file::uid()
+            || meta.mode() & 0o7777 != 0o700
+        {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        let mut retained = 0;
         for entry in fs::read_dir(path)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(token) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)) else {
-                continue;
-            };
-            if token.len() != 32
-                || !token.bytes().all(|b| b.is_ascii_hexdigit())
-                || !entry.file_type()?.is_file()
-            {
-                continue;
-            }
-            let mut file = OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(entry.path())?;
-            let info = file.metadata()?;
-            if info.uid() != meta.uid() || info.nlink() != 1 || info.mode() & 0o777 != 0o600 {
-                continue;
-            }
-            let mut tag = [0; 32];
-            if file.read_exact(&mut tag).is_ok() && tag == token.as_bytes() {
-                fs::remove_file(entry.path())?;
+            if !entry.is_ok_and(|entry| Self::remove_stale(entry, meta.uid()).unwrap_or(false)) {
+                retained += 1;
             }
         }
+        report(retained);
         Ok(Self(Arc::new(Directory {
             path: path.to_owned(),
             floor,
             growth: Default::default(),
         })))
+    }
+
+    fn remove_stale(entry: fs::DirEntry, uid: u32) -> io::Result<bool> {
+        let name = entry.file_name();
+        let Some(token) = name.to_str().and_then(|s| s.strip_prefix(PREFIX)) else {
+            return Ok(false);
+        };
+        if token.len() != 32
+            || !token.bytes().all(|b| b.is_ascii_hexdigit())
+            || !entry.file_type()?.is_file()
+        {
+            return Ok(false);
+        }
+        let mut file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(entry.path())?;
+        let info = file.metadata()?;
+        if !info.is_file()
+            || info.uid() != uid
+            || info.nlink() != 1
+            || info.mode() & 0o7777 != 0o600
+        {
+            return Ok(false);
+        }
+        // A kill can precede the marker. A partial or foreign marker stays.
+        if info.len() != 0 {
+            let mut tag = [0; 32];
+            file.read_exact(&mut tag)?;
+            if tag != token.as_bytes() {
+                return Ok(false);
+            }
+        }
+        fs::remove_file(entry.path())?;
+        Ok(true)
     }
 
     fn create(&self) -> io::Result<(PathBuf, Checked)> {
@@ -356,8 +392,51 @@ mod sharing {
     fn floor_stops_creation() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("runs");
-        let files = Files::prepare_directory(&dir, u64::MAX).unwrap();
+        let files = Files::prepare_directory(&dir, u64::MAX, |_| {}).unwrap();
         assert!(files.open().is_err());
         assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn private_directory_and_unclaimed_entries() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("runs");
+        let files = Files::sweep(&dir).unwrap();
+        let alias = root.path().join("alias");
+        symlink(&dir, &alias).unwrap();
+        assert!(Files::sweep(&alias).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(Files::sweep(&dir).is_err());
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let (wrong, _) = files.create().unwrap();
+        fs::write(&wrong, [b'x'; 32]).unwrap();
+        let (linked, _) = files.create().unwrap();
+        fs::hard_link(&linked, root.path().join("hard")).unwrap();
+        let (mode, _) = files.create().unwrap();
+        fs::set_permissions(&mode, fs::Permissions::from_mode(0o640)).unwrap();
+        let (unreadable, _) = files.create().unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0)).unwrap();
+        let (link, _) = files.create().unwrap();
+        let outside = root.path().join("foreign");
+        fs::rename(&link, &outside).unwrap();
+        symlink(&outside, &link).unwrap();
+        let mut count = 0;
+        Files::prepare_directory(&dir, 0, |n| count = n).unwrap();
+        assert_eq!(count, 5);
+        for p in [wrong, linked, mode, unreadable, link] {
+            assert!(p.exists())
+        }
+    }
+    #[test]
+    fn empty_private_file_is_swept() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("runs");
+        let files = Files::sweep(&dir).unwrap();
+        let (name, t) = files.create().unwrap();
+        t.file.set_len(0).unwrap();
+        drop(t);
+        Files::sweep(&dir).unwrap();
+        assert!(!name.exists());
     }
 }
