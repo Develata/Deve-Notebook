@@ -473,6 +473,7 @@ fn kill_root_batch() {
         panic!("no barrier")
     }
     for stage in [
+        Point::DeliveryRowAfter,
         Point::FixpointAfter,
         Point::CommitBefore,
         Point::SyncDataBefore,
@@ -580,9 +581,24 @@ fn meetings_against_sets() {
                 })
             };
             let union = local[i].union(&local[j]).copied().collect();
-            let must_open =
-                live(&local[i], i) && live(&local[j], j) && live(&union, i) && live(&union, j);
-            let cut = if seed % 5 == 0 {
+            let fresh = |a: usize, b: usize| {
+                grants
+                    .iter()
+                    .filter(|&&(k, id)| {
+                        k == a
+                            && local[a].contains(&id)
+                            && !local[b].contains(&id)
+                            && !revs.iter().any(|&(g, r)| g == id && local[a].contains(&r))
+                    })
+                    .count()
+            };
+            let budget = fresh(i, j) <= 1 && fresh(j, i) <= 1;
+            let must_open = budget
+                && live(&local[i], i)
+                && live(&local[j], j)
+                && live(&union, i)
+                && live(&union, j);
+            let cut = if seed.is_multiple_of(5) {
                 (seed >> 24) % 14
             } else {
                 u64::MAX
@@ -617,6 +633,68 @@ fn meetings_against_sets() {
         for h in hosts {
             h.close()
         }
+    })
+}
+#[test]
+fn publication_before_tip() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+    struct AtTip(Arc<crate::host::engine::turns::Attempt>, AtomicBool);
+    impl Wake for AtTip {
+        fn wake(self: Arc<Self>) {
+            self.1.store(self.0.cancelled(), Ordering::Release)
+        }
+    }
+    run(async {
+        let h = Host::new(&[]);
+        let peer = support::key("D1");
+        let (id, g) = grant(peer, 1, 0);
+        h.append(g).await;
+        h.append(grant(device(&h).public_key(), 2, 0).1).await;
+        let (s, _) = h.session(EndPoint::Dialler, 4);
+        let attempt = &s.follower.attempt;
+        h.worker
+            .sync
+            .as_ref()
+            .unwrap()
+            .authority
+            .as_ref()
+            .unwrap()
+            .attach(attempt, peer)
+            .unwrap();
+        let probe = Arc::new(AtTip(attempt.clone(), AtomicBool::new(false)));
+        let wake = Waker::from(probe.clone());
+        let mut tip = h.worker.tip.clone();
+        tip.borrow_and_update();
+        let mut changed = std::pin::pin!(tip.changed());
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut Context::from_waker(&wake))
+                .is_pending()
+        );
+        h.append(revoke(id, id).1).await;
+        assert!(probe.1.load(Ordering::Acquire));
+        drop(s);
+        h.close()
+    })
+}
+
+#[test]
+fn fresh_check_budget() {
+    run(async {
+        let a = Host::new(&[]);
+        let b = Host::new(&[]);
+        let key = device(&a).public_key();
+        let (_, first) = grant(key, 1, 0);
+        a.append(first.clone()).await;
+        a.append(grant(key, 2, 0).1).await;
+        b.append(grant(device(&b).public_key(), 3, 0).1).await;
+        assert_eq!(meet(&a, &b, 1, |_, _| panic!()).await, Err(Abort::Limit));
+        b.append(first).await;
+        meet(&a, &b, 1, |_, _| {}).await.unwrap();
+        a.close();
+        b.close()
     })
 }
 #[test]

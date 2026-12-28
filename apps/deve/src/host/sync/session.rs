@@ -650,6 +650,7 @@ impl Session {
                 #[cfg(test)]
                 let before_slice = self.before_slice.clone();
                 let charge = self.writer.clone();
+                let check = self.follower.attempt.clone();
                 let result = self
                     .queue
                     .visit(&self.follower.attempt, true, move |engine| {
@@ -667,7 +668,18 @@ impl Session {
                                 received: s.received,
                             }
                         }));
-                        let answer = page_state.slice(engine, &input, caps, Default::default())?;
+                        let answer = match check.intake_limits(&input, caps) {
+                            Ok((caps, frames)) => page_state.slice(
+                                engine,
+                                &input,
+                                caps,
+                                deve_ledger::store::DeliverySliceLimits {
+                                    frames,
+                                    ..Default::default()
+                                },
+                            )?,
+                            Err(e) => Err(e),
+                        };
                         Ok((answer, page_state, frames))
                     })
                     .await

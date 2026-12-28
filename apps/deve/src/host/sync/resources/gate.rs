@@ -139,6 +139,49 @@ impl Attempt {
             }
         })
     }
+    // Split an Open page at a root original. The reserve can never
+    // be used by the next ordinary slot in this visit.
+    pub(in crate::host) fn intake_limits(
+        &self,
+        input: &[deve_ledger::store::PeerFrame<'_>],
+        mut caps: deve_ledger::store::Pending,
+    ) -> Result<(deve_ledger::store::Pending, usize), Abort> {
+        let Some(l) = self.lease.get() else {
+            return Ok((caps, input.len()));
+        };
+        let auth = &l.authority;
+        let root = input.iter().position(|f| {
+            let Ok((d, _)) = deve_ledger::decode_frame(f.wire) else {
+                return false;
+            };
+            d.op.signer == auth.root && super::rights::Kind::of(&d.op.payload).is_some()
+        });
+        if root == Some(0) {
+            let wire = input[0].wire;
+            let (d, sig) = deve_ledger::decode_frame(wire).map_err(|_| Abort::Copy)?;
+            deve_ledger::check_binding(&d.op, &auth.reader.repo(), &auth.root)
+                .map_err(|_| Abort::Copy)?;
+            deve_ledger::verify_op(&wire[4..wire.len() - 64], &auth.root, sig)
+                .map_err(|_| Abort::Copy)?;
+            if !auth.inspect(|r, _| r.records.contains_key(&d.id) || r.rejected.contains(&d.id))
+                && !auth.room(wire.len() as u64)
+            {
+                return Err(Abort::Limit);
+            }
+            auth.changed();
+            return Ok((
+                deve_ledger::store::Pending {
+                    rows: u64::MAX,
+                    bytes: u64::MAX,
+                },
+                1,
+            ));
+        }
+        let extra = auth.inspect(|r, _| r.pending);
+        caps.bytes = caps.bytes.saturating_add(extra.bytes);
+        caps.rows = caps.rows.saturating_add(extra.rows);
+        Ok((caps, root.unwrap_or(input.len())))
+    }
     pub(in crate::host) fn changes(&self) -> Option<watch::Receiver<()>> {
         self.lease.get().map(|l| l.authority.changes.subscribe())
     }

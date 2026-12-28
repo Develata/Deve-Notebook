@@ -313,6 +313,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
     }
     fn shown_grants(&self, key: SignerKey, mut bytes: &[u8]) -> Result<Shown> {
         let mut shown = Vec::new();
+        let mut fresh = false;
         let mut last = None;
         while !bytes.is_empty() {
             let len =
@@ -320,7 +321,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             let (frame, rest) = bytes
                 .split_at_checked(len.checked_add(68).ok_or(Abort::Limit)?)
                 .ok_or(Abort::Copy)?;
-            let (id, k) = self.verify(frame)?;
+            // The peer proof used one check. An exact original has
+            // already passed the ledger's signature check (B5 A.4).
+            let (d, _) = deve_ledger::decode_frame(frame).map_err(|_| Abort::Copy)?;
+            let (id, k) = if d.op.signer == self.auth.root
+                && self
+                    .auth
+                    .reader
+                    .at_cut(|cut| cut.original(d.id, |raw| raw == frame))
+                    .map_err(|_| Abort::Store)?
+                    == Some(true)
+            {
+                (d.id, Kind::of(&d.op.payload).ok_or(Abort::Copy)?)
+            } else {
+                if fresh {
+                    return Err(Abort::Limit);
+                }
+                fresh = true;
+                self.verify(frame)?
+            };
             let Kind::Grant {
                 key: target,
                 main: true,

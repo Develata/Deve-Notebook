@@ -38,6 +38,27 @@ fn pages(slots: &[Slot]) -> impl Iterator<Item = &[Slot]> {
     })
 }
 
+#[test]
+fn batch_edges() {
+    let mut slots = vec![
+        Slot {
+            id: OpId([1; 32]),
+            length: 128,
+            received: None
+        };
+        257
+    ];
+    let lengths = |s: &[Slot]| pages(s).map(<[Slot]>::len).collect::<Vec<_>>();
+    assert_eq!(lengths(&slots), [256, 1]);
+    slots.truncate(5);
+    for s in &mut slots {
+        s.length = 1 << 20
+    }
+    assert_eq!(lengths(&slots), [4, 1]);
+    slots[0].length += 1;
+    assert_eq!(lengths(&slots), [3, 2]);
+}
+
 impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
     pub(super) fn verify(&self, wire: &[u8]) -> Result<(OpId, Kind)> {
         let (d, sig) = deve_ledger::decode_frame(wire).map_err(|_| Abort::Copy)?;
