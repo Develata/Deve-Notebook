@@ -152,7 +152,7 @@ impl Replica {
     pub fn receive(&mut self, i: Id, f: Frame) -> Reply {
         use Kind::*;
         let op = f.op;
-        if op.version > self.version {
+        if op.version > self.version || (self.rule == epoch::Rule::Main && op.version > 1) {
             return Reply::UnknownRules;
         }
         if op.version == 0

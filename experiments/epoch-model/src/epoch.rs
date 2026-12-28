@@ -1,4 +1,4 @@
-//! C1 and C2. Seal evidence is checked against the proposed cut on each peer.
+//! C1, C2 and the unsealed Main alternative. Seal evidence is checked on each peer.
 //! Preconditions are modeled after copy, dependency and version checks.
 use crate::{
     delivery::{Replica, State},
@@ -13,6 +13,7 @@ pub enum Rule {
     Unsealed,
     Dual,
     Ledger,
+    Main,
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Epoch {
@@ -36,12 +37,29 @@ pub enum Fault {
     ApplyLate,
     NoLag,
     DropRestorable,
+    NoPasts,
+    RevocationsOnly,
 }
 pub const ARCHIVIST: u8 = 7;
 
 pub fn eligible(h: &Hot, f: Set, rule: Rule, fault: Fault) -> Set {
     if rule == Rule::Unsealed || fault == Fault::ApplyLate {
         return h.all;
+    }
+    if rule == Rule::Main {
+        let revoked = h.revoked(h.all);
+        let witnesses = select(h.all, |i| {
+            let op = h.rows[&i].op;
+            if fault == Fault::RevocationsOnly {
+                return matches!(op.kind, Revoke(_));
+            }
+            op.signer == 0 || op.grant.is_none_or(|g| revoked & bit(g) == 0)
+        });
+        return if fault == Fault::NoPasts {
+            witnesses
+        } else {
+            h.close(witnesses)
+        };
     }
     let mut ok = f;
     for i in ids(h.all & !f) {
@@ -94,7 +112,8 @@ impl Epoch {
             return Err(Error::Structure);
         };
         let deps = o.deps();
-        if (fault != Fault::NoOwner && o.signer != 0) || rule == Rule::Unsealed {
+        if (fault != Fault::NoOwner && o.signer != 0) || !matches!(rule, Rule::Dual | Rule::Ledger)
+        {
             return Err(Error::Unauthorized);
         }
         if cut & !h.rows[&i].ledger != 0

@@ -32,7 +32,7 @@ fn start(rule: Rule, w: usize) -> Trace {
 // Deliver *all* evidence for two seals in arbitrary order, including
 // children of absent manifests. Check each join before pruning the suffix.
 pub fn seals(rule: Rule, w: usize) -> Counts {
-    assert_ne!(rule, Rule::Unsealed);
+    assert!(matches!(rule, Rule::Dual | Rule::Ledger));
     let mut t = start(rule, w);
     let base = t.log.len();
     let initial = t.replica.clone();
@@ -91,7 +91,10 @@ pub fn seals(rule: Rule, w: usize) -> Counts {
 }
 
 fn checkpoint(t: &mut Trace, full: &mut Replica) {
-    if t.replica.rule == Rule::Unsealed {
+    if t.replica.rule == Rule::Main {
+        // Main has neither a cut nor a transfer of originals.
+        assert!(!t.replica.compact(0));
+    } else if t.replica.rule == Rule::Unsealed {
         let r = &mut t.replica;
         r.archive = r.inventory();
         let s = select(r.valid(), |i| r.local.contains_key(&i));
@@ -125,7 +128,7 @@ pub fn deliveries(rule: Rule, w: usize) -> Counts {
         Some(m) => o.v2().with(bit(m)),
         None => o,
     };
-    let old = if rule == Rule::Unsealed {
+    let old = if matches!(rule, Rule::Unsealed | Rule::Main) {
         State::Applied
     } else {
         State::Late

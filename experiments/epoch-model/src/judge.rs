@@ -212,12 +212,37 @@ pub fn observe(log: &[Op], valid: Set, eligible: Set, waiting: Set) -> Obs {
     }
 }
 
-// Characterize the complement by witnesses anywhere in the inclusive
-// past. This does not consult the hot classifier or its cached closures.
+// For Main, peel revoked leaves in reverse topological order. An old
+// grant use survives if any surviving child still needs it. Work with
+// the raw graph, independently of the hot union of cached pasts.
+fn main_line(log: &[Op], s: Set) -> Set {
+    let mut keep = s;
+    let mut needed = 0;
+    for i in (0..log.len()).rev() {
+        if s & bit(i) == 0 {
+            continue;
+        }
+        let op = log[i];
+        if needed & bit(i) == 0
+            && let Some(g) = op.grant
+            && ids(s).any(|j| log[j].kind == Revoke(g))
+        {
+            keep &= !bit(i);
+        } else {
+            needed |= op.parents | op.auth;
+        }
+    }
+    keep
+}
+
 pub fn eligible(log: &[Op], s: Set, f: Set, rule: epoch::Rule) -> Set {
     if rule == epoch::Rule::Unsealed {
         return s;
     }
+    if rule == epoch::Rule::Main {
+        return main_line(log, s);
+    }
+    // For a seal, find violations anywhere in the inclusive past.
     let bad = select(s & !f, |i| {
         let o = log[i];
         if f & !ancestors(log, o.deps(), false) != 0 {

@@ -49,12 +49,14 @@ impl Hot {
     pub fn in_dag(&self, s: Set, d: Dag) -> Set {
         select(s, |i| self.rows[&i].op.dag == d)
     }
-    pub fn members(&self, s: Set) -> Set {
-        let dead = ids(s).fold(0, |a, i| match self.rows[&i].op.kind {
+    pub(crate) fn revoked(&self, s: Set) -> Set {
+        ids(s).fold(0, |a, i| match self.rows[&i].op.kind {
             Revoke(j) => a | bit(j),
             _ => a,
-        });
-        ids(s & !dead).fold(0, |a, i| match self.rows[&i].op.kind {
+        })
+    }
+    pub fn members(&self, s: Set) -> Set {
+        ids(s & !self.revoked(s)).fold(0, |a, i| match self.rows[&i].op.kind {
             Grant(w, _) => a | bit(w as Id),
             _ => a,
         })
