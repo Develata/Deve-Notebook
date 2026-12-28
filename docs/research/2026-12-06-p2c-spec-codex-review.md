@@ -1,5 +1,7 @@
 # P2c spec: Codex reviews (2026-12-06)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Under review:** `docs/work/2-p2c.md` r1 at `735fd5176`, with that commit's edit of `docs/work/2.md`.
 - **Reviewer:** `codex-reviewer`, `gpt-6.2-sol`, reasoning effort xhigh, read-only, with web search; exit 0, 3725 s.
 - **Verdict: BLOCK,** 4 blockers, 4 should-fix, 1 to verify.

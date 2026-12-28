@@ -1,5 +1,7 @@
 # Building the Markdown folder
 
+> Implementation record. [Phase 3](3.md) and its five specs govern the folder.
+
 The contract is [3.md](3.md) and its five parts. The experiments and the models remain unchanged. Steps 1–5 exercise pieces before there is a folder in a repository. They add no acceptance row yet.
 
 ## 1. From bytes to splices

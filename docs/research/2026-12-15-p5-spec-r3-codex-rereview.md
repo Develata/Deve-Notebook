@@ -1,5 +1,7 @@
 # P5 spec r3: codex-reviewer's narrow re-review
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-15) of `docs/work/2-p5.md` r3 at `dd0b33987` (`42427b359` + corrections), against the r2 re-review's findings and the owner's decisions on items 4, 6 and 8. Verdict: BLOCK: 2 blockers (owner item 12 (c)'s returned versions and `anchor.list`; the diff's two-step freeze isolation and its acceptance check); 19 r2 findings: 8 resolved, 11 partly. By the stop rule, the next step is the owner's.
 
 # P5 spec r3 独立对抗性复审

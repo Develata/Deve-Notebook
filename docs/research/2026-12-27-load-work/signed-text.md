@@ -1,5 +1,7 @@
 # What the first question would change in signed text
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Belongs to Q1 of the [record](README.md), §5.3. Nothing here is decided and nothing is changed. Line numbers are those
 of the baseline `1852f6e3d`.
 

@@ -1,5 +1,7 @@
 # Review of the design note
 
+> 历史记录。现行范围与状态见 [work/adoption.md](../../work/adoption.md)。
+
 Antigravity CLI, `gemini-helium-high`, read-only, 2026-12-22, on `DESIGN.md` at `a8d4652fc`. The first run ended without a report, because a command was denied; the same conversation then wrote it. Verbatim, with local links shortened.
 
 结论：**不可直接按当前设计进入 Phase B（发现 6 个 BLOCKER、7 个 SHOULD_FIX、2 个 NICE_TO_HAVE、1 个 NEEDS_VERIFICATION）。** 问题集中在：部分性质形式化有反例或未定义（P4、P5、P6、P7）、复用可见性与 B5 §B.3 不一致、候选 C3a/C3b/C4 存在致命欠定或反例、§7 的剪枝与边界漏掉关键失败、§8 若干默认项预先偏向特定候选。

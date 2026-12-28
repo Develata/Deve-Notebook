@@ -1,5 +1,7 @@
 # Handoff: P4b review fixes (Deve-Notebook)
 
+> Historical record. For current scope and status see [work/2-p4b.md](../../../work/2-p4b.md).
+
 ## Goal
 
 Fix the confirmed findings of the independent code review of P4b, in one run. P4b is built (`docs/work/2-p4b.md` r4); the review found no blocker. The findings below were checked against the code by Claude; each is real.

@@ -1,5 +1,7 @@
 # Design study: the cost of a command on an older version of a document
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 You are an independent design reviewer. Read the repository (read-only) and answer the questions below. Do not edit, build or test anything in it. You may search the web for prior art; put nothing about this repository into a query beyond general terms. Form your own view from the code and the signed texts. The options are in no order of preference and none is endorsed.
 
 ## Repository

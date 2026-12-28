@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. The third review of the P6 wire document: the fixes to the second review's findings (`01c8d41b3..721ffd830`), by a fresh Claude Opus subagent, 2026-12-20, since Codex wrote them. BLOCKED: B3-01 is a blocker, S3-01 a should-fix, N3-01 and N3-02 are suggestions. As the reviewer wrote it, with the home path shortened.
 
 # Review, round 3: the fixes to the P6 wire document `deve.v1`

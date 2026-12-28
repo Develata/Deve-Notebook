@@ -1,5 +1,7 @@
 # P5-7: the frontier map, a study (Codex, 2026-12-21)
 
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 Codex (`gpt-6.3-astra`, max, read-only) at the coordinating session's request, before D78. Its findings are the evidence for D78; its read counts are derived, not measured.
 
 ## 1. Immutability of persisted trie nodes

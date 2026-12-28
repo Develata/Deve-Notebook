@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Narrow re-review of the fixes `f7a0ac4ed..ec7bf239a` (`b1e0accd2`, Codex; `ec7bf239a`, Codex with a Claude hunk, the page-1 probe, reviewed separately) by a fresh Opus subagent. PASS, no blocker. Under the stop rule: SHOULD_FIX 1 (`engine_next_base_alias` bound in `6458742df`; `engine_next_base_achieved` moved to P5-6 in `161dd14d9`); SHOULD_FIX 2 (a dated deviation note in 2-p5.md's implementation record); SHOULD_FIX 3 (`views_grants_rejects_unadmitted_frontier_head`, `6458742df`); SHOULD_FIX 4 (`views_anchor_tip_v2_width`, heavy, `161dd14d9`); the probe's second transaction removed by `Reader::request_detail_page` (`c0af1624f`); `replay_heads` without payload decode (`6458742df`). Local paths are shortened.
 
 **Verdict: PASS, with no BLOCKER.** Fixes 1–7 are correct and I found no regression. Four SHOULD_FIX items remain: two concern the matrix, one the docs track, one test coverage. They do not affect code correctness, but two of them stop P5-5 from closing as things stand.

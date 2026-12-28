@@ -1,5 +1,7 @@
 # P5 spec r5: codex-reviewer's final narrow re-review (B1, B4)
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-16) of `docs/work/2-p5.md` r5 at `f1c9d44b8`, limited by the owner's decision to the r4 re-review's B1 and B4. Verdict: BLOCK: 2 blockers, both in B4 (the kill-point table's next recovery after the new request is rejected; the old journal entry's hand-over before the chain advances); B1 resolved, B4 partly. By the owner's closing rule, no further round: the next step is the owner's.
 
 # BLOCK — 2 项 BLOCKER，均在 B4

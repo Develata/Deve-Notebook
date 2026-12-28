@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of Claude's oracle and differential for P5-6 step 5 (`11f0ce523`) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). PASS, no blocker. All six should-fixes and the three lesser points are fixed in `1fd22782b` (2-p5.md, step 5). The review is in Chinese, as the reviewer wrote it.
 
 # 审查结论

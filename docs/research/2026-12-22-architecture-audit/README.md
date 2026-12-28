@@ -1,5 +1,7 @@
 # Architecture audit, 2026-12-22
 
+> Historical record. For current scope and status see [README.md](../../README.md).
+
 - **Asked for by** the owner: audit the whole architecture, then give advice and changes.
 - **By** Claude (Opus 5.6), at `80b57afdb`. It read the architecture, roadmap, ADRs, decision log, Phase 2 plans and crate code. Nothing here is decided. Proposals wait for the owner.
 - **Reviewed** by two fresh Opus subagents, the same model family as the author (D92): [the claims](review-claims.md) and [the adoption candidate](review-adoption.md). The first round found five blockers. In the second, the adoption candidate passed, and the claims were blocked once more, by the anchor figures the first report had supplied. The author corrected those and checked them against `encode.rs`. No third round has run, since the owner decides on one after a second blocker (stop rule).

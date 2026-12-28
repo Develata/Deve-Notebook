@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of `ec7bf239a..6458742df` (`c0af1624f`, `deve-ledger` `Reader::request_detail_page`; `6458742df`, `deve-core`), Codex-authored, by a fresh Opus subagent: the review the owner's boundary widening requires for the ledger addition. PASS, no blocker. SHOULD_FIX 1 and 2 were fixed by Codex in `7067aab9e` (`command_request_detail_page_detects_corrupt_inline_chunks`; `views_replay_heads_match_decoded_direct_parents`, each with a mutation check); SHOULD_FIX 3 is the implementation record. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 **结论：PASS。** 两个提交按读码审查都没有发现 BLOCKER。按要求我没有构建，也没有跑任何测试，所以测试是否通过没有验证。另有 3 条 SHOULD_FIX，其中最关键的一条是"inline chunk 先校验再屏蔽"这条路径没有测试钉住。

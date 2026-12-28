@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Narrow review of D74's second change to `restore` (`1ec311b34..a5065dfe8`) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). PASS, no blocker. Its two should-fixes and three notes are fixed in the commit that adds this record. It could not run the tests; its counts come from its own replay of the seeds. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 **未发现生产代码的 blocker。** `Restore` 的新判断符合 D74，错误优先级、拒绝详情和授权顺序均正确。但发现 **2 项 SHOULD_FIX、3 项 NICE_TO_HAVE**，其中一项是可以用具体种子复现的差分测试覆盖回退。

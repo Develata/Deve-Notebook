@@ -1,5 +1,7 @@
 # Research brief — replicated history & concurrent-editing core for Deve-Notebook
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../../adr/0025-op-v1.md).
+
 ## Goal
 
 Deve-Notebook (Rust) is being re-architected. The owner wants an append-only, attributed operation history (the "ledger") as the sole authority, real-time concurrent editing of the same Markdown documents by several humans and several AI agents at once, peer-to-peer replication (server-first deployment, but also serverless LAN-only P2P), and in-house version control (named checkpoints, branches for agent proposals, review-then-merge). The owner is open to designing a custom CRDT / replication algorithm if it fits better than existing ones, and wants a broad survey before deciding.

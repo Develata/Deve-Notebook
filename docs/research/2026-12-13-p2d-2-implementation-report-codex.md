@@ -1,5 +1,7 @@
 # P2d-2: Codex's implementation report
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 Codex (`gpt-6.2-sol`, xhigh), continuation run on branch `p2d-store`, 2026-12-12, from base `ba89b01b4`; the state it describes is commit `183335a59`, before the review fixes (`cd26576ec`, summarized at the end). Kept verbatim from Codex's report, sections "I1 and A1" through "Debug and release result lines"; its appended command transcripts are omitted. Counts, timings and control results are Codex's; the acceptance results were re-run by Claude (the spec's implementation record says which). Referenced from `docs/work/2-p2d.md`, "Implementation record", "P2d-2".
 
 

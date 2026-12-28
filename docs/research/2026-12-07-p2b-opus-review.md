@@ -1,5 +1,7 @@
 # P2b code: Opus review (2026-12-07)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Under review:** Codex's P2b implementation (`gpt-6.2-sol`, xhigh), uncommitted on branch `p2b-index` against base `ecef0bfc4`, against `docs/work/2-p2b.md` (spec r3) and S1 with its errata.
 - **Reviewer:** a fresh Opus subagent, with the `codex-reviewer` charter, read-only. This is the cross-model review for Codex-authored work.
 - **Round 1: BLOCK,** 1 blocker, 2 should-fix and 5 nice-to-have. No product code defect was found; the blocker was a test that could not see what it claimed to.

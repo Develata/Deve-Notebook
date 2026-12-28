@@ -1,5 +1,7 @@
 # A model of a publish: the host, a crash and the programs outside, in every order
 
+> Historical record. For current scope and status see [work/3.md](../../work/3.md).
+
 **Result.** The steps of [`docs/work/3-publish.md`](../../work/3-publish.md) hold in all 43 runs: 21 for each way to replace a file, the exchange and the two renames, and one more for the exchange. All 32 controls are caught, among them the sequences with which three reviews of 2026-12-25 broke the designs before this one. Three more runs show known limits: the one that D120 accepts, a version that a loss of power takes off the list, and a folder that is put back alone during the same run.
 
 `publish_model.py` is a model in Python, not product code. It visits every reachable state of one document: its file, a second name of it, the old files, the store's rows, up to two programs outside, up to two stores with a host each, and a bounded number of edits in the app, kills, losses of power and restores.

@@ -1,5 +1,7 @@
 # P4b spec: reviews of r1 (2026-12-06 to 2026-12-07)
 
+> Historical record. For current scope and status see [work/2-p4b.md](../work/2-p4b.md).
+
 - **Under review:** `docs/work/2-p4b.md` r1 at `c9ee17d4d`.
 - **Independent review:** `codex-reviewer`, `gpt-6.2-astra`, reasoning effort max, read-only, without `--search` (its output carries citation markers, so search may have been on; not verified); exit 0, 6,719 s, over a 32-file bundle. **Verdict: BLOCK,** 4 blockers, 11 should-fix, 1 needs-verification.
 - **Same-model check:** a fresh Opus subagent, adversarial, on the parts Codex designed in the study (`init`'s files and steps, the identity reads, the entries). It is not an independent review (same family as the author). **Verdict: BLOCK,** 1 blocker, 11 should-fix or owner points, 4 nice-to-have.

@@ -1,5 +1,7 @@
 # P2c-1 evidence
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 For `docs/work/2-p2c.md`, "Implementation record", P2c-1. Everything at the top level ran on `b31e8d9ec`, the branch's final code commit, with a clean tree, in the worktree `../Deve-Notebook-p2c`, on an Apple M6 (macOS 27.2, arm64), `rustc 1.97.0`.
 
 - `acceptance.sh`, `acceptance.out`: every acceptance command with its exit code. That covers P2b's inherited ones (the two `cargo tree` checks included), P2c-0's, and P2c-1's release run filtered by `trusted`. It also has, for each release run filtered by `trusted`, its `--list` and its per-name result lines. The `deve-ledger` run lists 18 tests, and the same 18 pass by name: the 13 group E cases, the four load sites and `trusted_parse_skips_static_predicates`. Then the release profile and the absence of overrides. The last section, `release cold_replay with ignored`, exits 101. Its one failure is `measure_p0_position_zero`, which needs `P2C_C2_TRACE` and found it unset; the other 21 pass. That section is repeated in full in `release-cold-replay.out`, and the P0 case in `release-p0.out`.

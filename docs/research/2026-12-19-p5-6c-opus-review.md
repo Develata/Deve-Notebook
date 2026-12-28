@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Review of P5-6 step 3's builder (`eff5a7862`: `crates/deve-core/src/command/edit/`, the changes around it and its `commands` tests; Codex-authored, `gpt-6.3-astra` high) by a fresh Opus subagent with the codex-reviewer charter, read at `42510fc2a`. PASS, no blocker. Findings 1, 2 and 4 were fixed by Claude in `61a9b37c2`, finding 3 in `87dd099ec`; findings 5 and 6 are follow-ups, named in 2-p5.md's step 3 record. Local paths are shortened.
 
 **PASS / no blocker.** I found no semantic error: refusal codes, op payloads, `parents`, `auth_deps` and detail bytes all matched my checks. There are three SHOULD_FIX findings. Two are writer-latency problems and one is an acceptance sentence that is wider than the behaviour.

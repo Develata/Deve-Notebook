@@ -1,5 +1,7 @@
 # Partial adoption: what an executable model says about six designs
 
+> Historical record. For current scope and status see [work/adoption.md](../../work/adoption.md).
+
 Status: **approved by the owner as the basis for the spec** ([D96](../2026-11-18-decision-log.md), 2026-12-22). It is not the spec, and fixes no format. Written by Claude on 2026-12-22 for steps 1 and 2 of [`docs/work/adoption.md`](../../work/adoption.md). The model is [`experiments/adoption-model`](../../../experiments/adoption-model/). Its [`DESIGN.md`](../../../experiments/adoption-model/DESIGN.md) defines the terms, properties (P1 to P9) and commands used here; its §8 lists every change to a definition. That note was reviewed twice: [r1](design-review-agy-r1.md), [r2](design-review-agy-r2.md). This study was reviewed twice: [r1](study-review-agy-r1.md), not passed, and [r2](study-review-agy-r2.md), passed with three should-fixes. This version answers them; nobody has reviewed that.
 
 *Run* means exhaustive within the bounds below. *Derived* means argued, not run.

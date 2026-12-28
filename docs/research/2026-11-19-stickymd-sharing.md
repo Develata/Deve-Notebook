@@ -1,5 +1,7 @@
 # StickyMD 共享模块评估（O6，2026-11-19）
 
+> 历史记录。现行范围与状态见 [README.md](../README.md)。
+
 - 问题：StickyMD 有哪些模块值得抽成独立 GitHub 仓库，供 Deve-Notebook 与 StickyMD 共用（O6）。
 - 判据（所有者，2026-11-19）：只有两边**设计完全一致**的模块才抽出共享；否则为 Deve-Notebook 的笔记形态单独定制。
 - 依据：StickyMD `main`（`1fb1894`）的 workspace、各 crate 源码与 `docs/plan/`；Deve-Notebook 的 `architecture.md`、ADR 0017、0020、0021。

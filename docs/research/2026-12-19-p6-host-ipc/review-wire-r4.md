@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. The fourth review of the P6 wire document: the fixes to the third review's findings (`a7c5df896..6d46d149e`), by a fresh Claude Opus subagent, 2026-12-20, since Codex wrote them. PASS, no blocker: S4-01 is a should-fix, N4-01 and N4-02 are suggestions. As the reviewer wrote it, with the home path shortened.
 
 # Review, round 4: the fixes to round 3 of the P6 wire document `deve.v1`

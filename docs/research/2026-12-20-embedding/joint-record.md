@@ -1,5 +1,7 @@
 # 联合记录：把整个 Deve-Notebook 嵌入另一个应用
 
+> 历史记录。现行范围与状态见 [adr/README.md](../../adr/README.md)。
+
 - 日期：2026-12-20。状态：结论已写进 [ADR 0027](../../adr/0027-embedding-the-whole-notebook.md)（提议），等所有者签。
 - 依据：Codex 的独立研究（`gpt-6.3-astra`，max，只读），对象是 ADR 0027 的初稿。报告原文引用了私有仓库的内容，不放在这个公开仓库里；本文只留与 Deve 有关的结论。初稿由 Claude 写，依据是读规格和代码，没有实测。
 - 候选外部使用方那一侧的设计见 [MitosLoop/whiteboard#4](https://github.com/MitosLoop/whiteboard/issues/4)（私有）。

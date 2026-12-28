@@ -1,5 +1,7 @@
 # 竞品调研：Obsidian 与开源 Markdown 笔记（2026-11-19）
 
+> 历史记录。现行范围与状态见 [README.md](../README.md)。
+
 - 状态：研究证据，不是契约。被采纳的建议另以 ADR 或 `architecture.md` 记录；本文所有建议都是【议】。
 - 范围：Obsidian（重点）；开源的 Logseq、SilverBullet、Joplin、Zettlr（次重点），Foam、TriliumNext、HedgeDoc、Anytype、MarkText（简查）；编辑器架构参照 CodeMirror 6、Zed、Xi、cosmic-text、ropey。选择规则：本地或自托管的 Markdown 笔记，或在我们三层优先级之一上有可借鉴的公开实现。同步与 CRDT 已在 `2026-11-crdt/` 覆盖，本文只引作旁证。
 - 方法：只用一手来源（官方文档、源码、官方博客与更新日志），抓取日期均为 2026-11-19；另在本机做了解析基准与退化实验，代码在 `2026-11-19-competitor-bench/`（独立 crate，不属于根 workspace）。四份子调研由 Sonnet / Haiku 子代理完成，综合与排序在主会话。

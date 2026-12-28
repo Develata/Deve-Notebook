@@ -1,5 +1,7 @@
 # Claude's positions, written before reading Codex's report (2026-12-22)
 
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 **Q1: (a).** Core takes the version and a typed position, and returns the next position. Today the binding of a page to its query is core's (`Query` in `PageCursor`); on the wire the host must check it anyway, since the token carries a fingerprint of the method and arguments. Keeping both gives the same fact two judges. Core keeps what only it can judge: that every head of the version is known (`cursor_version`) and that a position is a place in this listing (N7). Risk: core's in-process callers lose the guard against a page of one query being continued with another. Tests that pin `PageCursorInvalid` for that case have to move to the host's token tests, not disappear.
 
 **Q2: (a), with a doubt.** The held form should be the compact sorted slice: 32 B per head, an exact charge, no estimate in a signed budget. The rebuild per call is O(n) and transient, and wide versions are rare (at most 64 heads travel inline). The doubt: `cache.rs` keys fixed views by `Arc<Frontier>`. If the host rebuilds a `Frontier` for every page, a wide version costs one build per page and core may hold a second copy as a cache key. That copy belongs to the view cache's budget and must be charged there, not in the registry. Worth asking: can core accept the version by shared handle, so that the built `Frontier` lives for a run of pages? Only if it is measured to matter (D68).

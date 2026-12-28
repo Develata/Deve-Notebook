@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Narrow re-review of P5-6 step 3's fixes (`42510fc2a..87ac9f808`, Claude's: `61a9b37c2` what a stale edit reads, `87dd099ec` the oracle after review, the record) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). PASS, no blocker. Claude fixed F1, F2, F4, F7 and the tests of F3, F5 and F6 in `ae749bd73`, and the statements of F3, F5, F6, F8 and F9 in the rows and the record; F2's reduction of a wide base on a refusal or an edit is stated there, not changed. F10's shared encoders and F11's acceptance run are answered in 2-p5.md's step 3 record. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # 审查结论 — PASS / no blocker

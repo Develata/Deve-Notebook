@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Review of P5-6 step 5's builder (`85f993ea5`, Codex-authored, `gpt-6.3-astra` high) by a fresh Opus subagent with the codex-reviewer charter. PASS, no blocker. By reading alone: the reviewer ran nothing. Claude fixed the three should-fixes and nits 1 to 3 and 5 in `3e6a1c0b1`, and ran a mutant for nit 4 (2-p5.md, step 5).
 
 # Verdict: PASS

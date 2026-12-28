@@ -1,5 +1,7 @@
 # P5-0 vectors: the command form's bytes, and owner item 6 (2026-12-16)
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 - **What.** The request and the digest of every durable command at `method_version` 1, with the ops a command builds where a vector names them. The bytes follow S2 §1.4 and §6, with the args table of [2-p5.md](../../work/2-p5.md), "P5-0: bytes, errata and vectors" (owner item 2, signed D56). The set also holds item 12 (b)'s alias-table fingerprints and, in its own file, owner item 6's vectors ("S1 as signed"; P5 spec, "The hidden-order query").
 - **Files.**
   - [`gen_vectors.py`](gen_vectors.py) writes [`vectors.json`](vectors.json).

@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p6.md](../../work/2-p6.md)。
+
 > Record. Review of the P6 wire document, its examples and its checker, first draft (`b78fa3240`), by `codex-reviewer` (`gpt-6.3-astra`, max, read-only), 2026-12-20. BLOCK: B1 to B10 are blockers, S1 to S10 should-fixes, N1 a suggestion, V1 to V3 need verification. In Chinese, as the reviewer wrote it.
 
 # 审查结论

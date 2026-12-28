@@ -1,5 +1,7 @@
 # ACL probe: a socket its owner cannot connect to
 
+> Historical record. For current scope and status see [work/2-p6.md](../../../work/2-p6.md).
+
 Record, 2026-12-19, run by Claude. It tests R5 of [review-r2.md](../review-r2.md) and its macOS counterpart. It uses plain Python sockets, not the host.
 
 **Result.** Both systems can create a socket that its owner can never connect to, with umask 0077 set and a directory of mode 0700. The connection fails with `EACCES` while the listener lives and after it is gone, so a cleanup that waits for `ECONNREFUSED` never runs.

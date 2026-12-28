@@ -1,10 +1,10 @@
 # Research
 
-Dated research behind the re-architecture (ADR 0016–0020). Evidence, not live contracts: when a finding is adopted, the decision lives in an ADR or `docs/architecture.md`.
+Historical records of the rebuild. Start with the [document map](../README.md) for current rules and plans. Reviews, models and measurements refer to their original revisions.
 
 | Path | What |
 |---|---|
-| `2026-11-18-decision-log.md` | Discussion-time decision log (D1–D17 decided, L1–L7 leaning, O1–O7 open); superseded by the ADRs for decided items |
+| `2026-11-18-decision-log.md` | Owner decisions, proposals and open questions. The latest decision on a point governs conflicting older text. |
 | `2026-11-architecture-audit/` | Two independent audits of the legacy implementation: Claude (`claude-read.md`) and GPT-6.2 (`gpt62-audit.md`) |
 | `2026-11-19-competitor-survey.md` | Competitor survey (Obsidian, Logseq, SilverBullet, Joplin, Zettlr and others) ranked by format standards, then performance and architecture, then features; proposals R1–R11, a "deliberately not copying" list, and local comrak/RaTeX measurements |
 | `2026-11-19-stickymd-sharing.md` | O6 module-by-module review of StickyMD for sharing (none qualifies; resolved as D22) and the porting plan for math delimiter rendering and one-click conversion (D21) |

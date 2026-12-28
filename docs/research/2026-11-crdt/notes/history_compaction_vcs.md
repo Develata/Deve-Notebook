@@ -1,5 +1,7 @@
 # History compaction / GC for replicated append-only histories, and the version-control layer above it (R6, R4 semantics, VCS side of R1)
 
+> Historical record. For current scope and status see [adr/0028-deleting-old-history.md](../../../adr/0028-deleting-old-history.md).
+
 Status tags used below: **[V]** verified = I read the primary text (paper/doc/source) in this session; **[S]** secondary = read, but the source is a forum post, issue, blog, third-party repo or search-result excerpt; **[I]** inference of mine; **[U]** unverified = remembered or only seen as a title/abstract. Dates: today is 2026-11-18. Quotes are paraphrased; locators are given where I had the text.
 
 Scope note: Byzantine tolerance / hash-DAG sync belongs to R7 and is not covered here.

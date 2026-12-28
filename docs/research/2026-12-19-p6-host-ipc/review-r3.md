@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. Review of Codex's draft r3 of the P6 spec (`78cb0ae8b` to `d2b05b085`) by a fresh Opus subagent with the codex-reviewer charter, 2026-12-19. PASS, no blocker. Local paths are shortened.
 
 # Review of the r3 increment of `docs/work/2-p6.md`

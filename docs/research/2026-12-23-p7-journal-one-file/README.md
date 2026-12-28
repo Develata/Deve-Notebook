@@ -1,5 +1,7 @@
 # The journal as one file
 
+> Historical record. For current scope and status see [work/2-p7.md](../../work/2-p7.md).
+
 The second check behind D101 (2026-12-23). The [two-file study](../2026-12-23-p7-journal-two-files/) held in the end, but it took six more rules, a second kind of file in `journal/` and four corrections. The orchestrating session then proposed to drop the outcome file: it is a second copy of something the host is the authority for. The owner adopted it ("Adopt it"), with one step more: [a command handles only its own action](#a-command-handles-only-its-own-action). The contract is [S2 §1.8](../../work/2-s2.md).
 
 ## Result

@@ -1,5 +1,7 @@
 # Review of the P7 spec
 
+> Historical record. For current scope and status see [work/2-p7.md](../work/2-p7.md).
+
 Three rounds by the Antigravity CLI (`gemini-helium-high`, read-only, D94) on [`docs/work/2-p7.md`](../work/2-p7.md), 2026-12-23. The reviewer had the draft, the signed contracts, r5's text of the recovery of a rejected first genesis and the code, and no verdict of the author. It could read files and nothing else: no build, no test, no `git`.
 
 | Round | On | Scope | Result |

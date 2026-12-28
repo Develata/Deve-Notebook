@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Narrow re-review of Claude's fixes for P5-6 step 5 (`5667f4d83`, `3e6a1c0b1`, `1fd22782b`) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). PASS, no blocker. Its five should-fixes and four lesser points are fixed in `0d7590d9f` (2-p5.md, step 5). The review is in Chinese, as the reviewer wrote it.
 
 # 复审结论

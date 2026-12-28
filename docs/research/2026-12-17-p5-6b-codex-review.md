@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of Claude's work for P5-6 step 2 (`3d6788aaf` trace digests, `65256b68b` and `fb3f3d113` the independent oracle and its differential, `4f9fe1da9` the matrix bindings) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). BLOCKER: the random differential used splitmix64, not the reference's own random set. Fixed by Claude in `70b67a085` (the `reference_random` set, a CPython random port, draft ranges compared, two new rows); the builder's side by Codex in `a69e9b46f`. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # 评审结论：BLOCKER

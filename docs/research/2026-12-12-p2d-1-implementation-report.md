@@ -1,5 +1,7 @@
 # P2d-1: the implementer's report
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - Written by the Opus subagent that implemented P2d-1 (the owner moved the work from Codex to Claude after two filter aborts), across the first delivery (`e1133ef57`), the review fixes (`88943d71b`) and the re-review fixes (`1c708d538`). Kept verbatim; only the home directory is replaced by `~`. Its evidence files in a scratch directory are not kept. The record and Claude's own verification are in `docs/work/2-p2d.md`, "Implementation record".
 
 ---

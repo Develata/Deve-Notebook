@@ -1,5 +1,7 @@
 # P2c-1 core: fresh Opus adversarial review
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 Reviewer: a fresh Opus subagent (general-purpose, model opus, effort high), from a neutral brief. Under review: the Codex-authored product change `665637c5a..bf747686c` (P2c-1, the store's loads through `apply_admitted`). Cross-model: the author is Codex (gpt-6.2-sol), the reviewer Claude Opus. Run on a snapshot, 2026-12-08. Verbatim report below; how each finding was answered is in `docs/work/2-p2c.md`, "Implementation record", P2c-1.
 
 ---

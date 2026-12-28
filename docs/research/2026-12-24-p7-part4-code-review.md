@@ -1,5 +1,7 @@
 # Review of P7 part 4: the writes and the journal's commands
 
+> Historical record. For current scope and status see [work/2-p7.md](../work/2-p7.md).
+
 - **What was reviewed:** the code of part 4 at `d041a9d36`, against `docs/work/2-p7.md`, S2, P6's text and the wire document.
 - **Reviewer:** Codex, of another model family than the author, read-only. The ordering session wrote its brief. A review of the journal ran beside it, and its findings are in [part 2's record](2026-12-23-p7-part2-code-review.md).
 - **Result:** twenty blockers, five should-fixes, two points it could not settle, and tables of what the tests would miss. The author checked each one against the source. **None could be refuted.** The ordering session decided what to do with each.

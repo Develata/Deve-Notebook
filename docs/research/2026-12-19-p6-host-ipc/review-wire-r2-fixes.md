@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. What each finding of the [second review](review-wire-r2.md) changed in the [wire document](../../work/2-p6-wire.md), its examples and the checker, 2026-12-20. The starting point was `01c8d41b3` on `p6-0-wire`. It adds the review to the tree reviewed at `b1ad0065d`.
 
 **All 18 findings reproduced.** The first column of evidence gives the old result or the gap in the text. W means the wire document. Other files are in [wire](wire/). Control names below omit `r2 `. A negative control needs its own diagnostic. A legal chain needs no report. A direct probe checks a result or a specific fault.

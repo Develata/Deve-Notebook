@@ -1,5 +1,7 @@
 # P2c spec r4: narrow Codex re-review (the last round)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Artifact:** `docs/work/2-p2c.md`, spec r4: `0f7466c58`, reworded in `b46622f67` (wording only). Scope: r4's changes ("Changes in r4"), and new defects they bring.
 - **Reviewer:** `codex-reviewer` agent, Codex CLI, `gpt-6.2-sol`, reasoning `xhigh`, read-only sandbox, `--search`, over an evidence bundle (the r4 spec, the r3 to r4 diff, governing excerpts, code snapshots, the r3 review verbatim; Claude's check of r3's findings left out).
 - **First run (on `0f7466c58`):** refused. After about 30 minutes Codex stopped with "This content was flagged for possible cybersecurity risk", exited 1 and wrote no review. The owner chose one rerun with precise terms: "incorrect membership answers" for "lying", "corrupt rows" for "damage" (`b46622f67`). The reviewer charter kept its required wording.

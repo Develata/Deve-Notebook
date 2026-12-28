@@ -1,5 +1,7 @@
 # Claude's positions for the acceptance matrix study (written 2026-12-17, before reading Codex's report)
 
+> Historical record. For current scope and status see [acceptance/README.md](../../acceptance/README.md).
+
 Questions: `.handoff/2026-12-17-acceptance-matrix-study.md`. (v) marks what I verified; the rest is inference.
 
 ## Q1. Inventory

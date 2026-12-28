@@ -1,5 +1,7 @@
 # Deleting old history by three ops of the ledger
 
+> Historical record. For current scope and status see [adr/0028-deleting-old-history.md](../../adr/0028-deleting-old-history.md).
+
 > **Superseded by D167:** a device deletes from itself only ([local-deletion.md](local-deletion.md)). Kept as the record of drafts 2 to 4. Links to the spec mean draft 4, at `6ef4051f8`.
 
 2026-12-29. It checks [the spec's drafts](../../work/5b-cut.md) 2 to 4. Codex modelled draft 2 (`experiments/epoch-model`, `ledger`) until its safety filter ended the run. Claude took over, read the results, wrote draft 3, proved it and searched it (`experiments/cut-search`). A review of draft 3 by Codex was ended by the same filter, after two findings. Gemini (`gemini-helium-high`) then reviewed all of it, [below](#the-review-of-draft-3). It then looked again at the repairs, and found two more. Their repair had no third look.

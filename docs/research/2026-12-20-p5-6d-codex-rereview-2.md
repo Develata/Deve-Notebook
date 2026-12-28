@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of the bounded maxima rule alone (`d5305b61a`, with `tree.rs` and `wide.rs` of `a5c3967d0`) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). BLOCKER: the results are right, but the promised linear cost is false. As the orchestrating session had decided beforehand, Claude did not fix the rule again: `1e44a9805` and `b7be4b070` took the old one back, and the cost is recorded for P5-7. B1 compares with the commit before; against `40e286a06`, where this work began, there was no tree command, and against the builder's first version (`e302c282a`) the order of the comparison is the same. S1, S2 and S4 fell with the rule. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # 审查结论：BLOCKER

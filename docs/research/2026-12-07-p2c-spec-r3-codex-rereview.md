@@ -1,5 +1,7 @@
 # P2c spec r3: narrow Codex re-review
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Artifact:** `docs/work/2-p2c.md` at `df7d4e686` (spec r3). Scope: r3's changes ("Changes in r3"), and new defects they bring.
 - **Reviewer:** `codex-reviewer` agent, Codex CLI, `gpt-6.2-sol`, reasoning `xhigh`, read-only sandbox, `--search`, over an evidence bundle (the r3 spec, the r2 to r3 diff, governing excerpts, code snapshots at `df7d4e686`, the r2 review verbatim; Claude's check of r2's findings left out). Exit 0, about 5.5 minutes.
 - **Verdict:** BLOCKER (2 blockers, 4 should-fix, 1 to verify).

@@ -1,5 +1,7 @@
 # Review of P7 part 2: `state` and `journal`
 
+> Historical record. For current scope and status see [work/2-p7.md](../work/2-p7.md).
+
 - **What was reviewed:** the code of part 2 at `5577354ad`, against S2 §1.8 and §6.2, D101 and `docs/work/2-p7.md`.
 - **Reviewer:** a fresh Claude Opus agent, read-only, with a neutral brief that named no verdict. **It is of the same model family as the author.** The Antigravity CLI (D94) was asked first and had no quota for the next five days.
 - **Asked for:** a state after a kill in which an entry is lost, sent twice with another identity, or removed without its record.

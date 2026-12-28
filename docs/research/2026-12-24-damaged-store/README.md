@@ -1,5 +1,7 @@
 # Damaged store files, read in four ways
 
+> Historical record. For current scope and status see [work/2-damaged-store.md](../../work/2-damaged-store.md).
+
 For [the proposal](../../work/2-damaged-store.md). Run on 2026-12-24 on macOS, on a copy of `be8fd7c13` with redb 5.0.0. The first version of this experiment had a judge that could hide a wrong answer behind a later error, and tried two ways only; [the reviews](reviews.md) found that. Everything here was run again with the new judge.
 
 | File | What |

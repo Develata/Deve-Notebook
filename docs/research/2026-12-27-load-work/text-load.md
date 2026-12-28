@@ -1,5 +1,7 @@
 # One move of a text's walker without cascades
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Proof of Theorem 10 of the [record](README.md), with its definitions and marks. Status **plausible_but_unaccepted**. A
 second model family read the order of the three steps and found it to hold. The theorem is about one move between two
 versions. What it may mean for a whole load is in §7 of the record, and is not proved.

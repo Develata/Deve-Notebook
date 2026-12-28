@@ -1,5 +1,7 @@
 # Phase 1b B5: Op v1 encoding, signing and validation, implementation
 
+> Phase record. See [Op v1](../adr/0025-op-v1.md) for the frozen rules.
+
 - **Spec:** [1b-b5.md](1b-b5.md) r9, signed off by the owner on 2026-11-24 (D35).
 - **Phase:** roadmap Phase 1b, B5. Rules v1 only.
 - **Way of working.** As in B3 ([1b-b3.md](1b-b3.md)):

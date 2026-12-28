@@ -1,5 +1,7 @@
 # P5-0: codex-reviewer's narrow re-review of the fixes
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-16) of the fixes to P5-0 at `86b438fc2` (diff from `99a9b733e`), limited to the previous review's findings. Verdict: PASS, no blocker; 4 should-fixes, 4 nice-to-haves, 1 needs-verification. Every vector, built op and owner item 6 receipt was reproduced by the reviewer's own encoder.
 
 **PASS / no blocker — 0 BLOCKER，4 SHOULD_FIX，4 NICE_TO_HAVE，1 NEEDS_VERIFICATION。**

@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. `codex-reviewer` (gpt-6.3-astra, max, read-only) on Claude's test `views_anchor_tip_v2_width` (`161dd14d9`) and its binding to `engine_anchor_tip_concurrent`, requested after the P5-5 merge. PASS, no blocker; the construction (32,763 mutually concurrent maximal anchors, `g1` excluded) and the binding hold. Its SHOULD_FIX 1-3 and the NICE_TO_HAVE are fixed forward in the commit that adds this record: paging is forced (every page 1 to 1,000 rows, a progress bound, 33 pages), the returned version is reused page by page, `g2` and an anchor on branch B join the version but not the MAIN listing, and each row's payload is checked. Claude's controls on that commit, each caught in release: no page limit, a reused Frontier re-read as tip, the branch filter ignored. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 **PASS / no blocker。** 在 `main@160778b7d` 上，测试构造成立，32,763 个初始锚点确实互不支配，矩阵绑定也正确。不过，有 **3 项 SHOULD_FIX**。其中最值得修的是分页可能被完全绕过，以及 Frontier 复用只验证了第一页。

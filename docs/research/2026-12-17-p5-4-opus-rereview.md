@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Narrow re-review of P5-4's fixes (`6c0a3fa99..f0cec8193`: `65f363cb6`, Codex; `f0cec8193`, Claude, the owner's decision "移到 CommandSettlement") by a fresh Opus subagent with the codex-reviewer charter. No blocker; under the review stop rule its N1, N2, N3 and N5 were fixed in `e19fb99c6` (Claude, a same-model check, no further round); N4 resolved by the merge; the NEEDS_VERIFICATION on previews goes to P5-5. Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
 
 # P5-4 narrow re-review: 6c0a3fa99..f0cec8193 (65f363cb6 GPT, f0cec8193 Claude). Opus, independent adversarial, read-only

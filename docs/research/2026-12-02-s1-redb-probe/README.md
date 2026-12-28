@@ -1,5 +1,7 @@
 # S1 redb probe (2026-12-02)
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 A standalone crate, outside the workspace (its own `[workspace]` table), that checks the redb 5.0.0 facts S1 relies on ([2-s1.md](../../work/2-s1.md) §1, §5). It is evidence, not repository tooling.
 
 ## Running it

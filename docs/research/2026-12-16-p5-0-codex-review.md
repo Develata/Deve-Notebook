@@ -1,5 +1,7 @@
 # P5-0: codex-reviewer's review
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-16) of P5-0 at `99a9b733e` (the vectors under `docs/research/2026-12-15-p5-vectors/` and the errata in S1, S2, P4b and ADR 0024). Verdict: BLOCK, 5 blockers (store_S cannot bind author P; owner item 6's vectors missing; errata for owner items 3 (b), 3 (g) and 4 (b) incomplete), 6 should-fixes. Every vector's bytes and digest were reproduced by the reviewer's own encoder.
 
 # 1. 审查结论

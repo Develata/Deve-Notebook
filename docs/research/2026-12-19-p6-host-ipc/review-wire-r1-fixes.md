@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. What each finding of the [first review](review-wire-r1.md) changed in the [wire document](../../work/2-p6-wire.md), in the examples and in the checker, 2026-12-20. "Control" names entries of `wire/controls.py`; those that begin with `r1` are the review's own cases. A control counts only when the rule it breaks is the one that reports it.
 
 **All findings are accepted, B3 in part.** Nothing in P6, S2, P4b, P5 or `flows.toml` is amended yet (V3).

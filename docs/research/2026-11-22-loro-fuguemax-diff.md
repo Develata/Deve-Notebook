@@ -1,5 +1,7 @@
 # Loro 1.18.0 versus FugueMax: character-order comparison
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../adr/0025-op-v1.md).
+
 Work item W5 (`docs/work/1a.md`). This is evidence for ADR 0017's Loro fallback condition and for the open question in the CRDT report §8 ("is Loro's `FugueSpan` equal to FugueMax?"). It is not a verdict on either implementation.
 
 ## Result

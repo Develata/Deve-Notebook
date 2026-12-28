@@ -1,5 +1,7 @@
 # Claude independent read (draft, before seeing Codex)
 
+> Historical record. For current scope and status see [README.md](../../README.md).
+
 Measured (verified):
 - Rust ~324k lines / 2455 .rs files; ~110k in test files; 578 files <60 lines; 344 `foo.rs + foo/` pairs; 1968 files carry `//! plan_ref`.
 - core 88k (ledger 30k, of which ledger/manager 22k; sync 12k; remote_import 10k; git_bridge 5.7k; source_control 5k; plugin 4.8k; protocol 4.6k; native_adapter 3.4k)

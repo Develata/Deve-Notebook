@@ -1,5 +1,7 @@
 # S2 §1 vectors: request digest and local session proof (2026-12-02)
 
+> Historical record. For current scope and status see [work/2-s2.md](../../work/2-s2.md).
+
 - **What.** The request digest of both write forms, and the local session proof, as the draft [2-s2.md](../../work/2-s2.md) §1 defines them.
   - **Signed entries:** E1–E4.
   - **Commands:** C1–C5, using `doc.edit` with the args of S2 §6. Since study 2 (D48), its input is tagged splices or whole content.

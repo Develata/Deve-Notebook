@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Narrow re-review of `70b67a085` by `codex-reviewer` (`gpt-6.3-astra`, max, read-only, on an archive of the commit). PASS, no blocker; the blocker is closed. F1 (a stale `.pyc` could let `--check` pass), F2 (`--check` compared text, not bytes), F3 (the MT19937 notice), F4 (the parsed row's quote) and F5 (docstring notes) were fixed by Claude in `b7b5f6f21`; F1's negative control (a changed reference with its old bytecode cached and its timestamp kept) now fails `--check`. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # PASS / no blocker
