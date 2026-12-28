@@ -2,7 +2,7 @@ use epoch_model::{
     Kind::*,
     delivery::{Reply::*, State::*},
     epoch::Rule,
-    promise::Promise,
+    promise::{Decision, Promise},
     scenario::Trace,
     *,
 };
@@ -22,6 +22,7 @@ fn one_report_keeps_the_writer_open_but_checks_all_origins() {
     t.push(Op::new(Undo(2, 2), 16).by(2, 3));
     t.push(Op::new(Revert(32), 32).by(2, 4));
     assert_eq!(t.h().view(t.main()).string(), "ab");
+    // All requests below observe this same immutable report.
     assert_eq!(t.replica.promise.unwrap().report(), 15);
     assert_eq!(Promise::begin(&mut t.replica, 14, 1), None);
     for op in [
@@ -50,4 +51,81 @@ fn a_parked_child_must_pass_the_promise_on_wakeup() {
     assert_eq!(t.replica.states[&2], Pending);
     assert_eq!(t.h().view(t.main()).string(), "ab");
     t.compare();
+}
+
+#[test]
+fn shrink_once_install_with_live_tail_and_join_without_old_frames() {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Ins(0, "a"), 0));
+    t.push(Op::new(Ins(1, "b"), 1));
+    let mut issuer = t.replica.clone();
+    assert_eq!(Promise::begin(&mut t.replica, 3, 0), Some(3));
+    t.push(Op::new(Ins(2, "x"), 2).by(2, 2));
+    t.push(Op::new(Undo(2, 2), 4).by(2, 3));
+    let z = Op::new(Ins(1, "z"), 1).by(2, 4);
+    assert_eq!(t.offer(z), New(Pending));
+    assert_eq!(issuer.receive(4, z.into()), New(Applied));
+    let d = Decision::issue(&issuer, 5, 3).unwrap();
+    assert_eq!(d.cut(), 1);
+    assert!(d.install(&mut t.replica, true).is_none()); // z not released yet
+    assert!(d.cover(&mut t.replica));
+    assert_eq!(t.replica.states[&4], Applied);
+    let before = t.replica.read();
+    d.install(&mut t.replica, true).unwrap();
+    assert_eq!(before, t.replica.read());
+    assert!(!d.cover(&mut t.replica));
+    assert_eq!(t.replica.fetch(0), None);
+    let mut fresh = d.join(5, &t.replica.local).unwrap();
+    assert_eq!(fresh.receive(3, t.log[3].into()), New(Parked));
+    assert_eq!(fresh.receive(2, t.log[2].into()), New(Applied));
+    assert_eq!(fresh.hot, t.replica.hot);
+    assert!(d.join(6, &t.replica.local).is_none());
+    let mut missing = t.replica.local.clone();
+    missing.remove(&4);
+    assert!(d.join(5, &missing).is_none());
+    missing.insert(4, epoch_model::delivery::Frame { op: z, sig: 0 });
+    assert!(d.join(5, &missing).is_none());
+    assert_eq!(fresh.receive(0, t.log[0].into()), Duplicate(Applied));
+    // No M edge. The next edit is portable, the crossing undo is not.
+    assert_eq!(fresh.receive(6, Op::new(Revert(8), 8).into()), New(Applied));
+    let crossing = Op::new(Undo(1, 1), 2);
+    assert_eq!(fresh.receive(7, crossing.into()), New(Pending));
+    assert_eq!(
+        fresh.receive(8, crossing.with(32).v2().into()),
+        New(Applied)
+    );
+    assert_eq!(fresh.hot.unwrap().rows[&8].reach, 2);
+}
+
+#[test]
+fn old_grants_redundant_parents_and_permanent_names() {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Grant(1, false), 0));
+    t.push(Op::new(Ins(0, "ab"), 0).with(1).under(0));
+    t.push(Op::new(Anchor(2, None), 2));
+    t.push(Op::new(Del(0, 1), 2).by(2, 1));
+    t.push(Op::new(Revoke(0), 1));
+    t.push(Op::new(Grant(1, false), 16));
+    let d = Decision::issue(&t.replica, 6, 10).unwrap();
+    let mut r = d.join(6, &t.replica.local).unwrap();
+    assert_eq!(r.read().unwrap().anchors[&2].string(), "ab");
+    assert_eq!(r.read().unwrap().main.text, [((1, 1), 'b', 1)]);
+    let edit = Op::new(Ins(1, "z"), 10);
+    assert_eq!(r.receive(7, edit.under(0).into()), New(Pending));
+    assert_eq!(r.receive(8, edit.with(32).under(5).into()), New(Applied));
+    let child = Op::new(Grant(2, true), 128);
+    assert_eq!(r.receive(9, child.into()), New(Parked));
+    assert_eq!(
+        r.receive(10, edit.with(64).into()),
+        New(Rejected(Error::Version))
+    );
+    let old = Op::new(Anchor(2, None), 2);
+    assert_eq!(r.receive(11, old.into()), New(Pending));
+    assert_eq!(
+        r.receive(12, old.with(64).v2().into()),
+        New(Rejected(Error::Anchor))
+    );
+    let alias = Op::new(Anchor(2, Some(2)), 64);
+    assert_eq!(r.receive(13, alias.into()), New(Applied));
+    assert_eq!(r.read().unwrap().anchors[&13].string(), "ab");
 }

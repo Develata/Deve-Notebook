@@ -55,15 +55,21 @@ fn start(h: &Hot, c: Set) -> Hot {
         };
         image.rows.insert(i, row);
     }
-    for (i, view) in h.observe(h.all, 0).anchors {
+    image.saved = saved(h, h.all, c);
+    image
+}
+
+pub(crate) fn saved(h: &Hot, w: Set, c: Set) -> BTreeMap<Id, View> {
+    let mut saved = BTreeMap::new();
+    for (i, view) in h.observe(w, 0).anchors {
         if let Anchor(f, None) = h.rows[&i].op.kind
             && c & h.close(f) != 0
             && c & !h.close(f) != 0
         {
-            image.saved.insert(i, view);
+            saved.insert(i, view);
         }
     }
-    image
+    saved
 }
 
 /// A trusted owner's statement in one repository and document. Equality

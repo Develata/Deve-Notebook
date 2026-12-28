@@ -168,7 +168,18 @@ impl Hot {
         self.add(i, op)?;
         Ok(i)
     }
-    pub fn add(&mut self, i: Id, mut op: Op) -> Result<(), Error> {
+    pub fn add(&mut self, i: Id, op: Op) -> Result<(), Error> {
+        self.index(i, op, false)
+    }
+
+    /// The authenticated chain already includes the net effect of this
+    /// primary. Its intent and graph still matter to later checks.
+    pub(crate) fn frozen_primary(&mut self, i: Id, op: Op) -> Result<(), Error> {
+        assert_eq!(op.kind, Ins(0, ""));
+        self.index(i, op, true)
+    }
+
+    fn index(&mut self, i: Id, mut op: Op, frozen: bool) -> Result<(), Error> {
         use Error as E;
         let deps = op.deps();
         assert!(self.all & bit(i) == 0 && deps < bit(i));
@@ -272,7 +283,7 @@ impl Hot {
                 let v = self.visible_ids(replay);
                 targets = v.get(at..at.saturating_add(len)).ok_or(E::Range)?.to_vec();
             }
-            Ins(at, text) => {
+            Ins(at, text) if !frozen => {
                 assert!((1..=4).contains(&text.chars().count()));
                 let v = self.visible_ids(replay);
                 if at > v.len() {
