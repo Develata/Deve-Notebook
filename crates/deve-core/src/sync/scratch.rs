@@ -97,7 +97,7 @@ pub(super) struct Run {
     file: Option<Box<dyn Tape>>,
     pub len: usize,
     disk: usize,
-    pool: Scratch,
+    pub(super) pool: Scratch,
 }
 
 impl Drop for Run {

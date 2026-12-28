@@ -120,7 +120,7 @@ impl Source {
             return Err(Error::Invalid);
         }
         let c = &self.cut;
-        let mut plan = Offers::new(c, c.position, slots, bytes)?;
+        let mut plan = Offers::new(&c.reader, &c.pool, c.position, slots, bytes)?;
         check_versions(versions)?;
         if self.common.len == c.heads.len && !matches!(summary, Summary::Exact) {
             return Err(Error::Invalid);
@@ -172,22 +172,28 @@ pub struct Offers {
     width: usize,
     size: usize,
     direct: bool,
-    max_slots: usize,
-    max_bytes: usize,
+    pub(super) max_slots: usize,
+    pub(super) max_bytes: usize,
     cursor: usize,
     index: u64,
     current: Vec<Slot>,
 }
 
 impl Offers {
-    pub(super) fn new(c: &Frozen, p: DeliveryPosition, slots: usize, bytes: usize) -> Result<Self> {
+    pub(super) fn new(
+        reader: &Reader,
+        pool: &super::Scratch,
+        p: DeliveryPosition,
+        slots: usize,
+        bytes: usize,
+    ) -> Result<Self> {
         if !(1..=ITEMS).contains(&slots) || !(1..=WINDOW).contains(&bytes) {
             return Err(Error::Limit);
         }
         Ok(Self {
-            reader: c.reader.clone(),
+            reader: reader.clone(),
             position: p,
-            slots: c.pool.run(),
+            slots: pool.run(),
             skipped: Bytes(vec![0; 8192]),
             pages: 0,
             bytes: 0,

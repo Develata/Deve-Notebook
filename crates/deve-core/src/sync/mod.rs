@@ -3,7 +3,9 @@ use deve_ledger::store::{self, DeliveryPosition, Reader, StoreError};
 #[cfg(test)]
 use deve_model::Frontier;
 use deve_model::{OpId, Target};
+mod follow;
 mod offers;
+pub use follow::Follow;
 pub use offers::{Offers, want};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};

@@ -140,3 +140,52 @@ fn ordered_scan_matches_walk_and_live_want() {
         Body::End { pages: 2, slots: 4 }
     ));
 }
+
+#[test]
+fn whole_rows_or_retry() {
+    let w = World::build();
+    let (_da, mut a) = create(Options {
+        simulated: &[2],
+        ..Default::default()
+    });
+    let (_db, b) = create(Default::default());
+    let pool = Scratch::new(72, 1 << 24, Memory);
+    let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 2);
+    let v = versions(&b.reader());
+    let start = tx.plan(&hint, &v, 2, 2 << 20).unwrap().follow();
+    assert!(start.batch(&v).unwrap().is_none());
+    put(&mut a, &w, &["g1"]);
+    put(&mut a, &w, &["c0", "t0", "tX"]);
+    put(&mut a, &w, &["n5"]);
+    let first = start.batch(&v).unwrap().unwrap();
+    assert_eq!(first.position().number, 1);
+    assert_eq!(first.slots.len, 1);
+    let mut second = first.follow().batch(&v).unwrap().unwrap();
+    assert_eq!(second.position().number, 2);
+    assert!(matches!(
+        second.declaration(),
+        Body::Plan {
+            pages: 2,
+            slots: 3,
+            ..
+        }
+    ));
+    assert!(matches!(
+        second.page().unwrap(),
+        Body::Page {
+            mode: WireMode::Exact,
+            ..
+        }
+    ));
+    let last = second.follow().batch(&v).unwrap().unwrap();
+    assert_eq!(last.position().number, 3);
+    assert_eq!(last.skipped.0[0], 4);
+    assert_eq!(last.slots.len, 0);
+    let tail = last.follow();
+    assert!(tail.batch(&v).unwrap().is_none());
+    a.close().unwrap();
+    assert!(matches!(
+        tail.batch(&v),
+        Err(Error::Store(StoreError::StoreStopped))
+    ));
+}
