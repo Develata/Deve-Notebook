@@ -226,7 +226,7 @@ impl<T> Cached<T> {
 
 enum Other {
     Refused(Refusal),
-    Command(TreeEntry),
+    Command(Box<TreeEntry>),
 }
 
 fn command_name(path: &Path) -> Option<(RepoId, &str)> {
@@ -244,7 +244,7 @@ fn other(path: &Path) -> io::Result<Other> {
         record.summarize().map(Other::Refused)
     } else {
         let (repo, suffix) = command_name(path).ok_or(io::ErrorKind::InvalidInput)?;
-        commands::read_entry(path, repo, suffix).map(Other::Command)
+        commands::read_entry(path, repo, suffix).map(|row| Other::Command(Box::new(row)))
     }
 }
 
@@ -261,7 +261,7 @@ impl Scan {
         for (path, item) in self.others {
             match item.value {
                 Ok(Other::Refused(r)) => out.rejected.push(r),
-                Ok(Other::Command(r)) => out.commands.push(r),
+                Ok(Other::Command(r)) => out.commands.push(*r),
                 Err(kind) => out.unreadable.push((path, kind)),
             }
         }
