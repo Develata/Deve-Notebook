@@ -564,7 +564,21 @@ fn every_outside_save_has_a_file_or_a_verified_version() {
 #[test]
 #[ignore = "long randomized schedules, release only"]
 fn folder_save_walk() {
-    for seed in 1..=5_120 {
-        run(seed);
-    }
+    // The schedules share nothing. On a real disk nearly all their time
+    // is spent waiting for its flushes, see docs/work/3-build.md.
+    let next = std::sync::atomic::AtomicU64::new(1);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                loop {
+                    let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if seed > 5_120 {
+                        break;
+                    }
+                    run(seed);
+                }
+            });
+        }
+    });
 }
