@@ -416,7 +416,7 @@ mod sharing {
         let (mode, _) = files.create().unwrap();
         fs::set_permissions(&mode, fs::Permissions::from_mode(0o640)).unwrap();
         let (unreadable, _) = files.create().unwrap();
-        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).unwrap();
         let (link, _) = files.create().unwrap();
         let outside = root.path().join("foreign");
         fs::rename(&link, &outside).unwrap();
