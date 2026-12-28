@@ -113,6 +113,25 @@ fn authority(url: &str) -> Option<&str> {
         && crate::printable(url) == url)
         .then_some(host)
 }
+// Shape once for the exact text that will be rasterized. Never authorize
+// a clipped glyph run, even if the authority alone would have fitted.
+fn address_label(url: &str, space: f32, res: &mut Resources) -> (Label, bool) {
+    let full = caption(url, space, res);
+    let Some(host) = authority(url) else {
+        return (full, false);
+    };
+    let end = url.find("://").unwrap() + 3 + host.len();
+    let label = if full.is_cut() || url.len() > 8192 {
+        if end > 8192 {
+            return (full, false);
+        }
+        caption(&format!("{}/…", &url[..end]), space, res)
+    } else {
+        full
+    };
+    let enabled = !label.is_cut();
+    (label, enabled)
+}
 impl Images {
     pub(super) fn enable(res: &mut Resources, doc: &Document) -> bool {
         let ids = res
@@ -225,27 +244,22 @@ impl Images {
                 .get(&item.id)
                 .map_or(target, String::as_str)
                 .to_owned();
-            let Some(host) = authority(&url) else {
-                continue;
-            };
             let space = x1 - x0 - 12.;
-            let fits = caption(
-                &url[..url.find("://").unwrap() + 3 + host.len()],
-                space,
-                res,
-            )
-            .natural_width()
-                <= space;
+            let (address, fits) = address_label(&url, space, res);
             let enabled = fits && y1 - y0 >= 48. && self.pending.is_none();
             for (text, y, ink) in [
-                (&*url, y0 + 2., theme.body.text),
-                (crate::msg::desktop::load(lang), y0 + 26., theme.body.link),
+                (address, y0 + 2., theme.body.text),
+                (
+                    caption(crate::msg::desktop::load(lang), space, res),
+                    y0 + 26.,
+                    theme.body.link,
+                ),
             ] {
                 if y > y0 + 2. && !enabled {
                     continue;
                 }
                 raster::label(
-                    &caption(text, space, res),
+                    &text,
                     Point::new(x0 + 6., y).unwrap(),
                     ink,
                     res,
@@ -473,6 +487,64 @@ mod tests {
                 "https://images.example.org/a"
             );
         })
+    }
+    #[test]
+    fn different_hosts_never_share_load_pixels() {
+        let picture = |suffix: &str| {
+            let mut result = None;
+            fixture::window(|s| {
+                let url = format!(
+                    "https://{}.upload.wikipedia.org{suffix}/a/long/path/to/one/picture/that/does/not/fit.png",
+                    "i".repeat(23)
+                );
+                fixture::load(s, &format!("text\n\n![alt]({url})"));
+                s.handle(1, Event::Resize(1000., 700., 1.));
+                s.handle(1, Event::Mode(crate::Mode::Preview));
+                let p = s.panels()[PanelId::Body as usize];
+                let f = p.frame.unwrap();
+                let mut px = vec![0; f.width as usize * f.height as usize * 4];
+                s.draw(p.id, &mut px, f.width as u32).unwrap();
+                s.presented(p);
+                if let Some(b) = s.active.panel.images.buttons[0].first() {
+                    let id = b.node.0;
+                    s.image_click(id);
+                    assert_eq!(s.image_request().unwrap().url(), url);
+                    result = Some(px);
+                }
+            });
+            result
+        };
+        let (a, b) = (picture(""), picture(".li"));
+        if let (Some(a), Some(b)) = (a, b) {
+            assert!(a != b)
+        }
+    }
+    #[test]
+    fn load_requires_an_uncut_authority() {
+        for host in ["wikipedia.org", "wikipedia.org.li", "wikipedia.org:65535"] {
+            fixture::window(|s| {
+                let mut res = s.active.panel.resources.borrow_mut();
+                let mut offered = 0;
+                for pad in 1..60 {
+                    let prefix = format!("https://{}.upload.{host}", "i".repeat(pad));
+                    let url = format!("{prefix}/a/long/path/to/one/picture/that/does/not/fit.png");
+                    let (label, enabled) = address_label(&url, 268., &mut res);
+                    if enabled {
+                        assert!(!label.is_cut(), "{url}");
+                        offered += 1;
+                    }
+                }
+                assert!(offered < 59);
+                assert!(
+                    !address_label(
+                        &format!("https://{}/image", "a".repeat(100)),
+                        268.,
+                        &mut res
+                    )
+                    .1
+                );
+            })
+        }
     }
     #[test]
     fn cap_precedes_decode() {

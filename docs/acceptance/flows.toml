@@ -8850,11 +8850,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_version" }]
 
 [[flows]]
 id = "desktop_remote_image"
-outcome = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over http and https, and a redirect to another host waits for another click."
+outcome = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over http and https, and a redirect to another host waits for another click. Load requires an uncut host and port."
 surface = "desktop"
 due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click."
+quote = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. Load requires an uncut host and port."
 covers = ["desktop_remote_image"]
 state = "required"
 lane = "macos"
