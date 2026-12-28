@@ -135,3 +135,79 @@ async fn retry(restart: Option<&'static str>) {
     assert_eq!(app.attempts(), 1);
     app.stop().await;
 }
+
+#[test]
+fn a_missing_file_waits_then_runs_once() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let home = f.base.path().join("client");
+        let place = home.clone();
+        let (path, missing) = oneshot::channel();
+        let path = std::sync::Mutex::new(Some(path));
+        let cut = AtomicBool::new(true);
+        let (front, traffic) = behind(&mut f, move |s| {
+            match method(s).as_str() {
+                "doc.create" if cut.swap(false, Ordering::Relaxed) => return Fate::Cut,
+                "request.status" => {
+                    // The summary is known. Hide just the file that
+                    // the next send needs, before answering unknown.
+                    let file = std::fs::read_dir(&place)
+                        .unwrap()
+                        .map(|e| e.unwrap().path())
+                        .find(|p| p.extension().is_some_and(|ext| ext == "tree"))
+                        .unwrap();
+                    std::fs::rename(&file, file.with_extension("away")).unwrap();
+                    path.lock().unwrap().take().unwrap().send(file).unwrap();
+                }
+                _ => (),
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        let app = Shell::at(&front, home);
+        let mut t = open(&app).await;
+        let id = t
+            .submit(create(NodeId::ROOT, NodeKind::Doc, "read again"))
+            .unwrap();
+        given(&mut t, id).await;
+        app.attempting(2).await;
+        app.allow(1);
+        let path = time::timeout(common::WAIT, missing).await.unwrap().unwrap();
+        let mut waiting = false;
+        for _ in 0..16 {
+            match event(&mut t).await {
+                TreeEvent::Waiting { id: current, code } => {
+                    assert_eq!((current, code.as_str()), (id, "ClientIo"));
+                    waiting = true;
+                    break;
+                }
+                TreeEvent::Access(_) | TreeEvent::Snapshot => (),
+                e => panic!("missing file {e:?}"),
+            }
+        }
+        assert!(waiting);
+        assert_eq!(
+            traffic
+                .methods()
+                .iter()
+                .filter(|s| *s == "doc.create")
+                .count(),
+            1
+        );
+        std::fs::rename(path.with_extension("away"), path).unwrap();
+        let TreeState::Done(node) = ended(&mut t, id).await.state else {
+            panic!("no result")
+        };
+        let current = read_tree(&mut peer(&host).await).await;
+        assert_eq!(current.nodes.len(), 1);
+        assert_eq!(current.nodes[&node].2, "read again");
+        converge(&mut t, &current).await;
+        let methods = traffic.methods();
+        assert_eq!(methods.iter().filter(|s| *s == "doc.create").count(), 2);
+        assert_eq!(methods.iter().filter(|s| *s == "request.status").count(), 1);
+        assert_eq!(app.attempts(), 2);
+        t.shown(id).unwrap();
+        t.close().await.unwrap();
+        app.stop().await;
+    });
+}

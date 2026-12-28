@@ -54,7 +54,7 @@ struct Slot {
     changing: Option<Pending>,
     waiting: Option<Code>,
     presented: bool,
-    unreadable: bool,
+    unreadable: Option<PathBuf>,
     // The row is always the last durable one, even if the name on
     // disk has already changed. A late answer may need the new bytes.
     error: Option<io::ErrorKind>,
@@ -101,7 +101,7 @@ impl Slot {
     }
 
     fn blocked(&self) -> bool {
-        self.error.is_some() || self.unreadable
+        self.error.is_some() || self.unreadable.is_some()
     }
 
     fn on_disk(&self) -> TreeEntry {
@@ -195,7 +195,7 @@ impl Book {
             changing: None,
             waiting: None,
             presented: false,
-            unreadable: false,
+            unreadable: None,
             error: None,
             applied: None,
         };
@@ -239,8 +239,11 @@ impl Commands {
         for s in rows {
             s.presented = false;
             port.notice(s.event());
-            if s.error.is_some() {
+            if s.blocked() {
                 port.notice(failed(s.row.id, s.applied.is_some()));
+            }
+            if let Some(path) = &s.unreadable {
+                port.notice(TreeEvent::Unreadable(path.clone()));
             }
             if let Some(code) = s.waiting.clone() {
                 port.notice(TreeEvent::Waiting { id: s.row.id, code });
@@ -511,6 +514,15 @@ impl Commands {
             drop(book);
             wake_notices(&self.state);
         }
+    }
+
+    // The decoder also checks identity against the summary. A missing
+    // path or other I/O failure, in contrast, may clear on a later read.
+    pub fn retry_read(error: &io::Error) -> bool {
+        !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::Unsupported
+        )
     }
 
     pub fn load(&self, id: RequestId) -> Result<Loaded, Code> {

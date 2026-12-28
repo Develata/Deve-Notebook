@@ -187,13 +187,16 @@ impl Worker {
                 // the abandon ahead of this read has changed the file.
                 let row = state.lock().unwrap().slots[&id].on_disk();
                 let result = store.read(&row, |bytes| frozen(&row, bytes));
+                if let Err(e) = &result
+                    && !Commands::retry_read(e)
                 {
                     let mut book = state.lock().unwrap();
+                    let path = store.path(id);
                     let slot = book.slots.get_mut(&id).unwrap();
-                    slot.unreadable = result.is_err();
-                    if slot.unreadable {
-                        book.tell(TreeEvent::Unreadable(store.path(id)));
-                    }
+                    slot.unreadable = Some(path.clone());
+                    slot.waiting = None;
+                    book.tell(failed(id, false));
+                    book.tell(TreeEvent::Unreadable(path));
                 }
                 let _ = sender.send(result);
             }
@@ -219,7 +222,7 @@ impl Worker {
                 slot.waiting = None;
                 slot.error = None;
                 slot.applied = None;
-                slot.unreadable = false;
+                slot.unreadable = None;
                 let seq = slot.row.seq;
                 let event = slot.event();
                 if slot.row.state.is_end() {

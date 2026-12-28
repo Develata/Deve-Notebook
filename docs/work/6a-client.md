@@ -185,6 +185,10 @@ abandon survives a restart reliably. In this process a failed change blocks
 resends even after reconnection. A known end retries locally with growing
 pauses while the application runs, even after closing the tree. A close fence
 reports outstanding changes and an unreported failed first publication.
+If loading a known request encounters an I/O error, report Waiting with its
+ID and ClientIo, release its byte allowance and retry with growing pauses.
+An invalid or unsupported file stays in place. Report failure with the
+known ID and the unreadable path. Do not retry a send from such bytes.
 An interrupted status or missing page never counts as an unknown answer. Neither
 does a status already in flight at abandonment. Finish a matching late receipt.
 If an upload was cut short, discard the connection before another upload.

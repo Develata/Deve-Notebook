@@ -173,6 +173,10 @@ impl Current {
 
     fn later(&mut self, commands: &Commands, phase: Phase, why: &str) -> Step {
         self.phase = phase;
+        self.pause(commands, why)
+    }
+
+    fn pause(&mut self, commands: &Commands, why: &str) -> Step {
         self.retry = Some(Instant::now() + self.delay.next());
         commands.waiting(self.row.id, why.into());
         Step::Again
@@ -226,6 +230,12 @@ impl Current {
         }
         match self.loading.as_mut().unwrap().try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => Some(Step::Waiting),
+            Ok(Err(e)) if Commands::retry_read(&e) => {
+                // No bytes were obtained. Keep the phase (including a
+                // known rejection), but give the allowance back now.
+                self.release(hub);
+                Some(self.pause(commands, "ClientIo"))
+            }
             Err(_) | Ok(Err(_)) => Some(Step::Retire),
             Ok(Ok(work)) => {
                 self.loading = None;
@@ -406,5 +416,27 @@ fn waiting_for_an_author_does_not_tie_up_the_allowance_or_an_idle_socket() {
             commands.first(w.row.key, &hub.store),
             Due::Ready(_, Route::Status)
         ));
+    });
+}
+
+#[test]
+fn a_read_pause_releases_bytes_but_keeps_the_conflict() {
+    crate::tree::with_given(|hub, row| {
+        let commands = hub.commands.get().unwrap();
+        assert!(hub.orders.lock().unwrap().tree(row.size));
+        let (send, received) = oneshot::channel();
+        assert!(send.send(Err(io::ErrorKind::NotFound.into())).is_ok());
+        let mut w = Current {
+            row,
+            phase: Phase::Record(Next::RecordConflict),
+            loading: Some(received),
+            work: None,
+            delay: Pause::default(),
+            retry: None,
+        };
+        assert!(matches!(w.prepare(commands, hub), Some(Step::Again)));
+        assert!(matches!(w.phase, Phase::Record(Next::RecordConflict)));
+        assert!(w.retry.is_some() && w.loading.is_none());
+        assert_eq!(hub.orders.lock().unwrap().charged(), 0);
     });
 }

@@ -302,3 +302,29 @@ fn a_known_end_cannot_be_replaced_while_retrying() {
         complete(t.commands().flush()).unwrap();
     });
 }
+
+#[test]
+fn damaged_request_is_not_runnable() {
+    check_files(|t, files| {
+        ready(t);
+        let row = given(t);
+        let path = fs::read_dir(files.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.extension().is_some_and(|ext| ext == "tree"))
+            .unwrap();
+        fs::write(&path, b"damaged").unwrap();
+        assert!(
+            complete(t.commands().load(row.id).unwrap())
+                .unwrap()
+                .is_err()
+        );
+        assert!(!t.commands().current(&row));
+        assert!(!t.commands().busy());
+        t.commands().connected();
+        assert!(matches!(t.commands().first(row.key, &row.store), Due::Idle));
+        failed(t, row.id, "ClientIo");
+        assert_eq!(t.try_next(), Some(TreeEvent::Unreadable(path.clone())));
+        assert_eq!(fs::read(path).unwrap(), b"damaged");
+    });
+}
