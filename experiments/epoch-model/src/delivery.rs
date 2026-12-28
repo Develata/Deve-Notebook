@@ -56,6 +56,7 @@ pub struct Replica {
     pub hot: Option<Hot>,
     pub states: BTreeMap<Id, State>,
     pub limited: Set,
+    pub fork: Set,
     pub rule: epoch::Rule,
     pub epoch: epoch::Epoch,
     pub fault: epoch::Fault,
@@ -70,6 +71,7 @@ impl Default for Replica {
             hot: Some(Hot::default()),
             states: BTreeMap::new(),
             limited: 0,
+            fork: 0,
             rule: epoch::Rule::Unsealed,
             epoch: epoch::Epoch::default(),
             fault: epoch::Fault::None,
@@ -139,7 +141,7 @@ impl Replica {
         true
     }
     pub fn read(&mut self) -> Option<Obs> {
-        if !self.restore() {
+        if self.fork != 0 || !self.restore() {
             return None;
         }
         Some(self.hot.as_ref().unwrap().observe(
@@ -177,6 +179,9 @@ impl Replica {
     pub fn retry(&mut self) {
         // Topological ID allocation makes one pass enough after each arrival.
         for i in ids(self.with(|s| matches!(s, Parked | Pending | Held))) {
+            if self.fork != 0 {
+                break;
+            }
             let op = self.local[&i].op;
             let deps = op.deps();
             let new = if deps & self.with(|s| matches!(s, Rejected(_))) != 0 {
@@ -190,11 +195,23 @@ impl Replica {
             } else {
                 let h = self.hot.as_mut().unwrap();
                 if matches!(op.kind, Kind::Seal { .. }) {
+                    let previous = epoch::Epoch::preceding(h, h.close(deps));
                     let mut next = h.clone();
                     match next
                         .add(i, op)
-                        .and_then(|()| self.epoch.advance(&next, i, self.rule, self.fault))
+                        .and_then(|()| previous.advance(&next, i, self.rule, self.fault))
                     {
+                        Ok(_) if previous.last != self.epoch.last => {
+                            let sibling = ids(h.all)
+                                .find(|j| {
+                                    matches!(h.rows[j].op.kind, Kind::Seal { .. })
+                                        && epoch::Epoch::preceding(h, h.rows[j].ledger).last
+                                            == previous.last
+                                })
+                                .unwrap();
+                            self.fork = bit(sibling) | bit(i);
+                            Parked
+                        }
                         Ok(e) => {
                             self.epoch = e;
                             *h = next;

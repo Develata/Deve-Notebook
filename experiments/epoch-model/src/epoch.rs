@@ -71,6 +71,23 @@ pub fn eligible(h: &Hot, f: Set, rule: Rule, fault: Fault) -> Set {
 }
 
 impl Epoch {
+    // Before the first fork is found the stored seals form a chain.
+    // Derive the preceding seal from the incoming op, even on a peer
+    // that has already reclaimed a later descendant.
+    pub fn preceding(h: &Hot, past: Set) -> Self {
+        let mut e = Self::default();
+        for j in ids(past) {
+            if let Seal { cut, horizon } = h.rows[&j].op.kind {
+                e = Self {
+                    last: Some(j),
+                    cut,
+                    horizon,
+                    stable: e.horizon,
+                }
+            }
+        }
+        e
+    }
     pub fn advance(self, h: &Hot, i: Id, rule: Rule, fault: Fault) -> Result<Self, Error> {
         let o = h.rows[&i].op;
         let Seal { cut, horizon } = o.kind else {
@@ -192,7 +209,14 @@ impl Replica {
     // This is their successful refinement on real model rows.
     pub fn compact(&mut self, pins: Set) -> bool {
         let cut = self.epoch.cut;
-        let remove = select(cut, |i| self.local.contains_key(&i));
+        if self.fork != 0 {
+            return false;
+        }
+        let remove = select(cut, |i| {
+            self.local
+                .get(&i)
+                .is_some_and(|f| !matches!(f.op.kind, Seal { .. }))
+        });
         if self.epoch.last.is_none() || !self.receipted(remove) {
             return false;
         }

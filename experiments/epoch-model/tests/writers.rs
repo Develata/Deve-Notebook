@@ -146,3 +146,26 @@ fn generations_and_lease() {
     t.reclaim();
     assert_eq!(t.replica.read().unwrap().main.string(), "xyin");
 }
+#[test]
+fn ancestor_fork_after_reclamation() {
+    for rule in [Rule::Dual, Rule::Ledger] {
+        let mut t = Trace::new(rule);
+        t.push(Op::new(Ins(0, "a"), 0));
+        let m = t.seal();
+        let mut sibling = t.log[m];
+        sibling.intent = 9;
+        t.seal();
+        t.reclaim();
+        assert_eq!(t.offer(sibling), New(Parked));
+        let mut restarted = t.replica.clone();
+        assert_eq!(restarted.fork, bit(m) | bit(t.log.len() - 1));
+        assert_eq!(restarted.fetch(m).unwrap().op, t.log[m]);
+        assert_eq!(restarted.read(), None);
+        assert!(!restarted.compact(0));
+        assert_eq!(restarted.fetch(t.log.len() - 1).unwrap().op, sibling);
+        assert_eq!(
+            restarted.receive(t.log.len(), Op::new(Ins(0, "q"), 0).into()),
+            New(Parked)
+        );
+    }
+}
