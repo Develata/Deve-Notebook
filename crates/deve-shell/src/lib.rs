@@ -374,6 +374,10 @@ impl Shell {
         }
         effect
     }
+    /// The user has explicitly accepted an outstanding local write.
+    pub fn waived_write(&self) -> bool {
+        self.actions.waived()
+    }
     /// Inspect outgoing requests for tests.
     #[cfg(feature = "testkit")]
     pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {

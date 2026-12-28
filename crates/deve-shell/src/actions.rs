@@ -318,6 +318,9 @@ fn refusal(l: Lang, code: &str) -> String {
 impl Actions {
     // Tree::close retires even on error and reports only an aggregate
     // result. Keep polling the per-request disk events while we can stay.
+    pub(super) fn waived(&self) -> bool {
+        self.pending.iter().any(|(_, p)| p.waived)
+    }
     pub(super) fn leave(
         &mut self,
         l: Lang,

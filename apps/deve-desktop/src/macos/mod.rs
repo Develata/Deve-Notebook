@@ -5,6 +5,29 @@ mod input;
 #[cfg(any(feature = "trace", feature = "testkit"))]
 mod trace;
 use deve_shell::{Call, Lang, Locale, Platform};
+fn after_close(result: &Effect, restore: impl FnOnce(), front: impl FnOnce()) {
+    if *result == Effect::Stay {
+        restore();
+        front();
+    }
+}
+fn join_worker(waived: bool, finished: bool) -> bool {
+    !waived || finished
+}
+#[test]
+fn stay_restores_and_waiver_never_blocks() {
+    let order = std::cell::RefCell::new(String::new());
+    for e in [Effect::Stay, Effect::Quit] {
+        after_close(
+            &e,
+            || order.borrow_mut().push('r'),
+            || order.borrow_mut().push('f'),
+        );
+    }
+    assert_eq!(*order.borrow(), "rf");
+    assert!(!join_worker(true, false));
+    assert!(join_worker(false, false));
+}
 fn compare(a: &str, b: &str) -> std::cmp::Ordering {
     NSString::from_str(a)
         .localizedStandardCompare(&NSString::from_str(b))
@@ -392,6 +415,7 @@ impl View {
             s.done = result == Some(Effect::Quit);
             if s.done
                 && let Some(worker) = s.worker.take()
+                && join_worker(s.shell.waived_write(), worker.is_finished())
             {
                 let _ = worker.join();
             }
@@ -482,6 +506,13 @@ impl View {
             return;
         }
         if shown && let Some(effect) = decision {
+            if let Some(w) = self.window() {
+                after_close(
+                    &effect,
+                    || w.deminiaturize(None),
+                    || w.makeKeyAndOrderFront(None),
+                );
+            }
             let app = NSApplication::sharedApplication(self.mtm());
             if quit {
                 app.replyToApplicationShouldTerminate(effect == Effect::Quit);
