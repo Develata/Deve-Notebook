@@ -43,6 +43,36 @@ pub fn peer_offer(
     Some(outcome)
 }
 
+// Read the primary records independently of the pool and its index.
+fn scan_rights(store: &Store) -> (BTreeSet<OpId>, BTreeMap<OpId, Vec<OpId>>) {
+    let mut admitted = BTreeSet::new();
+    let mut waiting = BTreeMap::<OpId, Vec<OpId>>::new();
+    let cut = store.test_read().unwrap();
+    let ops = cut.ops().unwrap();
+    for &(id, state) in &ops {
+        let op = cut.op(&id).unwrap().unwrap();
+        if op.signer != store.root_key() {
+            continue;
+        }
+        match op.payload {
+            Payload::Grant(_) | Payload::Revocation(_) if state == State::Admitted => {
+                admitted.insert(id);
+            }
+            Payload::Revocation(r) if state.is_pending() => {
+                waiting.entry(r.grant).or_default().push(id);
+            }
+            _ => {}
+        }
+    }
+    for grant in ops.iter().map(|&(id, _)| id).chain(waiting.keys().copied()) {
+        assert_eq!(
+            store.waiting_revocations(grant).unwrap(),
+            Some(waiting.get(&grant).cloned().unwrap_or_default())
+        );
+    }
+    (admitted, waiting)
+}
+
 pub struct Directory(pub PathBuf);
 
 impl Directory {
@@ -72,6 +102,7 @@ pub struct Pair<const REPLICA_BUDGET: u64 = 0> {
     store: Option<Store>,
     pub directory: Directory,
     reference: Reference,
+    received: BTreeMap<OpId, Option<u64>>,
     descriptor: Descriptor,
     supported: Vec<u16>,
     simulated: Vec<u16>,
@@ -114,6 +145,7 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
             store: None,
             directory,
             reference,
+            received: BTreeMap::new(),
             descriptor: *descriptor,
             supported: supported.to_vec(),
             simulated: Vec::new(),
@@ -182,49 +214,52 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
             store.deliver_batch(frames, NO_TIME).unwrap()
         };
         assert_eq!(got, expected);
-        self.check_step(before);
+        self.check_step(before, true);
         got
     }
 
     pub fn peer(
         &mut self,
-        frames: &[&[u8]],
+        inputs: &[deve_ledger::store::PeerFrame<'_>],
         cap: deve_ledger::store::Pending,
         limit: usize,
+        reopen: bool,
     ) -> usize {
-        use deve_ledger::store::{DeliverySliceLimits, PeerFrame};
+        use deve_ledger::store::DeliverySliceLimits;
         self.ensure_store();
         let before = self.commit_input();
-        let inputs = frames
-            .iter()
-            .map(|wire| PeerFrame {
-                wire,
-                received: None,
-            })
-            .collect::<Vec<_>>();
+        let rights = scan_rights(self.store());
+        let signals = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = signals.clone();
+        self.store.as_mut().unwrap().watch_rights(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
         let result = self
             .store
             .as_mut()
             .unwrap()
             .deliver_peer_slice(
-                &inputs,
+                inputs,
                 cap,
                 DeliverySliceLimits {
                     frames: limit,
+                    time: std::time::Duration::MAX,
                     ..Default::default()
                 },
                 NO_TIME,
             )
             .unwrap();
-        assert!((1..=limit.min(frames.len())).contains(&result.consumed));
+        assert!((1..=limit.min(inputs.len())).contains(&result.consumed));
         assert_eq!(result.slots.len(), result.consumed);
-        for (&frame, slot) in frames.iter().zip(result.slots) {
+        for (input, slot) in inputs.iter().zip(result.slots) {
+            let frame = input.wire;
             assert_eq!(slot, peer_offer(&mut self.reference, frame, cap));
-            if slot.is_some()
+            if matches!(slot, Some(Response::New(_)))
                 && let Ok(parsed) = deve_ledger::parse_frame(frame)
                 && let Ok(decoded) = deve_ledger::decode_body_with_rules1_grammar(parsed.body)
             {
                 self.branches.insert(decoded.op.branch);
+                self.received.insert(decoded.id, input.received);
             }
         }
         let ids = &self.admissions()[before.0..];
@@ -238,8 +273,13 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
             ids.iter().map(|(_, id)| *id).collect::<Vec<_>>()
         );
         self.compare_derived();
-        self.check_step(before);
-        self.compare_derived();
+        let after = scan_rights(self.store());
+        assert_eq!(signals.load(Ordering::SeqCst), usize::from(rights != after));
+        self.check_step(before, reopen);
+        if reopen {
+            assert_eq!(scan_rights(self.store()), after);
+            self.compare_derived();
+        }
         result.consumed
     }
 
@@ -254,7 +294,7 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
         self.reference.raise_limits();
         self.active_limit = self.configured;
         self.reopen();
-        self.check_step(before);
+        self.check_step(before, true);
     }
 
     pub fn upgrade(&mut self, versions: &[u16]) -> Result<(), LedgerError> {
@@ -313,7 +353,7 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
         (self.admissions().len(), heads(&self.reference))
     }
 
-    fn check_step(&mut self, (previous, heads): (usize, Heads)) {
+    fn check_step(&mut self, (previous, heads): (usize, Heads), reopen: bool) {
         let ids = &self.admissions()[previous..];
         let mut expected = None;
         if !ids.is_empty() {
@@ -341,9 +381,11 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
         }
         self.compare_commit(&expected);
         self.compare();
-        self.reopen();
-        self.compare_commit(&expected);
-        self.compare();
+        if reopen {
+            self.reopen();
+            self.compare_commit(&expected);
+            self.compare();
+        }
     }
 
     fn compare_commit(&self, expected: &Option<(u64, Vec<u8>)>) {
@@ -367,7 +409,7 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
             self.store(),
             &self.reference,
             &self.branches,
-            &BTreeMap::new(),
+            &self.received,
         );
     }
 

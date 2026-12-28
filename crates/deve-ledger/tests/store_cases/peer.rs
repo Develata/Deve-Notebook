@@ -168,10 +168,11 @@ fn random_peer_slices() {
         root_key: public_key(&history::ROOT_SEED),
         nonce: history::NONCE,
     };
-    for seed in 0..8 {
+    let mut warm = false;
+    for seed in 0..16 {
         let mut rng = Rng::new(seed + 42);
         let h = history::history(seed, 24);
-        let mut pair = Pair::new(history::pinned(), &d, &[1]).unwrap();
+        let mut pair = crate::persistent::Pair::<7000>::new(history::pinned(), &d, &[1]).unwrap();
         pair.set_capacity_limit(3 + rng.below(16));
         let frames = h
             .order(seed)
@@ -191,13 +192,23 @@ fn random_peer_slices() {
             };
             let chunk = frames[pos..]
                 .iter()
-                .take(limit)
-                .map(Vec::as_slice)
+                .take(10)
+                .map(|wire| PeerFrame {
+                    wire,
+                    received: match rng.below(3) {
+                        0 => None,
+                        1 => Some(0),
+                        _ => Some(rng.next()),
+                    },
+                })
                 .collect::<Vec<_>>();
-            pos += pair.peer(&chunk, cap, limit);
+            let reopen = rng.below(4) == 0 || pos + limit >= frames.len();
+            pos += pair.peer(&chunk, cap, limit, reopen);
+            warm |= !pair.store().test_hot().is_empty();
         }
         assert_eq!(pos, frames.len());
     }
+    assert!(warm);
 }
 
 #[test]
