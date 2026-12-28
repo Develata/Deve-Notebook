@@ -101,6 +101,16 @@ impl Places {
 }
 impl Follower {
     #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        self.places
+            .0
+            .lock()
+            .unwrap()
+            .followers
+            .iter()
+            .any(|e| e.id == self.id && e.idle.is_some())
+    }
+    #[cfg(test)]
     pub fn has_page(&self) -> bool {
         self.places
             .0

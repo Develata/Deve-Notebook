@@ -140,3 +140,81 @@ fn store_failure_survives_cancellation() {
         ));
     })
 }
+
+use deve_model::wire::sync::Push;
+
+#[test]
+fn peer_terminal() {
+    run(async {
+        let a = Host::new(&[]);
+        for (push, expected) in [
+            (Push::Stop([1; 32]), Ok(())),
+            (Push::Abort([1; 32], Abort::Busy), Err(Abort::Busy)),
+            (Push::Abort([1; 32], Abort::Reset), Err(Abort::Reset)),
+            (Push::Stop([2; 32]), Err(Abort::Protocol)),
+        ] {
+            let (s, _) = a.session(EndPoint::Dialler, 1);
+            let [tx, rx] = Link::pair();
+            let task = start(s, tx, false);
+            let mut peer = Socket::upgrade(rx, true, "ws://localhost/sync")
+                .await
+                .unwrap();
+            std::future::poll_fn(|cx| peer.poll_read(cx)).await.unwrap();
+            peer.start(&push).unwrap();
+            std::future::poll_fn(|cx| peer.poll_flush(cx))
+                .await
+                .unwrap();
+            assert_eq!(task.await.unwrap(), expected);
+            if expected != Err(Abort::Protocol) {
+                assert!(std::future::poll_fn(|cx| peer.poll_read(cx)).await.is_err());
+            }
+        }
+        a.close();
+    });
+}
+
+#[test]
+fn seven_followers() {
+    run(async {
+        let a = Host::new(&["g1", "c0"]);
+        let mut peers = Vec::new();
+        for i in 0..7u8 {
+            let b = Host::new(&["g1"]);
+            let (x, _) = a.session(EndPoint::Acceptor, i);
+            let follower = x.follower.clone();
+            let (y, mut reports) = b.session(EndPoint::Dialler, i);
+            let [tx, rx] = Link::pair();
+            let first = start(x, tx, true);
+            let second = start(y, rx, false);
+            observation(&mut reports, false, 2).await;
+            for _ in 0..200_000 {
+                if follower.idle() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            assert!(follower.idle());
+            peers.push((b, first, second, reports));
+        }
+        let (old, here, there, _) = peers.remove(0);
+        assert_eq!(here.await.unwrap(), Err(Abort::Busy));
+        assert_eq!(there.await.unwrap(), Err(Abort::Busy));
+        old.close();
+        let w = support::World::build();
+        a.append(frame(w.get("t0"))).await;
+        for (b, first, second, mut reports) in peers {
+            observation(&mut reports, false, 3).await;
+            assert!(
+                b.reader
+                    .at_cut(|v| v.record_state(w.id("t0")))
+                    .unwrap()
+                    .is_some()
+            );
+            first.abort();
+            let _ = first.await;
+            let _ = second.await;
+            b.close();
+        }
+        a.close();
+    });
+}

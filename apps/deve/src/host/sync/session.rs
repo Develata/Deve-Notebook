@@ -23,6 +23,12 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, Abort>;
 
+enum Exit {
+    Local,
+    Peer(Result<()>),
+    Displaced,
+}
+
 pub(super) struct Binding(Digest);
 #[cfg(all(test, feature = "testkit"))]
 impl Binding {
@@ -170,6 +176,26 @@ impl Session {
         };
         self.follower.attempt.cancel();
         self.pool.cancel();
+        let result = match result {
+            Ok(Exit::Peer(answer)) => return answer,
+            Ok(Exit::Displaced) => {
+                // The successor owns the place already. Never await writable space.
+                poll_fn(|cx| {
+                    if matches!(socket.poll_flush(cx), Poll::Ready(Ok(())))
+                        && socket
+                            .start(&Push::Abort(self.binding.0, Abort::Busy))
+                            .is_ok()
+                    {
+                        let _ = socket.poll_flush(cx);
+                    }
+                    Poll::Ready(())
+                })
+                .await;
+                return Err(Abort::Busy);
+            }
+            Ok(Exit::Local) => Ok(()),
+            Err(reason) => Err(reason),
+        };
         let terminal = match &result {
             Err(Abort::Reset | Abort::Store) => return result,
             Err(reason) => Push::Abort(self.binding.0, reason.clone()),

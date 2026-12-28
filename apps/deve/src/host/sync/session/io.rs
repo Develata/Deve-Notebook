@@ -297,7 +297,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     ports: &[Port; 2],
     work: impl Future<Output = Result<()>>,
     session: &Session,
-) -> Result<()> {
+) -> Result<Exit> {
     let mut work = std::pin::pin!(work);
     let mut first = 0;
     let mut pending = None;
@@ -316,13 +316,13 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             return Poll::Ready(Err(Abort::Timeout));
         }
         if follower.attempt.cancelled() {
-            return Poll::Ready(Err(Abort::Reset));
+            return Poll::Ready(Ok(Exit::Displaced));
         }
         for port in ports {
             port.complete(cx)?;
         }
         if let Poll::Ready(done) = work.as_mut().poll(cx) {
-            return Poll::Ready(done);
+            return Poll::Ready(done.map(|_| Exit::Local));
         }
         let gap = ports.iter().any(|p| p.gap.get());
         let due = gap
@@ -342,7 +342,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         if let Poll::Ready(done) = flushed {
             done.map_err(|_| Abort::Reset)?;
             if due && quiet {
-                return Poll::Ready(Ok(()));
+                return Poll::Ready(Ok(Exit::Local));
             }
             if ping.as_mut().poll(cx).is_ready() {
                 socket.ping().map_err(|_| Abort::Reset)?;
@@ -377,7 +377,14 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 ReadError::Abort(a) => a,
                 _ => Abort::Reset,
             })?;
-            pending = Some(push);
+            match push {
+                Push::Stop(key) | Push::Abort(key, _) if key != session.binding.0 => {
+                    return Poll::Ready(Err(Abort::Protocol));
+                }
+                Push::Stop(_) => return Poll::Ready(Ok(Exit::Peer(Ok(())))),
+                Push::Abort(_, reason) => return Poll::Ready(Ok(Exit::Peer(Err(reason)))),
+                _ => pending = Some(push),
+            }
         }
         if let Some(push) = pending.take() {
             let i = match &push {
