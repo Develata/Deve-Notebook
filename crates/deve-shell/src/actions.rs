@@ -134,6 +134,12 @@ struct Drag {
 pub(super) struct Actions {
     pub edit: Option<Edit>,
     drag: Option<Drag>,
+    origin:(f32,f32),
+    pub auto_open:Option<RequestId>,
+    pub interacted:bool,
+    offer_open:Option<Id>,
+    pub beep:bool,
+    pub last_beep:Option<u64>,
     pending: VecDeque<(RequestId, Pending)>,
     notices: VecDeque<Notice>,
     done: BTreeMap<RequestId, (Id, Cmd)>,
@@ -145,7 +151,7 @@ pub(super) struct Actions {
     pub local: Option<String>,
     offline: bool,
     loaded: bool,
-    created: VecDeque<Id>,
+    created: VecDeque<(RequestId, Id)>,
 }
 fn valid(s: &str) -> bool {
     (1..=255).contains(&s.len()) && !s.contains(['/', '\0']) && !matches!(s, "." | "..")
@@ -230,7 +236,11 @@ impl Actions {
         {
             return None;
         }
-        self.message(l, opening.now).or_else(|| {
+        self.message(l, opening.now).or_else(||{
+            let id=self.offer_open?;
+            let name=printable(&tree?.node(id)?.name);
+            Some((m::created(l,&name),Action::Created(id),m::menu::open(l)))
+        }).or_else(|| {
             let (node, _) = self.trash?;
             let name = tree
                 .and_then(|t| t.node(node))
@@ -433,7 +443,7 @@ impl Shell {
                     }
                 ) && n.is_some_and(|n| n.parent != Id::TRASH)
                 {
-                    a.created.push_back(*node)
+                    a.created.push_back((id,*node))
                 }
                 a.ready.push(id);
                 self.active.panel.damage(PanelId::Sidebar);
@@ -445,9 +455,14 @@ impl Shell {
         if self.actions.edit.is_none()
             && self.tabs.available()
             && !self.active.leaving()
-            && let Some(id) = self.actions.created.pop_front()
+            && let Some((request,id)) = self.actions.created.pop_front() && self.side.live(id)
         {
-            self.open_tab(id, true)
+            if (!self.actions.interacted||self.actions.auto_open==Some(request)) && !self.marked_text(){
+                self.open_tab(id,true)
+            }else{
+                self.side.chosen=Some(id);
+                self.actions.offer_open=Some(id);
+            }
         }
     }
     pub(super) fn acknowledge(&mut self, layer: PanelId) {
@@ -512,6 +527,8 @@ impl Shell {
             Ok(id) => {
                 self.actions.local = None;
                 self.actions.end_offer();
+                self.actions.offer_open=None;
+                if matches!(cmd,Cmd::Create{kind:NodeKind::Doc,..}){self.actions.auto_open=Some(id);}
                 self.actions.pending.push_back((
                     id,
                     Pending {
@@ -637,7 +654,8 @@ impl Shell {
                     self.active.panel.damage(PanelId::Status)
                 }
             }
-            Action::EndOffer=> self.actions.end_offer(),
+            Action::Created(id)=>{self.actions.offer_open=None;if self.side.live(id){self.open_tab(id,true)}}
+            Action::EndOffer=> {self.actions.end_offer();self.actions.offer_open=None;},
             Action::Clear => self.actions.local = None,
             Action::Abandon(id) => {
                 if let Some(tree) = &mut self.tree
@@ -682,8 +700,10 @@ impl Shell {
                 self.finish_name(true);
                 return false;
             }
+            Event::Press(x,y,..)|Event::CommandPress(x,y)=>self.actions.origin=(*x,*y),
             Event::Drag(x, y) if let Some(Action::Row(node)) = self.held => {
-                self.drag_tree(node, *x, *y);
+                let (a,b)=self.actions.origin;
+                if self.actions.drag.is_some()|| (x-a).hypot(y-b)>=4. {self.drag_tree(node,*x,*y);}
                 return true;
             }
             Event::Release if let Some(d) = self.actions.drag.take() => {
@@ -908,7 +928,7 @@ fn status_widgets(
         let x = if visible { 264. } else { 0. };
         let y = panel.height() - 30.;
         let button = if title.is_empty() { 0. } else { 132. };
-        let extra = matches!(action, Action::Restore|Action::Root);
+        let extra = matches!(action, Action::Restore|Action::Root|Action::Created(_));
         let button = if extra { 108. } else {button};
         let end=panel.width()-if extra{30.}else{0.};
         if extra {

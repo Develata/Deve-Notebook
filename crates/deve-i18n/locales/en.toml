@@ -81,6 +81,7 @@
 "tree.menu.move_to" = "Move to…"
 "tree.menu.delete" = "Move to Trash"
 "tree.menu.put_back" = "Put Back"
+"tree.created" = "Created “{name}”."
 "tree.trashed" = "“{name}” was moved to the trash."
 "tree.destination" = "Choose another folder for “{name}”."
 "tree.same_name" = "Another item here has this name."

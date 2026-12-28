@@ -81,6 +81,7 @@
 "tree.menu.move_to" = "移到…"
 "tree.menu.delete" = "移入废纸篓"
 "tree.menu.put_back" = "放回原处"
+"tree.created" = "已创建“{name}”。"
 "tree.trashed" = "“{name}”已移入废纸篓。"
 "tree.destination" = "请为“{name}”另选一个文件夹。"
 "tree.same_name" = "这里还有一个同名项目。"

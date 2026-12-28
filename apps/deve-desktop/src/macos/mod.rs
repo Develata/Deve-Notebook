@@ -151,6 +151,7 @@ define_class!(
         fn insert_plain(&self,string:&AnyObject){if let Some(text)=plain(string) && let Some(c)=self.client(){c.call(Call::Insert(text,None));}}
         #[unsafe(method(deveAction:))]
         fn action(&self,item:&NSMenuItem){
+            if NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|e| e.r#type()==NSEventType::KeyDown && e.isARepeat()){return}
             let id=item.tag() as usize;
             let event=self.ivars().borrow().as_ref().and_then(|s|s.shell.menu(id));
             if let Some(event)=event{
@@ -280,8 +281,12 @@ impl View {
             126 if nav => Up,
             123 if nav => Left,
             124 if nav => Right,
-            _ => return nav,
+            _ => {
+                if nav && !cmd && !ctrl && event.characters().is_some_and(|s| !s.is_empty()) { self.drive(Some(Event::Insert(String::new()))); }
+                return nav
+            },
         };
+        if event.isARepeat()&&!matches!(key,Up|Down|Left|Right){return true}
         self.drive(Some(Event::Key(key)));
         true
     }
@@ -455,6 +460,12 @@ impl View {
             };
             self.drive(Some(answer));
             return;
+        }
+        if decision==Some(Effect::Beep){
+            if shown {
+                NSBeep()
+            }
+            return
         }
         if shown && let Some(effect) = decision {
             let app = NSApplication::sharedApplication(self.mtm());

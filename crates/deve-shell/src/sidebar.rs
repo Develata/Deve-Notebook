@@ -46,6 +46,7 @@ pub(super) struct Sidebar {
     rows: BTreeMap<Id, Key>,
     expanded: BTreeSet<Id>,
     pub chosen: Option<Id>,
+    gap: [Option<Id>;2],
     first: Option<Id>,
     pub visible: bool,
     residual: f32,
@@ -60,6 +61,7 @@ impl Sidebar {
             rows: Default::default(),
             expanded: Default::default(),
             chosen: None,
+            gap: [None;2],
             first: None,
             visible: true,
             residual: 0.,
@@ -108,10 +110,8 @@ impl Sidebar {
             self.expanded.retain(|id| self.rows.contains_key(id));
         }
         if self.chosen.is_some_and(|id| !self.live(id)) {
-            self.chosen = [self.chosen, next, prev, self.root()]
-                .into_iter()
-                .flatten()
-                .find(|&id| self.depth(id).is_some());
+            self.chosen=None;
+            self.gap=[prev,next];
         }
         self.first = self.first.filter(|&id| self.depth(id).is_some());
     }
@@ -247,7 +247,10 @@ impl Sidebar {
     }
     pub fn navigate(&mut self, key: KeyPress, limit: usize) {
         let Some(id) = self.chosen.filter(|&x| self.depth(x).is_some()) else {
-            self.chosen = self.first.or_else(|| self.root());
+            let [prev,next]=std::mem::take(&mut self.gap);
+            let pair=if key==KeyPress::Up{[prev,next]}else{[next,prev]};
+            self.chosen = pair.into_iter().flatten().find(|&id|self.depth(id).is_some()).or(self.first).or_else(||self.root());
+            if let Some(n)=self.chosen && !self.visible_ids(limit).any(|i|i==n){self.first=Some(n)}
             return;
         };
         let k = &self.rows[&id];

@@ -40,6 +40,7 @@ pub(super) enum Action {
     New(NodeKind),
     Dismiss,
     Clear,
+    Created(Id),
     EndOffer,
     Restore,
     Root,

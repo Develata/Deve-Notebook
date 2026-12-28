@@ -116,6 +116,47 @@ fn tree_field_and_drag() {
 }
 
 #[test]
+fn review_delete_requires_choice() {
+run(async{
+ let f=Fixture::initialized();let host=f.start();let(mut p,_)=host.client().await;
+ let (doc,last)=make_doc(&f,&mut p,"body").await;
+ make(&f,&mut p,9,NodeKind::Doc,NodeId::ROOT,"z",&[last]).await;
+ let (app,task)=connected(&f);let mut s=Shell::new(app,at(doc),vec![]).unwrap();
+ settled(&mut s,"z").await;focus_row(&mut s,"page.md");key(&mut s,K::Delete);
+ widget(&mut s,Role::Button,"Put Back").await;
+ let chosen=|s:&mut Shell|s.accessibility().nodes.iter().any(|(_,n)| n.role()==Role::TreeItem&&n.is_selected()==Some(true));
+ assert!(!chosen(&mut s));
+ key(&mut s,K::Delete);assert!(has(&mut s,Role::TreeItem,"z"));
+ key(&mut s,K::Down);assert!(chosen(&mut s));close(&mut s,task).await;
+});
+}
+#[test]
+fn review_small_drag_is_click(){
+run(async{
+ let f=Fixture::initialized();let host=f.start();let(mut p,_)=host.client().await;
+ let (doc,last)=make_doc(&f,&mut p,"body").await;
+ make(&f,&mut p,9,NodeKind::Doc,NodeId::ROOT,"z",&[last]).await;
+ let (app,task)=connected(&f);let mut s=Shell::new(app,at(doc),vec![]).unwrap();
+ settled(&mut s,"z").await;
+ s.handle(0,Event::Press(40.,120.,1,false));s.handle(0,Event::Drag(41.,121.));s.handle(0,Event::Release);
+ assert!(!s.navigating());close(&mut s,task).await;
+});
+}
+#[test]
+fn review_late_create_keeps_target(){
+run(async{
+ let f=Fixture::initialized();let host=f.start();let(mut p,_)=host.client().await;
+ let (doc,_)=make_doc(&f,&mut p,"body").await;
+ let (app,task)=connected(&f);let mut s=Shell::new(app,at(doc),vec![]).unwrap();
+ settled(&mut s,"page.md").await;until(&mut s,|_,m|m=="Saved").await;
+ let target=s.target();new(&mut s,true,"new");key(&mut s,K::Escape);mark(&mut s,"ni");
+ settled(&mut s,"new").await;
+ assert!(s.marked_text());assert_eq!(s.target(),target);assert!(has(&mut s,Role::Button,"Open"));
+ close(&mut s,task).await;
+});
+}
+
+#[test]
 fn offer_preserves_status_and_expires() {
  run(async {
  let f=Fixture::initialized();let host=f.start(); let (mut p,_)=host.client().await;
