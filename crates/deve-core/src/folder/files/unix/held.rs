@@ -72,6 +72,20 @@ impl Disk {
 
 #[cfg(test)]
 #[test]
+fn dropping_the_guard_releases_the_lock_even_with_a_duplicate() {
+    let dir = tempfile::tempdir().unwrap();
+    let disk = Disk::open(dir.path()).unwrap();
+    let path = Path::new("lock");
+    let guard = hold(&disk, path, Hold::NewLock).unwrap();
+    let duplicate = guard._file.as_ref().unwrap().try_clone().unwrap();
+    assert!(hold(&disk, path, Hold::Lock).is_err());
+    drop(guard);
+    let _again = hold(&disk, path, Hold::Lock).unwrap();
+    drop(duplicate);
+}
+
+#[cfg(test)]
+#[test]
 fn the_pid_for_status_is_only_a_hint() {
     use std::fs::{File, Permissions};
     use std::os::unix::fs::PermissionsExt;

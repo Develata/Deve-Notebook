@@ -437,6 +437,39 @@ fn hung_up(pipe: &impl std::os::fd::AsRawFd) -> bool {
 }
 
 #[test]
+fn spawned_host_releases_the_commands_pipes() {
+    use std::os::fd::AsRawFd;
+
+    let f = Fixture::new();
+    let mut cmd = f.command(&["repo", "status"]);
+    let pipes = [3, 1001].map(|minimum| {
+        let (reader, writer) = io::pipe().unwrap();
+        // SAFETY: F_DUPFD is async-signal-safe and gives only the child
+        // a fresh descriptor without CLOEXEC. The closure owns the writer.
+        #[allow(unsafe_code)]
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, minimum) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        reader
+    });
+    let end = Instant::now() + WAIT;
+    let output = Running::spawn(cmd).output(end);
+    assert!(output.status.success(), "{output:?}");
+    let closed = pipes.each_ref().map(hung_up);
+    async_test(async {
+        let (_, stream) = status(&f).await;
+        signal(stream.peer_cred().unwrap().pid().unwrap(), libc::SIGTERM);
+    });
+    until(end, || !f.socket().exists());
+    assert_eq!(closed, [true, true], "EOF at command exit (ordinary, high)");
+}
+
+#[test]
 fn spawned_survives_closed_stderr() {
     let f = Fixture::new();
     let mut host = ready(&f, deve());
