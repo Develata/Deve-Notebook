@@ -57,6 +57,7 @@ use deve_shell::{MENU, MenuAction};
 use input::{missing, plain};
 mod surface;
 mod wake;
+mod web;
 use crate::{Options, connector::Network};
 #[cfg(feature = "testkit")]
 use deve_shell::TreeUpdate;
@@ -518,6 +519,9 @@ impl View {
                 s.shell.handle(now, event);
             }
             let result = s.shell.poll(now, &mut Context::from_waker(&s.events.waker));
+            if let Some(job) = s.shell.image_request() {
+                web::start(job, s.events.waker.clone())
+            }
             #[cfg(feature = "trace")]
             {
                 probe = if s.shown {

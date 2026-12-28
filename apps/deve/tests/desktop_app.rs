@@ -59,6 +59,10 @@ mod cases {
                 desktop_accessibility();
                 Ok(())
             }),
+            Trial::test("desktop_remote_image", || {
+                desktop_remote_image();
+                Ok(())
+            }),
             Trial::test("desktop_drafts", || {
                 desktop_drafts();
                 Ok(())
@@ -819,6 +823,83 @@ mod cases {
                 .iter()
                 .any(|(_, n)| n.role() == Role::TreeItem)
         });
+        close(app)
+    }
+    fn desktop_remote_image() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let server = || {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            l.set_nonblocking(true).unwrap();
+            l
+        };
+        let first = server();
+        let second = server();
+        let url = format!("http://{}/one", first.local_addr().unwrap());
+        let dest = format!("http://{}/three", second.local_addr().unwrap());
+        let (f, p, doc, _) = page_with(format!("中文\n\n![red]({url})").leak());
+        let app = start(options(&f, &p, doc), &Rc::default());
+        menu(&app, View(Mode::Preview));
+        let button = |url: &str| format!("Load · {url}");
+        let visible = |url: &str| {
+            app.display();
+            app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(button(url).as_str()))
+        };
+        let answer = |listener: &TcpListener, path: &str, redirect: Option<&str>| {
+            let mut client = None;
+            until(&app, || {
+                client = listener.accept().ok();
+                client.is_some()
+            });
+            let (mut client, _) = client.unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            client
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut bytes = vec![];
+            for byte in std::io::BufReader::new(&mut client).take(8192).bytes() {
+                bytes.push(byte.unwrap());
+                if bytes.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.starts_with(&format!("GET {path} ")));
+            assert!(!text.to_ascii_lowercase().contains("\r\ncookie:"));
+            if let Some(to) = redirect {
+                write!(client,"HTTP/1.1 302 Found\r\nLocation: {to}\r\nSet-Cookie: private=yes; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                let gif=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+                write!(client,"HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",gif.len()).unwrap();
+                client.write_all(gif).unwrap()
+            }
+        };
+        until(&app, || visible(&url));
+        assert!(first.accept().is_err());
+        press(&app, &button(&url));
+        answer(&first, "/one", Some("/two"));
+        answer(&first, "/two", Some(&dest));
+        until(&app, || {
+            assert!(second.accept().is_err(), "silent redirect");
+            visible(&dest)
+        });
+        press(&app, &button(&dest));
+        answer(&second, "/three", None);
+        until(&app, || {
+            app.display();
+            app.pixels().is_some_and(|p| {
+                p.chunks_exact(4)
+                    .any(|c| c == [255, 0, 0, 255] || c == [0, 0, 255, 255])
+            })
+        });
+        assert!(!visible(&dest));
         close(app)
     }
     fn desktop_link() {

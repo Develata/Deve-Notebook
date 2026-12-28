@@ -34,6 +34,8 @@ libtest-mimic = "=0.8.2"
 accesskit = "=0.25.2"
 # Expose the shell tree on our existing NSView.
 accesskit_macos = "=0.27.3"
+# Only still web images, constrained before decoding.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # P6 Q8: transient CLI parser, without derive, color or suggestions.
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
 # P6 local IPC (Q7, O9). Tokio I/O, timers and channels use task and queue

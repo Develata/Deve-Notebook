@@ -1,5 +1,6 @@
 mod controls;
 mod icons;
+pub(crate) mod images;
 use crate::theme::Theme;
 mod line;
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -43,7 +44,7 @@ fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
             indent: length(24.),
             padding: length(6.),
             space: length(2.),
-            placeholder: Size::new(96., 64.).unwrap(),
+            placeholder: Size::new(280., 56.).unwrap(),
             margin: length(if bar { 12. } else { 40. }),
             column: length(65536.),
         },
@@ -160,6 +161,7 @@ impl Page {
 
 type SourceLinks = (Stamp, Vec<(std::ops::Range<usize>, TargetClass, String)>);
 pub(super) struct Panel {
+    images: images::Images,
     pub resources: super::Shared,
     size: Size,
     scale: f32,
@@ -283,6 +285,7 @@ impl Panel {
             #[cfg(test)]
             reads: 0,
             source_links: None,
+            images: Default::default(),
             identity: None,
             styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
             right: None,
@@ -630,23 +633,29 @@ impl Panel {
                 view.advance(doc, &mut self.resources.borrow_mut(), 32)
                     .expect("same revision");
             }
-            let report = update(
-                &mut view,
-                doc,
-                &mut self.resources.borrow_mut(),
-                &self.styles[match mode {
-                    Mode::Live => 0,
-                    Mode::Source => 1,
-                    Mode::Preview => 2,
-                }],
-                size,
-                (
-                    now,
-                    scroll,
-                    if right { self.selection } else { source },
-                    self.pointer_down && self.in_right == right,
-                ),
-            );
+            let mut layout_page = |scroll| {
+                update(
+                    &mut view,
+                    doc,
+                    &mut self.resources.borrow_mut(),
+                    &self.styles[match mode {
+                        Mode::Live => 0,
+                        Mode::Source => 1,
+                        Mode::Preview => 2,
+                    }],
+                    size,
+                    (
+                        now,
+                        scroll,
+                        if right { self.selection } else { source },
+                        self.pointer_down && self.in_right == right,
+                    ),
+                )
+            };
+            let mut report = layout_page(scroll);
+            if images::Images::enable(&mut self.resources.borrow_mut(), doc) {
+                report = layout_page(Scroll::Keep);
+            }
             let layout = view.layout(doc, &report.stamp).expect("just updated");
             let mut rects = vec![];
             if let Some(sel) = highlight {
@@ -912,6 +921,7 @@ impl Panel {
             focus: NodeId(1),
         };
         self.controls(&mut tree);
+        self.image_nodes(&mut tree);
         tree
     }
 
@@ -940,6 +950,7 @@ impl Panel {
                 p.mark();
             }
         }
+        self.images = Default::default();
         *self.resources.borrow_mut() = Resources::new(fonts, Limits::default())?;
         Ok(())
     }
@@ -1120,6 +1131,20 @@ impl Panel {
                 };
                 if let Some(page) = page {
                     paint(page, pixels)?;
+                    self.images.paint(
+                        &page.picture,
+                        *layer,
+                        self.lang,
+                        &mut self.resources.borrow_mut(),
+                        self.theme,
+                        Target {
+                            width,
+                            height,
+                            scale,
+                            pixels,
+                            layer: Layer::Content,
+                        },
+                    )?;
                 }
             }
         }

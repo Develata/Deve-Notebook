@@ -21,6 +21,7 @@ mod fixture;
 mod frames;
 mod outline;
 mod panel;
+pub use panel::images::{BODY_LIMIT, ImageRequest};
 mod picker;
 mod place;
 #[cfg(test)]
@@ -346,6 +347,9 @@ impl Shell {
             self.sync_ui();
             return;
         }
+        if self.image_event(&event) {
+            return;
+        }
         if self.outline_event(&event) {
             self.sync_ui();
             return;
@@ -438,6 +442,7 @@ impl Shell {
                 cx.waker().wake_by_ref();
             }
         }
+        self.poll_image();
         self.outline_tick(now);
         self.drag_tick(now);
         self.open_created();
@@ -656,6 +661,9 @@ impl Shell {
             return;
         }
         match (request.action, request.target_node.0, request.data) {
+            (A::Click, id, _) if (panel::images::IMAGE..panel::WIDGET - 1).contains(&id) => {
+                self.image_click(now, (id - panel::images::IMAGE) as usize)
+            }
             (A::Click, id, _) if id >= panel::WIDGET => {
                 let p = &self.active.panel;
                 let Some(w) = p.widgets.get((id - panel::WIDGET) as usize) else {

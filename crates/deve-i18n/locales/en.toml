@@ -244,6 +244,7 @@
 "desktop.forever" = "Discard for good"
 "desktop.more" = "More files exist. Refresh"
 "desktop.changing" = "The files are changing. Refresh"
+"desktop.load" = "Load"
 "desktop.read" = "Read"
 "desktop.reveal" = "Show in Finder"
 "desktop.open" = "Open"
