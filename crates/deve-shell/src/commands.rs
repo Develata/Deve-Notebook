@@ -399,7 +399,7 @@ pub(super) fn send(
         } else if *failed {
             continue;
         }
-        #[cfg(feature = "testkit")]
+        #[cfg(any(test, feature = "testkit"))]
         if let Some(f) = &input.observer {
             f(&r);
         }

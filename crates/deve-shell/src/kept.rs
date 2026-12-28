@@ -835,9 +835,7 @@ impl Shell {
                 }
                 if !put || row.marked {
                     if !hit.confirm {
-                        if put {
-                            d.expanded = Some(row.clone());
-                        }
+                        d.expanded = Some(row.clone());
                         d.question = Some(hit);
                         return;
                     }
@@ -1128,6 +1126,69 @@ fn recovery_leaves_status_bar_clickable() {
         let press = |y| Event::Press(r.x + 10., y, 1, false);
         assert!(!s.kept_event(&press(r.y + r.height)));
         assert!(s.kept_event(&press(r.y + r.height - 1.)));
+    })
+}
+#[test]
+fn recovery_second_discard() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active
+            .input
+            .refused
+            .extend(["left".into(), "right".into()]);
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let log = saved.clone();
+        s.active.observe_handoff(move |r| {
+            if let Request::Backup(b) = r {
+                log.replace(Some(b.clone()));
+            }
+        });
+        s.drawer(true);
+        press(s, Button::Discard, 1);
+        press(s, Button::Discard, 1);
+        assert_eq!(s.active.refused().collect::<Vec<_>>(), ["left"]);
+        let b = saved.take().expect("immediate replacement backup");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].words[0].come, "left");
+    })
+}
+#[test]
+fn recovery_put_once() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active.input.refused.push_back("placed".into());
+        s.drawer(true);
+        press(s, Button::Put, 0);
+        assert!(
+            s.active
+                .editor
+                .as_ref()
+                .unwrap()
+                .view()
+                .to_string()
+                .contains("placed")
+        );
+        assert_eq!(s.active.count_kept(), 0);
+    })
+}
+#[test]
+fn recovery_question_follows_tail() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .push_back("1\n2\n3\n4\n5\n6\ntail".into());
+        s.drawer(true);
+        press(s, Button::Discard, 0);
+        let names = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>();
+        let tail = names.iter().position(|&n| n == "tail").expect("last line");
+        assert!(names[tail + 1..].contains(&m::forever(EN)));
     })
 }
 #[test]

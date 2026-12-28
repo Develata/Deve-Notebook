@@ -3,10 +3,10 @@ use super::*;
 use deve_editor::{Changes, Kept, Selection, Swap};
 use field::{Field, selector};
 
-#[cfg(feature = "testkit")]
+#[cfg(any(test, feature = "testkit"))]
 type Observer = Box<dyn Fn(&Request)>;
 pub(super) struct Input {
-    #[cfg(feature = "testkit")]
+    #[cfg(any(test, feature = "testkit"))]
     pub observer: Option<Observer>,
     #[cfg(feature = "probe")]
     pub control: Option<Control>,
@@ -26,7 +26,7 @@ pub(super) struct Input {
 impl Default for Input {
     fn default() -> Self {
         Self {
-            #[cfg(feature = "testkit")]
+            #[cfg(any(test, feature = "testkit"))]
             observer: None,
             #[cfg(feature = "probe")]
             control: None,
@@ -64,7 +64,7 @@ impl Input {
 
 impl Opening {
     /// Inspect the final request immediately before it crosses into the client.
-    #[cfg(feature = "testkit")]
+    #[cfg(any(test, feature = "testkit"))]
     pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {
         self.input.observer = Some(Box::new(f));
     }
