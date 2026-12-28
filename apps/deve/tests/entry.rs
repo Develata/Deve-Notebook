@@ -436,36 +436,40 @@ fn hung_up(pipe: &impl std::os::fd::AsRawFd) -> bool {
     }
 }
 
-#[test]
-fn spawned_host_releases_the_commands_pipes() {
+fn inherited_pipe(cmd: &mut Command, minimum: i32) -> io::PipeReader {
     use std::os::fd::AsRawFd;
 
+    let (reader, writer) = io::pipe().unwrap();
+    // SAFETY: F_DUPFD is async-signal-safe and gives only the child
+    // a fresh descriptor without CLOEXEC. The closure owns the writer.
+    #[allow(unsafe_code)]
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, minimum) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    reader
+}
+
+#[test]
+fn spawned_host_releases_the_commands_pipes() {
     let f = Fixture::new();
     let mut cmd = f.command(&["repo", "status"]);
-    let pipes = [3, 1001].map(|minimum| {
-        let (reader, writer) = io::pipe().unwrap();
-        // SAFETY: F_DUPFD is async-signal-safe and gives only the child
-        // a fresh descriptor without CLOEXEC. The closure owns the writer.
-        #[allow(unsafe_code)]
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::fcntl(writer.as_raw_fd(), libc::F_DUPFD, minimum) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
-            });
-        }
-        reader
-    });
+    let pipes = [3, 1001].map(|minimum| inherited_pipe(&mut cmd, minimum));
     let end = Instant::now() + WAIT;
     let output = Running::spawn(cmd).output(end);
     assert!(output.status.success(), "{output:?}");
     let closed = pipes.each_ref().map(hung_up);
-    async_test(async {
+    async_test_within(WAIT, async {
         let (_, stream) = status(&f).await;
-        signal(stream.peer_cred().unwrap().pid().unwrap(), libc::SIGTERM);
+        let pid = stream.peer_cred().unwrap().pid().unwrap();
+        signal(pid, libc::SIGTERM);
+        drop(stream);
+        until(end, || writes::ended(pid));
     });
-    until(end, || !f.socket().exists());
     assert_eq!(closed, [true, true], "EOF at command exit (ordinary, high)");
 }
 
@@ -566,23 +570,9 @@ fn cli_spawn_race() {
             .args(["repo", "status"])
             .stdin(read.try_clone().unwrap());
             f.args(&mut cmd);
-            // A CLI can get hello from the winner before its own child
-            // reaches the store. Keep an independent lifetime pipe open in
-            // that CLI and any descendant, including after setsid.
-            use std::os::fd::AsRawFd;
-            let (family, writer) = io::pipe().unwrap();
-            families.push(family);
-            // SAFETY: fcntl is async-signal-safe. Only clear CLOEXEC on
-            // this child's copy of the owned writer, before the first exec.
-            #[allow(unsafe_code)]
-            unsafe {
-                cmd.pre_exec(move || {
-                    if libc::fcntl(writer.as_raw_fd(), libc::F_SETFD, 0) < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
+            // Wait for even a late child to reach executable entry, where
+            // it closes this writer. Only then can we count the hosts.
+            families.push(inherited_pipe(&mut cmd, 3));
             clients.push(Running::spawn(cmd));
         }
         until(end, || {
@@ -590,16 +580,28 @@ fn cli_spawn_race() {
         });
         drop(release); // EOF releases all eight blocked processes.
         let outputs: Vec<_> = clients.into_iter().map(|child| child.output(end)).collect();
-        // Stopping the winner earlier would let a late loser take over.
-        until(end, || {
-            families.iter().filter(|p| !hung_up(*p)).count() <= 1
-        });
-        assert_eq!(families.iter().filter(|p| !hung_up(*p)).count(), 1);
+        until(end, || families.iter().all(hung_up));
         async_test(async {
             let stream = UnixStream::connect(f.socket()).await.unwrap();
             let peer = stream.peer_cred().unwrap();
             assert_eq!(peer.uid(), f.run.metadata().unwrap().uid());
             let pid = peer.pid().unwrap();
+            drop(stream);
+            // The CLIs have exited, so no more children can start. Wait
+            // out the losers before stopping the winner or one could take
+            // over. Only the socket peer is ever signalled.
+            let mut ps = Command::new("ps");
+            ps.args(["-axww", "-o", "pid=,command="]);
+            let processes = Running::spawn(ps).output(end);
+            assert!(processes.status.success());
+            let store = f.store.to_str().unwrap();
+            let hosts: Vec<i32> = String::from_utf8_lossy(&processes.stdout)
+                .lines()
+                .filter(|line| line.contains(" host --spawned ") && line.contains(store))
+                .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
+                .collect();
+            assert!(hosts.contains(&pid));
+            until(end, || hosts.iter().all(|&p| p == pid || writes::ended(p)));
             let log = f.log();
             let logs: Vec<_> = fs::read_dir(&f.run)
                 .unwrap()
@@ -607,10 +609,10 @@ fn cli_spawn_race() {
                 .filter(|p| p.extension().is_some_and(|s| s == "log"))
                 .collect();
             signal(pid, libc::SIGTERM);
+            until(end, || writes::ended(pid));
             assert_eq!(logs, [f.socket().with_extension("log")]);
             assert_eq!(log.lines().filter(|l| *l == "ready").count(), 1);
         });
-        until(end, || families.iter().all(hung_up));
         f.closed();
         let expected = format!(
             "repo: {}\ninstance: {}\nstate: uninitialized\nreadable_versions: [1]\nfolder: none\n",
@@ -653,11 +655,14 @@ fn entry_arguments() {
 #[test]
 fn manual_host_and_locked_start() {
     let mut f = Fixture::new();
-    let mut host = Running::spawn(f.command(&["host"]));
+    let mut cmd = f.command(&["host"]);
+    let inherited = inherited_pipe(&mut cmd, 3);
+    let mut host = Running::spawn(cmd);
     let log = f.socket().with_extension("log");
     until(Instant::now() + WAIT, || {
         fs::read_to_string(&log).is_ok_and(|s| s.lines().next() == Some("ready"))
     });
+    assert!(!hung_up(&inherited), "a manual host keeps the pipe");
     // Contact the existing host, then try the same store via a second
     // runtime directory. There the only possible child report is StoreLocked.
     let out = Running::spawn(f.command(&["repo", "status"])).output(Instant::now() + WAIT);
