@@ -5598,6 +5598,18 @@ lane = "linux+macos"
 tests = [{ binary = "deve::launch", test = "cli_start_after_exit" }]
 
 [[flows]]
+id = "host_memory_allowance"
+outcome = "The host refuses a 13th connection at 512 MB and admits it at 1 GB, with the allowance and its source in the log."
+surface = "cli"
+due = "P6"
+spec = "docs/work/2-p6-9.md#4. Defaults"
+quote = "At 512 MB the host admits 12 connections and refuses the 13th. At 1 GB it admits 23"
+covers = ["limits"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::entry", test = "host_memory_allowance" }]
+
+[[flows]]
 id = "cli_start_host_full"
 outcome = "When a live host answers HTTP 503 until the deadline, the CLI starts no other host and reports HostStartTimeout with the connection limit as the reason."
 surface = "cli"

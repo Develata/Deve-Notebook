@@ -137,7 +137,7 @@ fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
             })();
             output.end(end, |_| unreachable!("no host"))
         }
-        Command::Host(config) => own_texts(env, host::serve(*config)),
+        Command::Host(config, memory) => own_texts(env, host::serve(*config, memory.as_deref())),
         Command::Check { store, repo } => own_texts(env, host::check(&store, repo)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
         Command::Attach(common, path, yes) => {

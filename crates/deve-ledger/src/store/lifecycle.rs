@@ -125,8 +125,7 @@ fn open_locked(
         directory,
         lock,
         &stopped,
-        #[cfg(feature = "testkit")]
-        options.lock_fault,
+        options,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &io,
     )?;
@@ -226,7 +225,7 @@ fn connect_existing(
     directory: &Path,
     lock: File,
     stopped: &Arc<Stop>,
-    #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
+    options: Options<'_>,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))] io: &std::sync::Arc<
         super::backend::Counts,
     >,
@@ -249,8 +248,7 @@ fn connect_existing(
         file,
         Some(directory),
         stopped,
-        #[cfg(feature = "testkit")]
-        lock_fault,
+        options,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         io,
     )?;
@@ -302,8 +300,7 @@ pub(super) fn recover(directory: &Path, pin: RepoId, options: Options<'_>) -> Re
         &directory,
         publication_lock(&directory)?,
         &stopped,
-        #[cfg(feature = "testkit")]
-        options.lock_fault,
+        options,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &Default::default(),
     )?;
@@ -332,7 +329,7 @@ fn connect(
     file: File,
     directory: Option<&Path>,
     stopped: &Arc<Stop>,
-    #[cfg(feature = "testkit")] lock_fault: Option<super::LockFault>,
+    options: Options<'_>,
     #[cfg(any(feature = "testkit", feature = "store-metrics"))] io: &std::sync::Arc<
         super::backend::Counts,
     >,
@@ -343,7 +340,7 @@ fn connect(
     let lock = || {
         let try_lock = || backend.try_lock_range(Unbounded, Unbounded);
         #[cfg(feature = "testkit")]
-        let try_lock = || match lock_fault {
+        let try_lock = || match options.lock_fault {
             Some(super::LockFault::Lock) => Err(io::Error::other("injected lock error").into()),
             _ => try_lock(),
         };
@@ -352,7 +349,7 @@ fn connect(
         }
         let unlock = backend.unlock_range(Unbounded, Unbounded);
         #[cfg(feature = "testkit")]
-        let unlock = match lock_fault {
+        let unlock = match options.lock_fault {
             Some(super::LockFault::Unlock) => Err(io::Error::other("injected unlock error").into()),
             _ => unlock,
         };
@@ -367,14 +364,19 @@ fn connect(
     #[cfg(any(feature = "testkit", feature = "store-metrics"))]
     let backend = super::backend::ObservedFile::new(backend, io.clone());
     let (backend, full, proof) = guard::Guard::new(backend, directory, stopped.clone())?;
-    let db = open_guarded(backend, full, stopped)?;
+    let db = open_guarded(backend, full, stopped, options.cache_bytes)?;
     proof.opened();
     Ok(db)
 }
 
-fn open_guarded(backend: impl StorageBackend, full: bool, stopped: &Stop) -> Result<Database> {
+fn open_guarded(
+    backend: impl StorageBackend,
+    full: bool,
+    stopped: &Stop,
+    cache_bytes: usize,
+) -> Result<Database> {
     let mut builder = Builder::new();
-    builder.set_cache_size(CACHE_BYTES);
+    builder.set_cache_size(cache_bytes);
     #[cfg(feature = "testkit")]
     super::damage::configure(&mut builder);
     builder.set_check_integrity_on_open(full);
@@ -425,8 +427,7 @@ fn initialize(
         file,
         None,
         &stopped,
-        #[cfg(feature = "testkit")]
-        options.lock_fault,
+        options,
         #[cfg(any(feature = "testkit", feature = "store-metrics"))]
         &Default::default(),
     )?;

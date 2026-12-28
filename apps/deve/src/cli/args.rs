@@ -41,7 +41,7 @@ pub enum Command {
         device_dir: Option<PathBuf>,
     },
     /// Serve a store.
-    Host(Box<host::Config>),
+    Host(Box<host::Config>, Option<OsString>),
     /// Check a stopped store on a private copy.
     Check {
         /// The store.
@@ -244,7 +244,10 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
             config.runtime_dir = optional(args, "runtime-dir");
             config.spawned = args.get_flag("spawned");
             config.descriptor = args.get_one("descriptor").copied();
-            Command::Host(Box::new(config))
+            Command::Host(
+                Box::new(config),
+                args.get_one::<OsString>("memory").cloned(),
+            )
         }
         ("check", args) => Command::Check {
             store: required(args, "store"),
@@ -645,6 +648,13 @@ fn tree() -> Clap {
                 .arg(pin().required(true))
                 .arg(directory("device-dir").required(true))
                 .arg(directory("runtime-dir"))
+                .arg(
+                    Arg::new("memory")
+                        .long("memory")
+                        .value_name("SIZE")
+                        .value_parser(value_parser!(OsString))
+                        .help("Memory allowance in bytes, MB, GB, MiB or GiB (minimum 128 MB)"),
+                )
                 .arg(flag("spawned").help("Report startup on stdout and exit when idle"))
                 .arg(
                     Arg::new("descriptor")

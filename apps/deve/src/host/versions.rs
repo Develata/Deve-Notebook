@@ -22,10 +22,16 @@ pub struct VersionLimits {
 
 impl Default for VersionLimits {
     fn default() -> Self {
-        const ENTRIES: usize = 178;
+        Self::with_ids(178, Self::DEFAULT_IDS)
+    }
+}
+
+impl VersionLimits {
+    pub(super) const DEFAULT_IDS: usize = 32 << 20;
+    pub(super) fn with_ids(entries: usize, ids: usize) -> Self {
         Self {
-            entries: ENTRIES,
-            bytes: (32 << 20) + ENTRIES * size_of::<Slot>(),
+            entries,
+            bytes: ids + entries * size_of::<Slot>(),
         }
     }
 }
@@ -86,7 +92,8 @@ struct Slot {
 /// fingerprints are inline. There is no other index or spare ID capacity.
 /// A reader's temporary Frontier belongs to engine working memory.
 pub struct Versions {
-    slots: Box<[Slot]>,
+    slots: Vec<Slot>,
+    capacity: usize,
     oldest: Option<usize>,
     newest: Option<usize>,
     remaining: usize,
@@ -104,9 +111,9 @@ impl Versions {
             .bytes
             .checked_sub(fixed)
             .ok_or(VersionError::TooWide)?;
-        let slots = (0..limits.entries).map(|_| Slot::default()).collect();
         Ok(Self {
-            slots,
+            slots: Vec::new(),
+            capacity: limits.entries,
             oldest: None,
             newest: None,
             remaining,
@@ -156,6 +163,15 @@ impl Versions {
         // All fallible work is done. Reclaim only as much as needed, in
         // LRU order, skipping the response's refs.
         let mut free = self.slots.iter().position(|s| s.entry.is_none());
+        if free.is_none() && self.slots.len() < self.capacity && self.remaining >= bytes {
+            // Grow only on demand. Plain push could double past the prepaid limit.
+            let n = self.slots.len();
+            if n == self.slots.capacity() {
+                self.slots.reserve_exact(n.max(1).min(self.capacity - n));
+            }
+            free = Some(n);
+            self.slots.push(Slot::default());
+        }
         let mut next = self.oldest;
         while free.is_none() || self.remaining < bytes {
             let i = next.expect("can_fit found sufficient unpinned space");
@@ -189,7 +205,7 @@ impl Versions {
                 return true;
             }
         }
-        false
+        self.slots.len() < self.capacity && available >= bytes
     }
 
     /// The live set equal to `ids`, which must be strictly increasing, marked
@@ -589,8 +605,9 @@ mod tests {
         let limits = VersionLimits::default();
         let mut v = Versions::new(limits).unwrap();
         assert_eq!(size_of::<OpId>(), 32);
-        assert_eq!(size_of_val(&*v.slots), limits.entries * size_of::<Slot>());
-        assert_eq!(limits.bytes - size_of_val(&*v.slots), v.remaining);
+        assert_eq!(v.slots.capacity(), 0);
+        let fixed = limits.entries * size_of::<Slot>();
+        assert_eq!(limits.bytes - fixed, v.remaining);
         let heads = |n: u32| {
             (0..n)
                 .map(|i| OpId::from_u64(i.into()))
@@ -601,10 +618,7 @@ mod tests {
         let start = wide.as_ptr();
         let b = v.register_pinned(wide, &[a.fref]).unwrap();
         assert_eq!(v.remaining, 32);
-        assert_eq!(
-            v.remaining + size_of_val(&*v.slots) + 16_777_184 + 16_777_216,
-            limits.bytes
-        );
+        assert_eq!(v.remaining + fixed + 16_777_184 + 16_777_216, limits.bytes);
         assert_eq!(v.lookup(a.fref).unwrap().len(), 524_287);
         assert_eq!(v.heads_page(a.fref, 511).unwrap().unwrap().len(), 1023);
         let mut expected = (0..524_288).map(OpId::from_u64);

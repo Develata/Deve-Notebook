@@ -213,6 +213,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     // refused whether or not a store exists.
     let mut options = env.options;
     options.replica_budget = config.replica_budget;
+    options.cache_bytes = config.cache_bytes;
     let store = match &config.descriptor {
         Some(descriptor)
             if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
@@ -355,6 +356,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     let served = LocalSet::new().block_on(&env.runtime, async {
         log.event(Event::Ready);
+        log.memory(&server.config);
         pipe.send(PipeEvent::Ready);
         pipe.0.take();
         hooks.reached(Point::Ready);
