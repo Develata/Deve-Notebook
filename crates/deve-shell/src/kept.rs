@@ -1247,6 +1247,13 @@ fn return_twice_stops_on_the_text() {
                 .map(|(id, n)| (id, n.label().map(str::to_owned)))
                 .collect::<Vec<_>>()
         };
+        s.handle(0, Event::Insert("late".into()));
+        assert_eq!(
+            s.active.notice.as_deref(),
+            Some(m::edit_failed(s.language()))
+        );
+        assert_eq!(fixture::poll(s, 0), Some(Effect::Beep));
+        assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
         let before = names(s);
         s.handle(0, Event::Key(KeyPress::Tab(false)));
         show(s);
@@ -1978,6 +1985,13 @@ pub(super) fn crash_walk(windows: &mut [&mut Shell; 2], seed: u32) {
         let mut just_discarded = None;
         if rows.is_empty() || pick(4) == 0 {
             let c = char::from_u32(0x5000 + seed * 20 + step).unwrap();
+            // A confirmation now transfers focus to a non-editable line.
+            // Leave the drawer before recording the next editor input.
+            if w.kept.focus.is_some() {
+                assert!(w.navigating());
+                w.handle(now, Event::Key(KeyPress::Escape));
+                assert!(!w.navigating());
+            }
             written[i].push(c);
             w.handle(now, Event::Insert(c.to_string()));
             w.active.editor.as_mut().unwrap().end_step(now);
@@ -1999,6 +2013,7 @@ pub(super) fn crash_walk(windows: &mut [&mut Shell; 2], seed: u32) {
                         .position(|h| h.button == action && h.row.as_deref() == Some(row))
                     {
                         w.kept_press(i);
+                        w.sync_ui();
                         return;
                     }
                     w.kept.first += 5;
