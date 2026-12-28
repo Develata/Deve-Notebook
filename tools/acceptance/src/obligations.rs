@@ -22,6 +22,7 @@ enum Kind<'a> {
 // Match the same sorted alternatives used by the coverage check.
 const WIRE: &str = "docs/work/2-p6-wire.md";
 const IPC: &[Option<&str>] = &[Some("ipc")];
+const CLI: &[Option<&str>] = &[Some("cli")];
 const EITHER: &[Option<&str>] = &[Some("cli"), Some("ipc")];
 const REQUIRED: &[(&str, Kind<'_>, &[Option<&str>])] = &[
     (WIRE, Kind::Headings("Method"), IPC),
@@ -39,6 +40,16 @@ const REQUIRED: &[(&str, Kind<'_>, &[Option<&str>])] = &[
     ),
     ("docs/work/2.md#Gate map", Kind::Table("Gate"), &[None]),
     ("docs/work/2-p6.md#Scope", Kind::Table("#"), &[None]),
+    (
+        "docs/work/2-p7.md#Codes of the CLI only",
+        Kind::Table("Code"),
+        CLI,
+    ),
+    (
+        "docs/work/2-s2.md#§8 The code list (A4; r2)",
+        Kind::Table("Key-file code"),
+        CLI,
+    ),
 ];
 
 // None in the coverage index means a row on any surface. Sort alternatives

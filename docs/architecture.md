@@ -105,7 +105,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - `deve-editor`、`deve-render` 可以被外部宿主直接链接：它们只依赖 `deve-model` 和一套由宿主实现的编辑接口，不依赖 `deve-core`、`deve-ledger` 或 `redb`。文档读写、权限、回执、历史和平台能力都由宿主经这套接口提供；Deve 自己由 `deve-client` 实现同一接口，经 `deve-protocol` 访问 host；它没有窗口代码，桌面、Android、iOS/iPadOS 共用【定 D141，ADR 0024】。外部渲染宿主的依赖树里没有 `deve-core`、`deve-ledger`、`redb`。【定 D57，ADR 0026】不与 StickyMD 共享仓库，需要的逻辑带出处与测试逐项移植【定 D22】。
 - 分页视图是派生视图，和实时、源码、分屏、预览四种模式正交，可以直接编辑（预览模式不可编辑【定 D141】）；页码不写进文件，也不进账本；断页与页面几何归 `deve-render`。【定 D60，ADR 0021】
 - 数学渲染识别 `$`、`$$`、`` $`…`$ ``、```` ```math ````，以及 `\(…\)`、`\[…\]`；生成只用 `$` 形式，另有一键命令把后两种转为 `$` 形式【定 D21】。
-- 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`；每个新依赖都要说明内存代价（512 MB 目标【定 D104】）。整篇替换的 diff 由 `deve-core` 自己实现，有工作量预算，不用 `similar`【定 D56】。
+- 依赖沿用已有选择：`redb`、`ed25519-dalek`、`sha2`、`ropey`；每个新依赖都要说明内存代价（512 MB 是必须能用的下限【定 D104、D158】）。整篇替换的 diff 由 `deve-core` 自己实现，有工作量预算，不用 `similar`【定 D56】。
 
 ## 6. 数据流
 
@@ -151,7 +151,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 ## 9. 平台与部署
 
 - **服务器**：`deve serve` 单二进制（同时是 host）；Docker Compose 一个服务、一个数据卷（账本、归档、投影目录）。TLS 交给反向代理。备份是数据卷之外的一致快照（含归档）。【定 D14】
-- **桌面**：自绘壳，输入法经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020】
+- **桌面**：自绘壳。macOS 直接用 AppKit 与 `IOSurface`，输入法经 `NSTextInputClient`；Windows 与 Linux 经 winit `Ime` 进入组字协议；已知缺口：Windows 只有 IMM32（无 TSF），X11 只有 XIM。【定 ADR 0020、D152】
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
 - **iOS/iPadOS**：Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，不需要服务器；远程模式按仓库可选。iOS 不允许常驻 host 进程，所以引擎在 App 进程内运行，App 自己就是这个仓库的 host；也不能下载执行本地原生插件。App 被挂起、被杀或设备锁定时，已打开的账本会怎样、占多少内存、重新打开要多久，要先在 iPad 真机上试过，才能依赖它【开】。这项试验和输入探针一起做，在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58、D111】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
@@ -167,7 +167,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 - **A3**：追加不随文档历史长度重新校验全部历史；投影是持久的后台任务，不占仓库写锁。
 - **A4**：跨边界的错误都有稳定错误码，不靠文案判断。
 - **A5**：peer 追赶分页、可续传，没有总量上限。
-- **A6**：在 512 MB 条件下【定 D104】实测完整服务的延迟和峰值内存后再调优。
+- **A6**：在 512 MB 条件下【定 D104】实测完整服务的延迟和峰值内存后再调优。512 MB 是下限：主机按可用内存放大缓存与连接数，但格式和各设备共用的规则不随机器变化【定 D158】。
 - **编辑器门槛**（UI spike）：真实拼音组字通过；10 万字文档上打字和滚动的事件到上屏 p99 ≤ 16.7 ms。
 
 保留自旧实现的思路：redb、UUID 优先、身份解析失败即失败、幂等请求 ID、"账本提交成功后即使写回失败也确认"；watcher 对各编辑器保存方式的处理经验可在旧分支查阅。
@@ -181,8 +181,7 @@ deve-render          Markdown（comrak）+ 数学（RaTeX）→ 显示列表；c
 | O5 | Markdown 解析器 | comrak；实时渲染依赖精确的源码位置，优先 1.0 稳定版（0.59 有段首引用定义导致的行号偏移） |
 | O8 | 浏览器用户的签名方式 | 见 §7 |
 | 规则版本 | Op v1 表达不了的需求各进哪个版本，包括随文档数变宽的锚点 | [审计](research/2026-12-22-architecture-audit/README.md) §1；Phase 3 不需要新版本（D125），其余未定 |
-| Phase 4 | 图片等非 Markdown 文件是否入账本：在带 adoption receipt 的规则版本冻结之前定；Phase 3 不入账（D125） | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
+| Phase 5 | 图片等附件不入账本，由账本之外的内置模块在设备间同步【定 D160】；模块的规格与 ADR 在两台设备能同步正文之后写 | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
 | Phase 4 | 部分采纳的规格（设计已由 D96 确定）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
-| Phase 5 | 同步来的历史显示什么时间；一台服务器上的多个仓库 | [审计](research/2026-12-22-architecture-audit/README.md) §4、§7 |
 | Phase 6a | 连续输入多少文字合成一个 op | [审计](research/2026-12-22-architecture-audit/README.md) §6 |
 | L2、L3、L5 | 见决策日志 | 待所有者确认（L1 由 D43 以收窄形式接受，L4 由 D18 取代，L6 由 D19 批准） |

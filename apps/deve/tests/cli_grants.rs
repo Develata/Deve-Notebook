@@ -485,13 +485,16 @@ fn a_recovered_revocation_has_its_final_check() {
         let (f, _) = founded().await;
         let host = f.start();
         let (key, target) = device(0x5b);
-        for later in [false, true] {
+        for (later, batch) in [(false, false), (true, false), (false, true), (true, true)] {
             grants_somebody(&f, &target);
             let words = ["revoke", "device"];
             killed_signing(&f, &words, &[&target], "Give(Committed)").unwrap();
             assert!(live(&f, key).await.is_empty());
             let after = later.then(|| grants_somebody(&f, &target));
-            let again = signs(&f, &words, &[&target]);
+            // `--batch` finds it too, since there is no cut to go on with.
+            let mut args = vec![&target[..]];
+            args.extend(batch.then_some("--batch"));
+            let again = signs(&f, &words, &args);
             assert_eq!((again.exit, again.code()), (1, "RecoveredPending"));
             assert_eq!(again.settled[0]["recovered"], true);
             assert!(again.last.get("request").is_none(), "nothing new was sent");

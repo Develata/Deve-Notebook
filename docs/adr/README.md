@@ -48,7 +48,7 @@ documents say.
 |---|---|---|
 | [0001](./0001-leptos-over-yew.md) | Leptos over Yew for the frontend | Superseded by 0016 |
 | [0002](./0002-redb-over-sled.md) | redb over sled for embedded storage | Accepted |
-| [0003](./0003-self-i18n-over-fluent.md) | Self-built i18n facade over Fluent | Accepted |
+| [0003](./0003-self-i18n-over-fluent.md) | Self-built i18n facade over Fluent | Accepted; superseded by 0023 for the rebuild |
 | [0004](./0004-tauri-v2-as-native-target.md) | Tauri v2 as the native packaging target | Superseded by 0020 |
 | [0005](./0005-uuid-first-not-path-first.md) | UUID-first identity, not path-first | Accepted |
 | [0006](./0006-native-linux-gtk3-first-tag-route.md) | Native Linux GTK3 first-tag route | Superseded by 0020 |
@@ -68,7 +68,7 @@ documents say.
 | [0020](./0020-self-drawn-native-clients.md) | Self-drawn native clients, RaTeX, all-Rust Android target | Accepted; supersedes 0004, 0006 |
 | [0021](./0021-live-render-editor-mode.md) | Live rendering (WYSIWYG) as the default editor mode | Accepted |
 | [0022](./0022-projection-dialect-and-byte-fidelity.md) | Projection dialect: standard Markdown, byte-faithful files | Accepted |
-| [0023](./0023-localization-and-platform-conventions.md) | Localization catalog and platform conventions | Proposed |
+| [0023](./0023-localization-and-platform-conventions.md) | Localization catalog and platform conventions | Accepted; supersedes 0003 for the rebuild |
 | [0024](./0024-remote-client-mode.md) | Remote client mode for native apps | Accepted |
 | [0025](./0025-op-v1.md) | Op v1: rules version 1, frozen | Accepted (D42) |
 | [0026](./0026-embeddable-editor-and-renderer.md) | An independent project with an embeddable editor and renderer | Accepted (D57) |

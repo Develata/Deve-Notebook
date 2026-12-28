@@ -1,6 +1,6 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is in its last part: its plan, `docs/work/2.md`, is accepted (D43). The code of the next phases has started on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is written and merged. Its measurements run when there is need for them (D157), and the rest of its exit is still owed (`docs/work/2-p8.md`). The code of the next phases is on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
 
 ## Read first
 
@@ -57,6 +57,6 @@ Changes to `deve-crdt`, `deve-ledger`, sync or history also need property or dif
 - Rust edition 2024; toolchain pinned in `rust-toolchain.toml`. `thiserror` in libraries, `anyhow` only in binaries.
 - Identity by IDs; an ID miss never falls back to a path lookup.
 - This repository is public. Nothing from a private repository goes into a file, a commit message or a review record: link to it, and state only what Deve decides (D73).
-- Server target: 512 MB RAM (D104). Justify the memory cost of every new dependency.
+- 512 MB RAM is the smallest server that Deve must work on (D104), and no reason to drop a feature (D158). 128 MB should do for one person, if nothing of weight is given up for it (D159). Capacity may grow with the machine. Formats and the rules that devices share may not. Justify the memory cost of every new dependency.
 - No new crate, concept or dependency without a reason written in the work item.
 - Conventional commit messages; stage exact paths.

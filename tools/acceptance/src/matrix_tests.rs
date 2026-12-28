@@ -131,10 +131,10 @@ fn production_requires_each_obligation_source_even_with_a_path_alias() {
         .unwrap()
         .0;
     let sources: Vec<_> = declarations.lines().collect();
-    assert_eq!(sources.len(), 7);
+    assert_eq!(sources.len(), 9);
     let all = format!("obligations = [\n{declarations}\n]");
     for replacement in ["", "obligations = []", "obligations = 0"] {
-        assert_eq!(missing(&header.replace(&all, replacement)).len(), 7);
+        assert_eq!(missing(&header.replace(&all, replacement)).len(), 9);
     }
     for line in &sources {
         let found = missing(&header.replace(line, ""));

@@ -130,6 +130,20 @@ pub fn begin(
 }
 
 impl ActionRecord {
+    /// Whether the first revocation of the original cut fits one operation and one request.
+    /// It is measured and not signed.
+    pub(crate) fn can_begin(&self, signer: &RootSigner<'_>, limit: u64) -> Result<(), EntryError> {
+        let Some(&grant) = self.grants.first() else {
+            return Ok(());
+        };
+        let chain = Chain {
+            signer,
+            action: &self.action,
+            heads: &self.heads,
+        };
+        let body = chain.body(None, grant)?;
+        require_size(REQUEST_HEADER_LEN + 4 + body.frame_len() as u64, limit, 1)
+    }
     fn check(&self, store: &impl IdentityStore, inv: &Invocation<'_>) -> Result<(), EntryError> {
         if self.repo != store.repo()
             || self.instance != inv.instance

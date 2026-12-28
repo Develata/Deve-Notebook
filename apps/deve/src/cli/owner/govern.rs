@@ -266,10 +266,14 @@ fn statement(grant: &Grant) -> Vec<String> {
     lines.push(format!("On: {}", branches.join(", ")));
     lines.push(match grant.lease_term {
         0 => "For good, until it is revoked".to_owned(),
-        end => format!(
-            "Until {} by the clock of the host, or until it is revoked",
-            utc(end.saturating_mul(1000))
-        ),
+        end => {
+            // Not every second has a number in milliseconds.
+            let end = match end.checked_mul(1000) {
+                Some(ms) => utc(ms),
+                None => format!("second {end} since 1970"),
+            };
+            format!("Until {end} by the clock of the host, or until it is revoked")
+        }
     });
     lines
 }
@@ -294,11 +298,8 @@ impl Govern<'_, '_> {
         match (looked, sign) {
             (
                 Err(End::Failed(failure)),
-                &Sign::RevokeDevice {
-                    device,
-                    batch: false,
-                    ..
-                },
+                // `--batch` too: without a cut it finds what a run without it left.
+                &Sign::RevokeDevice { device, .. },
             ) if failure.is_recovered() => Err(self.recovered(device, failure)),
             (looked, _) => looked,
         }
@@ -446,5 +447,29 @@ mod tests {
         assert_eq!(ends(1, None), code("ClockUnavailable"));
         // One that is for good asks no clock.
         assert_eq!(ends(0, None), Ok(0));
+    }
+
+    /// Nobody says yes to another moment than the one that is signed.
+    #[test]
+    fn a_lease_is_shown_as_it_is_signed() {
+        let shown = |lease_term| {
+            let lines = statement(&Grant {
+                grantee: deve_model::SignerKey([1; 32]),
+                authors: Vec::new(),
+                main: true,
+                proposals: ProposalScope::None,
+                caps: deve_model::Caps(1),
+                lease_term,
+                enrolment: None,
+                label: "x".to_owned(),
+            });
+            lines.last().unwrap().clone()
+        };
+        let last = u64::MAX / 1000;
+        assert!(shown(1_800_000_060).starts_with("Until 2027-01-15T08:01:00.000Z by"));
+        assert_ne!(shown(last), shown(last - 1));
+        for end in [last + 1, 20_000_000_000_000_000, u64::MAX] {
+            assert!(shown(end).starts_with(&format!("Until second {end} since 1970 by")));
+        }
     }
 }

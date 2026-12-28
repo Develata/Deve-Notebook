@@ -1,6 +1,6 @@
 # Phase 3 spec: names, directories, and files that are not documents
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 the rule for a bad line in `.deveignore` (D151). The plan is [3.md](3.md). Nothing of it is built.
 - **Evidence:** the tables "Names", "Which file it is" and "How editors save" of the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)); [the model of names](../research/2026-12-25-projection-names/README.md), for [what a scan finds](#what-a-scan-finds), [a file is gone](#a-file-is-gone) and [what the ledger does](#what-the-ledger-does-to-the-folder). The rest of this file has not been modelled.
 
 Three rules carry the rest:
@@ -13,7 +13,7 @@ Three rules carry the rest:
 
 ADR 0022 §3: a regular file whose name ends in `.md`, in any case of the letters, and that is not ignored.
 
-- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan.
+- **Ignored** are `.deve/`, every entry whose name begins with a dot, and what `.deveignore` in the root of the folder names. It has the syntax of `.gitignore`. A change of it starts a full scan. A line without a meaning is passed over, `status` names it, and until it is corrected no new file becomes a document (D151). If `.deveignore` cannot be read at all, no scan is made until it can, so saves outside wait and publishes go on.
   - The rule for the dot covers `.git`, `.obsidian`, and the files that editors and `sed` make for a moment (`.a.md.swp`, `.#a.md`, `.!PID!a.md`).
   - `.gitignore` itself is not read: what git should not store is often what a notebook should.
 - **A symbolic link** is not followed and is no document.
@@ -70,7 +70,7 @@ A scan lists the folder and compares the list with the records. The watcher only
 
 **Which file is which document.** Each rule goes over the **whole** set of files and documents before the next begins:
 
-1. **By the file itself.** A file at a document's path that is the one in a document's record, or the one that is staged in its [open publish](3-publish.md#a-publish), belongs to that document, wherever it lies. If it lies there twice, as a hard link, the path in the record counts, else the first.
+1. **By the file itself.** A file at a document's path that is the one in a document's record, or the one that is staged in its [open publish](3-publish.md#a-publish), belongs to that document, wherever it lies. If it lies there twice, as a hard link, the path in the record counts, else the first. Two documents can have two names of one file. So every document whose file is at the path of its record gets it before another one's file is looked for elsewhere.
 2. **By the path.** A document that has no file yet gets the one at the path of its record, if no document has that by now. The path is that of the directory as it is now called. Vim, Emacs and git put a new file there at a save. Vim and Emacs move the old one to `a.md~`, which is no document's name, so the first rule does not see it.
    - If the host had begun to [rename the file](#what-the-ledger-does-to-the-folder) and nothing is at the old path, the new path counts. A document that gets its file by this second rule while a rename is open always has the mark [`OtherFile`](3-intake.md#marks): an editor may have saved the file anew, or a stranger's file may lie there, and nothing tells the two apart.
 3. **By the text.** A document whose file is missing gets a new file that has exactly the text of its record, if this is the only pair possible on both sides.
@@ -97,7 +97,7 @@ What stays without a partner is gone, or new. **The names come first, then the t
 - **The record says for which place in the ledger the file's name was chosen.** A name that somebody else gave the file was chosen for none, until it is the ledger's. Without that, a node that is renamed in the ledger and back keeps the wrong file name for good (the model found it).
 - **One case goes wrong without a loss:** a program renames `b.md` over `a.md` between the host's look and its swap. The swap then takes the other document's file. Its text becomes an edit of the first document, and the second goes to the trash with its history.
 
-**A folder without identity** has no birth time, or its files do not keep these through a rename, as `attach` found. No number counts there. In place of the first and the third rule:
+**A folder without identity** has no birth time, or its files do not keep these through a rename, as `attach` found. No number counts there, also not when the host writes: a file is the document's own only at the path of its record, with the text of its record. In place of the first and the third rule:
 
 - **By the whole text:** a file belongs to the document whose record has its text, or whose open publish has staged it. First at the path of the record, and then anywhere, if this is the only pair possible on both sides. Documents that a scan has put into the trash come last.
 - **Then by the path,** as above. So a file that is renamed and changed between two scans is a new document there, and the old one is gone. One that is renamed over another document's, and changed, is an edit of that one. Nothing is lost by either.
@@ -171,7 +171,7 @@ An image, a PDF, a file of data.
 
 - **A document moved on its own leaves its images behind,** and a relative link to them breaks. ADR 0022 leaves the rewriting of links to a later decision.
 
-**Whether the ledger should keep them** is a question of the model, and this phase does not need the answer:
+**The ledger does not keep them (D160, 2026-12-28).** A module of its own will sync them between devices, beside the ledger, in Phase 5. It has a spec and an ADR of its own when it comes. The options as they stood:
 
 | Option | What it gives, and what it costs |
 |---|---|
@@ -179,6 +179,6 @@ An image, a PDF, a file of data.
 | **B. A node of a new kind,** which names the content by its hash | Images sync with the text and have a history. It needs a later rules version, an ADR, and a store for bytes that cannot be rebuilt from the ledger, which touches invariant 1 |
 | **C. The bytes in the ledger's ops** | No second store. But every device holds every version of every image for good, against a server of 512 MB |
 
-**Phase 3 has A (D125).** B should be decided before the rules version that brings the adoption receipt is frozen: that version is the next chance for a new node kind. Nothing in Phase 3 stands in the way of B.
+**Phase 3 has A (D125),** and D160 adds the module to it. B and C are not taken, so the rules version of the adoption receipt does not wait for this.
 
 **A `.md` file that is no valid UTF-8** is another matter: ADR 0022 has decided it, and [3-publish.md](3-publish.md#bytes-that-are-not-a-text) carries it out.

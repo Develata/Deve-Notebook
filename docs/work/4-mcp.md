@@ -1,0 +1,156 @@
+# Phase 4, work item MCP: agents read and write through `deve mcp`
+
+- **Status:** accepted by the owner on 2026-12-27 (D150), with the proposed answers to all five [questions](#questions-for-the-owner). Revised before that after a Codex review. The code goes on a branch of its own from the candidate (read at 8d4cadee0; D149).
+- **Needs:** P7 part 6 (`deve grant`, `deve revoke`), not yet in the candidate.
+- **Goal:** Claude Code, Codex and other MCP clients read and write notes through a repository's host, and every write names its agent.
+
+## Tools
+
+`deve mcp --store DIR --agent NAME [--branch-id HEX32]` speaks MCP over stdio and `deve.v1` to the host, starting one as the CLI does. It works on `main` unless the flag is given; it takes no alias, which can be re-pointed between runs. Each tool is one catalog command (S2 §6), after at most a path resolution.
+
+| Tool | Arguments | Method | Returns |
+|---|---|---|---|
+| `list` | `path` or `id` (default `/`), `cursor?` | `tree.resolve`, `tree.list` | `{name, kind, id}` per child, `version`, `cursor?` |
+| `read` | `path` or `id`, `version?`, `line?`, `cursor?`, `limit?` | `tree.resolve`, `view.get` | `id`, `version`, a page of text, `cursor?` |
+| `edit` | `path` or `id`, `version`, `edits: [{old, new}]` | `doc.edit`, splices | outcome |
+| `write` | `path` or `id`, `version`, `text` | `doc.edit`, whole | outcome |
+| `create` | `path`, or `parent` ID and `name`; `kind: document \| directory`; `version` | `doc.create`, `dir.create` | outcome, new `id` |
+| `move` | `path` or `id`, `version`, one of `to_path`, `to_id`, `name` | `tree.move`, `tree.rename` | outcome |
+| `delete` | `path` or `id`, `version` | `tree.delete` (to the trash) | outcome |
+| `undo` | `intent`, `version` | `undo.intent`, own author only | outcome |
+
+Not in this version: search, history, restore, redo, anchors, proposals and their review.
+
+**The adapter holds no rule** (invariant 8). **The tools are mapped by hand** (D43 left generation to this phase): eight mappings are less code than a generator. Dispatch is exhaustive, and a parity test holds each tool's fields to its command's.
+
+- **Which `version`.** `edit` and `write` take one from `read`, or from a `create`, `edit` or `write` of that document. `create`, `move` and `delete` take one that holds the node, `undo` one that holds the write.
+- **Paths** follow S2 §7's `--path` form. With a `version` they are resolved there. `read` at the newest version does P7's recheck (resolve, take the document's version, resolve again, start over if the tree moved). On `AmbiguousPath` the agent picks an ID.
+- **`version`** is a Frontier in the CLI's form `heads:ID,…`. One of more than 64 heads is held in the server as `held:HEX32`, the first 16 bytes of the SHA-256 of its sorted heads, so a name never means another version. After a restart of `deve mcp` it is `FrontierRefExpired`, and a write made with it whose answer was lost can be checked only by `read`.
+- **`edit`** finds each `old` in the whole text at `version`, with nothing normalized (CRLF and BOM stay). It occurs exactly once, counting overlapping places (`aa` is twice in `aaa`). `old` and `edits` are not empty; an empty document takes `write`. Edits may touch, not overlap, and become ascending splices with scalar offsets: decoding input, not a rule. Codes: `OldTextNotFound`, `OldTextNotUnique`, `EditsOverlap`.
+- **No tool sets `merge`.**
+
+### What the agent gets back
+
+Results are `structuredContent`, repeated as text. A refusal has `isError: true` and the wire's complete `code` (such as `NodeChanged:name`), unchanged (A4).
+
+A commit returns `intent`, `request_id`, the receipt's `already_achieved` or `visible_changed`, and `version`, the next base, unless the host says `unavailable`. **None of these says what the text is now:** `already_achieved` means no op was needed, and the next base can lack others' work or bring in unseen edits. `read` to know.
+
+**A recorded refusal stays** for that identical call, even when its cause goes (`SigningRefused` excepted, below). If a fresh `read` or `list` gives the same version and the cause stands, stop and tell the owner.
+
+| Code | The agent's next step |
+|---|---|
+| `BaseConflict`, with the current version and each hunk's reason, range and up to 200 characters of base text (large details via `request.detail`) | `read` and redo |
+| `UnknownBase`, `NodeNotInBase` | `read` or `list` again |
+| `TargetTrashed`, `TargetUnplaced`, `NodeChanged:*`, `NodeNotPlaced:*`, `NotADirectoryTarget:*`, `DescendantsChanged`, `NameExists`, `WouldCreateCycle` | `list` again and decide; restoring a trashed node is the owner's |
+| `EmptyUndo` (also for a write that was `already_achieved`) | Nothing to undo |
+| `TooManyChanges` (over 10,000 ops), `RequestTooLarge` (over 16 MiB) | Send independent edits in several calls, each on the last version. A whole `write` over a limit cannot be sent; never split it, since each replaces everything |
+| `CapacityExceeded`, `BaseNotRepresentable`, `SigningRefused:*`, `AuthorNotBound`, `SignRefused`, `DeviceKeyUnavailable`, `StoreCorrupt` (after one reconnection) | Stop and tell the owner |
+| `unsettled`, with `request_id`: no answer, `ClockUnavailable`, an unknown store outcome | Make the same call again |
+
+## Who the agent is
+
+**One agent is one Ed25519 key and one actor of kind agent.**
+
+1. `deve agent create NAME` (new) makes the key in `<device-dir>/agents/NAME/` (0700, 0600, the device key's format) and prints the public key. `NAME` is `[a-z0-9-]{1,32}`.
+2. The owner grants it:
+   `deve grant --root FILE --device KEY --author new:agent:NAME --caps text,tree,undo_own --proposals none --lease 7776000 --label NAME`
+   That is 90 days from now, as its help says. The CLI signs the moment at which the lease ends, now plus these seconds (D46).
+3. `deve mcp` proves the key with `session.bind`, and stops if it is the host's own key.
+4. **New host rule.** A bound key other than the host's has an author only if the host holds it under `agents/` and the key's default author (S2 §1.2) is **of kind agent in every grant of the ledger that names that actor,** to any key, revoked or not. The host applies this at the bind and again before each write, at the writer's cut (`AuthorNotBound`), by a scan of all grants (no new table). It signs the session's commands with that key, their creating key. Alias commands stay with the host key's session (`CommandNeedsHostSession`).
+
+- **Revoking:** `deve revoke grant ID --root FILE` or `deve revoke device KEY --root FILE`. The next write is judged against it (S2 §2.6). To renew a lease, or to rotate to a new key and revoke the old one, grant the same actor ID (`ACTOR:agent:NAME`); `new` would add a second author.
+- **Two agents** have two names, keys, actors and request-ID spaces. A grant does not restrict reads.
+
+**Can an agent write as a person?** Not through MCP. But any process of the same OS user gets the person's session without reading a key (S2 §1.2), so an agent with a shell can run `deve` as the person. This is attribution, not a boundary.
+
+**Compatibility.** No message changes shape, but today's client rejects an author for another key in `session.bind`'s answer, so the client change ships first or together. Against an older host `deve mcp` says to restart it.
+
+## Where writes land
+
+**Recommended: `main` in this version.**
+
+- Op v1 and the wire take proposal branches in grants, commands and reads.
+- **Rules version 1 cannot bring proposal content onto `main`** (`1b-b5.md`, D33). There is no merge, whole or partial.
+- The wire has no method that lists open proposals or compares one with `main`.
+
+So nobody could accept a proposal. **The review before landing that ADR 0018 asks for is not in this version.** Review comes afterwards: `deve history` names the author of each text op, and `deve undo INTENT --author ACTOR` takes one write back (the first grant has `undo_any`). **Tree changes are in no history.** A deletion is restored from the trash (`deve tree restore`); a move or rename is undone only with the `intent` the agent was given, or by hand; and undoing a `create` can hide what others have put inside.
+
+`--branch-id` serves a `--no-main --proposals ID` grant; a person can read that proposal, not merge it. Proposals by default need the rules version of D96 (`adoption.md`), its engine, and wire methods to list, adopt and decline.
+
+## Retries, disconnects and restarts
+
+- **A write call determines its request,** though a client or model may repeat it. Paths are resolved at its `version`, so it gives the same command **while the repository instance, the agent's key and actor, the branch and the request encoding stay the same.**
+- **The IDs are derived.** With `R` the canonical request of S2 §1.4, its own intent zeroed, `intent` is the first 16 bytes of `SHA-256("deve-notebook.mcp-intent\0" ‖ creating key ‖ R)`, and `request_id` those of `SHA-256("deve-notebook.mcp-request\0" ‖ n ‖ R)`, where `n` is a big-endian `u32` from 0.
+- **An identical call is then the same request,** also after a restart of `deve mcp` or of the host, and gets the recorded receipt (S2 §1.5).
+- **After a key rotation, a change of actor or an upgrade** it is a new request and can write twice. An unanswered call is then checked by `read`, not resent; the guide says to change these while no write waits.
+- **After a new grant.** `SigningRefused` is recorded, and a grant changes no `version`. So the server asks `request.status` and sends with the first `n` whose record is not `SigningRefused:*` for that ID and digest; `unknown`, a conflict or a signer's failure never advances `n`. At 32 it returns the last refusal. After such a refusal, or `AuthorNotBound`, it closes the connection, so the next call binds afresh.
+- **Inside one call** the server follows P6's recovery: reconnect, ask `request.status` under the same key, resend the same bytes, at most three times and within `--deadline-ms` (default 30,000). Then `unsettled`.
+- **To ask what happened, make the same call again;** one that never arrived is performed then. To repeat a change on purpose, `read` first: the old version returns the old receipt, even after an undo.
+- **No journal, no rejected record, no draft:** the agent holds its content.
+- **`notifications/cancelled`:** no response; the write may still commit.
+
+## Paging and memory
+
+- **A page** of `read` is whole lines up to `limit`, 1 to 64 KiB, by default 16 KiB: about 5,500 tokens of Chinese (an estimate), under the 10,000 at which Claude Code warns ([docs](https://code.claude.com/docs/en/mcp)). A longer line is split between scalars. A `cursor` is bound to its query and version. `list` passes the host's pages on.
+- **Over one message,** `read` collects `view.get`'s pages, and a command that fits 16 MiB goes through `write.begin`.
+- **The cache** keeps the last texts read, 32 MiB in all; an evicted version is read again.
+- **Input.** A message is at most 20 MiB. Standard input is always read, to see cancellations; one call runs; 8 calls and 20 MiB may wait, more get a JSON-RPC error.
+- **The host connection** opens at the first call and closes after 10 s idle. It holds one of 12 places and about 26 MB of the host's reservation (`2-p6.md`, part 4).
+- **The process** holds that, `held:` names (1 MiB, oldest dropped) and the document in hand. Its peak is measured at acceptance (D68); D104's 512 MB is the host's.
+
+## Dependency
+
+| | `rmcp` 3.17.0, the official Rust SDK | A server of our own |
+|---|---|---|
+| Spec | 2026-07-28 and 2025-11-25 | Both, by hand |
+| Toolchain | `rust-version` 1.88; ours is 1.97 | — |
+| New crates | With `server` and `transport-io`, at least `tracing`, `tokio-util`, `schemars`, `jiff`, `uuid`, `pastey`, `percent-encoding` and two Unicode tables | None |
+| Upkeep | 3.13 to 3.17 came within about two weeks | We follow the spec |
+| Code | Handlers | About 400–600 lines on `serde_json` (estimate) |
+
+`deve.v1`'s JSON-RPC code cannot be reused (string IDs only, unknown fields refused, S2 §4). Size is unmeasured.
+
+**Recommended: our own,** for `initialize`, `server/discover`, `ping`, `tools/list`, `tools/call` and the two notifications, serving both eras, since not all clients have moved to 2026-07-28. `rmcp` only as the protocol test's client, to check our reading of the spec.
+
+## Acceptance rows
+
+The work item is `MCP`; its rows enter `flows.toml` and `row-ids.txt` once `docs/work/4.md` defines it. All have surface `mcp`, lane `linux+macos`, state `planned`, a real `deve mcp` child process, and their sentence here as `quote`.
+
+| ID | Outcome |
+|---|---|
+| `mcp_read_edit_conflict_redo` | An agent reads and edits a note, a person edits the same words through the CLI, the agent's edit on its old version gets BaseConflict, the redo on a new read commits, and after a restart of the server and the host the text reads back with each change under its author. |
+| `mcp_repeated_call_once` | Each write tool, on its own target, loses its reply and is called again, twice at once and after a killed server and a restarted host, with one set of ops and one receipt each. |
+| `mcp_retry_after_new_grant` | A write refused for an expired lease commits, once, when the identical call follows a new grant. |
+| `mcp_agent_author` | A granted agent writes as its agent; the host's key, a key the host does not hold and an actor that any grant names as a person get no author; a revocation or a person grant that lands before a queued write refuses it; a rotated key writes under the same actor; alias commands are refused; the person's CLI keeps its author. |
+| `mcp_wide_version` | A note with 65 heads is read and written through `held:`, and after a restart of `deve mcp` the name is FrontierRefExpired. |
+| `mcp_codes_match_cli` | BaseConflict, UnknownBase, TooManyChanges, NameExists and SigningRefused carry the same code through MCP as through the CLI. |
+| `mcp_both_lifecycles` | A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages. |
+| `mcp_read_pages` | A 3 MiB note read page by page equals the note at that version while a person goes on editing it. |
+
+Negative controls: random request IDs (the second row fails), `n` never advanced (the third), the kind read from one grant only (the fourth).
+
+## Parts, in order
+
+1. **Agent keys:** `deve agent create`; key lookup, author rule and a signer per session in host and `deve-core`; the bound author carried through `deve-protocol`; errata. Engine writes: differential tests and the cross-model review.
+2. **The server:** both lifecycles, `list`, `read`.
+3. **The write tools:** derived IDs with frozen vectors, refusals.
+4. **Rows and the guide** for agents (`docs/guide/agents.md`, with the setup commands), ADR 0018's skill document.
+
+**Errata to signed text:**
+
+- `2-s2.md`: §1.1 (who signs a command; request IDs drawn at random), §1.2 and §1.3 (a bound key with an author), §1.4 (two tags), §1.7 rules 1–3 (derived IDs, nothing kept past the call), §1.8 (only the host key's session sends a command), §2 (each rejected command keeps its draft: this client keeps none), §2.6 (the grantee is the session's key), §8 (three codes).
+- `2-p6.md`: the client's recovery keeps the bytes only while the call runs; D69's sentence that a session bound to another key has no author.
+- `2-p6-wire.md`: `session.bind` (`author` for an agent's key).
+
+## Questions for the owner
+
+1. **Do agents write to `main` in this version?**
+   *Proposed:* yes. *Cost:* departs from L2 and ADR 0018: agent text lands unreviewed, and tree changes show in no history. *Alternative:* ship MCP only after the adoption rules version.
+2. **May the host hold agent keys and sign with them?**
+   *Proposed:* yes. *Cost:* the errata above, and changes in the engine, the protocol client and what `session.bind` answers. *Alternative:* grant the host key the agent authors, with a new wire call to pick one and a default-author rule that skips agents.
+3. **Is attribution enough, without a boundary against a local process?**
+   *Proposed:* yes for this version. *Cost:* an agent with a shell can write as you without any key. *Alternative:* isolate agents and give them Phase 5's HTTP MCP, waiting for Phase 5.
+4. **May the adapter derive request IDs and keep no journal?**
+   *Proposed:* yes, as D126 (5) lets the editor keep a request in memory only. *Cost:* errata to S2 §1.7; repeating on an old version returns the old receipt; after a key rotation, actor change or upgrade a repeat can write twice. *Alternative:* the CLI's journal, one per agent: the signed rules stay, but each write costs fsyncs, and a repeat after a settled, lost answer is a new request.
+5. **Our own protocol code, or `rmcp`?**
+   *Proposed:* our own, `rmcp` in tests only. *Cost:* we follow spec revisions by hand, and `rmcp`'s crates still enter `Cargo.lock`. *Alternative:* `rmcp`, with its crates and its release pace.
