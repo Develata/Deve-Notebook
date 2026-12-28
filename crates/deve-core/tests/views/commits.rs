@@ -576,6 +576,74 @@ fn apply_text(client: &mut Vec<Scalar>, edits: &[TextChange]) {
     }
 }
 
+#[test]
+fn peer_view_publication() {
+    use deve_ledger::store::{PeerFrame, Pending};
+
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    admit_names(&mut e, &w, &["g1", "c0"]);
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    let events = e.subscribe(MAIN, scope).unwrap();
+    assert!(document(&mut e, MAIN, &At::Tip, doc).1.text.is_empty());
+
+    let good = frame(w.get("t0"));
+    let mut broken = good.clone();
+    *broken.last_mut().unwrap() ^= 1;
+    let mut invalid = w.get("t0").op.clone();
+    invalid.payload = Payload::Insert {
+        pos: 99,
+        text: "x".into(),
+    };
+    let deferred = frame(&signed(invalid, "D1"));
+    let frames = [broken, deferred, good];
+    let input = frames.each_ref().map(|wire| PeerFrame {
+        wire,
+        received: None,
+    });
+    let mut deliver = |len| {
+        e.deliver_peer_slice(
+            &input[..len],
+            Pending::default(),
+            DeliverySliceLimits {
+                time: Duration::MAX,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+
+    let empty = deliver(2);
+    assert!(matches!(
+        empty.slots.as_slice(),
+        [Some(Response::CopyRefused(_)), None]
+    ));
+    assert!(empty.commit.is_none());
+    assert!(events.try_recv().is_err());
+    let mixed = deliver(3);
+    assert!(matches!(
+        mixed.slots.as_slice(),
+        [
+            Some(Response::CopyRefused(_)),
+            None,
+            Some(Response::New(State::Admitted))
+        ]
+    ));
+    let event = events.try_recv().unwrap();
+    let commit = mixed.commit.unwrap();
+    assert_eq!(event.position, commit.position());
+    assert_eq!(event.admissions, commit.admissions);
+    assert_eq!(event.admissions.len(), 1);
+    assert_eq!(event.admissions[0].id, w.id("t0"));
+    assert!(!event.reset);
+    assert_eq!(event.views.len(), 1);
+    assert_eq!(event.views[0].scope, scope);
+    assert_eq!(event.views[0].version, [w.id("t0")].into());
+    assert!(events.try_recv().is_err());
+    assert_eq!(document(&mut e, MAIN, &At::Tip, doc).1.text, "ab");
+}
+
 fn assert_condition_v(
     e: &mut Engine,
     doc: DocId,
