@@ -11,13 +11,12 @@ At commit `85e6554f1` the legacy implementation had about 340k lines of tracked 
 
 - Treat the re-architecture as its own long-running project, driven mainly by agent self-iteration with owner-made skeleton decisions.
 - Build a new core and replace the legacy implementation directly: no migration layer, no recovery-baseline phase, no fixes to legacy data-safety bugs. Those bugs become acceptance invariants of the new core (`docs/architecture.md` §10).
-- Target platforms: native Windows, macOS, Linux and Android; iOS and iPadOS (amended 2026-12-17, D58, which replaces D14's "no iOS": Phase 8 ships an iOS/iPadOS client alongside Android; amended 2026-12-24, D111: with the whole engine on the device from its first version); a server deployment reachable from a browser over the internet; Docker Compose deployment.
+- Target native Windows, macOS, Linux, Android, iOS and iPadOS. Phase 8 ships both Apple mobile platforms alongside Android, with the whole engine on the device (D58, D111). Deploy the server with Docker Compose and support browser access over the internet.
 - Update the documents under `docs/` progressively as each roadmap phase lands (`docs/roadmap.md`, docs track), instead of freezing or discarding them wholesale.
 
 ## Consequences
 
-- Breaking changes and outright deletion of legacy code are allowed; when and how legacy code leaves `main` is decided in roadmap Phase 0 with explicit owner approval.
-- Under the early-delete option a capability is unavailable on `main` until the new stack reaches it; under coexistence the legacy app stays usable. `docs/roadmap.md` states what is usable at each phase.
+- The owner chose early removal over coexistence (D18). The legacy implementation stays on `legacy/v0`. Each capability returns to `main` with its rebuild phase (see the roadmap).
 - Legacy docs (`docs/plan/`, `docs/features/`, `docs/acceptance-cases/`, `docs/registry/`, `docs/overview/`) describe the legacy system until rewritten or retired by the docs track.
 
 ## References

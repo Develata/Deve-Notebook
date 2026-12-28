@@ -39,7 +39,7 @@ documents say.
 
 ## Role
 
-- An ADR records why and when a decision was made. The current design lives in `docs/architecture.md`; an ADR is not edited to track later design changes — a reversed decision gets a new ADR.
+- Keep the accepted rule, its reasons and rejected alternatives together. Fold amendments into the affected rule and cite the decision (D172). A reversal gets a new ADR. Git retains older wording.
 - The legacy `plan_ref` / registry / baseline machinery that tied code to `docs/plan/` anchors was retired with the legacy code (decision D19).
 
 ## Index
@@ -73,5 +73,5 @@ documents say.
 | [0025](./0025-op-v1.md) | Op v1: rules version 1, frozen | Accepted (D42) |
 | [0026](./0026-embeddable-editor-and-renderer.md) | An independent project with an embeddable editor and renderer | Accepted (D57) |
 | [0027](./0027-embedding-the-whole-notebook.md) | Another application can embed the whole notebook | Proposed |
-| [0028](./0028-deleting-old-history.md) | A device deletes a document's old history from itself | Accepted (D162, D164, D166, D167) |
+| [0028](./0028-deleting-old-history.md) | A device deletes a document's old history from itself | Accepted (D162, D164, D166, D167, D168) |
 | [0029](./0029-one-process-per-device.md) | One process on a device serves all its repositories | Decision accepted (D171), design under study |
