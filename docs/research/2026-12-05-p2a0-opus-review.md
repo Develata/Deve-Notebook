@@ -1,5 +1,7 @@
 # P2a-0: fresh Opus review of Codex's refactor (2026-12-05)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Under review:** branch `p2a0-shared-rules` against `40860ac33`, by Codex (`gpt-6.2-sol`, xhigh).
 - **Verdict: PASS / no blocker,** with 2 should-fix and 4 nice-to-have.
   - A differential run compared old and new over the whole suite: 748,348 judgments, all identical.

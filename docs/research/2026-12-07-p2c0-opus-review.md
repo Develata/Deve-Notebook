@@ -1,5 +1,7 @@
 # P2c-0 core: fresh Opus adversarial review
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 Reviewer: a fresh Opus subagent (general-purpose, model opus, effort high), from a neutral brief. Under review: the Codex-authored product change `ab5c8011a..8a837a4b0` (commits `d15109b07`, `8a837a4b0`), the trusted replay entry in `crates/deve-crdt`. Cross-model: the author is Codex (gpt-6.2-sol), the reviewer Claude Opus. Run on a snapshot with its own target directory, 2026-12-07. Verbatim report below.
 
 ---

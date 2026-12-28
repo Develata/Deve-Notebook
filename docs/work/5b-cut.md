@@ -1,6 +1,6 @@
 # Phase 5b: a device deletes a document's old history
 
-- **Status:** draft 5, 2026-12-29, by Claude. The owner decided that deleting is local (D167) and settled the three points of [§10](#10-settled-by-the-owner) (D168, both in the [log](../research/2026-11-18-decision-log.md)). Drafts 1 to 4 had all devices agree first. They are superseded. Draft 4 is this file at `6ef4051f8`. A proof under named conditions and a random search are in the [note](../research/2026-12-28-epoch-model/local-deletion.md). Gemini reviewed it once and named seven blockers. All are worked in here, without a second look; the code gets a review of its own. Nothing is built.
+- **Status:** draft, no implementation. [§10](#10-settled-by-the-owner) records the decisions. The [note](../research/2026-12-28-epoch-model/local-deletion.md) gives a candidate proof under named conditions and a random search. The latest fixes have no second review. The code needs its own review.
 - **From** D162, D164, D166, D167, D168, and [ADR 0028](../adr/0028-deleting-old-history.md).
 - **No new op, no new right in a grant, no new rules version.** What an op means does not depend on who still has its past.
 
@@ -69,7 +69,7 @@ A new op has the start in its base, and an undo does not reach into it. Otherwis
 
 A named version (`Anchor`) is of the whole repository. If the start passes one, then this device can no longer show d at that name. The name stays, shows every other document, and says for d that this device has deleted it.
 
-The program lists these names before the yes. The person at the device decides. An agent and the setting stop at the oldest name that touches d. *This changes D166 (1),* by which only the owner could pass a name: that was for a deletion on all devices.
+The program lists these names before the yes. The person at the device decides. An agent and the setting stop at the oldest name that touches d (D167).
 
 ## 7. What goes, and what stays
 

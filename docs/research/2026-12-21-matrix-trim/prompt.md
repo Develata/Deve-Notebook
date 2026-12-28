@@ -1,5 +1,7 @@
 # Study: which rows of the acceptance matrix earn their cost
 
+> 历史记录。现行范围与状态见 [acceptance/README.md](../../acceptance/README.md)。
+
 Read-only study. Change no file. Your report is one of two independent inputs to
 a proposal that the owner signs. The other was written before yours and is not
 shown to you.

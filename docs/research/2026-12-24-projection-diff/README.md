@@ -1,5 +1,7 @@
 # From a file saved outside to an edit: which diff, and against which version
 
+> Historical record. For current scope and status see [work/3.md](../../work/3.md).
+
 **Result.** Three choices for Phase 3's spec (`docs/work/3-intake.md`), approved by the owner (D125, amended by D151).
 
 1. **The diff compares lines first, then the characters inside the lines that differ.** Diff v1 (`docs/work/2-p5.md`, 6b) gives up on two saves that people make: changing all line breaks of a long file, and indenting 2,000 lines. It then replaces the whole text, and every character loses its identity and its author. Lines first keeps all of them, with no second search algorithm: the same search runs over lines and then over characters.

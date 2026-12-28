@@ -1,5 +1,7 @@
 # Delete a document's old history by hand · D162
 
+> Historical record. For current scope and status see [adr/0028-deleting-old-history.md](../../adr/0028-deleting-old-history.md).
+
 1. Choose a version. See the nearest safe start at or before it, the estimated saving and what would disappear.
 2. **Both shortcuts fail as stated.** A late undo can bring back a deleted letter. IDs alone cannot tell who may redo an undo.
 3. Tell each continuing device once. It reports its work, including edits it has shown from others. Typing and ordinary deletes can continue.

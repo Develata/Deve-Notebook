@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 | history | target | rows | path | samples | total ms | decode ms | materialization ms | index ms | questions | index reads |
 |---|---|---|---|---|---|---|---|---|---|---|
 | C2-k0 | text | 160,702 | entry | 3 | 1365.1 | 885.5 | 440.1 | 0.000 | 0 | 0 |

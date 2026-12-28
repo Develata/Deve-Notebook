@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-s1.md](../work/2-s1.md)。
+
 # P2d-3: the Opus reviews
 Each review is a fresh Opus reviewer (general-purpose, `model: opus`) on a neutral bundle, read-only. The texts are as written (in Chinese); paths under the home directory are shown as `~`. Bundle paths under `/tmp` and the scratchpad are not kept.
 

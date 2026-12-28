@@ -1,5 +1,7 @@
 # P2a redb open-path probe (2026-12-05)
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 A standalone crate (its own `[workspace]` table, `redb = "=5.0.0"`, plus `libc`) that checks the redb 5.0.0 facts behind [2-s1.md](../../work/2-s1.md) §1, "Creating the store" and "Opening the store". Evidence, not repository tooling. `src/main.rs` holds the code: `probe_backend()` is the host lock probe (redb's own `FileBackend` calls) and `probe()` runs it on a `FileBackend` built from a dup of a `File`, the same open file description, and `check_a` to `check_d` are the four checks.
 
 ```bash

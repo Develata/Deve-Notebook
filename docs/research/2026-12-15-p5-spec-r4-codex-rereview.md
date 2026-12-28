@@ -1,5 +1,7 @@
 # P5 spec r4: codex-reviewer's narrow re-review
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-16) of `docs/work/2-p5.md` r4 at `544c650ec` (`e4cf90400` + corrections), limited to the r3 re-review's two blockers' fixes, the new work-bound proof and `W`, and owner item 4's additions. Verdict: BLOCK: 4 blockers (`view.inclusion` and version reuse; the P5-6 negative control that needs P5-7's `engine` feature; the feature check passing on a failed here-string redirect; the first-request recovery's crash window); the work bound accepted as a candidate with minor gaps; 12 in-scope r4 rows: 5 resolved, 7 partly. The next step is the owner's.
 
 # BLOCK — 4 项 BLOCKER

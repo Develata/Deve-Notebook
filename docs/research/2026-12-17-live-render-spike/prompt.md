@@ -1,5 +1,7 @@
 # Handoff: live-render spike, stage A — design study (read-only)
 
+> Historical record. For current scope and status see [work/6a-render.md](../../work/6a-render.md).
+
 ## Goal
 
 Deve-Notebook's editor makes WYSIWYG live rendering its default mode (ADR 0021, D20): Markdown and math render in place, the element under the caret shows its source, and the edited artifact stays plain Markdown. Its gates are the primary editor gates: real Pinyin composition, and p99 event-to-`present` ≤ 16.7 ms when typing and scrolling a 100,000-character document, in live and source modes, and in the paged view (D60). The live-render spike must answer, before Phase 6a freezes the editor interface, how to meet those gates and how source offsets map to rendered positions. The owner decided the spike starts now, in parallel with the main line (D59, D63). Stage A is this study: produce the spike's design and measurement plan, so stage B can build only what answers the open questions.

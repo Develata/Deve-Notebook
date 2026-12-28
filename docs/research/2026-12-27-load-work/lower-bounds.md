@@ -1,5 +1,7 @@
 # Lower bounds for a load: remarks, not proved
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Remark 4 of §7 of the [record](README.md), with its definitions and marks. **No lower bound here counts as proved.**
 They start from unproved hypotheses, whose original statements for randomized algorithms (success probability, size
 of the weights) I have not checked. A second model family read the reductions themselves and found them to hold,

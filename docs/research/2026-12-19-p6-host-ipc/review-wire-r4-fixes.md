@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. What Claude changed after the [fourth review](review-wire-r4.md) of the [wire document](../../work/2-p6-wire.md), 2026-12-20. It found no blocker, so these fixes were not reviewed again (the stop rule). No rule of the document changed, only examples.
 
 | # | Fix | Evidence |

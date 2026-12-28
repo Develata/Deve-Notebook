@@ -1,5 +1,7 @@
 # Issues for RaTeX upstream
 
+> Historical record. For current scope and status see [work/6a-render.md](../../work/6a-render.md).
+
 Posted on 2026-12-21 with the owner's approval: 1 is [#207](https://github.com/erweixin/RaTeX/issues/207), 2 is [#208](https://github.com/erweixin/RaTeX/issues/208), 3 is [#209](https://github.com/erweixin/RaTeX/issues/209), 4 is [#210](https://github.com/erweixin/RaTeX/issues/210). Each also carries the versions it was checked on.
 
 Target: <https://github.com/erweixin/RaTeX>. Each draft was reproduced on `main` at `e907689a9` (2026-12-21) and on 0.1.16. Searches of the tracker on that day found no duplicate.

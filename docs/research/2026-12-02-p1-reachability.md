@@ -1,5 +1,7 @@
 # P1: measuring the reachability index (2026-12-02)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 Phase 2's P1 (`docs/work/2.md`) measures S1's candidate index for `ledger_past` and `replay_past` and applies S1's acceptance criterion to it.
 
 **Status:** the method was fixed and committed (`408dd3735`) before any number was measured. The results are same-model, mechanical checks. They go to a cross-model review together with S1, and settle nothing on their own.

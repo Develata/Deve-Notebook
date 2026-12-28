@@ -1,5 +1,7 @@
 # 实时渲染 spike：Stage A 联合记录
 
+> 历史记录。现行范围与状态见 [work/6a-render.md](../../work/6a-render.md)。
+
 - 日期：2026-12-17。状态：**所有者已按建议定下三项（分页现在做最小版；公式先显示源码；来不及时短暂显示源码），记为 D66。** Stage B 已完成并经独立审查（无阻断，四项应修已修）：结果见 [`experiments/live-render-spike/results/RESULTS.md`](../../../experiments/live-render-spike/results/RESULTS.md)。D68 起 spike 到此结束：真实拼音归 6a 设计组字接口时的输入法调研，真实 M2 不再补测，异步迟到结果和首次分页阻塞在 6a 的实现与验收中验证。
 - 材料：
   - Codex 研究：`codex-study.md`（`gpt-6.3-astra`，max，只读）；提示词：`prompt.md`。

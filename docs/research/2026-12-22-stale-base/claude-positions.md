@@ -1,5 +1,7 @@
 # Claude's positions, written before reading Codex's report (2026-12-22)
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 - **Is it a problem:** Yes. S1 §8 chose the replay and left its cost to NV1, so this is NV1's result, not a defect. But a stale base is ordinary here: any commit that lands before a client's next command makes that command stale. At 10,000 events the reported cost (0.11 s) is already far over the 16 ms keystroke goal, so a constant-factor speedup of the replay is not enough.
 - **The fix:** derive the base's view from the resident replica, with work that follows what changed since the base, not the document's history.
   - Undoing recent visible edits is not enough. A client that types ahead sends as its base its own previous op. After another client's commit that version was never a state of the live replica.

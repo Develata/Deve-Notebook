@@ -1,5 +1,7 @@
 # P2e implementation: Opus review (2026-12-06)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 A fresh Opus subagent reviewed Codex's implementation of P2e (tree `d4f15d12a`, committed as `456d53bcb` on `p2e-settlement`) with the `codex-reviewer` charter and a neutral evidence bundle: the spec, the diff against `4f71af030`, and Claude's run of the ten acceptance commands. It had no author verdict. Its review follows verbatim.
 
 ---

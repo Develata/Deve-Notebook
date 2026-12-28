@@ -1,5 +1,7 @@
 # P2c-1: narrow Opus re-check of the contract Claude touched
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 Reviewer: a fresh Opus subagent (general-purpose, model opus, effort high). Scope: the two spots in Codex's code that Claude's fixes changed, `IndexedReplayPast::finish` and the store's tree `apply` wrapper, `bf747686c..6091228d3`. Verbatim report below; its snapshot paths are scratch.
 
 ---

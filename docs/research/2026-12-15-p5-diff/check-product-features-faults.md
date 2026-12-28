@@ -1,5 +1,7 @@
 # The feature check under injected faults: r4 against r5
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Same-model evidence for the r4 re-review's B3 (Claude, 2026-12-16). By the owner's decision, B3 is not sent to review; this record is its evidence. Each case below was run on this machine, with the outcome recorded.
 
 - **Setup:** Cargo 1.97.0 and GNU Bash 5.3.20 (macOS). `CRATE=deve-ledger` stands in for `deve-core`, which does not exist yet. Its `testkit` is enabled either through `deve`'s dependency or through the bench's `measurement-fixtures`.

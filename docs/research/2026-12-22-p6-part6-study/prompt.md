@@ -1,5 +1,7 @@
 # Design study: P6 part 6, reads, versions, tokens and the identity seam
 
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 You are an independent design reviewer. Read the repository (read-only) and answer five design questions. Do not edit, build or test anything. Form your own view from the code and the signed texts; the options below are listed in no order of preference, and none is endorsed.
 
 ## Repository

@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of Claude's work for P5-6 step 4 (`c4648cc7f`, `f3c7c5c69`, `ca19e9f64`, `069f4eb8d`: the errata, the oracle, its differential, the rows and the record) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). BLOCKER: how `restore` reads "in `TRASH`". The orchestrating session chose the reading through an ancestor, built in `f1a9de2fa` with an erratum the owner has not signed yet. The should-fixes are in `a06ddcb97`. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # 审查结论

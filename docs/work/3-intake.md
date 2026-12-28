@@ -1,6 +1,6 @@
 # Phase 3 spec: how a file saved outside becomes an edit
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 two amendments (D151): [several writers in one publish](#several-writers-in-one-publish) and [the work of one save](#the-work-of-one-save). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** [Phase 3](3.md) spec (D125, D129, D132, D151). See [build steps and evidence](3-build.md).
 - **Evidence:** the comparison of diffs and the rule for the version ([README](../research/2026-12-24-projection-diff/README.md), also on where the script differs from this text; when a text is taken is in no model); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)); the editors in the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)).
 
 `E` is the text that was read, from `P` or from an old file. `N` is the version that its record or row names. `MAIN` is the document's main version now.
@@ -70,7 +70,7 @@ A **piece** is a run of text that came to the file, or went from it, between two
 
 #### Several writers in one publish
 
-*Decided on 2026-12-27 (D151). D125 had signed the mark with all that came side by side as one piece.*
+*D151.*
 
 A save that landed in an old file has no version on the document's list. It is entered, and published together with what the app wrote meanwhile. The program that made it goes on with its own buffer and saves again: its own text is there, and the app's beside it is not. If all that came side by side were one piece, the program's own text would show it, and the app's would go without a mark. Two random walks over the code of M3 found that. So what came is cut at the borders between ops, which the record of each character has already: nothing more is stored.
 
@@ -91,7 +91,7 @@ A save that landed in an old file has no version on the document's list. It is e
 
 #### The work of one save
 
-*Decided on 2026-12-27 (D151). D125 had signed one budget of 10⁷ steps for each save, which counted the older texts that are read as well, and asked when it was used up. With it a list of 72 versions of 100,000 characters was asked for its length alone, and so was every section of 5,000 characters that was written anew outside.*
+*D151.*
 
 - **The comparison with `N`** may take 10⁷ steps of the search. Beyond that the diff [replaces the rest of a block whole](#which-diff), and nothing is asked: what is entered is still the saved text. If only CR and LF differ, it has bounds of its own.
 - **All older versions together** may take another 10⁷. Beyond that: asked.

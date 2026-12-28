@@ -1,5 +1,7 @@
 # Round 2: attack a second design for trimming the acceptance matrix
 
+> Historical record. For current scope and status see [acceptance/README.md](../../acceptance/README.md).
+
 Read-only discussion. Change no file. In round 1 an independent study of the
 matrix recommended merging 50 rows and defaulting some fields. Its report is
 `.handoff/2026-12-21-matrix-trim-round1-report.md`; the question it answered is

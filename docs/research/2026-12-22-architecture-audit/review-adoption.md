@@ -1,5 +1,7 @@
 # Review of the adoption candidate
 
+> Historical record. For current scope and status see [work/adoption.md](../../work/adoption.md).
+
 A fresh Opus subagent, the same model family as the author (D92), reviewed the first draft of finding 2. Its report follows, verbatim except the last paragraph, which named scratch files. Its scripts are in [adoption-model/](adoption-model/).
 
 In a second, narrow round it passed the corrected text with no blocker. It also corrected its own last bullet on P6 part 7: only a design that reuses proposal ops on `MAIN` breaks N1's proof, not every design. Item 4's row, receipt size, the undo horizon and the permission row were derived, not run.

@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p6.md](../../work/2-p6.md).
+
 > Record. The [third review](review-wire-r3.md) of the [wire document](../../work/2-p6-wire.md), 2026-12-20. The starting point was `a7c5df896` on `p6-0-wire`. It adds the review to the tree reviewed at `721ffd830`.
 
 **All four gaps reproduced.** D51 is reachable with the existing bodies. W means the wire document. Other files are in [wire](wire/).

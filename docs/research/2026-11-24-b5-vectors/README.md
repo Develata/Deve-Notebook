@@ -1,5 +1,7 @@
 # B5 Op v1 test vectors (L0, 2026-11-24)
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../../adr/0025-op-v1.md).
+
 - **What.** Bytes, `OpId`s, Ed25519 signatures, `RepoId`s and the G-1 enrolment digest for Op v1. They are encoded independently of any Rust code, from the signed-off spec ([1b-b5.md](../../work/1b-b5.md) r9, D35).
 - **Why first.** ADR 0024 and D35 require the canonical G-1 request and grant to be published before a grant encoder exists. This commit precedes the `deve-ledger` crate.
 - **How.** [`gen_vectors.py`](gen_vectors.py) parses the §F fixture table and G-1's fixed inputs from the spec Markdown, and encodes by §A.1–§A.6, §B.4 and §B.5. It uses `hashlib` for SHA-256 and `cryptography` 44.0.0 for Ed25519 (RFC 8032, deterministic). It does not use the throwaway fixture model or any Rust code. Run it from the repository root:

@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [README.md](../README.md)。
+
 > Record. Review of D67 (`160778b7d..e4618465d`: `00660fc46` deve-crdt, `1faa9dd21` deve-ledger, `e4618465d` deve-core; Codex-authored) by a fresh Opus subagent with the codex-reviewer charter. PASS, no blocker; it compared old and new code and found no changed answer. SHOULD_FIX 1, 2 and the NICE_TO_HAVE on `Views::tree`'s type were fixed by Codex in `b315104e9`; SHOULD_FIX 3 and 4 by Claude (bindings, the P5-5 cost note). The remaining costs (a full scan per list page, late export pages) are recorded for P5-7. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 **结论：PASS，无 BLOCKER。** 我把新旧代码逐段对照过（160778b7d 与 e4618465d），没发现任何答案发生变化。问题都在测试强度和文档上，下面列出 4 个 SHOULD_FIX 和 4 个 NICE_TO_HAVE。我没有 build，也没有跑任何测试。

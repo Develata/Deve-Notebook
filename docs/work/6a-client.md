@@ -1,6 +1,6 @@
 # Phase 6a: `deve-client`, one client's connection to a host
 
-- **Status:** contract, third version, after two reviews by Codex ([what they changed](#reviews-of-2026-12-26)). The implementation record below includes the follow-up review fixes. The owner decided O1 to O4 of the [open points](#open-points) and three more changes of `6a-editor.md` (D143).
+- **Status:** contract. See [decisions](#decisions-d143) for O1–O4 and [implementation record](#implementation-record) for evidence.
 - **Phase:** 6a. Decided by D141 and D143; the reason for the crate is in `6a.md`. This is the shared client crate of [ADR 0024](../adr/0024-remote-client-mode.md), decision 2. Its first module is `E5` of [`6a-editor.md`](6a-editor.md).
 - **Not repeated here:** what an answer of the host means for an edit, how an edit finds its own commit, names, resets and the marks after a crash are in [`6a-editor.md`, "Deve's adapter"](6a-editor.md#deves-adapter). The retry rules are [S2](2-s2.md) §1.7, the recovery order is [P6](2-p6.md#failures-part-8), the messages are the [wire document](2-p6-wire.md). This file says who does it, in which state, and at what cost. It covers host-signed mode only (D126 (9)): the client holds no key.
 
@@ -88,7 +88,7 @@ These are one case for the client: it holds bytes without a receipt and does not
 - **The size of a request is computed before it is queued.** One over S2's 16 MiB is not sent. It is `RequestTooLarge` here, as it would be from the host: `Paused` with the code until the user gives it up (`6a-editor.md`, the table of answers). A single character can meet this, since a base of 524,288 heads takes the 16 MiB by itself.
 - **When the connection's allowance for bytes is full,** the next request waits under `Paused` with a code of this crate. It says that nothing more can be sent until an open request is settled or the application ends. Requests that were given up and cannot be settled count too, for example under `AuthorNotBound`, and closing their document does not free them. So the queue has no promise to move on. Requests that wait get room in the order in which they came.
 - **A slow answer** is no loss (O2). After 10 s without one **every stream of the connection** is told `Paused`, not only its own, since no other call or push gets through. An acknowledgement and the opening of a stream count as calls. The client goes on waiting on the same connection until the user says "try now". The protocol client allows it: its read deadline begins with the first byte of a message (`transport/tracker.rs`).
-- **Closing a document or the application** waits for the disk, never for the host.
+- **`Document::close`** waits for the disk only. Before calling it, the desktop shell gives a healthy host up to one second and checks for unconfirmed undo or redo ([6b](6b.md#leaving-a-document), D152, D155).
 
 ## Streams
 
@@ -347,7 +347,7 @@ Never `deve-core`, `deve-ledger`, `deve-crdt`, `deve-render` or `redb`. `deve-pr
 | `session/link.rs` (`Link`) | stays. It carries one command, bound to a journal entry, a device key and at most three reconnects. This crate carries a session without end and no key. The order of recovery is the same, and P6 is the contract of both. |
 | `journal/`, `drafts.rs` | stay. A journal entry is on the disk before it is sent, and an editor's request never is (D131). |
 | heads paging (`session.rs`), "does the host end with this code?" (`ends` in `link.rs`) | both move to `deve-protocol::client` (O5). The paging then allocates the IDs once, for exactly `count`, as the wire document asks. Before that it checks `count` against `snapshot_bytes`, since the number is the host's. |
-| the translation in `tests/ipc_flows/editor.rs` | a fixture. Once the rows below run through this crate it goes, and its checks stay. |
+| the translation in `tests/ipc_flows/editor.rs` | replaced by the [adapter tests](../../apps/deve/tests/ipc_flows/adapter/) in `7d0277144`. All six bindings remain. |
 
 ## Planned rows
 
@@ -379,12 +379,12 @@ The tests are new files in `apps/deve/tests` against the real host, with the rel
 - damage seen by the connector beside a success and beside a failure, each as the first and as the second report, and by a connection; a 503 after the first report;
 - a host that ends right after each `hello`, and a stream that is reset or expires again and again, are tried with growing pauses; a queue that nobody empties keeps its bound.
 
-## Open points
+## Decisions (D143)
 
 | | Question | Answer |
 |---|---|---|
 | **O1** | One connection per repository and process, or one per open document? | **Decided (D143): one, shared.** A connection has room for four streams (8 MiB of windows, 2 MiB at least each), so four open documents, or three beside the file tree of 6b; a fifth is refused with a code. Both numbers are provisional limits of P6. Tabs that are not on screen can give their stream up later (6b). The price: while one document's call waits, the others see no change, since `deve-protocol`'s client has one call at a time. The host would take eight. One call that hangs pauses all of them (O2). One per document has no such wait, but reserves 25.8 MB each on the host and takes them from its 12. |
-| **O2** | `6a-editor.md` says that a call without an answer in time drops the connection. A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Decided (D143): yes, keep waiting,** with `Paused` after 10 s, and let "try now" drop the connection, with 10 s before the next. A local host that dies closes the socket. One that hangs is not woken by a second connection, which only takes a place. Not taken: Codex's proposal of a deadline that drops the connection by itself. A silent network peer is for the WebSocket item. |
+| **O2** | Should a call without an answer in time drop the connection? A dropped connection keeps its place on the host until its calls are done, so a client that reconnects during one slow write can fill all 12. Change it? | **Decided (D143): yes, keep waiting,** with `Paused` after 10 s, and let "try now" drop the connection, with 10 s before the next. A local host that dies closes the socket. One that hangs is not woken by a second connection, which only takes a place. Not taken: Codex's proposal of a deadline that drops the connection by itself. A silent network peer is for the WebSocket item. |
 | **O3** | Who writes the rejected record of S2? `rejected/` and its format belong to the CLI's journal, on Unix only. | **Decided (D143): this crate, in its own directory.** `deve request list` does not show it. Not taken: the format moved into a shared crate, which couples two stores for the sake of a list. |
 | **O4** | D141 names two dependencies. The table above has five more. | **Decided (D143):** the table is accepted. D141 is read as "of Deve's crates that hold behaviour". |
 | **O5** | Heads paging and `ends` are needed here and in the CLI. | **Decided** by the ordering session: both move to `deve-protocol::client`, in a commit of its own before this crate's first code, over `ErrorCode::disposition`. The sign that an acknowledgement is waiting goes there too. |

@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder's state, and how a file is published
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 how macOS is asked for open files (D151). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** [Phase 3](3.md) spec (D125, D129, D132, D151). See [build steps and evidence](3-build.md).
 - **Evidence:** the trials of file systems and editors ([RESULTS](../../experiments/projection-trials/RESULTS.md)); the model of a publish ([README](../research/2026-12-24-projection-publish/README.md)).
 - **Decided:** [D120, D125 and D151](3.md#decided).
 

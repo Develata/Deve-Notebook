@@ -1,5 +1,7 @@
 # P2a-1: fresh Opus review of Codex's redb backend (2026-12-06)
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Under review:** branch `p2a1-redb-backend` against `af53295da`, by Codex (`gpt-6.2-sol`, xhigh).
 - **Verdict: PASS / no blocker,** with 3 should-fix and 6 nice-to-have.
   - Its own differential: 144 random histories with small limits, raises, batches, a reopen after every step, redelivery and a final rebuild, all equal to the reference.

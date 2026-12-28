@@ -1,5 +1,7 @@
 # 验收矩阵第 1–3b 批：独立审查记录
 
+> 历史记录。现行范围与状态见 [acceptance/README.md](../../acceptance/README.md)。
+
 - 日期：2026-12-17。实现：Codex（gpt-6.3-astra，high）。审查：每轮一位新开的 Opus（跨模型、对抗性，只拿中性材料）。接收：Claude 重跑验收命令和负对照。
 - 合入 main：`292bd905a`（批次 1 `78c4ece56`，批次 2 `5b0340733`，修复 `8b7d2be79`、`424e5058b`、`0e3da0626`）。
 

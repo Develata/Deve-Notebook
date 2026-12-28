@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Independent review of P5-3 (Codex-authored, `08c3557d9..6bae8aff7`) by a fresh Opus subagent with the codex-reviewer charter. Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
 
 # P5-3 review (Opus, independent, adversarial): `08c3557d9..6bae8aff7`, branch `p5-3-reporting-entry`

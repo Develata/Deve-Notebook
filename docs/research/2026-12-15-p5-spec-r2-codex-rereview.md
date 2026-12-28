@@ -1,5 +1,7 @@
 # P5 spec r2: codex-reviewer's re-review
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-15) of `docs/work/2-p5.md` r2 at `b33ac3959`, against r1's findings. Verdict: BLOCK (second blocker round): 3 blockers on owner items 4, 6 and 8; of r1's 21 findings, 10 resolved, 11 partly; 7 new should-fixes or nits. By the stop rule, the next step is the owner's.
 
 **BLOCK。r2 仍不具备签署条件。** 原来的事务回滚、损坏处理和逐字符事件展开问题已经得到实质修复，但仍有三项阻塞签署，其中一项由 r2 新增的 diff 方案引入。

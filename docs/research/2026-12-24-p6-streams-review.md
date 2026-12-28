@@ -1,5 +1,7 @@
 # Review of P6 part 9: the streams
 
+> Historical record. For current scope and status see [work/2-p6.md](../work/2-p6.md).
+
 - **What was reviewed:** the 13 commits of P6 part 9 on `main` that run pushes, answer `hello` on the I/O thread, let a client give up its wait (`event_or`) and set the replica and codec budgets, against `docs/work/2-p6.md`, `2-p6-9.md` and `2-p6-wire.md`.
 - **Reviewer:** Codex, read-only, on a bundle of the difference and the final tree (D113). It built and ran nothing. Its counterexamples come from the code paths and the encoded lengths. The bundle held neither `deve-ledger` nor `deve-crdt` whole.
 - **Result:** 12 findings called blockers, two should-fixes, three points to verify and a table of tests that would miss a fault. Its report is in Chinese and is not copied here.

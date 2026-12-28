@@ -1,5 +1,7 @@
 # Independent review of the first draft (2026-12-22)
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 A fresh Opus agent, given the draft, its sources and the contracts, without the author's doubts. Same model family as the author, so not a cross-model review. Its report follows, unchanged except for local paths. Section and line references are to that first draft, which knew only the named form.
 
 # Review: deriving `B` from `C` (`2026-12-22-stale-base/README.md`)

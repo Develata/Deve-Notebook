@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of P5-6 branch A, the session (D69), `3db500568..4fd02efc7`, all written by Claude, by `codex-reviewer` (`gpt-6.3-astra`, max, read-only, on an archive of the commit). BLOCKED: one blocker, B1, an acceptance row whose outcome contradicted a test it binds (the code was right). B1, S1 to S4, N1 and N2 were fixed by Claude in the next commit; V1's evidence is in the work item's record. The review is in Chinese, as the reviewer wrote it.
 
 # 审查发现

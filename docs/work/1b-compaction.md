@@ -1,6 +1,6 @@
 # Phase 1b anchors, epochs and compaction (B4 spec, draft r2)
 
-> **Superseded as a 1b item by D31.** The epoch protocol moved to rules v2. This draft and its reviews are input to [epochs-v2.md](epochs-v2.md); rules v1 keeps only anchors (`1b.md`, B4).
+> Superseded design for the first release. See [ADR 0028](../adr/0028-deleting-old-history.md) and [local deletion](5b-cut.md) (D167).
 
 Status: **draft r2, awaiting cross-model re-review and owner sign-off** (`1b.md`, B4). No implementation starts before both. The r1 review rejected the draft with 11 blockers ([record](../research/2026-11-22-compaction-spec-r1-codex-review.md)). "Changes in r2" at the end maps every finding to its fix.
 

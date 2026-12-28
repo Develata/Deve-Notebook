@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Narrow re-review of Claude's fixes (`069f4eb8d..d078f195d`) by `codex-reviewer` (`gpt-6.3-astra`, max, read-only). BLOCKER (B2): the antichain shortcut in `deve-ledger`'s maxima could cost a probe per ordered pair where the old rule needed none. Replaced in `d5305b61a`, which the next review blocked too. The tree commands' meaning, the delete's order and the restore's erratum passed. The should-fixes are in `d5305b61a`, `a5c3967d0` and `69bbbbad7`. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # 审查结论

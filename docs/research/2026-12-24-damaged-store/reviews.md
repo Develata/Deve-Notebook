@@ -1,5 +1,7 @@
 # Reviews
 
+> Historical record. For current scope and status see [work/2-damaged-store.md](../../work/2-damaged-store.md).
+
 ## The first version
 
 The first version (`cf02f6092`) checked each page against its parent, by a patch of redb. Codex reviewed it twice on 2026-12-24, `gpt-6.3-astra` at max, read-only, with neutral briefs: once the proofs and the patch, once our own code, the experiment and what was given up. It read source; it ran nothing. Both ended with blockers. The author checked those named here in the source, and tried the first one.

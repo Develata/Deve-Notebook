@@ -1,5 +1,7 @@
 # 数学公式覆盖实测（2026-12-21）
 
+> 历史记录。现行范围与状态见 [work/6a-render.md](../../work/6a-render.md)。
+
 问题：所有者以数学为专业，公式支持必须足够好（D87）。RaTeX 现在离这个要求有多远，缺口怎样补？
 
 方法：[`corpus.txt`](corpus.txt) 共 115 条，每行 `类别|公式`，编号从 000 起；按概率论、大偏差、随机图与渗流的写法，加上 amsmath、mathtools、amssymb 等常用命令手写，不取自任何论文。同一条分别交给 RaTeX 0.1.16（解析、布局、输出 PNG）、KaTeX 0.19.1（只看是否报错）和 TeX Live 2026 的 pdfLaTeX（参考图），再由 Claude 把 RaTeX 与 LaTeX 的图逐条并排目视比较。

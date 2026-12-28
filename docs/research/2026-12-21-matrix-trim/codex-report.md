@@ -1,5 +1,7 @@
 # Acceptance matrix study
 
+> Historical record. For current scope and status see [acceptance/README.md](../../acceptance/README.md).
+
 **Recommendation — merge 50 rows, retain the execution guarantees, simplify the schema, and eliminate duplicate CI execution.** At the studied revision, this reduces the matrix from **503 to 453 rows**, preserves all 491 distinct configured Rust test keys, and leaves all 150 planned rows visible. The larger maintenance saving comes from removing repetitive metadata. The larger runtime saving comes from CI integration.
 
 Keep nextest, exact execution evidence, command bindings, and local reuse under D77. I would reject a blanket deletion of existing library and engine rows.

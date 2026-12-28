@@ -1,5 +1,7 @@
 # Text/sequence CRDT algorithms for concurrent Markdown editing (algorithmic foundations; R2, R10, algorithmic part of R1/R9)
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../../../adr/0025-op-v1.md).
+
 Research date: 2026-11-18. Evidence labels used in every bullet:
 - **[V]** verified: I read the primary text (Eg-walker arXiv:2409.14252v1 PDF and Fugue arXiv:2305.00583v3 PDF, extracted with pdftotext).
 - **[A]** abstract/landing-page level only (page summary, full paper not read).

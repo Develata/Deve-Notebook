@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Independent review of P5-4 (Codex-authored, `c75f22a6a..52729eb09`) by a fresh Opus subagent with the codex-reviewer charter. Its should-fixes S1–S4 and the small items were fixed by Codex in `65f363cb6`, checked in the [re-review](2026-12-17-p5-4-opus-rereview.md). Local paths are shortened; links point to the files in the repo, whose line numbers may have moved since.
 
 # P5-4 review: c75f22a6a..52729eb09 (Opus, independent adversarial, read-only)

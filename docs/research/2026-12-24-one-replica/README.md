@@ -1,5 +1,7 @@
 # One text replica for judging and reading: the evidence
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 For [the parked spec](../../work/2-one-replica.md) (D109 step 2, parked by D110). Code is cited at `cb827c11d`.
 
 | File | What |

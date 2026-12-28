@@ -1,5 +1,7 @@
 # The undone ops and a tree's undo state by one pass
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Proofs of Theorems 9 and 12 of the [record](README.md), with its definitions and marks. Status
 **plausible_but_unaccepted**. A second model family found the induction of both to hold. It had not seen the present
 wording of the costs.

@@ -1,5 +1,7 @@
 # Movable-tree CRDTs, P2P sync protocols, op integrity/authentication, and topology (R3, R7)
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../../../adr/0025-op-v1.md).
+
 Research date: 2026-11-18. Tags: **[V]** = verified (I read the primary source text or spec myself), **[S]** = secondary (seen only in a search snippet, a small-model page summary, or a vendor/third-party copy), **[I]** = my inference, **[U]** = unverified / not found.
 
 Access notes: `loro.dev/blog/movable-tree` returned 403 to WebFetch; I read a plain-text proxy copy (r.jina.ai) of the same page. The Kleppmann move-op PDF and BFT-CRDT PDF were downloaded and read with `pdftotext`. Several WebFetch results are small-model summaries of a page; these are tagged [S] where I rely on a detail I could not cross-check.

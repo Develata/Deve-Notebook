@@ -1,5 +1,7 @@
 # Deleting old history on one device alone
 
+> Historical record. For current scope and status see [adr/0028-deleting-old-history.md](../../adr/0028-deleting-old-history.md).
+
 2026-12-29, by Claude. It checks [draft 5](../../work/5b-cut.md) of the spec. Status: a proof under the conditions named here, and a random search. Gemini (`gemini-helium-high`) reviewed it once: it found lemma 1 right, and four cases that lemma 2 did not name. They are named now. No second look.
 
 **Assumed, not proved here:** a safe start with the ops after it gives the same text, authors and undo as the full history ([study](manual-cut.md), "proof debt"). Everything below is only about who still has which op.

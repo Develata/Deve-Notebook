@@ -1,5 +1,7 @@
 # Review of the text replica's charge
 
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 - **What was reviewed:** the change of D106 at `cbe999f42`: `heap_bytes` in `deve-crdt`, its use in `deve-ledger`, and the text in `docs/work/2-p5.md` and `2-p6-9.md`.
 - **Reviewer:** Codex (`gpt-6.3-astra`, max), read-only. The author was Claude, so this is the cross-model review that was owed.
 - **Asked for:** an allocation nobody counts, a sum of the LRU that drifts, a state reused after a rollback, or a claim in the text that an input refutes.

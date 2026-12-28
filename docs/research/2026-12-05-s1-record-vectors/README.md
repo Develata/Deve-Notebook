@@ -1,5 +1,7 @@
 # S1 request-record vectors (2026-12-05)
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 Byte vectors for S1 §3's request records: the `requests` value and every `request_chunks` key and value, with the receipt fingerprint. S1 §3 makes such vectors a condition of the freeze: "with independently reproduced byte vectors, before any store that is not a test store is written".
 
 - **The first version** was encoded from S1 and S2's text alone, and listed fourteen places, U1–U14, where that text did not fix the bytes.

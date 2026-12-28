@@ -1,5 +1,7 @@
 # The work of a load in forked histories (D114, part 3)
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Baseline `1852f6e3d`. Status **plausible_but_unaccepted**. Another model family read this record twice and rejected it
 twice. The study was then closed by claiming less, not by a third review (§8 says what was read and what was not). It
 replaces the partial record of the same name and changes no decision.

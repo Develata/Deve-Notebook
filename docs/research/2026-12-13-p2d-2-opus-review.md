@@ -1,5 +1,7 @@
 # P2d-2: the fresh Opus review
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 A fresh Opus subagent (`general-purpose`, `model: opus`), 2026-12-12, given the `codex-reviewer` charter and a neutral bundle: the spec section, the commit, Claude's acceptance results and three mutation checks, no author's verdict. Scope: commit `183335a59` against base `ba89b01b4`. Its report follows, verbatim except that scratch paths are shortened. Its four SHOULD_FIX items were fixed by Codex in `cd26576ec`; see `docs/work/2-p2d.md`, "Implementation record", "P2d-2".
 
 ---

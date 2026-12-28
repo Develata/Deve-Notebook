@@ -1,6 +1,6 @@
 # Phase 6a: `deve-editor`, the model of editing one document
 
-- **Status:** `E0` through [E3](#layout-commands-e3) are built on the integration branch. The independent reviews of the E1 repairs and E2 found additional cases, repaired and [checked again](#the-integrated-editor). Three cross-model reviews of the interface found 14, 12 and 13 blockers, and this version answers the last ([record](#record-the-reviews-of-2026-12-25)). The owner decided its questions (D126), also that there is no fourth review: each rule of the editor that the third one changed has a test and a control, and the rules for the adapter wait for `E5`. The host interface below is the contract, and `E1` is its code.
+- **Status:** E0–E3 are built. [E5](6a-client.md) lives in `deve-client`. [Composition](#composition-open) waits for platform probes. See [decisions](#what-the-owner-decided) and [integration evidence](#the-integrated-editor). D126 requires a test and control for each editor rule changed by the final interface review.
 - **Phase:** 6a ([roadmap](../roadmap.md)). The sibling item for layout and rendering is `6a-render.md`.
 - **Base:** `main` at `4341751f6`, merged with `b8da0602c`.
 
@@ -17,7 +17,7 @@
 | `E2` | Selection and source commands: insert, delete, move, line commands, the Enter rules, syntax commands as target-state intents (ADR 0022 §6). What needs the parse is computed by R7 of `deve-render`; here is the way in (["Commands"](#commands-e2)). | `E1` |
 | `E3` | Everything that needs a layout: visual lines, hit testing, reveal, pointer selection | `6a-render.md`, "Interface" |
 | `E4` | Composition | the probes on real devices (D68, D112) |
-| `E5` | Deve's adapter over `deve-protocol` for host-signed mode, outside this crate, and its tests against the real host | `E1`, and a place for it (["What others must decide"](#what-others-must-decide)) |
+| `E5` | Deve's adapter over `deve-protocol` for host-signed mode, outside this crate, and its tests against the real host | `E1`, and [the shared client](6a-client.md) |
 
 **Not here:** layout, drawing and hit testing (`deve-render`), windows and input method bridges (6b, 7, 8), Markdown parsing, the outbox and signing (ADR 0024) with the adapter for device-signed mode and what the interface still needs for it ([open](#device-signed-mode-is-open)), several carets, an author gutter, and any network, file, thread, clock or random source.
 
@@ -956,11 +956,11 @@ methods. This is a library check. The joint matrix row belongs to 6a.
 
 ## Planned rows
 
-They are not in `docs/acceptance/flows.toml` yet: they come with `docs/work/6a.md`, which is the orchestrator's (["What others must decide"](#what-others-must-decide)).
+See the [matrix](../acceptance/flows.toml) for current bindings and state.
 
 Only promises at an outward surface, build boundaries and the roadmap's own gate get a row (D86). The behaviour of the editor itself is held by plain tests. The replay row is on the surface `library` because ADR 0026 and the roadmap name that proof as a gate.
 
-All have phase `6a`, due `6a-editor`, state `planned` and mode `automated`.
+The plan uses phase `6a`, due `6a-editor` and mode `automated`.
 
 | Row | Surface, lane | Outcome |
 |---|---|---|
@@ -980,12 +980,12 @@ All have phase `6a`, due `6a-editor`, state `planned` and mode `automated`.
 | `docs/acceptance/flows.toml` | with `6a.md` | the rows above |
 | `docs/architecture.md` §5 | now, by the orchestrator | the crate `deve-editor` and its interface. §5 allows a dependency on `deve-model`; this item does not use it. |
 
-## What others must decide
+## Interfaces with other items
 
 Outside this item's files:
 
 1. **`docs/work/6a.md`,** the phase plan that the acceptance lint needs, and the `due` entry.
-2. **Where Deve's adapter lives.** It needs `deve-editor` and `deve-protocol`, and the desktop, Android and iOS clients share it (ADR 0024, decision 2). Neither crate may depend on the other, so it is either a new small crate or a module of the first shared client crate. A new crate needs a reason in a work item. `E5` can start in the tests of whichever is chosen.
+2. **Deve's adapter** lives in [deve-client](6a-client.md) (D141, D143). All native shells share it. Neither `deve-editor` nor `deve-protocol` may depend on the other.
 3. **The outside host fixture** of ADR 0026's gate links the renderer too. Its [library check](#an-outside-render-host-adr-0026) is built. Registration belongs to 6a as a whole.
 4. **The device-signed adapter** (["Device-signed mode is open"](#device-signed-mode-is-open)) needs an item of its own in Phase 5 or 6, and with it `Waiting`.
 
@@ -1392,7 +1392,7 @@ The 19 controls of `E1` that change `src/editor/input.rs` ran again at `610fecd2
 
 ### The editor and the Unix host
 
-On 2026-12-25 the E1 fixes at `f15950ee8` were exercised with P6 at `fa7983ca9`. The host's existing [IPC suite](../../apps/deve/tests/ipc_flows/editor.rs) links `deve-editor` only as a dev-dependency. This lets it run the editor and the real host without adding an engine dependency to the editor. The product host carries no editor code or new allocation. The fixture uses a store in its own directory, the Unix socket, real commands and receipts, and a second connection for `view.get`. Every displayed snapshot gets its names and heads from this read. The four E1 cases issue single-op requests.
+On 2026-12-25 the E1 fixes at `f15950ee8` were exercised with P6 at `fa7983ca9`. The IPC suite at that revision (`editor.rs`, since replaced by [adapter tests](../../apps/deve/tests/ipc_flows/adapter/)) links `deve-editor` only as a dev-dependency. This lets it run the editor and the real host without adding an engine dependency to the editor. The product host carries no editor code or new allocation. The fixture uses a store in its own directory, the Unix socket, real commands and receipts, and a second connection for `view.get`. Every displayed snapshot gets its names and heads from this read. The four E1 cases issue single-op requests.
 
 - **B10.** Start with `ab`. Under a one-byte limit, typing `cd` makes two edits of one intent. The user gives up on the second. If the editor sees `d` before asking for undo, the read after undo is `ab`. Otherwise it is `abd`, both when the second edit has committed already and when it commits after undo. All three redos restore `abcd`. Undo follows its base (S2 §2.4).
 - **Restoring the suffix.** The host accepts `hel` after the user gives it up. Putting back the other part `lo` yields `hello`. The first part keeps its mark. After stopping the host and reopening the same store, the text, runs, authors and heads all agree.

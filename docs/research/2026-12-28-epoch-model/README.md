@@ -1,5 +1,7 @@
 # Reclaiming old history · keep the replay, move the signatures
 
+> Historical record. For current scope and status see [adr/0028-deleting-old-history.md](../../adr/0028-deleting-old-history.md).
+
 **Take C2 to independent review.** Seal a named ledger cut and keep the complete local replay history.
 The owner signs once all continuing writers have fenced their reads and writes.
 A device can then remove old frames under separate, exact archive receipts.

@@ -1,5 +1,7 @@
 # P5-7: what a full replay costs, counts first (2026-12-22)
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Status: **the counts are final. The times are provisional**, taken with a load average of 11-17 and 2 samples each (4 where stated). The quiet run of 10 samples each is still to come, and so is the container figure for item 1.
 
 ## Setup

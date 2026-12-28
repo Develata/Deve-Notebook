@@ -1,5 +1,7 @@
 # P2c-1 negative controls on `b31e8d9ec`
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 Each a temporary product edit, the tests run, the file restored with its SHA-256 checked.
 
 ## D text: load_text through the ordinary apply

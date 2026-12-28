@@ -1,5 +1,7 @@
 # P2c-0 negative controls
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 Run by `negative-controls.py` on `0c5d9de58`. Each is a temporary edit, reverted, with the source's SHA-256 checked equal.
 
 ## A1-text cover ignores past

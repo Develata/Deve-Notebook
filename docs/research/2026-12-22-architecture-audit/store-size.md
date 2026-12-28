@@ -1,5 +1,7 @@
 # Store size per op
 
+> Historical record. For current scope and status see [README.md](../../README.md).
+
 Evidence for finding 6. It describes the store's shape. It is not an acceptance result, and no gate uses it (D68).
 
 - **Stores.** Written on 2026-12-22 by P5-7's bench on the Mac, from the branch `p5-7-charge`:

@@ -1,5 +1,7 @@
 # P2c-0 evidence
 
+> Historical record. For current scope and status see [work/2-s1.md](../../work/2-s1.md).
+
 For `docs/work/2-p2c.md`, "Implementation record", P2c-0.
 
 - `acceptance.sh`, `acceptance.out`: every acceptance command on `0c5d9de58` (P2b's inherited `deve-ledger` and `cargo tree` commands included), run by Claude in the worktree, with exit codes; the profile overrides found in the environment and cargo config (none); the release run's `--list` and per-name results; the release profile; the watchdog's negative control run alone (`P2C_WATCHDOG_CONTROL=1`) under an outer 60 s limit, and its `#[should_panic]` sibling alone.

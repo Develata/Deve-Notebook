@@ -1,5 +1,7 @@
 # Handoff: desktop input probe, step 1 — map the roadmap's questions to StickyMD's existing evidence
 
+> Historical record. For current scope and status see [work/6b.md](../../work/6b.md).
+
 ## Goal
 
 Deve-Notebook's roadmap has a desktop input probe that must finish before Phase 6a freezes its composition (IME) interface. The owner decided (D64, 2026-12-17) that the probe first maps its questions to the evidence StickyMD already has, and only then fills the gaps. The roadmap's earlier note that StickyMD's IME and latency were untested dates from 2026-11-19 and is out of date. This step is read-only research: produce the map and the list of gaps, so the owner can decide what step 2 measures.

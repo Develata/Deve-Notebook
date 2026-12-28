@@ -1,5 +1,7 @@
 # P0: the replay cost of inserts at position 0 (2026-12-02)
 
+> Historical record. For current scope and status see [README.md](../README.md).
+
 Phase 2's P0 (`docs/work/2.md`) measured B6.4's open follow-up: a run of inserts at position 0 looked quadratic during a rebuild (`1b-b6.md`).
 
 **Result: reproduced and located.**

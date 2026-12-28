@@ -1,5 +1,7 @@
 # B5 fixture model (2026-11-23/24)
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../adr/0025-op-v1.md).
+
 A throwaway Python model of the Op v1 validation pipeline (`docs/work/1b-b5.md`, §A.7 and Part B). It was used to check the fixture table (§F) before each cross-model review. It lived in the session scratchpad and is not in the repository. **P3 in `deve-ledger` is the binding test** (D34), and this record is evidence for the reviews, not a gate.
 
 ## What it modelled

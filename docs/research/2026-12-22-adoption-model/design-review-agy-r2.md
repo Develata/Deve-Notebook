@@ -1,5 +1,7 @@
 # Narrow re-review of the design note
 
+> 历史记录。现行范围与状态见 [work/adoption.md](../../work/adoption.md)。
+
 Antigravity CLI, `gemini-helium-high`, read-only, 2026-12-22, on `DESIGN.md` at `ab270e078`. Verbatim, with local links shortened.
 
 **结论：未通过，存在 2 个 `BLOCKER`（B2 树 `Move` 干扰检测漏报；B6 §7.1 第 5 条 P1(c) 的全序定义存在歧义）。** B1、B3、B4、B5 已关闭（附少量 `SHOULD_FIX`）；`ADOPT` 规则结论与 C3 视图闭包性质均经核查成立。

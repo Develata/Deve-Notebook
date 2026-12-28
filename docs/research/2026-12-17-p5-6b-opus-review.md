@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Review of P5-6 step 2's whole-draft diff v1 (`1316a23db`: `crates/deve-core/src/diff.rs` and its tests; Codex-authored, `gpt-6.3-astra` high) by a fresh Opus subagent with the codex-reviewer charter. PASS, no blocker: it proves the builder equivalent to `diff_v1.py` on every input. Its SHOULD_FIX (panics in the single writer) and the approved NEEDS_VERIFICATION and NICE_TO_HAVE items were fixed by Codex in `a69e9b46f`, together with the orchestrating session's decision on item 11 (the self dev-dependency); the `sha2` dev-dependency's reason is in 2-p5.md's step 2 record. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 **结论：PASS。** 我没有找到 BLOCKER。`1316a23db` 的 diff 在每一种输入上都与 `diff_v1.py` 等价。依据是下面的证明，抽样结果只作佐证。有一项 SHOULD_FIX：产品代码里有多处 panic，必须在 step 3 把 diff 接进 `doc.edit` 之前改成错误。其余都是 NICE_TO_HAVE 或 NEEDS_VERIFICATION。

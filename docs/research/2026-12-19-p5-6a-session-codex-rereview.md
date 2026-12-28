@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. Narrow re-review of P5-6 branch A's fixes, `4fd02efc7..c7c09e29b`, by `codex-reviewer` (`gpt-6.3-astra`, max, read-only, on an archive of the commit). PASS, no blocker. F1 to F4 were fixed by Claude in the next commit and not reviewed again; F5 is older than the branch and left. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 # 审查发现

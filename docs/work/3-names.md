@@ -1,6 +1,6 @@
 # Phase 3 spec: names, directories, and files that are not documents
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125), and on 2026-12-27 the rule for a bad line in `.deveignore` (D151). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** [Phase 3](3.md) spec (D125, D129, D132, D151). See [build steps and evidence](3-build.md).
 - **Evidence:** the tables "Names", "Which file it is" and "How editors save" of the trials ([RESULTS](../../experiments/projection-trials/RESULTS.md)); [the model of names](../research/2026-12-25-projection-names/README.md), for [what a scan finds](#what-a-scan-finds), [a file is gone](#a-file-is-gone) and [what the ledger does](#what-the-ledger-does-to-the-folder). The rest of this file has not been modelled.
 
 Three rules carry the rest:

@@ -1,5 +1,7 @@
 # P4b code review: Claude's check of the Opus findings
 
+> Historical record. For current scope and status see [work/2-p4b.md](../../work/2-p4b.md).
+
 - **Reviewer:** a fresh Opus `general-purpose` subagent with a neutral brief: the spec, the diff `5e1786018..6b5eff949` and the acceptance evidence, with no author verdict. It ran 1163 s. **Verdict: PASS / no blocker,** with 2 should-fix, 1 needs-verification and 10 nice-to-have findings. It also checked a merge with `main`, P2b included: no conflict, `cargo check` passes, and `deve`'s library tests pass, 79/0.
 
 | # | Class | Holds? | Evidence | What was done |

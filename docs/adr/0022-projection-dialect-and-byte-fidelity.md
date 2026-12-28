@@ -1,16 +1,9 @@
 # 0022. Projection dialect: standard Markdown, byte-faithful files
 
 - Status: Accepted (owner, 2026-11-19, at r5; decision D24)
-- Amended: 2026-12-25 (D125, with Phase 3's spec): byte equality (§1); `F_B`, ambiguity, and two limits of an external edit (§2); observed versions and the 16 MiB (§3); their gates. Each place names D125.
-- Amended: 2026-12-25 (D132): one limit across the line-ending searches of a save (§2 and its Phase 3 gate).
 - Date: 2026-11-19
-- Revision: r5. Four GPT-6.2 adversarial reviews shaped it:
-  - r1: 19 findings (`docs/research/2026-11-19-adr0022-codex-review.md`);
-  - r2: 12 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-codex-delta-review.md`);
-  - r3: 13 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-r3-codex-review.md`);
-  - r4: 11 new findings, verdict BLOCK (`docs/research/2026-11-19-adr0022-r4-codex-review.md`).
 - Product rules: the owner confirmed them as decision D23. They cover remote fetch, `mailto`, mid-line display conversion, `$` whitespace, duplicate footnotes, non-activatable targets and non-UTF-8 recovery.
-- Scope: from r4 on, this ADR states decisions and properties a test can falsify. Mechanisms are listed as items the Phase 3 and Phase 6a work must define. The reviewers' counterexamples are required gate cases there.
+- Scope: this ADR states decisions and properties a test can falsify. Mechanisms are listed as items the Phase 3 and Phase 6a work must define. The reviewers' counterexamples are required gate cases there.
 
 ## Context
 
@@ -90,9 +83,9 @@ The ledger is the only authority, and Markdown files are its projection (`docs/a
       - Bytes found in the backup path: only an explicit recovery resumes.
     - The host's own output is never ingested as an external edit.
     - **Constraints on Phase 3.** Architecture §6's check of the file's path is unchanged. Recovery alone never advances a publish record.
-    - **Phase 3 must define:**
+    - **Recovery cases** ([publication](../work/3-publish.md) and [intake](../work/3-intake.md)):
       - **States of the file's path at recovery.** It may hold the version this swap wrote (`N`), the last published version (`B`), a new valid `V`, invalid bytes, or nothing; a later pending version `N₂` may already be queued.
-      - **Windows.** `ReplaceFileW` error 1177.
+      - **Windows (6b, D125).** `ReplaceFileW` error 1177.
       - **Before the first publish.** The path may already be occupied before the document's first successful publish, so there is no last written Frontier. Phase 3 defines the base and the binding, and no `edit_base` may be fabricated.
       - **No publish pending.** A tracked file that turns non-UTF-8 while no publish is pending.
       - **Durability.** The point at which a pause is durable, and what may not advance before it.
@@ -186,7 +179,7 @@ The dialect is defined by specifications, not by parser flags; comrak is the cur
   - A remote `http(s)` image shows its alt text and URL with an explicit load action.
   - Mermaid diagrams load nothing remote.
   - This rule changes legacy behaviour: the legacy image widget loaded `src` on render.
-- **Failing widgets.** A recognized construct that fails to render, such as a broken diagram, shows its source with an error mark. Math renders what it can, and shows unknown commands and unreadable parts as red source, with an error mark (amended 2026-12-21, D84, ADR 0021); math of which nothing renders shows its source. It creates no text Op, and other blocks render normally.
+- **Failing widgets.** A recognized construct that fails to render, such as a broken diagram, shows its source with an error mark. Math renders what it can, and shows unknown commands and unreadable parts as red source, with an error mark (D84, ADR 0021); math of which nothing renders shows its source. It creates no text Op, and other blocks render normally.
 
 ### 6. App edits are minimal, target-state intents
 
@@ -266,7 +259,7 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
     - An overflow table cell is visible in diff, including on the deleted side.
     - The keyboard reveal works in a read-only view.
     - NUL is distinguishable from a real U+FFFD at the same source offset.
-  - **Failing widgets.** A failing diagram shows its source. Malformed math renders what it can and shows the rest as red source with an error mark; if nothing renders, it shows its source (amended 2026-12-21, D84).
+  - **Failing widgets.** A failing diagram shows its source. Malformed math renders what it can and shows the rest as red source with an error mark; if nothing renders, it shows its source (D84).
   - **Activation.**
     - `javascript:` links are not activatable, including through `\href`.
     - A `#t` fragment stays in the current document.
@@ -275,7 +268,7 @@ Ops store text. The dialect governs rendering and generation only. Op v1 carries
     - A target that changes between the check and the open fails safely.
     - `//host` links are not activatable, and `//host` images have no load action.
 - **No automatic remote requests.**
-  - When: Phase 6a. If a read-only web view is adopted, Phase 5 runs this gate before the view is first exposed, together with the safe-view, activation and reveal gates.
+  - When: Phase 6a. Phase 7 runs this gate (D154) before the view is first exposed, together with the safe-view, activation and reveal gates.
   - What is counted: requests for URLs that need a gesture, whatever their host, observed in both the client and the server.
   - The four controls:
     - an absolute HTTPS image on the deployment's own host;
@@ -345,28 +338,19 @@ Other consequences:
   - Raw HTML outside the allowlist is shown as text.
   - The app never generates private schemes.
 - **Follow-ups this ADR does not decide:**
-  - Attachments: repository attachments are referenced by relative path; their storage and naming need a separate decision.
+  - Attachments: repository attachments are referenced by relative path; the built-in sync module keeps them outside the ledger (D160). Its spec and naming are separate.
   - Link-to-ID binding and rewriting links on rename (survey R3). That decision must define:
     - what happens when a target is renamed and its old path is reused;
     - what happens when a bound target disappears, or a target is ambiguous;
     - what happens when two devices disambiguate case collisions differently;
     - what a relative-link activation opens once identity binding exists.
-  - Phase 3: losing candidacy and the non-UTF-8 recovery transitions (§3).
   - Phase 6a: the equals-line join's rules (§6).
   - The repository macro file for math (survey R4).
-  - The exact ignore syntax (Phase 3).
+  - See [Phase 3 names](../work/3-names.md) for ignore syntax and §3 for recovery and loss of candidacy.
 - **comrak.**
   - The adapter is pinned per release. After an adapter change, the conformance differences are regenerated as a proposal (§4).
-  - comrak 0.59 shifts source positions after a leading reference definition; 1.0.0-rc.1 fixes it (`docs/research/2026-11-19-stickymd-sharing.md`). Live rendering needs exact positions, so O5 should move to comrak 1.0 once it is stable.
-- **On acceptance.**
-  - `docs/architecture.md` §2 gains an invariant: "After each successful publish, a projected file contains only the document text at that Frontier, byte for byte; no machine state, no normalization."
-  - **Architecture §6.**
-    - It takes the non-UTF-8 properties and the line-ending ingestion rule.
-    - Its publish rule changes only when Phase 3's recovery design lands. Nothing is published before Phase 3, so the gap is empty.
-  - **Roadmap.**
-    - The Phase 3 and 6a gates take the checks above.
-    - Phase 5 takes the remote-request, safe-view, activation and reveal gates if the read-only web view is adopted.
-    - Phase 5's empty-directory restore also checks the non-UTF-8 versions not yet discarded.
+  - Live rendering needs exact source positions. Use comrak 1.4.0 subject to the conformance counts above (D127). Version 0.59 shifts positions after a leading reference definition.
+- Architecture invariant 10 covers byte equality at publication (D129). Architecture §6 covers ingestion and recovery.
 
 ## References
 
@@ -376,9 +360,6 @@ Other consequences:
 - docs/research/2026-11-19-competitor-survey.md (§1)
 - docs/research/2026-11-19-stickymd-sharing.md
 - docs/research/2026-11-19-competitor-bench/
-- docs/research/2026-11-19-adr0022-codex-review.md
-- docs/research/2026-11-19-adr0022-codex-delta-review.md
-- docs/research/2026-11-19-adr0022-r3-codex-review.md
 - docs/research/2026-11-18-decision-log.md (D21, D23, D125)
 - docs/plan/10_rendering.md, docs/plan/03_storage/authority.md (§2.5), docs/acceptance-cases/03_rendering.md, docs/acceptance-cases/12_tech_release.md (legacy behaviour inventory)
 - legacy/v0: docs/plan/00_engineering_constitution.md, docs/plan/02_positioning.md, docs/plan/17_tech_stack.md

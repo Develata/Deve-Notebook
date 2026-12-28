@@ -1,5 +1,7 @@
 # Why a limit on ops does not bound a load
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Proof of Theorem 11 of the [record](README.md), with its definitions and marks. Status **plausible_but_unaccepted**. A
 second model family found the proof to hold and the conclusion to need two more premises, which are here now and
 unread since: one undo that is admitted, and any number of siblings.

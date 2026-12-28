@@ -1,5 +1,7 @@
 # Other ways to find or keep covers
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Belongs to §4 of the [record](README.md), with its definitions and marks. All of this is about covers alone. None of
 it says anything about the ranges of deletes in a text, and none bounds a load.
 

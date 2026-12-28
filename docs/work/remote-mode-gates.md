@@ -1,6 +1,6 @@
 # Remote mode acceptance gates (ADR 0024)
 
-The executable detail behind the outcome gates in ADR 0024 "Consequences". It moved here from the ADR at r4, after review finding N1: an ADR keeps the decisions, a work item keeps the scripts.
+These scripts exercise the outcome gates in ADR 0024.
 
 - **Lands with:** the desktop shell (roadmap Phase 6), and Android and iOS/iPadOS (Phase 8; iOS added by D58).
 - **Docs it updates:** this file, and the Phase 6 and Phase 8 gate lines in the roadmap.
@@ -25,7 +25,7 @@ A remote client edits through WS. Its ops carry its own device signature and the
 - **Compound commands:**
   - A response arrives partially, then the connection drops.
   - One op lacks a parent, and the parent arrives later.
-  - The command commits, the device is revoked, and the device retries.
+  - The command commits and the device is revoked. A retry before a new grant yields no receipt. After a new grant retry the frozen request (D163).
 
   Expected: the entry is deleted only on the terminal receipt for the whole request.
 - **Backup restore:**
@@ -67,9 +67,9 @@ A remote client edits through WS. Its ops carry its own device signature and the
 
 ## Compaction
 
-Rules v2 (D31). Barriers, the lower bound, lease expiry under seals, late ops and rejoin are gates of [epochs-v2.md](epochs-v2.md). Under rules v1 nothing is reclaimed.
+[Local deletion](5b-cut.md) governs the Phase 5b gate (ADR 0028, D167). Exercise the remote case in §3 and a request that needs deleted history. A remote device has no history of its own.
 
-## Receipts (ADR 0024 r5, decision 6)
+## Receipts (ADR 0024, decision 6)
 
 One case per row of decision 6's table:
 

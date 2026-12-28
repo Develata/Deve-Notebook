@@ -1,5 +1,7 @@
 # 实时渲染 spike：Claude 事先写下的立场
 
+> 历史记录。现行范围与状态见 [work/6a-render.md](../../work/6a-render.md)。
+
 - 日期：2026-12-17，在 Codex 研究开始之前写成，研究结束后用来对照。
 - 依据：ADR 0021、D20/D21/D60、roadmap Phase 6 的 spike 条目、竞品调研 §2.1–2.2、`2026-11-19-stickymd-sharing.md`、旧版 `docs/plan/10_rendering.md`。
 

@@ -1,5 +1,7 @@
 # 联合记录：精简验收矩阵
 
+> 历史记录。现行范围与状态见 [acceptance/README.md](../../acceptance/README.md)。
+
 - 日期：2026-12-21。状态：**所有者已签三项（“Sign all three”），记为 D89。** 动工时间按 D86：P6 完成之后。
 - 依据：
   - Codex 独立研究 [codex-report.md](codex-report.md)（`gpt-6.3-astra`，max，只读），题目 [prompt.md](prompt.md)；

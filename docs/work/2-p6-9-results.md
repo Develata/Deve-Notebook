@@ -1,5 +1,7 @@
 # P6 part 9 measurement record
 
+> Evidence for the revisions below. [P8](2-p8.md) lists remaining checks and measurements on demand (D157).
+
 The [plan](2-p6-9.md) fixes the workload and decision rules. The candidate
 is `6fb6846154647018ee768a3ef2e4fd0eaadc70b5` unless a section gives
 a different revision. All sizes below use

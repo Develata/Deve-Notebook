@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [README.md](../README.md).
+
 > Record. Narrow re-review of D67's fixes (`b315104e9`, Codex; the binding commit, Claude) by a fresh Opus subagent. PASS, no blocker. Its SHOULD_FIX 1 (a row for the multi-level walk) is `engine_tree_resolve_path`, and SHOULD_FIX 2 (a dangling reference) is fixed, both in `65c8df635` (the row approved in advance by the orchestrating session). Local paths are shortened.
 
 **Verdict: PASS.** There is no blocker. There are two SHOULD_FIX findings, both on the binding and docs side. The code change and the new tests do what the earlier findings asked for.

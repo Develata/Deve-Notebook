@@ -1,5 +1,7 @@
 # Review of P7 part 1: the command line's frame
 
+> Historical record. For current scope and status see [work/2-p7.md](../work/2-p7.md).
+
 - **What was reviewed:** the code of part 1 at `803d01b8c`, against `docs/work/2-p7.md`, S2 §7 and §8, and D98.
 - **Reviewer:** a fresh Claude Opus agent, read-only, with a neutral brief that named no verdict. **It is of the same model family as the author.** The Antigravity CLI (D94) was asked first and had no quota for the next five days.
 - **Asked for:** an input, a state of the disk or a host's behaviour that leads to a wrong host or pin, to a contact before the checks, to an exit code or a last line that is wrong, to raw bytes on a terminal, to a wait past the deadline, to an ID read as a name, or to a read that changes a file.

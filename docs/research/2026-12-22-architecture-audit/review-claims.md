@@ -1,5 +1,7 @@
 # Review of the claims
 
+> 历史记录。现行范围与状态见 [README.md](../../README.md)。
+
 A fresh Opus subagent, the same model family as the author (D92), reviewed the first draft. Its report follows, verbatim except the last line, which named scratch files. Finding 2 was not in its scope.
 
 In a second, narrow round it corrected its own B1: each head is signed twice, in `frontier` and in `auth_deps`, so an anchor over 10,000 documents takes about 640 KB, and the limit is about 16,000 heads. The figures of 320 KB and 32,000 below are wrong.

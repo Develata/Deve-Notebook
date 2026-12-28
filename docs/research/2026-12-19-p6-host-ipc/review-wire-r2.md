@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p6.md](../../work/2-p6.md)。
+
 > Record. The second review of the P6 wire document, its examples and its checker (`b78fa3240..b1ad0065d`), by `codex-reviewer` (`gpt-6.3-astra`, max, read-only), 2026-12-20. BLOCKED: B2-01 to B2-08 are blockers, S2-01 to S2-09 should-fixes, N2-01 a suggestion. In Chinese, as the reviewer wrote it.
 
 **BLOCKED。建议暂缓冻结 `deve.v1` 和启动 Part 1。**

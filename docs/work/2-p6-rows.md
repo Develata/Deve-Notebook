@@ -1,5 +1,7 @@
 # Phase 2 P6 ledger and store rows
 
+> Evidence for the revisions below. [P8](2-p8.md) lists remaining checks and measurements on demand (D157).
+
 ## Ledger and store negative controls
 
 Each run used `CARGO_BUILD_JOBS=4` and one substitution under

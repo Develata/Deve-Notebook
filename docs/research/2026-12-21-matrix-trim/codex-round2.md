@@ -1,5 +1,7 @@
 # Verdict — a mix, with one entry type
 
+> Historical record. For current scope and status see [acceptance/README.md](../../acceptance/README.md).
+
 **Keep `[[flows]]`, permit a compact form for selected internal bindings, and leave CI unchanged.** I would retain 92 of the 281 required internal rows in their full form. The remaining 189 are candidates for compression. Keep every stable ID and every configured test key.
 
 The second design is convincing about redundant prose. Its weakness is making a test binary the unit of selection, failure and reuse. Those are three separate decisions, and none is necessary to obtain most of the maintenance saving.

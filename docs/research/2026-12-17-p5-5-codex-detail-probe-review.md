@@ -1,3 +1,5 @@
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Record. `codex-reviewer` (gpt-6.3-astra, max, read-only) on Claude's hunk in `ec7bf239a`: the page-1 probe of `Engine::request_detail`. PASS, no blocker. Its SHOULD_FIX (two read transactions for one page, against P5-5's "Each page reads one short transaction") was fixed by `Reader::request_detail_page` (`c0af1624f`), which replaced the probe; its test findings (lengths 0, 131,072 and 131,073; non-page answers) are covered by `command_request_detail_page_matches_masked_request_page` and `command_request_detail_page_checks_proof_before_masking`. The review is in Chinese, as the reviewer wrote it. Local paths are shortened.
 
 **PASS / no blocker。** 按指定的 S2 §1.5，`ec7bf239a` 的 page-1 probe 在合法账本状态下是正确的。我没有找到越界返回、遗漏合法分页或混合不同回执内容的反例。

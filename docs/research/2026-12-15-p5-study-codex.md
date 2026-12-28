@@ -1,5 +1,7 @@
 # Deve-Notebook Phase 2 — P5 引擎独立设计研究
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Codex's report, verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-15, from `.handoff/2026-12-15-p5-study.md`, kept locally). It holds no home path, so nothing was replaced. Its log shows it never opened Claude's positions file; the comparison is in [2026-12-15-p5-study.md](2026-12-15-p5-study.md).
 
 **结论：建议把 P5 拆成八个可独立评审、合并的工作项。** `deve-core` 负责命令语义、签名编排、分支物化和产品读接口，`deve-ledger[store]` 继续独占事务、B5 判断、索引、恢复和提交顺序。两者通过事务内的受限只读接口连接。

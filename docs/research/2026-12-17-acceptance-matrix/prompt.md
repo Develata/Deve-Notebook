@@ -1,5 +1,7 @@
 # Design study: Deve-Notebook's automated acceptance matrix
 
+> 历史记录。现行范围与状态见 [acceptance/README.md](../../acceptance/README.md)。
+
 You are doing an independent design study, read-only. Do not edit any file, do not commit, do not push. Answer in a written report.
 
 ## Goal

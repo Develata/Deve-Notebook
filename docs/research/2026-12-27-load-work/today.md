@@ -1,5 +1,7 @@
 # What a load costs today: proofs
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 Proofs of Theorems 1, 3, 4, 5 and 13 and of Lemma 2 of the [record](README.md), with its definitions and marks. A
 second model family found them to hold, Theorem 4 once the one rebuild without rounds is named, as it is now.
 

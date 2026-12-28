@@ -1,5 +1,7 @@
 # Review of P7 part 3: the reads and `checkout`
 
+> Historical record. For current scope and status see [work/2-p7.md](../work/2-p7.md).
+
 - **What was reviewed:** the code of part 3 at `e20af1e1f`, against `docs/work/2-p7.md`, S2 §5.6 to §8 and the wire document.
 - **Reviewer:** a fresh Claude Opus agent, read-only, with a neutral brief that named no verdict. **It is of the same model family as the author.** The Antigravity CLI (D94) had no quota.
 - **Asked for:** an input, a state of the disk, a timing or a host's behaviour that leads to a wrong or incomplete file, to an export that depends on the paging, to a listing that drops, repeats or mixes rows, to raw bytes on a terminal, to an ID read as a name, to a wrong code or last line, to a wait past the deadline, or to a test that would miss the fault it names.

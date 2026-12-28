@@ -1,5 +1,7 @@
 # P2c spec r2: narrow Codex re-review
 
+> Historical record. For current scope and status see [work/2-s1.md](../work/2-s1.md).
+
 - **Artifact:** `docs/work/2-p2c.md` at `578341750` (spec r2). Scope: r2's fixes of the r1 findings (`2026-12-06-p2c-spec-codex-review.md`), and new defects they bring.
 - **Reviewer:** `codex-reviewer` agent, Codex CLI, `gpt-6.2-sol`, reasoning `xhigh`, read-only sandbox, `--search`. Exit 0, about 4123 s, 780,909 tokens.
 - **Verdict:** BLOCKER (1 blocker, 4 should-fix, 1 to verify, 1 nice).

@@ -1,5 +1,7 @@
 # Rust CRDT libraries for a collaborative Markdown notebook core (diamond-types, Loro, Automerge, yrs, cola, newer)
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../../../adr/0025-op-v1.md).
+
 Research date: 2026-11-18. Owner of this note: R11 (engineering fit), R9 (measurements), library-side capability for R4/R5/R6.
 
 Labels: **[V]** = verified (I read the primary source, or ran the code myself); **[I]** = inference from verified facts; **[U]** = unverified (vendor claim I could not check, or only partly read).

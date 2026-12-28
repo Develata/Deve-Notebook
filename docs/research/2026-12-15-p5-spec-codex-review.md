@@ -1,5 +1,7 @@
 # P5 spec r1: codex-reviewer's review
 
+> 历史记录。现行范围与状态见 [work/2-p5.md](../work/2-p5.md)。
+
 > Verbatim (`gpt-6.3-astra`, max, read-only, 2026-12-15) of `docs/work/2-p5.md` r1 at `636c05ad9`. Verdict: BLOCK, 5 blockers, 14 should-fixes, 1 nit, 1 to verify. The answers are in the spec's "Changes in r2".
 
 **BLOCK。建议暂缓签署 r1。** 我发现 5 个阻塞项，其中包括一个可以直接用已冻结向量证明的回执变更、两个涉及事务隔离和故障恢复的问题，以及一个超过服务器内存目标的合法输入。

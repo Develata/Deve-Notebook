@@ -1,5 +1,7 @@
 # File-backed CRDT ingestion (R8), selective undo (R5), and human+agent collaboration patterns (product side of R4)
 
+> Historical record. For current scope and status see [adr/0025-op-v1.md](../../../adr/0025-op-v1.md).
+
 Research date: 2026-11-18. Scope: R8, R5, product side of R4 in `.handoff/2026-11-18-crdt-research-brief.md`.
 
 Evidence tags used below:

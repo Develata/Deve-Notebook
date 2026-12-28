@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Review of P5-5 (`a8ac24568..c0f255153`: `deve-core`, with the `deve-ledger` and `deve-model` additions under the owner's boundary widening) by a fresh Opus subagent with the codex-reviewer charter, on Codex-authored code. PASS, no blocker. Its SHOULD_FIX 1–4, 6 and 7 and N1, N5 and N8 were fixed by Codex in `b1e0accd2`; SHOULD_FIX 5 (whole-tree clones) became D67, after the merge; SHOULD_FIX 6 (the rope's run list) and N2 (unbounded channels) are recorded inputs to P5-7 and P6. K10 and K10b are equivalent mutants. Local paths are shortened; line numbers may have moved since.
 
 **Verdict: PASS / no blocker.** I found no correctness defect against the spec. There is one merge-gating SHOULD_FIX: by the owner's standing criterion, several user-visible behaviours have no test (item 1). The remaining SHOULD_FIX items are hot-path cost or memory against the owner's criteria.

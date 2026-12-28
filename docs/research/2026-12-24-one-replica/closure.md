@@ -1,5 +1,7 @@
 # How the findings of the three reviews were closed
 
+> Historical record. For current scope and status see [work/2-p5.md](../../work/2-p5.md).
+
 By the spec's author (Claude), one table for each round. Finding numbers are those of `codex-review-r1.md`, `codex-review-r2.md` and `codex-review-r3.md`; the second and third are also cited as R2-… and R3-….
 
 ## First review, closed in r2

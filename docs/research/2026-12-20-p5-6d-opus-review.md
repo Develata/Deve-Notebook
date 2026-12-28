@@ -1,3 +1,5 @@
+> Historical record. For current scope and status see [work/2-p5.md](../work/2-p5.md).
+
 > Record. Review of P5-6 step 4's builder (`e302c282a`, Codex-authored, `gpt-6.3-astra` high) by a fresh Opus subagent with the codex-reviewer charter. PASS, no blocker. S2, S3 and the nits were fixed by Claude in `da6b10765`. S1, the quadratic maxima of a wide base, is left to P5-7: two faster rules were taken back (2-p5.md, step 4, "Tried and taken back"). Local paths are shortened.
 
 ## Verdict
