@@ -353,3 +353,99 @@ above per product, also for omission runs. Exhaust small two- and three-party
 star and peer schedules with two attempts and restart from each durable state.
 Follow the small products with fixed-seed histories. No composition theorem,
 storage measurement or authorization to change v1 is implied.
+
+## Cuts in the ledger · before implementation
+
+Test [draft 2](../../docs/work/5b-cut.md) as written. No outside decision
+record, fixed roster or trustworthy asker is implicit. A failure of the
+draft is an experimental result. Mark additional assumptions separately.
+
+### Domain and readings
+
+Quantify over finite DAGs of immutable signed bodies for one repository,
+one document d and its surrounding DAGs. Use the slot and token model
+above with a separate, injective ID order independent of slots. Keep
+ordinary B5 checks in the modeled slice. A root issues grants for MAIN
+and revokes individual grants, possibly concurrently. An authorized
+adversary can choose any syntactically possible past, including one
+omitting a revocation, a sibling decision or a grant. Honest local duties
+are stronger than validation. Let V be any dependency-closed input of
+valid bodies, L and R strict as above, T the text of d including proposals.
+Distinguish possession, validation against L, admission for display and
+authority to transfer. Do not assume every union has a usable start.
+
+Read all three records as repository operations with ordinary dependencies.
+For each past V use the set K(V) of keys with at least one MAIN grant in
+V unrevoked in V, ignoring time. Only a CUT holder asks. Its key ends
+using current authority in its signed past. Each such key, including the
+asker, may promise, independent of write capability. Honest hosts cover all
+local text heads, observe known governance and control records, settle
+remote work and durably serialize promises per key. Count the asker too.
+Take replacement as the exception to the open-ask prohibition for each
+older still-open request whose signer has no surviving grant. A new ask
+closes those requests. Test both cancellation and advancement as ends.
+Resolve voiding from both ends and their pasts, never by receipt order.
+Report incomparable surviving cuts explicitly. Do not invent a tie break.
+
+For a uniquely resolved history let B(V) be the last advancing start or
+empty. A control's reach is the primary set in the undo definition above
+with floor B(L(u)). Preserve the signed past even if a later union voids
+a decision. For X ⊆ T(V) test all C satisfying
+
+* B(V) ⊆ C ⊆ X, every member MAIN and all its R-predecessors in C,
+* for every o in T(V) ∖ C, C ⊆ R(o) and reach(o) ∩ C = ∅
+  (empty reach for primaries).
+
+Use maximal R heads in bodies. Seek a greatest such set, reporting none
+for an empty family. Require the ask itself safe and strictly advancing.
+End at B or at that greatest set for the requested X with all K(V)
+promises for this ask in V. Compare the exact ordered visible triples as
+an ideal digest. Try changes to the non-text part separately. During a
+promise outside its past guard replay coverage and crossing against X,
+except at the issuing asker. After decision distinguish included, aware,
+unaware, invalid and late, recursively accounting for dependencies.
+Try storing a whole decision closure before admitting any waiting member.
+
+### Obligations to try to falsify
+
+1. For every two recipients and every two delivery prefixes with the same
+   set of bodies and decisions, after all enabled retries, require equal
+   judgements and equal ordered visible triples. Test open promises and
+   void ends too. State narrower domains for positive claims. Compare with
+   fresh full replay, and independently check gate decisions from raw
+   pasts on small products. Rejected input must not become unsent work.
+2. For every honest continuously authorized device and every prefix,
+   every text ID it has displayed as admitted must remain eligible through
+   every extension, counting the represented prefix. Normal deletes and
+   controls may change pixels. Include relays, new grants, a host holding
+   several keys and a server unable to edit. Attack rollback separately.
+3. For every V and predecessor start at most one advancing decision from
+   it counts. Also test the stronger irreversible property that an installed
+   deletion never requires resurrecting discarded data. Include split ends
+   of one ask, replacement chains, theft and disjoint views of membership.
+4. For every finite prefix followed by quiet, fair execution with fixed
+   membership, honest online parties, sufficient capacity, eventual
+   settlement and no further failures, each open ask eventually closes.
+   Separate star and direct links, ended grants and unavailable signers.
+   Search for maximal blocked states and for progress via cancellation.
+5. For each persisted remote request displayed before settlement and every
+   continuation including ACK loss and crashes, keep the original or a
+   durable outcome, with at most one effect. No promise may omit that
+   work. A removed writer needs a live grant before resubmission. Preserve
+   unsupported work for explicit resolution.
+6. For every successful deletion, subsequent delivery prefix, named
+   frontier, second cut and recovery on a new device, can §7 alone give
+   the same surviving answers as originals under the stated losses?
+   Test IDs, head metadata, one exterior frontier and distinct intents
+   with the start. Treat IDs as opaque references, never as data decoders.
+   Vary hidden histories with the same retained abstract observations.
+
+Run the old suites and attack the five previously surviving mutations
+directly. Separate products for small DAGs, races and two successive
+rounds with 2 and 3 devices plus a revoked key. Restart at every durable
+boundary. Follow with fixed seeds including multi-scalar insertions.
+Per product at most 2 million states, 20 million transitions, 128 slots,
+512 MiB of model data by construction, depth or explicit queue caps and
+GNU timeout. No claim of exhaustive composition or real disk durability.
+Record counts, counterexamples, dispensable conditions, proof debt and
+remaining owner decisions in RESULTS and the research note.
