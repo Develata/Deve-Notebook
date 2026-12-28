@@ -799,6 +799,66 @@ fn a_draining_host_does_not_answer_hello() {
 }
 
 #[test]
+fn sync_rotation_arrival_during_visit() {
+    run(async {
+        for count in [1, 2, 6] {
+            let db = Db::new();
+            let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let worker = db.start(
+                db.engine(db.store()),
+                Arc::new(|| Some(1)),
+                Arc::new(Events(events)),
+            );
+            let peers: Vec<_> = (0..count)
+                .map(|_| Arc::new(turns::Attempt::default()))
+                .collect();
+            let (entered, wait) = oneshot::channel();
+            let (release, gate) = mpsc::channel();
+            let first = worker.queue.visit(&peers[0], false, move |_| {
+                entered.send(()).unwrap();
+                gate.recv_timeout(Duration::from_secs(15)).unwrap();
+                Ok(())
+            });
+            wait.await.unwrap();
+            let next: Vec<_> = peers
+                .iter()
+                .map(|p| {
+                    worker
+                        .queue
+                        .visit(p, true, |e| Ok(e.delivery_position().number))
+                })
+                .collect();
+            let mut local = db.connect(&worker, 1).await;
+            // The greeting also enqueues Open.
+            for i in 0..64 {
+                if rx.try_recv().is_err() {
+                    break;
+                }
+                assert!(i < 63);
+            }
+            let request = Call::EntrySubmit(db.entry(1, &db.grant(1, Frontier::root())));
+            let task = tokio::task::spawn_local(async move {
+                committed(&local.write(&request).await);
+                local.disconnect().await;
+            });
+            for i in 0..64 {
+                if rx.recv().await == Some(Point::Queued) {
+                    break;
+                }
+                assert!(i < 63);
+            }
+            release.send(()).unwrap();
+            first.await.unwrap();
+            for observed in next {
+                assert_eq!(observed.await.unwrap(), 1)
+            }
+            task.await.unwrap();
+            worker.shutdown().unwrap();
+        }
+    });
+}
+
+#[test]
 fn queued_write_survives_disconnect_and_drain() {
     run(async {
         let db = Db::new();

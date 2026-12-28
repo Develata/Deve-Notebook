@@ -52,7 +52,11 @@ impl Source {
     }
 }
 
+#[path = "sync/turns.rs"]
+pub(super) mod turns;
+
 pub(super) enum Job {
+    Sync(turns::Visit),
     Register {
         conn: u64,
         tx: Sender,
@@ -227,6 +231,7 @@ impl Worker {
                     log,
                     rx,
                     ring: VecDeque::new(),
+                    turns: Default::default(),
                     activity,
                     hooks,
                     stop: Some(stop),
@@ -340,6 +345,7 @@ struct Writer {
     host: SignerKey,
     rx: mpsc::Receiver<Job>,
     ring: VecDeque<Client>,
+    turns: turns::Turns,
     activity: Arc<Activity>,
     hooks: Arc<dyn Hooks>,
     stop: Option<oneshot::Sender<&'static str>>,
@@ -480,6 +486,32 @@ impl Writer {
             }
             self.advance_folder();
             self.retire();
+            if self.failure.is_some() || self.closing {
+                self.turns = Default::default();
+            } else if let Some(visit) = self.turns.next(
+                self.ring
+                    .iter()
+                    .filter(|c| !c.busy && !c.jobs.is_empty())
+                    .map(|c| c.conn),
+            ) {
+                if !visit.peer.cancelled() {
+                    let answer = (visit.work)(&mut self.engine);
+                    match answer {
+                        Ok(reply) => {
+                            self.publish();
+                            if self.failure.is_none() && !visit.peer.cancelled() {
+                                reply()
+                            }
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                    if self.failure.is_some() {
+                        self.stop_for_failure()
+                    }
+                }
+                // Re-enter through the drain above before placing the marker.
+                continue;
+            }
             if let Some(i) = self.ring.iter().position(|c| !c.busy && !c.jobs.is_empty()) {
                 self.ring.rotate_left(i);
                 let mut client = self.ring.pop_front().unwrap();
@@ -655,6 +687,7 @@ impl Writer {
                 self.drain = Some(done);
                 self.halt(None);
             }
+            Job::Sync(v) => self.turns.push(v),
             Job::Shutdown => return false,
             // No job of this connection can be ahead of it.
             Job::Open(id, session) => {
