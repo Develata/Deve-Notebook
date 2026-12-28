@@ -116,7 +116,9 @@ impl Log {
         let Some(a) = config.memory else { return };
         let mut sink = self.0.lock().expect("host log");
         if a.below_min {
-            let _ = sink.line(format_args!("cgroup below 128 MB, using minimum sizes"));
+            let _ = sink.line(format_args!(
+                "less than 128 MB here, using the smallest sizes"
+            ));
         }
         let _ = sink.line(format_args!(
             "memory bytes={} source={} views={} replicas={} redb={} connections={} connection_bytes={}",

@@ -233,6 +233,8 @@ impl Host {
         };
         let child = command
             .arg("host")
+            // The measured case (D159), whatever this machine has.
+            .args(["--memory", "512MB"])
             .arg("--store")
             .arg(&layout.store)
             .args(["--repo", &pin(repo)])

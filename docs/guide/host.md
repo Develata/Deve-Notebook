@@ -26,7 +26,7 @@ The first host to open a store sets its sizes until it stops. A second client jo
 
 - For a foreground host, add `--memory 1GB` to `deve host`. For a host started by a client, set `DEVE_MEMORY=1GB` in the client's environment. A flag takes precedence.
 - Use whole bytes or an integer followed by `MB`, `GB`, `MiB` or `GiB`. 512 MB is 512,000,000 bytes. Explicit values below 128 MB are refused.
-- Otherwise the host takes the tightest readable Linux memory limit on its cgroup or an ancestor, between 128 MB and 4 GB. Below 128 MB it logs a warning and starts with the smallest sizes. Without a limit it takes one eighth of machine memory, between 512 MB and 1 GB. If it cannot read either, it uses 512 MB.
+- Otherwise the host takes the tightest readable Linux memory limit on its cgroup or an ancestor, at most 4 GB. Without a limit, or with one above what the machine has, it takes one eighth of the machine's memory, between 512 MB and 1 GB. On a machine with less than 512 MB it takes all of it. Below 128 MB it logs a warning and starts with the smallest sizes. If it cannot read either, it uses 512 MB.
 
 The [log](#stopping) records the allowance, source and sizes in bytes and slots. The host accepts 12 connections at 512 MB and 23 at 1 GB. Growth stops at eight times the 512 MB sizes. The allowance sizes caches and admission. It does not cap the process's memory use. Large edits can still run out of memory, especially at 128 MB. Unlocking the owner's key needs memory in a separate process.
 

@@ -23,17 +23,21 @@ pub(super) struct Allowance {
 }
 
 fn automatic(limit: Option<u64>, machine: Option<u64>) -> Allowance {
+    let machine = machine.filter(|&n| n > 0);
+    // A limit that the machine cannot fill limits nothing.
+    let limit = limit.filter(|&n| machine.is_none_or(|all| n < all));
     let (bytes, source) = if let Some(n) = limit {
-        (n.clamp(MIN, 4_000_000_000), "cgroup")
-    } else if let Some(n) = machine.filter(|&n| n > 0) {
-        ((n / 8).clamp(BASE, 1_000_000_000), "machine")
+        (n.min(4_000_000_000), "cgroup")
+    } else if let Some(n) = machine {
+        // A machine smaller than 512 MB has no more than it has (D159).
+        ((n / 8).clamp(BASE, 1_000_000_000).min(n), "machine")
     } else {
         (BASE, "fallback")
     };
     Allowance {
-        bytes,
+        bytes: bytes.max(MIN),
         source,
-        below_min: limit.is_some_and(|n| n < MIN),
+        below_min: bytes < MIN,
     }
 }
 
@@ -272,6 +276,12 @@ mod tests {
         assert_eq!(automatic(Some(BASE), Some(u64::MAX)).bytes, BASE);
         assert_eq!(automatic(Some(u64::MAX), None).bytes, 4_000_000_000);
         assert_eq!(automatic(Some(1), None).bytes, MIN);
+        let small = automatic(None, Some(300_000_000));
+        assert_eq!((small.bytes, small.source), (300_000_000, "machine"));
+        let tiny = automatic(None, Some(100_000_000));
+        assert_eq!((tiny.bytes, tiny.below_min), (MIN, true));
+        let vast = automatic(Some(8 * BASE), Some(2_000_000_000));
+        assert_eq!((vast.bytes, vast.source), (BASE, "machine"));
         assert!(automatic(Some(MIN - 1), None).below_min);
         assert!(!automatic(Some(MIN), None).below_min);
     }
