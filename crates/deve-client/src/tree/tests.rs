@@ -63,9 +63,14 @@ fn change(n: u64, old: Option<NodeId>, new: Option<NodeId>) -> TreeChange<'stati
 }
 
 fn check(f: impl FnOnce(&mut Tree)) {
+    check_files(|t, _| f(t));
+}
+
+fn check_files(f: impl FnOnce(&mut Tree, &Files)) {
     let tmp = Scratch::new();
     let b = example();
-    let (app, d) = client(b.repo, b.store, Files::open(&tmp.0).unwrap()).unwrap();
+    let files = Files::open(&tmp.0).unwrap();
+    let (app, d) = client(b.repo, b.store, files.clone()).unwrap();
     let mut tree = app.tree(BranchId::MAIN).unwrap();
     assert!(matches!(
         tree.try_next(),
@@ -73,7 +78,7 @@ fn check(f: impl FnOnce(&mut Tree)) {
     ));
     // Even a failing assertion must let the writer retire before the
     // scratch directory is removed.
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut tree)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut tree, &files)));
     complete(tree.commands().stop());
     complete(d.records.stop()).unwrap();
     if let Err(panic) = result {

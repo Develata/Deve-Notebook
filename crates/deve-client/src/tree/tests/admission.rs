@@ -1,5 +1,7 @@
 use super::*;
 
+mod outage;
+
 fn ready(t: &mut Tree) {
     complete(t.commands().flush()).unwrap();
     let peer = Peer {
@@ -133,7 +135,8 @@ fn no_sendable_or_announced_command_when_the_disk_refuses() {
         })
     );
     assert!(files.commands(b.repo).unwrap().entries.is_empty());
-    assert!(complete(t.close()).is_err());
+    // The refused first publication was already reported by the fence.
+    complete(t.close()).unwrap();
     complete(t.commands().stop());
     complete(d.records.stop()).unwrap();
 }

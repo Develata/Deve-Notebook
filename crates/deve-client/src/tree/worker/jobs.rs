@@ -1,12 +1,13 @@
 //! Each job sees the state published by the preceding job. Never
 //! occupy the shell or socket while encoding heads or forcing a file.
 use super::*;
-use crate::files::CommandStore;
+use crate::{files::CommandStore, policy::Pause};
 use deve_model::{
     Frontier,
     request::{CommandBase, RequestForm, RequestV1, request_digest},
 };
 use deve_protocol::parts::UploadPlan;
+use std::time::Instant;
 
 impl New {
     fn publish(mut self, store: &CommandStore) -> io::Result<TreeEntry> {
@@ -51,130 +52,200 @@ fn frozen(row: &TreeEntry, bytes: &[u8]) -> io::Result<Frozen> {
     })
 }
 
+// Failed ends have no socket work left. The disk thread owns their
+// pauses, so they can finish with no open handle or live connection.
+type Retries = BTreeMap<(Instant, Option<RequestId>), (Job, Pause)>;
+
+struct Worker {
+    store: CommandStore,
+    state: Arc<Mutex<Book>>,
+    wake: Arc<Notify>,
+    retries: Retries,
+}
+
 pub(super) fn run(
     store: CommandStore,
     state: Arc<Mutex<Book>>,
     wake: Arc<Notify>,
     jobs: mpsc::Receiver<Job>,
 ) {
-    let first = store.list();
-    {
-        let mut book = state.lock().unwrap();
-        match first {
-            Ok(list) => {
-                for row in list.entries {
-                    book.insert(row, None);
-                }
-                book.unreadable = list.unreadable;
-                for path in &book.unreadable {
-                    book.tell(TreeEvent::Unreadable(path.clone()));
-                }
-            }
-            Err(_) => {
-                book.error = Some(io::ErrorKind::InvalidData);
-                book.tell(TreeEvent::Failed {
-                    id: None,
-                    code: "ClientIo".into(),
-                });
-            }
+    let mut worker = Worker {
+        store,
+        state,
+        wake,
+        retries: BTreeMap::new(),
+    };
+    worker.handle(Job::Inventory, Pause::default(), false);
+    loop {
+        let next = match worker.retries.first_key_value() {
+            None => jobs
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            Some(((at, _), _)) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())),
+        };
+        match next {
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Ok(job) => worker.handle(job, Pause::default(), false),
         }
-        book.loaded = true;
+        // One due retry beside a queued operation. Neither a busy queue
+        // nor a run of failed writes can keep the other from its turn.
+        if worker
+            .retries
+            .first_key_value()
+            .is_some_and(|((at, _), _)| *at <= Instant::now())
+        {
+            let (_, (job, pause)) = worker.retries.pop_first().unwrap();
+            worker.handle(job, pause, true);
+        }
     }
-    wake_notices(&state);
-    wake.notify_one();
-    for job in jobs {
+}
+
+impl Worker {
+    fn handle(&mut self, job: Job, mut pause: Pause, retry: bool) {
+        let store = &self.store;
+        let state = &self.state;
         match job {
+            Job::Inventory => {
+                let first = store.list();
+                let mut book = state.lock().unwrap();
+                match first {
+                    Ok(list) => {
+                        for row in list.entries {
+                            book.insert(row, None);
+                        }
+                        book.unreadable = list.unreadable;
+                        for path in &book.unreadable {
+                            book.tell(TreeEvent::Unreadable(path.clone()));
+                        }
+                        book.inventory_error = None;
+                        book.loaded = true;
+                    }
+                    Err(e) => {
+                        book.inventory_error = Some(match e {
+                            FileError::Io(error) => error.kind(),
+                            _ => io::ErrorKind::InvalidData,
+                        });
+                        if !retry {
+                            book.tell(TreeEvent::Failed {
+                                id: None,
+                                code: "ClientIo".into(),
+                            });
+                        }
+                        self.retries.insert(
+                            (Instant::now() + pause.next(), None),
+                            (Job::Inventory, pause),
+                        );
+                    }
+                }
+            }
             Job::Give(new, generation) => {
                 let id = new.row.id;
-                let result = new.publish(&store);
-                let uncertain =
-                    result.is_err() && !matches!(store.path(id).try_exists(), Ok(false));
+                let result = new.publish(store);
                 let mut book = state.lock().unwrap();
                 book.pending.remove(&id);
+                book.publication_error = result.as_ref().err().map(io::Error::kind);
                 match result {
                     Ok(row) => book.insert(row, Some(generation)),
-                    Err(e) => {
-                        let code = if uncertain {
-                            "ClientPublicationUncertain"
-                        } else {
-                            "ClientIo"
-                        };
-                        book.error = Some(e.kind());
-                        book.tell(TreeEvent::Failed {
-                            id: Some(id),
-                            code: code.into(),
-                        });
-                    }
+                    Err(e) => book.tell(failed(id, CommandStore::uncertain(&e))),
                 }
             }
-            Job::Change(id, next) => {
-                let row = state.lock().unwrap().slots[&id].row.clone();
-                let result = store.change(&row, next);
-                let mut book = state.lock().unwrap();
-                let slot = book.slots.get_mut(&id).unwrap();
-                slot.changing -= 1;
-                match result {
-                    Ok(row) => {
-                        let end = row.state.is_end();
-                        slot.row = row;
-                        slot.waiting = None;
-                        let seq = slot.row.seq;
-                        let event = slot.event();
-                        if end {
-                            book.active.remove(&(seq, id));
-                        }
-                        book.tell(event);
-                    }
-                    Err(e) => {
-                        slot.failed = true;
-                        book.error = Some(e.kind());
-                        book.tell(TreeEvent::Failed {
-                            id: Some(id),
-                            code: "ClientIo".into(),
-                        });
-                    }
-                }
-            }
+            Job::Change(id, next) => self.change(id, next, pause, retry),
             Job::Shown(id) => {
-                let row = state.lock().unwrap().slots[&id].row.clone();
-                let result = store.shown(&row);
+                let (row, applied) = {
+                    let book = state.lock().unwrap();
+                    let slot = &book.slots[&id];
+                    (
+                        slot.row.clone(),
+                        matches!(slot.applied, Some(Applied::Shown)),
+                    )
+                };
+                let result = if applied {
+                    store.confirm_shown(&row)
+                } else {
+                    store.shown(&row)
+                };
                 let mut book = state.lock().unwrap();
                 match result {
                     Ok(()) => {
                         book.slots.remove(&id);
                     }
                     Err(e) => {
-                        book.slots.get_mut(&id).unwrap().changing = 0;
-                        book.error = Some(e.kind());
-                        book.tell(TreeEvent::Failed {
-                            id: Some(id),
-                            code: "ClientIo".into(),
-                        });
+                        let slot = book.slots.get_mut(&id).unwrap();
+                        slot.changing = None;
+                        slot.error = Some(e.kind());
+                        let uncertain = applied || CommandStore::uncertain(&e);
+                        if uncertain {
+                            slot.applied = Some(Applied::Shown);
+                        }
+                        book.tell(failed(id, uncertain));
                     }
                 }
             }
             Job::Load(id, sender) => {
-                // An in-flight receipt can need the bytes even after
-                // the abandon queued ahead of this read has taken effect.
-                let row = state.lock().unwrap().slots[&id].row.clone();
+                // Even a late receipt may need the original bytes after
+                // the abandon ahead of this read has changed the file.
+                let row = state.lock().unwrap().slots[&id].on_disk();
                 let result = store.read(&row, |bytes| frozen(&row, bytes));
-                if let Err(e) = &result {
+                {
                     let mut book = state.lock().unwrap();
-                    book.slots.get_mut(&id).unwrap().failed = true;
-                    book.error = Some(e.kind());
-                    let path = store.path(id);
-                    book.unreadable.push(path.clone());
-                    book.tell(TreeEvent::Unreadable(path));
+                    let slot = book.slots.get_mut(&id).unwrap();
+                    slot.unreadable = result.is_err();
+                    if slot.unreadable {
+                        book.tell(TreeEvent::Unreadable(store.path(id)));
+                    }
                 }
                 let _ = sender.send(result);
             }
             Job::Flush(done) => {
-                let err = state.lock().unwrap().error;
+                let err = state.lock().unwrap().flush_error();
                 let _ = done.send(err.map_or(Ok(()), |kind| Err(kind.into())));
-                continue;
+                return;
             }
         }
-        wake_notices(&state);
-        wake.notify_one();
+        wake_notices(&self.state);
+        self.wake.notify_one();
+    }
+
+    fn change(&mut self, id: RequestId, next: TreeState, mut pause: Pause, retry: bool) {
+        let row = self.state.lock().unwrap().slots[&id].on_disk();
+        let result = self.store.change(&row, next.clone());
+        let mut book = self.state.lock().unwrap();
+        let slot = book.slots.get_mut(&id).unwrap();
+        match result {
+            Ok(row) => {
+                slot.completed(&next);
+                slot.row = row;
+                slot.waiting = None;
+                slot.error = None;
+                slot.applied = None;
+                slot.unreadable = false;
+                let seq = slot.row.seq;
+                let event = slot.event();
+                if slot.row.state.is_end() {
+                    book.active.remove(&(seq, id));
+                }
+                book.tell(event);
+            }
+            Err(e) => {
+                let was_uncertain = slot.applied.is_some();
+                if CommandStore::uncertain(&e) {
+                    slot.applied = Some(Applied::Change(next.clone()));
+                }
+                let uncertain = slot.applied.is_some();
+                slot.error = Some(e.kind());
+                if next.is_end() {
+                    self.retries.insert(
+                        (Instant::now() + pause.next(), Some(id)),
+                        (Job::Change(id, next), pause),
+                    );
+                } else {
+                    slot.completed(&next);
+                }
+                if !retry || uncertain != was_uncertain {
+                    book.tell(failed(id, uncertain));
+                }
+            }
+        }
     }
 }

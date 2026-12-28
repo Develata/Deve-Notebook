@@ -176,9 +176,15 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | End | Shown | Remove and sync the directory, except for unknown. Rejected records still require explicit disposal |
 | Unknown | Shown | Retain bytes as shown unknown under S2 §1.7(2). No repeat notice or resend even if the old key returns |
 
-Until a new state is durable, do not announce it. A failed write after rename
-can leave a complete new file. Warn of this uncertainty and stop sending it.
-A failed abandon or end write cannot turn into permission to resend.
+Until a new state is durable, do not announce it. A failure after rename
+or unlink reports `ClientPublicationUncertain`. The visible file may have
+changed. A refused first publication never runs in this process. Inspect the
+files before repeating the action. Further submissions try the disk normally.
+Retry a failed abandon or display acknowledgement explicitly. Only a durable
+abandon survives a restart reliably. In this process a failed change blocks
+resends even after reconnection. A known end retries locally with growing
+pauses while the application runs, even after closing the tree. A close fence
+reports outstanding changes and an unreported failed first publication.
 An interrupted status or missing page never counts as an unknown answer. Neither
 does a status already in flight at abandonment. Finish a matching late receipt.
 If an upload was cut short, discard the connection before another upload.

@@ -61,6 +61,8 @@ struct Directory {
     // The canonical repository, branch and document prefix scopes file IDs.
     active: Mutex<BTreeMap<String, Claims>>,
     trees: Mutex<BTreeSet<RepoId>>,
+    #[cfg(test)]
+    fail_tree_sync: std::sync::atomic::AtomicBool,
 }
 
 // A living window holds its own ID and every unfinished predecessor.
@@ -250,6 +252,8 @@ impl Files {
             _lock: lock,
             active: Mutex::default(),
             trees: Mutex::default(),
+            #[cfg(test)]
+            fail_tree_sync: Default::default(),
         })))
     }
 

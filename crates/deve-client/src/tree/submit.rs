@@ -113,11 +113,6 @@ impl Tree {
     /// becomes durable can offer that same result again.
     pub fn shown(&mut self, id: RequestId) -> Result<(), Code> {
         self.live()?;
-        if !self.presented.contains(&id) {
-            return Err("ClientRequestOrder".into());
-        }
-        self.commands().shown(id)?;
-        self.presented.remove(&id);
-        Ok(())
+        self.commands().shown(id)
     }
 }
