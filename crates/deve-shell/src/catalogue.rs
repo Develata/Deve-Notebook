@@ -11,6 +11,10 @@ pub enum MenuAction {
     Quit,
     /// Search names, or start with the command prefix.
     Palette(bool),
+    /// Focus the heading list.
+    Outline,
+    /// Toggle a fixed column.
+    Pin,
     /// Close the current tab or the empty window.
     Close,
     /// An editing command.
@@ -269,6 +273,16 @@ pub const MENU: &[MenuItem] = &[
     ),
     item!(
         view,
+        "outline.open",
+        msg::outline::open,
+        Outline,
+        Window,
+        "⇧⌘O",
+        "Ctrl+Shift+O"
+    ),
+    item!(view, "outline.pin", msg::outline::pin, Pin, Window, "", ""),
+    item!(
+        view,
         "tab.next",
         msg::tab::next,
         Key(K::Cycle(false)),
@@ -415,6 +429,7 @@ impl Shell {
                 }
             }
             _ if self.naming() => false,
+            Outline | Pin => !self.active.panel.headings.is_empty() && !self.active.leaving(),
             Close | Palette(_) => !self.active.leaving(),
             View(_) | Toggle => self.active.editor.is_some() && !self.active.leaving(),
             Key(K::Sidebar) => true,
@@ -514,6 +529,8 @@ impl Shell {
             return;
         }
         match a {
+            Outline => self.show_outline(true),
+            Pin => self.pin_outline(),
             Palette(commands) => self.open_picker(commands),
             Quit => self.quit(now),
             Close if self.doc == Id::ROOT => self.quit(now),

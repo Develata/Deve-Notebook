@@ -178,7 +178,9 @@ impl Surfaces {
         transaction(|| {
             if self.layer.superlayer().is_none() {
                 self.layer.setZPosition(if id == PanelId::Field {
-                    9.
+                    11.
+                } else if id == PanelId::Picker {
+                    10.
                 } else {
                     id as usize as f64
                 });

@@ -6,6 +6,15 @@ impl Panel {
         self.size.height()
     }
     pub(super) fn left(&self) -> f32 {
+        self.sidebar_width() + if self.column() { 236. } else { 0. }
+    }
+    pub(crate) fn column(&self) -> bool {
+        self.pinned
+            && !self.headings.is_empty()
+            && self.width() >= 900.
+            && self.width() - self.sidebar_width() - 236. >= 400.
+    }
+    pub(crate) fn sidebar_width(&self) -> f32 {
         if self.sidebar && self.size.width() >= 900. {
             264.
         } else {
@@ -25,6 +34,7 @@ impl Panel {
                 PanelId::Tabs,
                 PanelId::Status,
                 PanelId::Picker,
+                PanelId::Outline,
             ] {
                 let in_layer = |w: &&Widget| w.layer() == id;
                 if self
@@ -58,6 +68,9 @@ impl Panel {
             ));
             if let Some(open) = w.expanded {
                 n.set_expanded(open)
+            }
+            if w.bold {
+                n.set_font_weight(700.)
             }
             if w.disabled {
                 n.set_disabled()
@@ -113,6 +126,24 @@ pub(super) fn paint(
         let r = w.rect;
         let x = r.x - frame.x;
         let y = r.y - frame.y;
+        if let Action::Mark(level) = w.action {
+            let start = (5. + f32::from(level) * 2.) * scale;
+            let end = (34. - f32::from(level)) * scale;
+            let color = if w.bold {
+                theme.body.accent
+            } else {
+                theme.body.faint
+            };
+            for j in ((y + 2.) * scale) as usize
+                ..(((y + 3.5) * scale).ceil() as usize).min(height as usize)
+            {
+                for i in start as usize..(end as usize).min(width as usize) {
+                    let k = (j * width as usize + i) * 4;
+                    pixels[k..k + 4].copy_from_slice(&color);
+                }
+            }
+            continue;
+        }
         if w.selected || w.focus {
             let bound = |v: f32| (v * scale).round() as usize;
             let (l, t, b, a) = (
@@ -159,7 +190,7 @@ pub(super) fn paint(
             if space <= 0. {
                 return Ok(());
             }
-            let label = caption(text, space, res);
+            let label = weighted(text, space, res, if w.bold { 700 } else { 400 });
             raster::label(
                 &label,
                 Point::new(x + left, y + (r.height - 18.) / 2.).unwrap(),

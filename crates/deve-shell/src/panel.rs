@@ -85,6 +85,8 @@ pub enum PanelId {
     Sidebar,
     /// Document and command results.
     Picker,
+    /// Heading marks, list or pinned column.
+    Outline,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -162,6 +164,12 @@ pub(super) struct Panel {
     scale: f32,
     pub mode: ModeChoice,
     pub headings: Vec<Heading>,
+    pub current: Option<usize>,
+    pub pinned: bool,
+    pub marks: Vec<usize>,
+    mark_height: usize,
+    #[cfg(test)]
+    pub reads: usize,
     source_links: Option<SourceLinks>,
     identity: Option<(DocumentId, TextRevision)>,
     pub theme: Theme,
@@ -169,7 +177,7 @@ pub(super) struct Panel {
     right: Option<Page>,
     line: Option<line::Line>,
     refusal: Option<(Document, Page)>,
-    pub layers: [LayerInfo; 9],
+    pub layers: [LayerInfo; 10],
     pub sidebar: bool,
     pub outside: bool,
     pub widgets: Vec<super::Widget>,
@@ -216,7 +224,10 @@ fn update(
 }
 
 fn caption(text: &str, width: f32, res: &mut Resources) -> Label {
-    let font = Type::new("System", 13., 18., 400).unwrap();
+    weighted(text, width, res, 400)
+}
+fn weighted(text: &str, width: f32, res: &mut Resources, weight: u16) -> Label {
+    let font = Type::new("System", 13., 18., weight).unwrap();
     Label::new(
         &text[..text.floor_char_boundary(8192.min(text.len()))],
         &font,
@@ -263,6 +274,12 @@ impl Panel {
             scale: 1.,
             mode: ModeChoice::Live,
             headings: vec![],
+            current: None,
+            pinned: false,
+            marks: vec![],
+            mark_height: 0,
+            #[cfg(test)]
+            reads: 0,
             source_links: None,
             identity: None,
             styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
@@ -282,6 +299,7 @@ impl Panel {
                 PanelId::Tabs,
                 PanelId::Sidebar,
                 PanelId::Picker,
+                PanelId::Outline,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -466,6 +484,7 @@ impl Panel {
             x: left + v.width(),
             ..body
         }));
+        let left = self.sidebar_width();
         self.layers[2].place(Some(Rect {
             x: left,
             y: self.size.height() - BAR,
@@ -554,6 +573,12 @@ impl Panel {
         let key = (doc.id().clone(), doc.revision());
         if self.identity.as_ref() != Some(&key) {
             self.headings = doc.outline().collect();
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
+            self.mark_height = 0;
+            self.place();
             self.identity = Some(key);
         }
         let size = self.viewport();
@@ -671,6 +696,24 @@ impl Panel {
             );
         } else {
             self.right = None;
+        }
+        self.current = self
+            .body
+            .as_ref()
+            .and_then(|p| {
+                p.layout(doc)
+                    .lines()
+                    .find(|l| l.rect.y >= 0. && l.rect.y + l.rect.height <= size.height())
+            })
+            .and_then(|line| {
+                self.headings
+                    .partition_point(|h| h.range.start <= line.range.start)
+                    .checked_sub(1)
+            });
+        let capacity = (size.height() / 6.) as usize;
+        if self.mark_height != capacity {
+            self.mark_height = capacity;
+            self.marks = crate::outline::marks(&self.headings, capacity);
         }
         if let (Some(p), Some(sel)) = (&self.body, source)
             && let Ok(c) = p.layout(doc).caret(sel.head)
@@ -923,20 +966,22 @@ impl Panel {
                     layer: Layer::Content,
                 },
             )?,
-            PanelId::Tabs | PanelId::Sidebar | PanelId::Picker => controls::paint(
-                self.theme,
-                &self.widgets,
-                id,
-                frame,
-                &mut self.resources.borrow_mut(),
-                Target {
-                    width,
-                    height,
-                    scale,
-                    pixels,
-                    layer: Layer::Content,
-                },
-            )?,
+            PanelId::Tabs | PanelId::Sidebar | PanelId::Picker | PanelId::Outline => {
+                controls::paint(
+                    self.theme,
+                    &self.widgets,
+                    id,
+                    frame,
+                    &mut self.resources.borrow_mut(),
+                    Target {
+                        width,
+                        height,
+                        scale,
+                        pixels,
+                        layer: Layer::Content,
+                    },
+                )?
+            }
             PanelId::Caret => {}
             PanelId::Field => {
                 let line = self.line.as_ref().unwrap();

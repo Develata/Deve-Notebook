@@ -114,7 +114,7 @@ struct State {
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
     fonts: fonts::Faces,
     events: Events,
-    surfaces: [Surfaces; 9],
+    surfaces: [Surfaces; 10],
     clock: Box<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,

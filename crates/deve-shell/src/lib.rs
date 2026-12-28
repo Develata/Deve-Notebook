@@ -17,6 +17,7 @@ pub use field::{Answer, Call, Control, TargetId};
 mod actions;
 #[cfg(test)]
 mod fixture;
+mod outline;
 mod panel;
 mod picker;
 mod place;
@@ -152,6 +153,7 @@ pub struct Shell {
     side: sidebar::Sidebar,
     focus: Option<Action>,
     links: links::Links,
+    outline: outline::Outline,
     picker: Option<picker::Picker>,
     recent: Vec<Id>,
     held: Option<Action>,
@@ -259,6 +261,7 @@ impl Shell {
             side: sidebar::Sidebar::new(compare),
             focus: None,
             links: Default::default(),
+            outline: Default::default(),
             picker: None,
             recent: vec![doc],
             held: None,
@@ -275,6 +278,10 @@ impl Shell {
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
         if self.picker.is_some() && self.picker_event(&event) {
+            self.sync_ui();
+            return;
+        }
+        if self.outline_event(&event) {
             self.sync_ui();
             return;
         }
@@ -365,6 +372,7 @@ impl Shell {
                 cx.waker().wake_by_ref();
             }
         }
+        self.outline_tick(now);
         self.drag_tick(now);
         self.open_created();
         let effect = self
@@ -419,7 +427,7 @@ impl Shell {
     /// Whether navigation keys belong to a control.
     pub fn navigating(&self) -> bool {
         self.picker.is_none()
-            && (self.focus.is_some() || self.doc == Id::ROOT)
+            && (self.focus.is_some() || self.outline.focus || self.doc == Id::ROOT)
             && self.actions.edit.is_none()
     }
     /// A name field receives Return, Escape and ordinary text.
@@ -488,7 +496,7 @@ impl Shell {
             self.active.now = now;
             return self.name_input(call);
         }
-        if self.focus.is_some() {
+        if self.focus.is_some() || self.outline.focus {
             return Answer::None;
         }
         let was_empty = self.active.input.refused.is_empty();
@@ -581,6 +589,7 @@ impl Shell {
             .next_wake()
             .into_iter()
             .chain(self.tabs.wake())
+            .chain(self.outline.due)
             .chain(
                 self.tabs
                     .quitting

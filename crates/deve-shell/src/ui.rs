@@ -33,6 +33,9 @@ pub enum KeyPress {
 pub(super) enum Action {
     Label,
     Result(usize),
+    Heading(usize),
+    Pin,
+    Mark(u8),
     Sidebar,
     Row(Id),
     Tab(Id),
@@ -62,6 +65,7 @@ pub(super) struct Widget {
     pub status: bool,
     pub overlay: Option<PanelId>,
     pub disabled: bool,
+    pub bold: bool,
 }
 impl Widget {
     pub fn new(
@@ -88,6 +92,7 @@ impl Widget {
             status: false,
             overlay: None,
             disabled: false,
+            bold: false,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
@@ -153,6 +158,7 @@ impl Shell {
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
         }
+        self.outline_widgets(&mut list);
         self.picker_widgets(&mut list);
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen

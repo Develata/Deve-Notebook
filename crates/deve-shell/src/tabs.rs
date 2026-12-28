@@ -268,6 +268,7 @@ impl Shell {
         self.active.handle(now, Event::Front(false));
         next.panel.recolor(self.active.panel.theme);
         next.panel.sidebar = self.side.visible;
+        next.panel.pinned = self.outline.pinned;
         next.panel.outside = false;
         next.handle(now, Event::Resize(w, h, s));
         next.handle(now, Event::Front(front));

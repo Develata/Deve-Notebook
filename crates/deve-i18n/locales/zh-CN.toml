@@ -56,6 +56,8 @@
 "palette.commands" = "显示命令…"
 "palette.more" = "另有 {number} 项"
 "palette.none" = "没有匹配项"
+"outline.open" = "文档大纲"
+"outline.pin" = "固定或取消固定大纲"
 "menu.app" = "Deve"
 "menu.file" = "文件"
 "menu.edit" = "编辑"

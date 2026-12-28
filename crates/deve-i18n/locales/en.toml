@@ -56,6 +56,8 @@
 "palette.commands" = "Show Commands…"
 "palette.more" = "{number} more"
 "palette.none" = "No matches"
+"outline.open" = "Outline"
+"outline.pin" = "Pin or Unpin Outline"
 "menu.app" = "Deve"
 "menu.file" = "File"
 "menu.edit" = "Edit"
