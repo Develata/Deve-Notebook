@@ -1,6 +1,6 @@
 # Deleting old history by three ops of the ledger
 
-2026-12-29. It checks [the spec's drafts](../../work/5b-cut.md) 2 and 3. Codex modelled draft 2 (`experiments/epoch-model`, `ledger`) until its safety filter ended the run. Claude took over, read the results, wrote draft 3, proved it and searched it (`experiments/cut-search`). **No review across model families yet.**
+2026-12-29. It checks [the spec's drafts](../../work/5b-cut.md) 2 and 3. Codex modelled draft 2 (`experiments/epoch-model`, `ledger`) until its safety filter ended the run. Claude took over, read the results, wrote draft 3, proved it and searched it (`experiments/cut-search`). A review of draft 3 by Codex was ended by the same filter. Until then it had found two gaps, which are closed in the text: S(X, V) did not exist when a larger cut had come before a smaller ask, and lists of intents for each cut depended on the order in which two cuts arrived. **A whole review by the other model family is still owed.**
 
 ## Draft 2 does not hold
 
@@ -52,4 +52,4 @@ After every step it checks for each device that is not removed: nothing shown is
   - in `by_hand.py` `sign-base`, `duty`, `removed` (twice), `revoked-in-ask` and `grant-names`,
   - `same-grant` with seed 5006917.
 
-**Not covered:** several documents, names, the tree and repair with the rows of §7, size limits, a crash between two writes, and members that break the rules.
+**Not covered:** the lists of §7 (the program keeps all ops and only judges by the starts), several documents, names, the tree and repair with the rows of §7, size limits, a crash between two writes, and members that break the rules.

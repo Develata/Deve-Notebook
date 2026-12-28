@@ -18,15 +18,15 @@ The text, who wrote each letter, everything after the start and all other docume
 
 Fix a repository and a document d. A *version* V is a set of admitted ops closed under all dependencies. L(o) is the past of an op o through all dependencies, R(o) through its parents only ([B5](1b-b5.md) §B). T(V) are the text ops of d in V.
 
-- **Start.** A set C of text ops of d whose history is deleted. B(V) is the start that the last cut in V made, ∅ at first.
+- **Start.** A set C of text ops of d whose history is deleted. B(V) is the largest start that a cut in V made, ∅ at first.
 - **Reach.** For an `Undo` or `Revert` u, the inserts and deletes that it acts on ([undo spec](1b-undo.md)), without those in the start that u knew, B(L(u)).
 - **C is safe in V** when
-  1. B(V) ⊆ C ⊆ T(V), and C is closed under R,
+  1. C ⊆ T(V), and C is closed under R,
   2. every o ∈ T(V) ∖ C has C ⊆ R(o),
   3. every control u ∈ T(V) ∖ C has reach(u) ∩ C = ∅,
   4. every op in C is on `MAIN`.
 
-B(V) is safe in V. The safe sets of V form a chain, since by 2 each one comes before everything outside it. So for every X there is **one greatest safe C ⊆ X**, written S(X, V).
+The empty set is safe. The safe sets of V form a chain, since by 2 each one comes before everything outside it. So for every X there is **one greatest safe C ⊆ X**, written S(X, V).
 
 ## 3. Three ops
 
@@ -34,7 +34,7 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 
 | Kind | Who | Holds | Valid, from its own past V = L(·) alone |
 |---|---|---|---|
-| `Ask` | a key with the right `CUT` | d, the heads of X | X is safe in V |
+| `Ask` | a key with the right `CUT` | d, the heads of X | X is safe in V, and B(V) ⊆ X |
 | `Answer` | any key with a grant for `MAIN`. It needs no further right, so a server that may add nothing can sign it | the ask | The ask is in V |
 | `Cut` | the key that asked | the ask, and "no" or the heads of C with a digest of all that stays ([§7](#7-what-is-deleted-and-what-stays)) | V holds the ask and no `Cut` for it. If it is not "no": C = S(X, V), and **every grant for `MAIN` in V is answered in V,** with the two exceptions below |
 
@@ -42,7 +42,7 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 - **Not needed** are a grant that was revoked in the past of the *ask*, and a grant that has the ask in its own past.
 - **Each names everything it has.** `Ask`, `Answer` and `Cut` depend on the heads of all that the signer has taken of d and of the repository's own history. The host refuses with "too many forks" if they do not fit. So V holds everything that anybody who answered had, and nobody sends lists. Who has the cut has V, and computes C and the digest itself. A cut that does not match is refused.
 - **Validity reads no clock.** A key whose grants have ended, and that nobody revoked, has to answer too, or the owner revokes it.
-- **Several asks at once** need no order between them. Everybody may answer all of them, and their starts contain each other.
+- **Several asks at once** need no order between them. Everybody may answer all of them, and their starts contain each other. The largest counts. A cut whose start lies in one that is already there deletes nothing. It is not computed again, since the ops for that are gone.
 - **After a removal the program asks anew.** The old ask can no longer be completed, since the removed grant was needed for it.
 
 ## 4. The rules for a device
@@ -50,7 +50,7 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 A device is *bound* by an ask from its answer on, or from its first day if its grant has the ask in its past, until the ask is [over](#5-when-an-ask-is-over). The key that asked is not bound: all that it has goes into V.
 
 1. **What it signs while it is bound:** no text op without all of X in its base, no undo or redo that reaches into X, no name for a version of d without all of X. Such a request waits.
-2. **What it takes while it is bound:** everything, as today, with one exception. An op whose grant is revoked in the past of the ask waits, stored, unless it covers X and does not reach into it, or is in the past of an op by somebody who is not removed. An `Ask`, `Answer` or `Cut` under such a grant waits in the same way.
+2. **What it takes while it is bound:** everything, as today, with one exception. An op whose grant is revoked in the past of the ask waits, stored, unless it covers X and does not reach into it, or is in the past of an op by somebody who is not removed. For this it is enough that the other op is stored, even if it waits itself. An `Ask`, `Answer` or `Cut` under such a grant waits in the same way.
 3. **When the cut c is there, for an op o ∉ L(c):**
    - if c ∈ L(o): C ⊆ R(o) must hold, and a `Revert` names no op of C, else o is invalid (`BelowStart`). Its reach leaves out C by definition.
    - if c ∉ L(o): it is taken if C ⊆ R(o) and reach(o) ∩ C = ∅. Else it is **late.** So is an `Ask`, `Answer` or `Cut` whose grant is revoked in the past of the ask.
@@ -90,14 +90,14 @@ After taking the cut, a device computes the start, compares the digest, writes t
 
 **Stays:**
 - the start: the visible letters in order, each with its original ID and its author,
-- the ID of each op of C, 32 bytes, to know a repeated or a late one,
-- for each cut: the heads of C with their height and rules version, and the distinct intents (author and number, about 20 bytes) of the ops that *this* cut deleted. An undo that knows an earlier cut is judged by the later ones only,
+- the list of all ops of C, by height and then by ID: 32 bytes for each ID, and a number for its intent. The intents stand once in a table, author and number, about 20 bytes each. The list tells a repeated op and a late one. Every smaller start is a *beginning* of the list, since each op outside of it is higher than all in it. So the list also answers what an undo reaches that knows an earlier cut, or one that arrived later than this,
+- the heads of C with their height and rules version,
 - for each op of C that an op of L(c) outside of C names directly: its height, and the heads of its past in the other histories. Without them a named version, a move in the tree or a grant whose past goes through C would read differently on a new device,
 - the three ops, all grants, the tree, the request records.
 
 All this follows from V, so everybody has the same, and the digest covers all of it. An op that names a member of C and is not covered by these rows is refused.
 
-So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus the text. This is on paper. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Proposed:* the smaller set, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8. *To the owner,* [§10](#10-to-the-owner).
+So about 36 bytes per op and 20 per intent stay in place of 866 to 1,446, plus the text. This is on paper. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Proposed:* the smaller set, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8. *To the owner,* [§10](#10-to-the-owner).
 
 **The file gets smaller** only when the store is compacted, which needs the store for itself. Until then the space is used again. The program offers it, and does not do it unasked.
 
@@ -120,7 +120,7 @@ So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus t
 
 1. **The right to delete** is one of its own, off for every agent until you turn it on. *Settled:* D164.
 2. **Names:** a cut by the owner can go past a named version, which then no longer shows this document. An agent and the setting stop there. *The other way:* keep a full copy of the text for each name, which keeps D6 as it is, and needs one more kind of content in the store and in sync.
-3. **Who undid what in the deleted part** goes too. Nothing later needs it. About 50 bytes stay for each op in place of 100. *The other way:* keep it, so that it can still be shown for text that is still there.
+3. **Who undid what in the deleted part** goes too. Nothing later needs it. About 55 bytes stay for each op in place of 100. *The other way:* keep it, so that it can still be shown for text that is still there.
 
 ## 11. What is shown, and what is owed
 
