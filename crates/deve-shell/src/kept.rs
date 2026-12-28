@@ -446,7 +446,19 @@ impl Shell {
         let opening = d.question.is_some() && d.layout.is_none();
         if d.question.is_some() {
             let layout = Layout {
-                lines: lines.clone(),
+                // Continuation lines share a potentially very large Row.
+                // Compare it once per block, not once per 16 characters.
+                lines: lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, hit))| {
+                        let continuation = i > 0
+                            && hit.as_ref().is_some_and(|h| {
+                                h.button == Button::Expand && lines[i - 1].1.as_ref() == Some(h)
+                            });
+                        (name.clone(), if continuation { None } else { hit.clone() })
+                    })
+                    .collect(),
                 first: d.first,
                 bounds: [x, top, width, p.height(), p.dimensions().2],
             };
