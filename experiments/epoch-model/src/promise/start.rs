@@ -211,3 +211,6 @@ impl Decision {
         Some(r)
     }
 }
+
+#[cfg(test)]
+mod omissions;
