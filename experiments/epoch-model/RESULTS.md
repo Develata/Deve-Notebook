@@ -182,3 +182,67 @@ text. In particular the direct-head and named-anchor checks have that
 kind of witness. C2 deliberately omits the replay floor and value
 optimization together. No failed text comparison is claimed for removing
 a redundant rule.
+
+## Manual deletion
+
+The [D162 note](../../docs/research/2026-12-28-epoch-model/manual-cut.md) includes the old-case crosswalk, counterexamples and proof debt.
+The earlier counts describe earlier runs. The combined package now has 76 tests (55 existing and 21 manual). Run from the repository root.
+
+```sh
+export CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1 RAYON_NUM_THREADS=1
+p=experiments/epoch-model/Cargo.toml
+nice -n 10 gtimeout -k 5s 120s cargo test --locked --manifest-path "$p" -- --nocapture
+nice -n 10 gtimeout -k 5s 520s cargo run --locked -q --manifest-path "$p" --bin manual
+```
+
+No counterexample to the asserted checks within these **separate** bounds. The omission probes succeed when they detect a failure.
+
+| [Two rounds](src/manual/rounds.rs) | States = restarts | Steps | Final records |
+|---|---:|---:|---:|
+| 2 devices, star | 345 | 660 | 1 |
+| 2 devices, peers | 361 | 686 | 1 |
+| 3 devices, star | 2,153 | 5,964 | 1 |
+| 3 devices, peers | 2,281 | 6,252 | 1 |
+
+* Enumerate all interleavings of one lost ACK settlement, local fences, reports, transfer of reported content, one owner issue, and each device's load, write, check, switch and two trims per round.
+  Each device contributes one closed input. Device zero holds another author's displayed work and can accept one further input before fencing. In a star it already holds every client contribution.
+  One append from the first installed device can race the second device's switch. The next round factors out the verified common baseline. Identity of a report includes its attempt by construction.
+  All writes are atomic. At every reachable record, restart from only that record and check coverage, settlement and tail linkage. Check the switch and deletion predecessors on every edge.
+  Quiet nonterminal records must have a successor. Within a round steps, flags and transferred sets only advance. Crossing to the next strictly increases the round number.
+  No partial writes, fresh rollback or partitions in that graph. Keep at most 200,000 distinct fixed records (under 32 bytes each) plus their stack, at most two million edges per run including each fault run.
+* [Text search](src/search/manual.rs) starts with ab then an independent x at zero, x in any of three gaps, either singleton delete or Undo of ab. Try all three nonempty cut subsets.
+  At each usable cut try two more events with all direct parent subsets covering the start, all single c inserts and singleton deletes, Undo of either intent or Revert of one available control.
+  Continue only accepted first events. Deliver the pair both ways. Count 8,196 forward prefixes including first cuts and second attempts, 24,296 offers including reverse delivery.
+  Compare 32,662 replay-closed retained views after the pair against [the raw judge](src/judge.rs). Recut at the whole text on 7,084 accepted pairs.
+* Per writer count 2 and 3, permute six messages after two cuts. They are a current insert, its dependent delete, an unaware undo, an invalid current delete, its child and a child missing a parent indefinitely.
+  Check replies including immediate duplicates (uncounted), inventory and observations. Each has 1,957 prefixes, 1,956 edges and 720 orders.
+* Seeds 1–2 by default and 1–128 separately use the existing generator and three grants. Generate 80 attempts per seed, in four batches. Start each batch with a cut if progress is possible.
+  Compare locally constructed actions from the full and pruned arms. One draw in five substitutes a fork at the start. Redeliver each batch to a second pair in shuffled order.
+  Compare each arm with its matching full history at every step and the two final orders after each batch. The long command prints
+
+```text
+Manual 1..=128, four batches of 20, two orders Counts { prefixes: 20480, deliveries: 20480, leaves: 128 }
+```
+
+Semantic products use Counts (two million prefixes and twenty million offers maximum per run), 200,000 retained-view checks maximum, depth six or less for permutation recursion and at most 90 slots per seed.
+The separate antichain fixture uses all 128 slots. At most 512 cells per view, 128 names and 128 entries per audit map. Even at 64 KiB per view, 32 simultaneous replicas/images with 128 views each take 256 MiB for views.
+The remaining rows, frames, trees and transcripts are bounded by the same slot count, with short literal payloads and no history queue. The 512 MiB model budget is structural, not an RSS measurement.
+
+### Controls and limitations
+
+| Removed or broken | Observed difference |
+|---|---|
+| Replay coverage or crossing guard | ab becomes ba, stale delete hits a instead of b, or the restored λ is missing |
+| Notice, wait or relay inventory | An intake after the report, a missing report or a third-party ID respectively invalidates the decision |
+| Payload transfer or settlement | Named content is absent, or a client fences with a lost ACK |
+| Authenticated start | Substituted z or a different author survives an unchecked read. Join refuses both, bad signatures and missing frames |
+| Horizon | A post-decision undo hides frozen x. A pre-decision mixed undo can cross a critical cut |
+| Check, switch or tail linkage | Unverified publication, deletion under the old root or missing append |
+| One durable resolution per source | A second review produces axx rather than ax |
+| One issuer or current tip | Two records for one predecessor, or a valid old start on restore |
+
+The two arms share admission. [Pair](src/search/manual.rs) checks raw ledger and parent floors and uses the independent observation oracle, plus explicit replies in selected fixtures.
+A child arriving before the decision exposed an error in the comparison itself. Installation woke the child while a fresh peer had only the decision. Compare after transferring the same released admissions. The regression tries both orders.
+Review also exposed a malformed anchor that went to recovery only if its unrelated target arrived first. Checking the frontier against the anchor's own past restores rejection in both orders.
+The protocol graph assumes its payloads are admissible and a safe boundary exists. The semantic product assumes the agreed inventory and a trusted, scope-bound issuance.
+They do not test composition, real clients, files, signature algorithms, sizing of evidence, release of branch pins, full request recovery or the cost of compacting a live database.
