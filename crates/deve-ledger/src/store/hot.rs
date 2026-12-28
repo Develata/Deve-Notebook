@@ -7,10 +7,10 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) struct Hot {
     budget: u64,
     bytes: u64,
-    next_use: u128,
-    by_doc: HashMap<DocId, u128>,
+    next_position: i128,
+    by_doc: HashMap<DocId, i128>,
     /// Boxed: the map's nodes are half empty, and that room is not charged.
-    by_use: BTreeMap<u128, (DocId, u64, Box<Text>)>,
+    by_use: BTreeMap<i128, (DocId, u64, Box<Text>)>,
 }
 
 impl Hot {
@@ -18,7 +18,7 @@ impl Hot {
         Self {
             budget,
             bytes: 0,
-            next_use: 0,
+            next_position: 0,
             by_doc: HashMap::new(),
             by_use: BTreeMap::new(),
         }
@@ -33,12 +33,12 @@ impl Hot {
         *self = Self::new(self.budget);
     }
 
-    pub(super) fn position(&self, doc: DocId) -> Option<u128> {
+    pub(super) fn position(&self, doc: DocId) -> Option<i128> {
         self.by_doc.get(&doc).copied()
     }
 
-    /// Undo a take without treating a withheld frame as a cache hit.
-    pub(super) fn restore(&mut self, doc: DocId, position: u128, text: Text) {
+    /// Put a withheld replica at its old position or the cold end, without eviction.
+    pub(super) fn restore(&mut self, doc: DocId, position: i128, text: Text) {
         let charge = text.charge();
         // A refused walk can grow buffers or split nodes. Drop this
         // replica if it grew past the free space, never its neighbours.
@@ -61,7 +61,15 @@ impl Hot {
         if self.budget == 0 {
             return;
         }
-        for (doc, text) in returned.0 {
+        for (last_use, doc, text) in returned.0 {
+            self.next_position += 1;
+            // Positive positions grow warmer, negative ones colder.
+            // Kept uses have already claimed their space before any miss
+            // used only for withheld edits can try the remaining room.
+            if last_use.is_none() {
+                self.restore(doc, -self.next_position, text);
+                continue;
+            }
             let charge = text.charge();
             if charge > self.budget {
                 continue;
@@ -71,11 +79,10 @@ impl Hot {
                 self.by_doc.remove(&evicted);
                 self.bytes -= charge;
             }
-            self.next_use += 1;
             self.bytes += charge;
-            self.by_doc.insert(doc, self.next_use);
+            self.by_doc.insert(doc, self.next_position);
             self.by_use
-                .insert(self.next_use, (doc, charge, Box::new(text)));
+                .insert(self.next_position, (doc, charge, Box::new(text)));
         }
     }
 
@@ -104,23 +111,18 @@ pub(super) struct WorkingText {
 }
 
 #[derive(Default)]
-pub(super) struct ReturnedText(Vec<(DocId, Text)>);
+pub(super) struct ReturnedText(Vec<(Option<usize>, DocId, Text)>);
 
 impl ReturnedText {
     pub(super) fn from_working(docs: HashMap<DocId, WorkingText>, keep_applied: bool) -> Self {
         let mut entries: Vec<_> = docs
             .into_iter()
             .filter_map(|(doc, entry)| {
-                let last = entry.last_use?;
-                (keep_applied || !entry.applied).then_some((last, doc, entry.text?))
+                (keep_applied || !entry.applied).then_some((entry.last_use, doc, entry.text?))
             })
             .collect();
-        entries.sort_unstable_by_key(|(last_use, _, _)| *last_use);
-        Self(
-            entries
-                .into_iter()
-                .map(|(_, doc, text)| (doc, text))
-                .collect(),
-        )
+        // Publish cold misses last, breaking ties independently of HashMap order.
+        entries.sort_unstable_by_key(|(last, doc, _)| (last.is_none(), *last, *doc));
+        Self(entries)
     }
 }

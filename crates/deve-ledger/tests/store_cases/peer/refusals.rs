@@ -75,7 +75,7 @@ fn load_work(m: usize, n: usize, cap: Pending, warm: bool, over: bool) -> (u64, 
         ..Default::default()
     };
     s.set_a3_counting(true);
-    let mut measure = || {
+    let mut measure = |resident: bool| {
         let (r, hooks) = deve_ledger::store::with_hook_counts(|| {
             s.deliver_peer_slice(&input, cap, limits, &|| None).unwrap()
         });
@@ -83,16 +83,15 @@ fn load_work(m: usize, n: usize, cap: Pending, warm: bool, over: bool) -> (u64, 
         if over && cap == Pending::default() {
             assert_eq!(hooks.judgment_kernel, 0, "withheld before kernel dispatch");
         }
-        assert_eq!(hooks.observations_load, u64::from(!warm));
+        assert_eq!(hooks.observations_load, u64::from(!resident));
         let counters = s.take_a3_counters();
         assert_eq!(counters.replica_load_frames, hooks.crash_row);
         let withheld = r.slots.iter().filter(|x| x.is_none()).count();
         (hooks.crash_row, withheld)
     };
-    let reading = measure();
-    // A refusal-only slice leaves a cold document cold on the next use.
+    let reading = measure(warm);
     if cap == Pending::default() {
-        assert_eq!(measure(), reading);
+        assert_eq!(measure(true), (0, n));
     }
     reading
 }
@@ -234,7 +233,10 @@ fn withholding_matches_omission() {
                 actual.pending_usage().unwrap(),
                 omitted.pending_usage().unwrap()
             );
-            assert_eq!(actual.test_hot(), omitted.test_hot(), "turn {turn}");
+            assert!(
+                actual.test_hot().starts_with(&omitted.test_hot()),
+                "turn {turn}"
+            );
             actual.test_check_hot().unwrap();
             omitted.test_check_hot().unwrap();
             for table in TABLES {

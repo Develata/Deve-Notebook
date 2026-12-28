@@ -396,7 +396,7 @@ impl<'a, 'db> Engine<'a, 'db> {
                 )?;
                 if full && applied.is_err() {
                     // A hit goes straight back to its old position. A miss
-                    // stays in this slice, with no new publication or use.
+                    // stays in this slice and competes only for free space.
                     if let Some(position) = position {
                         self.hot
                             .restore(doc, position, working.text.take().expect("hit"));

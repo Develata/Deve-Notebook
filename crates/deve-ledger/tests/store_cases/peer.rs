@@ -212,31 +212,47 @@ fn random_peer_slices() {
 }
 
 #[test]
-fn withheld_does_not_publish_or_evict_text() {
+fn withheld_uses_only_free_space_at_the_cold_end() {
     let w = World::build();
-    let dir = Directory::new();
-    let mut s = Store::create(
-        &dir.0,
-        &descriptor(),
-        repo("R1"),
-        Options {
-            limits: Limits::uniform(3),
-            replica_budget: 1 << 20,
-            ..Default::default()
-        },
-        &|| None,
-    )
-    .unwrap();
-    for name in ["g1", "c0", "m1", "t0"] {
-        s.deliver(&frame(w.get(name)), &|| None).unwrap();
-    }
-    let before = s.test_hot();
-    assert_eq!(before.len(), 1);
-    let bad = text_op(&w, "m1", insert(9, "a"), &[], &[w.id("m1")], 9100);
-    for input in [frame(&bad), frame(w.get("tX"))] {
-        assert_eq!(peer(&mut s, &[&input], Pending::default()).slots, [None]);
-        assert_eq!(s.test_hot(), before);
-        s.test_check_hot().unwrap();
+    let bad = frame(&text_op(&w, "m1", insert(9, "a"), &[], &[w.id("m1")], 9100));
+    let mut budget = u64::MAX;
+    for fits in [true, false] {
+        let dir = Directory::new();
+        let mut s = Store::create(
+            &dir.0,
+            &descriptor(),
+            repo("R1"),
+            Options {
+                replica_budget: budget,
+                ..Default::default()
+            },
+            &|| None,
+        )
+        .unwrap();
+        for name in ["g1", "c0", "m1", "t0"] {
+            s.deliver(&frame(w.get(name)), &|| None).unwrap();
+        }
+        let before = s.test_hot();
+        assert_eq!(before.len(), 1);
+        budget = before[0].1;
+        for _ in 0..2 {
+            assert_eq!(peer(&mut s, &[&bad], Pending::default()).slots, [None]);
+            let after = s.test_hot();
+            assert_eq!(after.len(), 1 + usize::from(fits));
+            assert_eq!(after[0], before[0]);
+            s.test_check_hot().unwrap();
+        }
+        if fits {
+            let cold = s.test_hot()[1].0;
+            assert_eq!(cold, node(&w, "m1"));
+            let kept = peer(&mut s, &[&bad], Pending::PEER_LIMITS);
+            assert!(matches!(
+                kept.slots[0],
+                Some(Response::New(State::Rejected(_)))
+            ));
+            assert_eq!(s.test_hot()[0].0, cold);
+            s.test_check_hot().unwrap();
+        }
     }
 }
 
