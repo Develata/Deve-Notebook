@@ -86,6 +86,8 @@ impl Resources {
         Ok(Session {
             #[cfg(test)]
             handoff: Box::new(|_| true),
+            #[cfg(test)]
+            ignore: Box::new(|_| false),
             retry,
             comparison: self.comparison.clone(),
             binding,

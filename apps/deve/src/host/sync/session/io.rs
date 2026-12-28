@@ -65,6 +65,8 @@ pub(super) struct Port {
     input: RefCell<Option<(u64, Body)>>,
     sent: Cell<u64>,
     ack: Cell<u64>,
+    // One deadline per uncredited message, bounded by the lane's 64 sizes.
+    deadlines: RefCell<std::collections::VecDeque<Instant>>,
     parked: RefCell<Option<watch::Receiver<u64>>>,
     gap: Cell<bool>,
 }
@@ -83,6 +85,7 @@ impl Port {
             input: Default::default(),
             sent: Cell::new(0),
             ack: Cell::new(0),
+            deadlines: Default::default(),
             parked: Default::default(),
             gap: Cell::new(false),
         }
@@ -204,6 +207,8 @@ impl Port {
             Push::Credit { through, .. } => {
                 if through > self.ack.get() {
                     self.blocked.set(false);
+                    let count = (through - self.ack.get()) as usize;
+                    self.deadlines.borrow_mut().drain(..count);
                     self.ack.set(through);
                 }
             }
@@ -248,6 +253,9 @@ impl Port {
                 ) {
                     self.gap.set(true)
                 }
+                self.deadlines
+                    .borrow_mut()
+                    .push_back(Instant::now() + Duration::from_secs(30));
                 self.sent.set(self.sent.get() + 1);
                 return Ok(Some(push));
             }
@@ -308,7 +316,12 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     let by = &ports[0].source;
     let peer = &ports[1].source;
     poll_fn(|cx| {
-        let end = last_read.get() + Duration::from_secs(30);
+        let mut end = last_read.get() + Duration::from_secs(30);
+        for port in ports {
+            if let Some(&credit) = port.deadlines.borrow().front() {
+                end = end.min(credit);
+            }
+        }
         if silence.deadline() != end {
             silence.as_mut().reset(end)
         }
@@ -377,6 +390,11 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 ReadError::Abort(a) => a,
                 _ => Abort::Reset,
             })?;
+            #[cfg(test)]
+            if (session.ignore)(&push) {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             match push {
                 Push::Stop(key) | Push::Abort(key, _) if key != session.binding.0 => {
                     return Poll::Ready(Err(Abort::Protocol));

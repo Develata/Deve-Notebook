@@ -71,6 +71,8 @@ pub(super) struct Session {
     pub binding: Binding,
     #[cfg(test)]
     pub handoff: Box<dyn Fn(&Push) -> bool>,
+    #[cfg(test)]
+    pub ignore: Box<dyn Fn(&Push) -> bool>,
     pub local: EndPoint,
     pub queue: Queue,
     pub tip: watch::Receiver<u64>,

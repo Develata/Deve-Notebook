@@ -218,3 +218,133 @@ fn seven_followers() {
         a.close();
     });
 }
+
+use deve_model::wire::sync::Body;
+use std::cell::Cell;
+async fn seconds(n: usize) {
+    for _ in 0..n {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..32 {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+#[test]
+fn last_credit_despite_pings() {
+    run(async {
+        let a = Host::new(&["g1"]);
+        let b = Host::new(&["g1"]);
+        let (mut x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (y, mut right) = b.session(EndPoint::Acceptor, 1);
+        let last = Rc::new(Cell::new(None));
+        let target = last.clone();
+        x.handoff = Box::new(move |p| {
+            if let Push::Data {
+                body: Body::Done { .. },
+                m,
+                ..
+            } = p
+            {
+                target.set(Some(*m));
+            }
+            true
+        });
+        let (sent, seen) = oneshot::channel();
+        let sent = Cell::new(Some(sent));
+        x.ignore = Box::new(move |p| {
+            if matches!(p,Push::Credit{lane:EndPoint::Acceptor,through,..} if Some(*through)==last.get())
+            {
+                if let Some(tx) = sent.take() {
+                    tx.send(()).unwrap();
+                }
+                return true;
+            }
+            false
+        });
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        observation(&mut left, true, 1).await;
+        observation(&mut right, true, 1).await;
+        seen.await.unwrap();
+        tokio::time::pause();
+        seconds(28).await;
+        assert!(!first.is_finished() && !second.is_finished());
+        seconds(4).await;
+        assert!(first.is_finished(), "last credit never arrived");
+        assert_eq!(first.await.unwrap(), Err(Abort::Timeout));
+        second.abort();
+        let _ = second.await;
+        a.close();
+        b.close();
+    })
+}
+
+#[test]
+fn ready_or_queue() {
+    for queued in [false, true] {
+        run(async {
+            let a = Host::new(&["g1", "c0"]);
+            let b = Host::new(&["g1", "c0"]);
+            let w = support::World::build();
+            a.append(frame(&insertion(&w, 999, "x".repeat(70_000))))
+                .await;
+            let (holder, _) = b.session(EndPoint::Acceptor, 2);
+            let hold = queued.then(|| holder.follower.ticket(70_000, true).unwrap());
+            let (mut x, mut left) = a.session(EndPoint::Dialler, 1);
+            let (y, _) = b.session(EndPoint::Acceptor, 1);
+            let (sent, seen) = oneshot::channel();
+            let sent = Cell::new(Some(sent));
+            let ready = Rc::new(Cell::new(false));
+            let grant = ready.clone();
+            x.ignore = Box::new(move |p| {
+                if let Push::Data { body, .. } = p {
+                    if matches!(body, Body::Ready { .. }) {
+                        grant.set(true);
+                    }
+                    if matches!(body, Body::Queued { .. } | Body::Ready { .. })
+                        && let Some(tx) = sent.take()
+                    {
+                        tx.send(()).unwrap();
+                    }
+                }
+                !queued
+                    && (grant.get()
+                        && matches!(
+                            p,
+                            Push::Data {
+                                body: Body::Ready { .. },
+                                ..
+                            }
+                        )
+                        || matches!(p, Push::Abort(..)))
+            });
+            let [tx, rx] = Link::pair();
+            let first = start(x, tx, false);
+            let second = start(y, rx, true);
+            seen.await.unwrap();
+            tokio::time::pause();
+            seconds(28).await;
+            assert!(!first.is_finished());
+            seconds(5).await;
+            if queued {
+                assert!(!ready.get() && !first.is_finished());
+                tokio::time::resume();
+                drop(hold);
+                observation(&mut left, true, 3).await;
+                assert!(ready.get());
+                first.abort();
+                let _ = first.await;
+            } else {
+                assert!(first.is_finished());
+                assert_eq!(first.await.unwrap(), Err(Abort::Timeout));
+            }
+            second.abort();
+            let _ = second.await;
+            drop(holder);
+            a.close();
+            b.close();
+        })
+    }
+}

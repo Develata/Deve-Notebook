@@ -9795,6 +9795,8 @@ tests = [
   { binary = "deve", test = "host::sync::harness::turns::store_failure_survives_cancellation" },
   { binary = "deve", test = "host::sync::harness::turns::peer_terminal" },
   { binary = "deve", test = "host::sync::harness::turns::seven_followers" },
+  { binary = "deve", test = "host::sync::harness::turns::last_credit_despite_pings" },
+  { binary = "deve", test = "host::sync::harness::turns::ready_or_queue" },
   { binary = "deve", test = "host::sync::session::watch_precedes_capture" },
   { binary = "deve", test = "host::sync::harness::paused_hello_deadline" },
   { binary = "deve", test = "host::sync::harness::silent_follower_expires" },
