@@ -880,6 +880,9 @@ impl Application {
     }
     /// Use the responder and local coordinates without moving a pointer.
     pub fn command_click(&self, x: f64, y: f64) {
+        self.view
+            .drive(Some(Event::Hover(x as f32, y as f32, true)));
+        self.display();
         self.gesture(x, y, 1, NSEventModifierFlags::Command);
     }
     /// Send a mouse gesture inside the never-shown test window.

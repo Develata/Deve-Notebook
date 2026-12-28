@@ -151,6 +151,7 @@ impl Shell {
             ));
             list.extend(self.side.widgets(self.rows()));
         }
+        self.refresh_link();
         self.tree_widgets(&mut list);
         // A transient button (e.g. Dismiss) can disappear while focused.
         // Keep keyboard navigation on a visible control in that case.

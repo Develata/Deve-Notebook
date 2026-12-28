@@ -516,6 +516,9 @@ impl Shell {
         }
     }
     pub(super) fn acknowledge(&mut self, layer: PanelId) {
+        if layer == PanelId::Status {
+            self.link_presented()
+        }
         let Some(tree) = &mut self.tree else { return };
         let a = &mut self.actions;
         if layer == PanelId::Status {

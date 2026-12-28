@@ -15,7 +15,9 @@ struct Hit {
 #[derive(Default)]
 pub(super) struct Links {
     down: Option<(Hit, bool)>,
+    pointer: Option<(f32, f32)>,
     hover: Option<String>,
+    shown: Option<String>,
     pub external: Option<String>,
     fragment: Option<(Id, String)>,
 }
@@ -93,26 +95,44 @@ impl Shell {
             class: l.class,
         })
     }
+    pub(super) fn refresh_link(&mut self) {
+        self.links.hover = self
+            .links
+            .pointer
+            .and_then(|(x, y)| self.hit_link(x, y))
+            .map(|l| printable(&l.url));
+    }
+    pub(super) fn link_presented(&mut self) {
+        self.links.shown = self.links.hover.clone().filter(|url| {
+            self.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.status && w.name == *url)
+        });
+    }
     pub(super) fn link_event(&mut self, event: &Event) -> bool {
         match *event {
             Event::Hover(x, y, cmd) => {
-                self.links.hover = if cmd {
-                    self.hit_link(x, y).map(|l| printable(&l.url))
-                } else {
-                    None
-                };
+                self.links.pointer = cmd.then_some((x, y));
             }
             Event::LinkDown(x, y, shift) => {
                 self.actions.auto_open = None;
                 self.actions.interacted = true;
-                self.links.down = self.hit_link(x, y).map(|l| (l, shift));
+                self.links.pointer = Some((x, y));
+                self.links.down = self
+                    .hit_link(x, y)
+                    .filter(|h| self.links.shown.as_ref() == Some(&printable(&h.url)))
+                    .map(|l| (l, shift));
             }
             Event::LinkUp(x, y, cmd) => {
+                self.links.pointer = cmd.then_some((x, y));
                 if let Some((hit, shift)) = self.links.down.take()
                     && cmd
+                    && self.links.shown.as_ref() == Some(&printable(&hit.url))
                     && self.hit_link(x, y).as_ref() == Some(&hit)
                 {
-                    self.links.hover = None;
+                    self.links.pointer = None;
                     self.follow(&hit.url, hit.class, shift);
                 }
             }
@@ -121,11 +141,9 @@ impl Shell {
             | Event::Release
             | Event::Front(false)
             | Event::Press(..)
-            | Event::CommandPress(..)
-            | Event::Mode(_)
-            | Event::Scroll(..) => {
+            | Event::CommandPress(..) => {
                 let captured = self.links.down.take().is_some();
-                self.links.hover = None;
+                self.links.pointer = None;
                 return captured && matches!(event, Event::Drag(..) | Event::Release);
             }
             _ => return false,
@@ -257,6 +275,11 @@ fn gesture() {
                     .unwrap_or_else(|| panic!("{mode:?} pane {i}"));
                 s.handle(0, Event::Hover(x, y, true));
                 assert!(s.pointing());
+                let p = s.panels()[PanelId::Status as usize];
+                let r = p.frame.unwrap();
+                let mut pixels = vec![0; r.width as usize * r.height as usize * 4];
+                s.draw(p.id, &mut pixels, r.width as u32).unwrap();
+                s.presented(p);
                 s.handle(0, Event::LinkDown(x, y, false));
                 s.handle(0, Event::Drag(x + 1., y));
                 s.handle(0, Event::LinkUp(x, y, true));

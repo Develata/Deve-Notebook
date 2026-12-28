@@ -1,5 +1,78 @@
 use super::*;
 use deve_shell::KeyPress as K;
+#[test]
+fn stationary_link_needs_the_presented_address() {
+    run(async {
+        for replace in [false, true] {
+            for pressed in [false, true] {
+                let f = Fixture::initialized();
+                let host = f.start();
+                let (mut peer, _) = host.client().await;
+                let prefix = "[one](https://one.example)\n\n[two](";
+                let (doc, rev) = make_doc(
+                    &f,
+                    &mut peer,
+                    "[one](https://one.example)\n\n[two](https://two.example)\n\nend",
+                )
+                .await;
+                let (mut s, task) = window(&f, doc);
+                until(&mut s, |_, m| m == "Saved").await;
+                s.handle(0, Event::Mode(Mode::Preview));
+                let r = s
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.role() == Role::TextRun && n.value() == Some("two"))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
+                let (x, y) = (r.x0 as f32 + 4., (r.y0 + r.y1) as f32 / 2.);
+                s.handle(0, Event::Hover(x, y, true));
+                assert!(has(&mut s, Role::Label, "https://two.example"));
+                display(&mut s);
+                if pressed {
+                    s.handle(0, Event::LinkDown(x, y, false))
+                }
+                let (span, change, next) = if replace {
+                    (
+                        (prefix.len() as u32, 19),
+                        "https://new.example",
+                        "https://new.example",
+                    )
+                } else {
+                    (
+                        (0, 0),
+                        "[new](https://new.example)\n\n",
+                        "https://one.example",
+                    )
+                };
+                splice(&f, &mut peer, 4, node(doc), rev, span, change).await;
+                widget(&mut s, Role::Label, next).await;
+                if pressed {
+                    display(&mut s)
+                } else {
+                    s.handle(1, Event::LinkDown(x, y, false))
+                }
+                s.handle(2, Event::LinkUp(x, y, true));
+                assert!(!matches!(
+                    s.poll(2, &mut Context::from_waker(Waker::noop())),
+                    Some(Effect::Open(_))
+                ));
+                s.handle(3, Event::Hover(x, y, true));
+                display(&mut s);
+                s.handle(4, Event::LinkDown(x, y, false));
+                s.handle(4, Event::LinkUp(x, y, true));
+                assert_eq!(
+                    s.poll(4, &mut Context::from_waker(Waker::noop())),
+                    Some(Effect::Open(next.into()))
+                );
+                close(&mut s, task).await
+            }
+        }
+    });
+}
+
 fn click(s: &mut Shell, x: f32, y: f32) {
     s.handle(0, Event::Press(x, y, 1, false));
     s.handle(0, Event::Release)
@@ -811,6 +884,7 @@ fn mixed_window_model() {
                             let (x, y) = (r.x0 as f32 + 4., (r.y0 + r.y1) as f32 / 2.);
                             s.handle(0, Event::Hover(x, y, true));
                             assert!(s.pointing());
+                            display(&mut s);
                             s.handle(0, Event::LinkDown(x, y, false));
                             s.handle(0, Event::LinkUp(x, y, true));
                             assert!(!s.pointing());
