@@ -1,6 +1,14 @@
 //! Poll the codec and both lane futures with the same task waker.
 //! One input and one pending handoff per lane. Only the pump touches the socket.
 use super::*;
+use std::time::Duration;
+use tokio::time::{self, Instant};
+
+pub(super) async fn within<T>(secs: u64, work: impl Future<Output = T>) -> Result<T> {
+    time::timeout(Duration::from_secs(secs), work)
+        .await
+        .map_err(|_| Abort::Timeout)
+}
 use deve_model::{OpId, RepoId};
 use deve_protocol::sync::{Lane, ReadError, Scratch as Facts};
 use std::{cell::RefCell, rc::Rc};
@@ -77,17 +85,23 @@ impl Port {
             reply,
             body,
         }));
-        poll_fn(|_| {
-            if self.out.borrow().is_none() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
+        within(
+            30,
+            poll_fn(|_| {
+                if self.out.borrow().is_none() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
+        )
+        .await?;
         Ok(())
     }
-    pub async fn recv(&self) -> (u64, Body) {
+    pub async fn recv(&self) -> Result<(u64, Body)> {
+        within(30, self.wait()).await
+    }
+    pub async fn wait(&self) -> (u64, Body) {
         poll_fn(|_| self.input.take().map_or(Poll::Pending, Poll::Ready)).await
     }
     fn accept(&self, peer: &EndPoint, p: Push) -> Result<()> {
@@ -149,6 +163,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     let mut first = 0;
     let follower = &session.follower;
     let mut retry = None;
+    let mut ping = Box::pin(time::sleep(Duration::from_secs(10)));
     let by = &ports[0].source;
     let peer = &ports[1].source;
     poll_fn(|cx| {
@@ -176,6 +191,13 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             done.map_err(|_| Abort::Reset)?;
             if due && quiet {
                 return Poll::Ready(Ok(()));
+            }
+            if ping.as_mut().poll(cx).is_ready() {
+                socket.ping().map_err(|_| Abort::Reset)?;
+                ping.as_mut()
+                    .reset(Instant::now() + Duration::from_secs(10));
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
             }
             'priority: for credit in [true, false] {
                 for i in [first, 1 - first] {

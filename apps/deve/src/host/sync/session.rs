@@ -95,14 +95,38 @@ impl Session {
             _ => Abort::Reset,
         }
     }
-    pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, mut socket: Socket<S>) -> Result<()> {
+    pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, stream: S) -> Result<()> {
+        let mut socket = io::within(
+            5,
+            Socket::upgrade(
+                stream,
+                self.local == EndPoint::Acceptor,
+                "ws://localhost/sync",
+            ),
+        )
+        .await?
+        .map_err(|_| Abort::Reset)?;
         let remote = match self.local {
             EndPoint::Dialler => EndPoint::Acceptor,
             EndPoint::Acceptor => EndPoint::Dialler,
         };
         let ports =
             [self.local.clone(), remote].map(|e| Port::new(self.binding.0, e, self.queue.repo));
-        io::pump(&mut socket, &ports, self.exchange(&ports), &self).await
+        let result = io::pump(&mut socket, &ports, self.exchange(&ports), &self).await;
+        self.follower.attempt.cancel();
+        self.pool.cancel();
+        let terminal = match &result {
+            Err(Abort::Reset | Abort::Store) => return result,
+            Err(reason) => Push::Abort(self.binding.0, reason.clone()),
+            Ok(()) => Push::Stop(self.binding.0),
+        };
+        let _ = io::within(5, async {
+            poll_fn(|cx| socket.poll_flush(cx)).await?;
+            socket.start(&terminal)?;
+            poll_fn(|cx| socket.poll_flush(cx)).await
+        })
+        .await;
+        result
     }
     async fn exchange(&self, [tx, rx]: &[Port; 2]) -> Result<()> {
         let mut supported = Bytes(vec![0; 8192]);
@@ -121,7 +145,7 @@ impl Session {
             None,
         )
         .await?;
-        let (_, Body::Hello { versions, .. }) = rx.recv().await else {
+        let (_, Body::Hello { versions, .. }) = io::within(10, rx.wait()).await? else {
             return Err(Abort::Protocol);
         };
         let tip = self.tip.clone();
@@ -134,7 +158,7 @@ impl Session {
             port.attach(&cut, &self.pool)
         }
         tx.send(cut.cut(), None).await?;
-        let (m, peer) = rx.recv().await;
+        let (m, peer) = rx.recv().await?;
         let incoming = Progress::default();
         (self.report)(false, &incoming);
         let mut sending = std::pin::pin!(self.source(tx, cut.clone(), peer.clone(), versions, tip));
@@ -162,7 +186,7 @@ impl Session {
                 ..
             }
         ) {
-            Some(port.recv().await.1)
+            Some(port.recv().await?.1)
         } else {
             None
         };
@@ -182,7 +206,7 @@ impl Session {
                 .await?;
             let last = matches!(body, Body::Boundary { .. });
             port.send(body, None).await?;
-            let answer = port.recv().await.1;
+            let answer = port.recv().await?.1;
             if last {
                 break answer;
             }
@@ -230,9 +254,9 @@ impl Session {
         port.send(declaration, None).await?;
         for _ in 0..pages {
             if bytes > PART as u64 {
-                let mut ready = port.recv().await.1;
+                let mut ready = port.recv().await?.1;
                 if matches!(ready, Body::Queued { .. }) {
-                    ready = port.recv().await.1
+                    ready = port.wait().await.1
                 }
                 if !matches!(ready, Body::Ready { .. }) {
                     return Err(Abort::Protocol);
@@ -254,7 +278,7 @@ impl Session {
             );
             port.send(page, None).await?;
             let selection = if exact {
-                Some(port.recv().await.1)
+                Some(port.recv().await?.1)
             } else {
                 None
             };
@@ -272,7 +296,7 @@ impl Session {
                 };
                 port.send(part, None).await?;
             }
-            if matches!(port.recv().await.1, Body::Deferred { .. }) {
+            if matches!(port.wait().await.1, Body::Deferred { .. }) {
                 progress.gap = true
             }
         }
@@ -280,7 +304,7 @@ impl Session {
             .await?;
         port.release(&self.pool);
         let follow = plan.follow().map_err(|e| self.failure(e))?;
-        let position = match port.recv().await.1 {
+        let position = match port.recv().await?.1 {
             Body::Done { position, .. } | Body::Incomplete { position } => position,
             _ => return Err(Abort::Protocol),
         };
@@ -303,7 +327,7 @@ impl Session {
             port.send(diff, Some(m)).await?
         }
         loop {
-            let (m, b) = port.recv().await;
+            let (m, b) = port.recv().await?;
             if matches!(b, Body::Boundary { .. }) {
                 let hint;
                 (receiver, hint) = self
@@ -337,7 +361,11 @@ impl Session {
                     skipped_versions,
                     ..
                 },
-            ) = port.recv().await
+            ) = (if initial.is_some() {
+                port.recv().await?
+            } else {
+                port.wait().await
+            })
             else {
                 return Err(Abort::Protocol);
             };
@@ -359,7 +387,7 @@ impl Session {
                     }
                     port.send(Body::Ready { index }, Some(plan)).await?
                 }
-                let (m, page) = port.recv().await;
+                let (m, page) = port.recv().await?;
                 let (mask, seen) = self.page(port, m, page, ticket).await?;
                 states |= seen;
                 let receipt = if mask.0.iter().any(|&b| b != 0) {
@@ -370,7 +398,7 @@ impl Session {
                 };
                 port.send(receipt, Some(m)).await?;
             }
-            let (end, Body::End { .. }) = port.recv().await else {
+            let (end, Body::End { .. }) = port.recv().await? else {
                 return Err(Abort::Protocol);
             };
             port.release(&self.pool);
@@ -434,8 +462,13 @@ impl Session {
         let mut page_state = Intake::new(slots.len(), selected);
         if size > 0 {
             let mut assembly = port.assemble(&self.permit)?;
+            let start = tokio::time::Instant::now();
+            let end = start + std::time::Duration::from_millis(assembly.deadline());
             for _ in 0..size.div_ceil(PART) {
-                assembly.stage(&port.recv().await.1, 0)?;
+                let part = tokio::time::timeout_at(end, port.recv())
+                    .await
+                    .map_err(|_| Abort::Timeout)??;
+                assembly.stage(&part.1, start.elapsed().as_millis() as u64)?;
             }
             let mut frames = assembly.finish(|b| {
                 deve_ledger::parse_frame(b)

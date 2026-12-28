@@ -42,6 +42,26 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
 #[test]
+fn paused_hello_deadline() {
+    run(async {
+        let a = Host::new(&[]);
+        let (x, _) = a.session(EndPoint::Dialler, 1);
+        let [tx, rx] = Link::pair();
+        let task = start(x, tx, false);
+        let mut peer = Socket::upgrade(rx, true, "ws://localhost/sync")
+            .await
+            .unwrap();
+        let _hello = std::future::poll_fn(|cx| peer.poll_read(cx)).await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(11)).await;
+        assert_eq!(
+            task.await.unwrap(),
+            Err(deve_model::wire::sync::Abort::Timeout)
+        );
+        a.close();
+    });
+}
+#[test]
 fn locked_sweep_and_exhaustion() {
     use std::{
         fs,
@@ -258,10 +278,8 @@ fn start(
     server: bool,
 ) -> tokio::task::JoinHandle<Result<(), deve_model::wire::sync::Abort>> {
     tokio::task::spawn_local(async move {
-        let socket = Socket::upgrade(link, server, "ws://localhost/sync")
-            .await
-            .unwrap();
-        session.run(socket).await
+        assert_eq!(server, session.local == EndPoint::Acceptor);
+        session.run(link).await
     })
 }
 #[test]
