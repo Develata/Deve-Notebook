@@ -1,6 +1,10 @@
 //! Peer comparison and transfer workers (Phase 5). The in-process oracle is test-only.
 use deve_ledger::store::{self, DeliveryPosition, Reader, StoreError};
-use deve_model::{Frontier, OpId, Target};
+#[cfg(test)]
+use deve_model::Frontier;
+use deve_model::{OpId, Target};
+mod offers;
+pub use offers::{Offers, want};
 #[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

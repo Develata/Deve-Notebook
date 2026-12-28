@@ -67,3 +67,76 @@ fn capture_stops_on_store_error() {
     ));
     assert_eq!(s.usage().0, 0);
 }
+
+use deve_model::wire::{
+    Bytes,
+    sync::{Mode as WireMode, Summary},
+};
+fn versions(reader: &Reader) -> Bytes {
+    let mut v = vec![0; 8192];
+    for &x in reader.supported_versions() {
+        v[x as usize / 8] |= 1 << (x % 8)
+    }
+    Bytes(v)
+}
+
+#[test]
+fn ordered_scan_matches_walk_and_live_want() {
+    let w = World::build();
+    let (_da, mut a) = create(Options {
+        simulated: &[2],
+        ..Default::default()
+    });
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX", "n5"]);
+    let pool = Scratch::new(72, 1 << 24, Memory);
+    let x = freeze(&a, &pool);
+    let (tx, _, _) = compare(x.clone(), freeze(&b, &pool), 2);
+    put(&mut a, &w, &["g7", "tm"]);
+    let scan = x.scan(&tx.common).unwrap();
+    let walk = x.walk(&tx.common, 100).unwrap().unwrap();
+    assert_eq!(scan.len, 5);
+    assert_eq!(scan.len, walk.len);
+    for i in 0..scan.len {
+        assert_eq!(scan.get(i).unwrap(), walk.get(i).unwrap())
+    }
+    let mut plan = tx
+        .plan(
+            &Body::Hint {
+                summary: Summary::Exact,
+            },
+            &versions(&b.reader()),
+            2,
+            2 << 20,
+        )
+        .unwrap();
+    assert_eq!(plan.skipped.0[0], 4);
+    let first = plan.page().unwrap();
+    assert_eq!(
+        want(&b.reader(), &first).unwrap(),
+        Body::Want {
+            mask: Bytes(vec![3])
+        }
+    );
+    put(&mut b, &w, &["g1", "c0"]);
+    let selection = want(&b.reader(), &first).unwrap();
+    assert_eq!(
+        selection,
+        Body::Want {
+            mask: Bytes(vec![0])
+        }
+    );
+    assert!(plan.part(Some(&selection), 0).unwrap().is_none());
+    assert!(matches!(
+        plan.page().unwrap(),
+        Body::Page {
+            mode: WireMode::Exact,
+            index: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        plan.page().unwrap(),
+        Body::End { pages: 2, slots: 4 }
+    ));
+}

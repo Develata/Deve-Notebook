@@ -40,6 +40,9 @@ struct Pool {
 pub struct Scratch(Arc<Pool>);
 
 impl Scratch {
+    pub(super) fn walk_limit(&self) -> usize {
+        self.0.memory / 512
+    }
     /// Byte allowances for run data and temporary files, respectively.
     pub fn new(memory: usize, disk: usize, spill: impl Spill + 'static) -> Self {
         Self(Arc::new(Pool {

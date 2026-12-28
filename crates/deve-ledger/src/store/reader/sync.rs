@@ -37,6 +37,14 @@ impl Reader {
     }
 }
 
+impl ReadCut<'_> {
+    /// Upper bound for history pages at this snapshot, across all targets.
+    pub fn history_rows(&self) -> Result<u64> {
+        use redb::ReadableTableMetadata;
+        Ok(self.rows[Tab::HistoryOrder].len()?)
+    }
+}
+
 impl<'a> ReadCut<'a> {
     pub(in crate::store) fn delivery_rows(&self) -> &'a crate::store::disk::ReadRows {
         self.rows
