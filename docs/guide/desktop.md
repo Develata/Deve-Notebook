@@ -40,6 +40,9 @@
 | 实时 / 源码 / 分屏 / 预览 | 视图菜单 | `view.mode.live` / `view.mode.source` / `view.mode.split` / `view.mode.preview` |
 | 剪切 / 复制 / 粘贴 / 全选 | ⌘X / ⌘C / ⌘V / ⌘A | `cut` / `copy` / `paste` / `select-all` |
 | 撤销 / 重做 / 退出 | ⌘Z / ⇧⌘Z / ⌘Q | `undo` / `redo` / `app.quit` |
+| 打开文档 / 查找命令 | ⌘K / ⇧⌘P | `palette.open` / `palette.commands` |
+
+按 ⌘K，最近打开的文档排在前面。输入名称或文件夹里的几个词，顺序不限。最多显示 50 项。输入 `>` 后可按标题或 ID 查找命令。↑ ↓ 选择，↵ 执行，⌘↵ 在新标签打开文档。灰色命令选中后会说明原因。命令作用于原先选中的内容。Esc 或点外面返回。
 
 ## 写作和阅读
 

@@ -32,6 +32,7 @@ pub enum KeyPress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Label,
+    Result(usize),
     Sidebar,
     Row(Id),
     Tab(Id),
@@ -59,6 +60,8 @@ pub(super) struct Widget {
     pub expanded: Option<bool>,
     pub focus: bool,
     pub status: bool,
+    pub overlay: Option<PanelId>,
+    pub disabled: bool,
 }
 impl Widget {
     pub fn new(
@@ -83,6 +86,8 @@ impl Widget {
             expanded: None,
             focus: false,
             status: false,
+            overlay: None,
+            disabled: false,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
@@ -90,6 +95,9 @@ impl Widget {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     }
     pub fn layer(&self) -> PanelId {
+        if let Some(id) = self.overlay {
+            return id;
+        }
         if self.status {
             PanelId::Status
         } else if self.rect.y < 38. {
@@ -145,6 +153,7 @@ impl Shell {
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
         }
+        self.picker_widgets(&mut list);
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen
         } else {
@@ -231,7 +240,9 @@ impl Shell {
                     .panel
                     .widgets
                     .iter()
-                    .filter_map(|w| (w.action != Action::Label).then_some(w.action))
+                    .filter_map(|w| {
+                        (w.overlay.is_none() && w.action != Action::Label).then_some(w.action)
+                    })
                     .collect();
                 let n = actions.len();
                 let i = actions.iter().position(|&a| Some(a) == self.focus);

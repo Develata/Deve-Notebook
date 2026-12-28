@@ -40,7 +40,7 @@ fn focus_and_identity() {
             s.input(0, target, Call::Insert("late".into(), None)),
             Answer::None
         );
-        assert_eq!(s.actions.edit.as_ref().unwrap().field.text(), "");
+        assert_eq!(s.actions.edit.as_ref().unwrap().entry.field.text(), "");
         s.handle(0, Event::Key(KeyPress::Escape));
         assert_eq!(s.focus, None);
         s.focus_control(Some(Action::Dismiss));
@@ -175,11 +175,10 @@ fn cancelled_click_and_drag() {
         s.handle(0, Event::Release);
         assert_eq!(s.actions.local.as_deref(), Some("old"));
         s.actions.edit = Some(Edit {
-            field: Control::new("n01"),
+            entry: Entry::new(Control::new("n01")),
             node: s.doc,
             create: None,
             original: "n01".into(),
-            clipboard: None,
         });
         assert!(s.finish_name(false));
         assert!(s.actions.pending.is_empty());

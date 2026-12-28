@@ -83,6 +83,8 @@ pub enum PanelId {
     Tabs,
     /// Visible tree.
     Sidebar,
+    /// Document and command results.
+    Picker,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -113,7 +115,7 @@ impl LayerInfo {
         self.dirty = true;
         self.drawn = false;
     }
-    fn place(&mut self, frame: Option<Rect>) {
+    pub(crate) fn place(&mut self, frame: Option<Rect>) {
         if self.frame != frame {
             self.frame = frame;
             self.mark();
@@ -167,7 +169,7 @@ pub(super) struct Panel {
     right: Option<Page>,
     line: Option<line::Line>,
     refusal: Option<(Document, Page)>,
-    pub layers: [LayerInfo; 8],
+    pub layers: [LayerInfo; 9],
     pub sidebar: bool,
     pub outside: bool,
     pub widgets: Vec<super::Widget>,
@@ -279,6 +281,7 @@ impl Panel {
                 PanelId::Refusal,
                 PanelId::Tabs,
                 PanelId::Sidebar,
+                PanelId::Picker,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -920,7 +923,7 @@ impl Panel {
                     layer: Layer::Content,
                 },
             )?,
-            PanelId::Tabs | PanelId::Sidebar => controls::paint(
+            PanelId::Tabs | PanelId::Sidebar | PanelId::Picker => controls::paint(
                 self.theme,
                 &self.widgets,
                 id,

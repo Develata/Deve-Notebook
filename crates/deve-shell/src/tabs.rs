@@ -277,6 +277,11 @@ impl Shell {
             self.tabs.background.push((self.doc, old))
         }
         self.doc = id;
+        if id != Id::ROOT {
+            self.recent.retain(|i| *i != id);
+            self.recent.insert(0, id);
+            self.recent.truncate(50);
+        }
         self.check_trash();
         self.focus = None;
         if let Some(i) = self.tabs.order.iter().position(|&x| x == id) {

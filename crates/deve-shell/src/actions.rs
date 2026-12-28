@@ -56,10 +56,13 @@ struct Notice {
     presented: bool,
 }
 pub(super) struct Edit {
-    pub field: Control,
+    pub entry: Entry,
     node: Id,
     create: Option<NodeKind>,
     original: String,
+}
+pub(super) struct Entry {
+    pub field: Control,
     clipboard: Option<FieldRequest>,
 }
 
@@ -70,7 +73,13 @@ struct FieldRequest {
     selection: std::ops::Range<usize>,
     command: Command,
 }
-impl Edit {
+impl Entry {
+    pub fn new(field: Control) -> Self {
+        Self {
+            field,
+            clipboard: None,
+        }
+    }
     pub fn enabled(&self, c: Command) -> bool {
         use Command::*;
         self.field.field.marked().is_none()
@@ -80,7 +89,7 @@ impl Edit {
                 _ => false,
             }
     }
-    fn command(&mut self, c: Command) {
+    pub fn command(&mut self, c: Command) {
         if !self.enabled(c) {
             return;
         }
@@ -641,18 +650,17 @@ impl Shell {
         field.field.anchor = 0;
         let original = field.text().to_owned();
         self.actions.edit = Some(Edit {
-            field,
+            entry: Entry::new(field),
             node,
             create: kind,
             original,
-            clipboard: None,
         });
     }
     fn finish_name(&mut self, cancel: bool) -> bool {
         let Some(edit) = &self.actions.edit else {
             return true;
         };
-        let name = edit.field.text().to_owned();
+        let name = edit.entry.field.text().to_owned();
         if !cancel && !self.side.live(edit.node) {
             self.actions.local = Some(msg::problem::item_missing(self.language()).into());
             return false;
@@ -678,8 +686,8 @@ impl Shell {
             }
         }
         let edit = self.actions.edit.take().unwrap();
-        if edit.field.pending {
-            self.actions.discard = Some(edit.field.id())
+        if edit.entry.field.pending {
+            self.actions.discard = Some(edit.entry.field.id())
         }
         self.actions.local = None;
         self.focus_control(self.side.chosen.map(Action::Row));
@@ -689,10 +697,10 @@ impl Shell {
         let Some(edit) = self.actions.edit.as_mut() else {
             return Answer::None;
         };
-        if let Some(a) = self.active.panel.geometry(&edit.field.field, &call) {
+        if let Some(a) = self.active.panel.geometry(&edit.entry.field.field, &call) {
             return a;
         }
-        let result = edit.field.input(call, 65536);
+        let result = edit.entry.field.input(call, 65536);
         if result == Answer::Done {
             self.sync_ui()
         }
@@ -827,7 +835,7 @@ impl Shell {
             Event::Insert(s) => {
                 self.name_input(Call::Insert(s.clone(), None));
             }
-            Event::Command(c) => edit.command(*c),
+            Event::Command(c) => edit.entry.command(*c),
             Event::Resize(..) | Event::Wake | Event::Front(_) => return false,
             _ => {}
         }
@@ -919,7 +927,7 @@ impl Shell {
                     m::field(l),
                     [10., y, 244., 26.],
                 );
-                panel.place_line(Some(&edit.field.field), Some(w.rect), true);
+                panel.place_line(Some(&edit.entry.field.field), Some(w.rect), true);
                 list.push(w);
             }
         }

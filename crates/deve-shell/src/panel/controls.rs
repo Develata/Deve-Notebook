@@ -20,7 +20,12 @@ impl Panel {
             self.layers[2].mark()
         }
         if self.widgets != list {
-            for id in [PanelId::Sidebar, PanelId::Tabs, PanelId::Status] {
+            for id in [
+                PanelId::Sidebar,
+                PanelId::Tabs,
+                PanelId::Status,
+                PanelId::Picker,
+            ] {
                 let in_layer = |w: &&Widget| w.layer() == id;
                 if self
                     .widgets
@@ -54,7 +59,10 @@ impl Panel {
             if let Some(open) = w.expanded {
                 n.set_expanded(open)
             }
-            if w.role == Role::TreeItem || w.role == Role::Tab {
+            if w.disabled {
+                n.set_disabled()
+            }
+            if matches!(w.role, Role::TreeItem | Role::Tab | Role::ListBoxOption) {
                 n.set_selected(w.selected)
             }
             if w.action != Action::Label {
@@ -87,6 +95,15 @@ pub(super) fn paint(
         pixels,
         ..
     } = target;
+    if id == PanelId::Picker {
+        for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+            let x = i % width as usize;
+            let y = i / width as usize;
+            if x == 0 || x + 1 == width as usize || y == 0 || y + 1 == height as usize {
+                p.copy_from_slice(&theme.body.rule)
+            }
+        }
+    }
     if id == PanelId::Sidebar {
         for p in pixels.chunks_exact_mut(4) {
             p.copy_from_slice(&theme.bar)
@@ -163,7 +180,13 @@ pub(super) fn paint(
         }
         let mut end = r.width - 5.;
         if !w.hint.is_empty() {
-            let width = if suffix > 0. { suffix } else { 68. };
+            let width = if suffix > 0. {
+                suffix
+            } else if id == PanelId::Picker {
+                286.
+            } else {
+                68.
+            };
             end -= width;
             write(
                 &w.hint,
@@ -185,7 +208,11 @@ pub(super) fn paint(
                 },
                 start,
                 end - start,
-                theme.body.text,
+                if w.disabled {
+                    theme.body.faint
+                } else {
+                    theme.body.text
+                },
             )?;
         }
     }

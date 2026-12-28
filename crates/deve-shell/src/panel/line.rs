@@ -6,6 +6,7 @@ pub(super) struct Line {
     pub(super) doc: Document,
     pub(super) page: Page,
     start: usize,
+    control: Option<(Field, Rect)>,
     pub(super) ink: Vec<Rect>,
 }
 
@@ -23,7 +24,18 @@ impl Panel {
     pub(crate) fn place_line(&mut self, field: Option<&Field>, origin: Option<Rect>, tree: bool) {
         let pane = self.layers[0].frame.unwrap();
 
-        let width = if tree { 244. } else { pane.width };
+        if tree
+            && let Some((old, at)) = self.line.as_ref().and_then(|l| l.control.as_ref())
+            && Some(old) == field
+            && Some(*at) == origin
+        {
+            return;
+        }
+        let width = if tree {
+            origin.map_or(244., |r| r.width)
+        } else {
+            pane.width
+        };
         if let Some(old) = self.line.take() {
             self.resources.borrow_mut().forget(old.doc.id());
         }
@@ -81,6 +93,7 @@ impl Panel {
                     doc,
                     page,
                     start,
+                    control: tree.then(|| (f.clone(), at)),
                     ink,
                 });
                 self.layers[4].place(Some(Rect {

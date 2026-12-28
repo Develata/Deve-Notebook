@@ -9,6 +9,8 @@ use msg::{command as c, tree as t};
 pub enum MenuAction {
     /// Leave all documents.
     Quit,
+    /// Search names, or start with the command prefix.
+    Palette(bool),
     /// Close the current tab or the empty window.
     Close,
     /// An editing command.
@@ -79,6 +81,24 @@ macro_rules! item {
 /// Menu order and shortcuts.
 pub const MENU: &[MenuItem] = &[
     item!(app, "app.quit", c::quit, Quit, Window, "⌘Q", "Alt+F4"),
+    item!(
+        file,
+        "palette.open",
+        msg::palette::open,
+        Palette(false),
+        Window,
+        "⌘K",
+        "Ctrl+K"
+    ),
+    item!(
+        file,
+        "palette.commands",
+        msg::palette::commands,
+        Palette(true),
+        Window,
+        "⇧⌘P",
+        "Ctrl+Shift+P"
+    ),
     item!(
         file,
         "doc.create",
@@ -395,7 +415,7 @@ impl Shell {
                 }
             }
             _ if self.naming() => false,
-            Close => !self.active.leaving(),
+            Close | Palette(_) => !self.active.leaving(),
             View(_) | Toggle => self.active.editor.is_some() && !self.active.leaving(),
             Key(K::Sidebar) => true,
             Key(K::Cycle(_)) => self.tabs.order.len() > 1 && !self.active.leaving(),
@@ -416,6 +436,11 @@ impl Shell {
     /// Validate a native item.
     pub fn menu(&self, index: usize) -> Option<Event> {
         let a = MENU.get(index)?.action;
+        if let Some(p) = &self.picker
+            && let Edit(c) = a
+        {
+            return p.entry.enabled(c).then_some(Event::Command(c));
+        }
         self.available(a).ok()?;
         Some(Event::Invoke(a))
     }
@@ -424,10 +449,28 @@ impl Shell {
         if self.marked_text() {
             return None;
         }
+        if self.picker.is_some() {
+            let key = match chord {
+                "↵" => Some(K::Enter),
+                "⌘↵" => Some(K::Open(true)),
+                "↑" => Some(K::Up),
+                "↓" => Some(K::Down),
+                "Esc" => Some(K::Escape),
+                _ => None,
+            };
+            if let Some(k) = key {
+                return Some(if repeat && !matches!(k, K::Up | K::Down) {
+                    Event::Wake
+                } else {
+                    Event::Key(k)
+                });
+            }
+        }
         if let Some(item) = MENU.iter().find(|e| {
             !chord.is_empty()
                 && e.mac == chord
-                && (e.scope != Scope::Tree || matches!(self.focus, Some(Action::Row(_))))
+                && (e.scope != Scope::Tree
+                    || self.picker.is_none() && matches!(self.focus, Some(Action::Row(_))))
         }) {
             return Some(if repeat {
                 Event::Wake
@@ -459,6 +502,9 @@ impl Shell {
         let now = self.active.now;
         self.actions.auto_open = None;
         self.actions.interacted = true;
+        if a == Edit(Command::DiscardRefused) && self.available(a).is_err() {
+            return;
+        }
         if self.active.composing() {
             self.active.end_input();
             self.active.refresh(Scroll::Keep, false);
@@ -468,6 +514,7 @@ impl Shell {
             return;
         }
         match a {
+            Palette(commands) => self.open_picker(commands),
             Quit => self.quit(now),
             Close if self.doc == Id::ROOT => self.quit(now),
             Close => self.close_tab(self.doc),

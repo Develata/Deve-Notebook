@@ -174,6 +174,20 @@ impl Sidebar {
         }
         false
     }
+    pub fn documents(&self, mut visit: impl FnMut(Id, &str)) {
+        let mut stack = vec![Id::ROOT];
+        while let Some(id) = stack.pop() {
+            if let Some(k) = self.rows.get(&id)
+                && !k.folder
+            {
+                visit(id, &k.name);
+                continue;
+            }
+            if let Some(children) = self.links.get(&id) {
+                stack.extend(children.iter().rev().copied());
+            }
+        }
+    }
     pub fn title(&self, id: Id) -> String {
         self.rows
             .get(&id)

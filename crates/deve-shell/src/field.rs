@@ -92,7 +92,7 @@ pub(super) fn bytes(s: &str, r: Span, query: bool) -> Option<Span> {
     Some(boundary(s, r.start, query.then_some(false))?..boundary(s, r.end, query.then_some(true))?)
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, PartialEq)]
 pub(super) struct Field {
     pub text: String,
     pub anchor: usize,

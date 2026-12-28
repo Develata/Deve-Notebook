@@ -18,6 +18,7 @@ mod actions;
 #[cfg(test)]
 mod fixture;
 mod panel;
+mod picker;
 mod place;
 mod pointer;
 mod sidebar;
@@ -151,6 +152,8 @@ pub struct Shell {
     side: sidebar::Sidebar,
     focus: Option<Action>,
     links: links::Links,
+    picker: Option<picker::Picker>,
+    recent: Vec<Id>,
     held: Option<Action>,
 }
 
@@ -256,6 +259,8 @@ impl Shell {
             side: sidebar::Sidebar::new(compare),
             focus: None,
             links: Default::default(),
+            picker: None,
+            recent: vec![doc],
             held: None,
             active: Opening::new(
                 document,
@@ -269,6 +274,10 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if self.picker.is_some() && self.picker_event(&event) {
+            self.sync_ui();
+            return;
+        }
         if self.link_event(&event) {
             self.sync_ui();
             return;
@@ -311,7 +320,7 @@ impl Shell {
                 .actions
                 .edit
                 .as_mut()
-                .is_some_and(|e| e.answer(ticket, &event))
+                .is_some_and(|e| e.entry.answer(ticket, &event))
             {
                 self.sync_ui();
                 return;
@@ -360,7 +369,8 @@ impl Shell {
         self.open_created();
         let effect = self
             .poll_tabs(now, cx)
-            .or_else(|| self.actions.edit.as_mut()?.effect())
+            .or_else(|| self.actions.edit.as_mut()?.entry.effect())
+            .or_else(|| self.picker.as_mut()?.entry.effect())
             .or_else(|| self.links.external.take().map(Effect::Open))
             .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
         self.follow_fragment();
@@ -396,16 +406,21 @@ impl Shell {
     }
     /// An IME owns keys during marked text.
     pub fn marked_text(&self) -> bool {
-        self.active.composing()
+        self.picker
+            .as_ref()
+            .is_some_and(|p| p.entry.field.field.marked().is_some())
+            || self.active.composing()
             || self
                 .actions
                 .edit
                 .as_ref()
-                .is_some_and(|e| e.field.field.marked().is_some())
+                .is_some_and(|e| e.entry.field.field.marked().is_some())
     }
     /// Whether navigation keys belong to a control.
     pub fn navigating(&self) -> bool {
-        (self.focus.is_some() || self.doc == Id::ROOT) && self.actions.edit.is_none()
+        self.picker.is_none()
+            && (self.focus.is_some() || self.doc == Id::ROOT)
+            && self.actions.edit.is_none()
     }
     /// A name field receives Return, Escape and ordinary text.
     pub fn naming(&self) -> bool {
@@ -418,16 +433,19 @@ impl Shell {
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
         if let Some(e) = &self.actions.edit {
-            return e.enabled(c);
+            return e.entry.enabled(c);
         }
         self.focus.is_none() && self.active.enabled(c)
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
+        if let Some(p) = &self.picker {
+            return p.entry.field.id();
+        }
         self.actions
             .edit
             .as_ref()
-            .map_or_else(|| self.active.target(), |e| e.field.id())
+            .map_or_else(|| self.active.target(), |e| e.entry.field.id())
     }
     /// Take the outstanding instruction to forget preedit.
     pub fn take_discard(&mut self) -> Option<TargetId> {
@@ -461,6 +479,10 @@ impl Shell {
             if matches!(call, Call::Insert(..)) && self.navigating() {
                 self.missed(now)
             }
+        }
+        if self.picker.is_some() {
+            self.active.now = now;
+            return self.picker_input(id, call);
         }
         if self.actions.edit.is_some() && id == self.target() {
             self.active.now = now;
