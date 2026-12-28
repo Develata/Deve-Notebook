@@ -89,11 +89,11 @@ One case per row of decision 6's table:
 - **One settler per key:** the same key enrols through origin A, then tries through origin B: the second approval is refused. A request whose proof names A, delivered to B, is forwarded, never settled by B.
 - **A proof that names the wrong settler:** a validly signed request from the key, whose proof names B, while the key is bound to A. B writes no op, no settlement record and no projection task, even though the key holds a valid ordinary grant. The same holds for a key granted only in full mode, which has no remote binding.
 - **Settling across hosts:** host A commits a request and the acknowledgement is lost; the device resends through host B, which serves the same repository. B forwards to A, and the device gets A's original receipt. When A is unreachable, the entry stays. The same request key with different content sent through A and through B meets the one record and gets the stable conflict.
-- **Delivery after a revocation:** the device writes `x`, disconnects before the first send, then learns of its revocation on reconnect. `x` is delivered with the proof stored at write time, and nothing new is signed.
+- **Delivery after a revocation (D163):** the device writes `x`, disconnects before the first send, then learns of its revocation on reconnect. `x` is refused without a receipt and stays in the outbox. After a new grant for the key `x` is delivered with the proof stored at write time, and nothing is signed again.
 
 ## Revocation
 
-- The device signs `x` and disconnects, and the owner revokes it concurrently. `x` arrives through the delivery-only call and is accepted.
+- The device signs `x` and disconnects, and the owner revokes it concurrently. `x` is not taken, from the device or from anybody who passes its request on, until the key has a new grant. Then it is accepted (D163).
 - A key holding two grants is revoked as a device: both grants are revoked, and an op under either one with the revocations in its past is rejected.
 - An op with the revocation in its causal past is rejected, and its recoverable material is shown first.
 - The revoked device's sessions and subscriptions end.

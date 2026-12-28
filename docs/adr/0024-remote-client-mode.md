@@ -12,6 +12,7 @@
   - **Wording erratum (D56, 2026-12-16):** in decision 3's reconciliation, "committed after" reads "committed, not in the snapshot's closure" (owner item 12 (a) of `docs/work/2-p5.md`). The decision is unchanged.
   - **Amended 2026-12-17 (D58):** iOS and iPadOS join remote mode. The changes: decision 1 (remote mode only on iOS at first, since iOS allows no resident host process; decision 8 does not apply there), decision 2's shared client crate, decision 4's device key (left open), the storage line of decision 6, and the gates (the two-mode rows are scoped to platforms with both modes).
   - **Amended 2026-12-24 (D111):** iOS and iPadOS have both modes from the first version; full mode runs the engine inside the app's process. The changes: decision 1; decision 8 and the rows for platforms with both modes now apply there.
+  - **Amended 2026-12-29 (D163):** the outbox of a revoked device is taken only after a new grant, as in sync (D153 (4)). The change: decision 4, "The outbox is kept".
 - **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
   - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
   - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
@@ -156,12 +157,13 @@ Alternatives considered:
      - **Revoking a device** means revoking every grant whose `grantee` is its key. One key can hold several grants (for example B5's `g4` and `g5`). The device-management screen revokes them all and says so.
      - The server ends the revoked device's sessions and subscriptions. An honest client that learns of the revocation signs nothing further, and an open composition stays as unsent text.
      - **The outbox is kept.**
-       - The device delivers the entries already in its outbox through a delivery-only call. The call reads nothing. It sends each frozen request with the delivery proof stored beside it, and reuses the original deduplication records. A device that has learned of its revocation signs nothing new, not even a proof.
+       - **The entries wait on the device until the owner gives its key a new grant (D163).** The service that settles an entry takes it only while the key that signed its ops holds a grant that is not revoked, whoever brings the entry. It answers without a receipt, so the entry stays in the outbox and can be settled later. Until then those edits are on that device only, and the device says so.
+       - With a new grant the device delivers them as they are: each frozen request with the delivery proof stored beside it, under the original deduplication records. A device that has learned of its revocation signs nothing new, not even a proof.
        - The same applies to entries under an old key that are forwarded through an authorized channel: the stored proof, signed by the old key when the entry was written, binds the original request ID and digest.
        - Each op is judged by B5's stages. It is rejected when the revocation is in its ledger past, and accepted when it is concurrent.
      - **Stolen keys (a stated product limit of rules v1, D31).**
        - Ops are accepted when the revocation is not in their ledger past, so ops concurrent with it are valid. No receiver can tell an op signed before the revocation from one that a holder of a stolen key signs later, on old parents.
-       - Under rules v1 nothing bounds this: such ops stay acceptable for ever.
+       - Under rules v1 no rule of validity bounds this: such ops stay acceptable for ever. What bounds it is who may deliver them: a host that knows the revocation takes nothing from the revoked key, in sync (D153 (4)) and in remote mode (D163). What a member that did not know yet has taken over stays.
        - Rules v2 adds a bound, and is a gate before the first release. Stating that bound precisely is an input to [epochs-v2.md](../work/epochs-v2.md).
        - The device-management screen states the limit.
      - **Account and device are separate.** Revoking a device does not revoke the account's password. Disabling account read access is a separate owner action.
