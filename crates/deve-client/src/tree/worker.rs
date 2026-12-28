@@ -4,6 +4,7 @@
 mod jobs;
 
 use super::{Port, Route, TreeEntry, TreeEvent, TreeState};
+use crate::policy::Pause;
 use crate::{FileError, Files, identity::Point, submission::Frozen};
 use deve_editor::Code;
 use deve_model::{
@@ -18,6 +19,7 @@ use std::{
     thread,
 };
 use tokio::sync::{Notify, oneshot, watch};
+use tokio::time::Instant;
 
 const MAX_OPEN: usize = 64;
 type Loaded = oneshot::Receiver<io::Result<Frozen>>;
@@ -48,6 +50,7 @@ pub(crate) struct Commands {
 struct Slot {
     row: TreeEntry,
     generation: Option<u64>,
+    question: Option<Question>,
     changing: Option<Pending>,
     waiting: Option<Code>,
     presented: bool,
@@ -56,6 +59,14 @@ struct Slot {
     // disk has already changed. A late answer may need the new bytes.
     error: Option<io::ErrorKind>,
     applied: Option<Applied>,
+}
+
+// A transient status error is not permission to send. Keep its timer
+// with this question while other rows get their first turn.
+struct Question {
+    at: Instant,
+    delay: Pause,
+    first: bool,
 }
 
 // Only an abandon may have a second write queued behind it, the
@@ -121,7 +132,7 @@ struct Book {
     generation: u64,
     loaded: bool,
     last: u64,
-    pending: BTreeMap<RequestId, Option<NodeId>>,
+    pending: BTreeMap<RequestId, (Option<NodeId>, u64)>,
     slots: BTreeMap<RequestId, Slot>,
     // Old unseen ends have no cost on the socket's hot path.
     active: BTreeSet<(u64, RequestId)>,
@@ -140,6 +151,19 @@ fn wake_notices(state: &Mutex<Book>) {
 }
 
 impl Book {
+    fn recovering_publications(&self) -> bool {
+        !self.loaded
+            || self
+                .pending
+                .values()
+                .any(|(_, generation)| *generation != self.generation)
+            || self.active.iter().any(|(_, id)| {
+                let s = &self.slots[id];
+                matches!(s.changing, Some(Pending::Abandon))
+                    && s.generation != Some(self.generation)
+            })
+    }
+
     fn flush_error(&mut self) -> Option<io::ErrorKind> {
         // A refused first publication has no slot to retry. Report it
         // at the next fence unless a new publication already succeeded.
@@ -167,6 +191,7 @@ impl Book {
         let slot = Slot {
             row,
             generation,
+            question: None,
             changing: None,
             waiting: None,
             presented: false,
@@ -181,6 +206,7 @@ impl Book {
 
 pub(crate) enum Due {
     Loading,
+    Paused(Instant),
     Ready(Box<TreeEntry>, Route),
     Idle,
 }
@@ -248,7 +274,7 @@ impl Commands {
         }
         let mut count = book.pending.len();
         let target = new.row.command.target();
-        let mut duplicate = target.is_some() && book.pending.values().any(|n| *n == target);
+        let mut duplicate = target.is_some() && book.pending.values().any(|(n, _)| *n == target);
         for (_, id) in &book.active {
             let slot = &book.slots[id];
             if slot.open() {
@@ -273,7 +299,7 @@ impl Commands {
         let generation = book.generation;
         self.post(Job::Give(Box::new(new), generation))?;
         book.last += 1;
-        book.pending.insert(id, target);
+        book.pending.insert(id, (target, generation));
         Ok(id)
     }
 
@@ -291,6 +317,7 @@ impl Commands {
         self.post(Job::Change(id, TreeState::Abandoned))?;
         slot.changing = Some(Pending::Abandon);
         slot.generation = Some(generation);
+        slot.question = None;
         Ok(())
     }
 
@@ -323,7 +350,9 @@ impl Commands {
         book.generation += 1;
         let Book { active, slots, .. } = &mut *book;
         for (_, id) in active.iter() {
-            slots.get_mut(id).unwrap().waiting = None;
+            let slot = slots.get_mut(id).unwrap();
+            slot.waiting = None;
+            slot.question = None;
         }
     }
 
@@ -354,15 +383,14 @@ impl Commands {
 
     pub fn first(&self, peer: SignerKey, store: &Bytes) -> Due {
         let book = self.state.lock().unwrap();
-        if !book.loaded {
+        if book.recovering_publications() {
             return Due::Loading;
         }
-        // A final status and a namespace change need no send. An older
-        // request waiting for its author could otherwise hide them forever.
-        let mut first = None;
+        let mut send = None;
+        let mut next = None;
         for (_, id) in &book.active {
             let slot = &book.slots[id];
-            if slot.blocked() {
+            if slot.blocked() || slot.changing.is_some() {
                 continue;
             }
             let Some(route) = slot
@@ -371,18 +399,70 @@ impl Commands {
             else {
                 continue;
             };
-            if slot.changing.is_some() {
-                return Due::Loading;
+            match route {
+                Route::Send => {
+                    send.get_or_insert(&slot.row);
+                }
+                Route::Status if let Some(retry) = &slot.question => {
+                    if next.is_none_or(|(at, _)| retry.at < at) {
+                        next = Some((retry.at, &slot.row));
+                    }
+                }
+                _ => return Due::Ready(Box::new(slot.row.clone()), route),
             }
-            if slot.row.state == TreeState::Abandoned || matches!(route, Route::End(_)) {
-                return Due::Ready(Box::new(slot.row.clone()), route);
-            }
-            first.get_or_insert((&slot.row, route));
         }
-        match first {
-            Some((row, route)) => Due::Ready(Box::new(row.clone()), route),
-            None if !book.pending.is_empty() => Due::Loading,
+        if let Some((at, row)) = next {
+            return if at > Instant::now() {
+                Due::Paused(at)
+            } else {
+                Due::Ready(Box::new(row.clone()), Route::Status)
+            };
+        }
+        match send {
+            Some(row) => Due::Ready(Box::new(row.clone()), Route::Send),
             None => Due::Idle,
+        }
+    }
+
+    /// Only startup questions hold the stream, and then for at most the
+    /// first pause on an error. A retry of the send itself never does.
+    pub fn checking(&self) -> bool {
+        let book = self.state.lock().unwrap();
+        book.recovering_publications()
+            || book.active.iter().any(|(_, id)| {
+                let s = &book.slots[id];
+                !s.blocked()
+                    && s.changing.is_none()
+                    && matches!(s.row.state, TreeState::Open | TreeState::Abandoned)
+                    && s.generation != Some(book.generation)
+                    && s.question
+                        .as_ref()
+                        .is_none_or(|q| q.first && q.at > Instant::now())
+            })
+    }
+
+    pub fn retry_question(&self, row: &TreeEntry, code: Code) {
+        let mut book = self.state.lock().unwrap();
+        let Some(s) = book.slots.get_mut(&row.id) else {
+            return;
+        };
+        if s.row.state != row.state || s.changing.is_some() {
+            return;
+        }
+        let first = s.question.is_none();
+        let mut delay = s.question.take().map(|q| q.delay).unwrap_or_default();
+        let at = Instant::now() + delay.next();
+        s.question = Some(Question { at, delay, first });
+        drop(book);
+        self.waiting(row.id, code);
+    }
+
+    pub fn answered(&self, id: RequestId) {
+        let mut book = self.state.lock().unwrap();
+        let generation = book.generation;
+        if let Some(s) = book.slots.get_mut(&id) {
+            s.generation = Some(generation);
+            s.question = None;
         }
     }
 
@@ -416,12 +496,7 @@ impl Commands {
     /// An unusable answer after giving up does not undo it or count
     /// as the qualified negative. Ask once more after another hello.
     pub fn defer(&self, id: RequestId, code: Code) {
-        let mut book = self.state.lock().unwrap();
-        let generation = book.generation;
-        if let Some(s) = book.slots.get_mut(&id) {
-            s.generation = Some(generation);
-        }
-        drop(book);
+        self.answered(id);
         self.waiting(id, code);
     }
 
@@ -475,13 +550,79 @@ fn a_reconnect_waits_for_a_publication_in_progress() {
         loaded: true,
         ..Book::default()
     };
-    book.pending.insert([1; 16], None);
+    book.pending.insert([1; 16], (None, 0));
     let commands = Commands {
         state: Arc::new(Mutex::new(book)),
         jobs: Mutex::new(None),
         stopped: watch::channel(()).1,
     };
+    assert!(!commands.checking());
     commands.connected();
+    assert!(commands.checking());
     let b = crate::backup::example();
     assert!(matches!(commands.first(b.key, &b.store), Due::Loading));
+}
+
+#[test]
+fn status_blocks_only_for_one_pause_and_never_permits_a_send() {
+    use std::time::Duration;
+    crate::tree::with_given(|hub, row| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let ledger = hub.commands.get().unwrap();
+                let next = || ledger.first(row.key, &row.store);
+                assert!(matches!(next(), Due::Ready(_, Route::Send)));
+                ledger.connected();
+                assert!(ledger.checking());
+                for ms in [100, 200, 400] {
+                    assert!(matches!(next(), Due::Ready(_, Route::Status)));
+                    ledger.retry_question(&row, "ResourceExhausted:Versions".into());
+                    let Due::Paused(at) = next() else {
+                        panic!("sent without an answer")
+                    };
+                    assert_eq!(at - Instant::now(), Duration::from_millis(ms));
+                    assert_eq!(ledger.checking(), ms == 100);
+                    tokio::time::advance(Duration::from_millis(ms)).await;
+                    assert!(!ledger.checking());
+                }
+                assert!(matches!(next(), Due::Ready(_, Route::Status)));
+                ledger.answered(row.id);
+                assert!(matches!(next(), Due::Ready(_, Route::Send)));
+            });
+    });
+}
+
+#[test]
+fn an_abandon_in_flight_at_hello_still_needs_its_question() {
+    crate::tree::with_given(|hub, row| {
+        let commands = hub.commands.get().unwrap();
+        // Stop at the same state as a posted abandon whose disk job
+        // has yet to return. Only the old connection may skip it.
+        let book = &commands.state;
+        book.lock()
+            .unwrap()
+            .slots
+            .get_mut(&row.id)
+            .unwrap()
+            .changing = Some(Pending::Abandon);
+        assert!(!commands.checking());
+        commands.connected();
+        assert!(commands.checking());
+        {
+            let mut book = book.lock().unwrap();
+            let slot = book.slots.get_mut(&row.id).unwrap();
+            slot.row.state = TreeState::Abandoned;
+            slot.completed(&TreeState::Abandoned);
+        }
+        assert!(matches!(
+            commands.first(row.key, &row.store),
+            Due::Ready(_, Route::Status)
+        ));
+        commands.answered(row.id);
+        assert!(!commands.checking());
+    });
 }

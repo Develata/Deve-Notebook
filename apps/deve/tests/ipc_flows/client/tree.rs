@@ -4,6 +4,7 @@ mod actions;
 mod follows;
 mod kill;
 mod namespace;
+mod progress;
 mod recovery;
 use super::*;
 use common::{
@@ -313,4 +314,24 @@ async fn five(f: &Fixture, p: &mut Peer) -> ([Action; 5], OpId, NodeId) {
         op,
         ids[1],
     )
+}
+
+/// After status the first snapshot and the local publication of each
+/// end race. Take both, checking the order and identity of the ends.
+async fn first_view(t: &mut Tree, ids: &[RequestId]) -> Vec<TreeEntry> {
+    let mut snapshot = false;
+    let mut ends = Vec::new();
+    for _ in 0..32 {
+        match event(t).await {
+            TreeEvent::Snapshot if !snapshot => snapshot = true,
+            TreeEvent::Ended(row) if ids.get(ends.len()) == Some(&row.id) => ends.push(*row),
+            TreeEvent::Changed(_) if snapshot => (),
+            TreeEvent::Access(_) => (),
+            e => panic!("before first view {e:?}"),
+        }
+        if snapshot && ends.len() == ids.len() {
+            return ends;
+        }
+    }
+    panic!("missing snapshot or end")
 }

@@ -160,7 +160,7 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | Publishing | File and directory synced | Open, report Given. Before that no call |
 | Publishing | Disk error | No send. Distinguish an absent file from uncertain durability after rename |
 | Open | First send on an uninterrupted connection | Send recorded bytes, one command at a time in order |
-| Open | Restart or connection loss | Status first. On unknown send the identical request before the tree stream opens or resumes |
+| Open | Restart or connection loss | Ask status first. Only on unknown may the identical request take a send turn beside the streams |
 | Open | Cannot send for this author | Wait for a new session. A status can still supply a receipt. Never substitute a new author |
 | Open | Passing error without a record | Stay open, retry with growing pauses as for edits |
 | Open | Abandon | Stop new sends, publish abandoned, report it. A pending call may still answer |
@@ -191,11 +191,15 @@ If an upload was cut short, discard the connection before another upload.
 D51's conflict record retains the bytes. Only D156 permits retiring an
 unanswered, abandoned request on the strength of an unknown status.
 
-All other events leave the file alone. Wait for pending publications before
-opening or resuming the tree. Resolve namespace changes and final questions
-ahead of sends, so a missing author cannot hide the last answer. Preserve the
-order of sends. Keep pending commands observable so the user can give one up
-even when it would otherwise prevent the first snapshot.
+All other events leave the file alone. At a new connection include earlier
+publications still in progress. Before opening or resuming the tree, check
+the namespace and ask status for every open or abandoned command from
+before this hello. A passing status error holds back the tree for its first
+pause only. The question continues beside the streams with growing pauses.
+It never authorizes a send. Ask the other questions even while one is waiting.
+A first send, resend or local publication of a result does not hold back the
+tree, including a fresh snapshot after a reset. Preserve the order of sends.
+Keep pending commands observable so the user can give one up.
 Edits and commands share the reservation, status, upload and rejected record
 paths. One socket turn is still one call. A matched late refusal still gets
 its record turns after the last stream closes. Waiting for an author releases

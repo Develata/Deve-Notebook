@@ -70,8 +70,7 @@ fn a_different_store_or_key_gets_neither_question_nor_command() {
             let app = Shell::at(&front, &home);
             let mut t = app.client.tree(BranchId::MAIN).unwrap();
             assert_eq!(given(&mut t, id).await, open_entry);
-            assert_eq!(ended(&mut t, id).await.state, TreeState::Unknown);
-            snapshot(&mut t).await;
+            assert_eq!(first_view(&mut t, &[id]).await[0].state, TreeState::Unknown);
             assert!(read_tree(&mut p).await.nodes.is_empty());
             t.shown(id).unwrap();
             t.close().await.unwrap();
@@ -153,7 +152,7 @@ fn neither_a_wrong_receipt_nor_a_wrong_created_id_can_settle() {
                         assert_eq!(row.state, TreeState::Held("ClientProtocol".into()));
                         break;
                     }
-                    TreeEvent::Access(_) => (),
+                    TreeEvent::Access(_) | TreeEvent::Changed(_) | TreeEvent::Snapshot => (),
                     other => panic!("mismatched {field} yielded {other:?}"),
                 }
             }

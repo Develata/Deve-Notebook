@@ -181,10 +181,9 @@ async fn kill_client() {
         if !show {
             assert_eq!(given(&mut t, sent.request_id).await, prior.entries[0]);
         }
-        let end = ended(&mut t, sent.request_id).await;
+        let end = first_view(&mut t, &[sent.request_id]).await.pop().unwrap();
         assert_eq!(end.state, TreeState::Done(created));
         assert_eq!(end.command, prior.entries[0].command);
-        snapshot(&mut t).await;
         assert_eq!(t.nodes().len(), 2);
         let doc = t.node(created).unwrap();
         assert_eq!(doc.name, "moved");

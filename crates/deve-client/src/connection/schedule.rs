@@ -303,10 +303,13 @@ impl Deck {
             } else {
                 for _ in 0..self.lanes.len() {
                     let lane = self.lanes.front_mut().unwrap();
-                    let settling = self.tree.blocks
-                        && lane.live.as_ref().is_some_and(|s| {
-                            matches!(s.port, Endpoint::Tree(_)) && s.subscription.is_none()
-                        });
+                    let settling = lane.live.as_ref().is_some_and(|s| {
+                        matches!(s.port, Endpoint::Tree(_)) && s.subscription.is_none()
+                    }) && d
+                        .hub
+                        .commands
+                        .get()
+                        .is_some_and(crate::tree::Commands::checking);
                     ran = !settling && lane.turn(d, &mut socket, &mut self.upload).await?;
                     self.lanes.rotate_left(1);
                     ahead = ahead.saturating_sub(1);

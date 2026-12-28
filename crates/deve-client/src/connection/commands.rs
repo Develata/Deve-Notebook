@@ -24,7 +24,7 @@ use tokio::{
 #[derive(Default)]
 pub(super) struct TreeWork {
     active: Option<Current>,
-    pub blocks: bool,
+    next_question: Option<Instant>,
 }
 
 struct Current {
@@ -60,7 +60,10 @@ impl TreeWork {
     }
 
     pub fn until(&self) -> Option<Instant> {
-        self.active.as_ref()?.retry
+        self.active
+            .as_ref()
+            .and_then(|w| w.retry)
+            .or(self.next_question)
     }
 
     pub fn clicked(&mut self) -> Round<()> {
@@ -104,12 +107,12 @@ impl TreeWork {
         let Some(commands) = hub.commands.get() else {
             return Ok(false);
         };
-        self.blocks = true;
+        self.next_question = None;
         if self.active.is_none() {
             match commands.first(socket.peer.key, &hub.store) {
-                Due::Loading => return Ok(false),
-                Due::Idle => {
-                    self.blocks = false;
+                Due::Idle | Due::Loading => return Ok(false),
+                Due::Paused(at) => {
+                    self.next_question = Some(at);
                     return Ok(false);
                 }
                 Due::Ready(row, route) => {
@@ -144,7 +147,6 @@ impl TreeWork {
             }
             Err(lost) => return Err(lost),
         };
-        self.blocks = !matches!(w.phase, Phase::Author);
         match step {
             Step::Waiting => return Ok(false),
             Step::Again => return Ok(true),
@@ -267,7 +269,14 @@ impl Current {
                     digest: self.row.digest,
                 };
                 match exchange::status(socket, q).await? {
-                    Ok(next) => next,
+                    Ok(next) => {
+                        commands.answered(id);
+                        next
+                    }
+                    Err(code) if self.work.is_none() => {
+                        commands.retry_question(&self.row, code.name().into());
+                        return Ok(Step::Retire);
+                    }
                     Err(code) => return Ok(self.later(commands, Phase::Status, code.name())),
                 }
             }
@@ -312,6 +321,9 @@ impl Current {
             }
             Next::Send => match self.row.absent() {
                 Route::End(state) => Step::Publish(state),
+                // The rest of the startup questions have priority over
+                // preparing a resend. The row now belongs to this hello.
+                Route::Send if self.work.is_none() => Step::Retire,
                 Route::Send => {
                     self.phase = Phase::Send;
                     Step::Again
