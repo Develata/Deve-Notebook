@@ -1,7 +1,7 @@
 # Phase 5b: a device deletes a document's old history
 
-- **Status:** draft 5, 2026-12-29, by Claude. The owner decided that deleting is local ([D167](../research/2026-11-18-decision-log.md)). Drafts 1 to 4 had all devices agree first. They are superseded. Draft 4 is this file at `6ef4051f8`. A proof under named conditions and a random search are in the [note](../research/2026-12-28-epoch-model/local-deletion.md). Gemini reviewed it once and named seven blockers. All are worked in here, without a second look; the code gets a review of its own. [§10](#10-to-the-owner) has three points for the owner. Nothing is built.
-- **From** D162, D164, D166, D167, and [ADR 0028](../adr/0028-deleting-old-history.md).
+- **Status:** draft 5, 2026-12-29, by Claude. The owner decided that deleting is local (D167) and settled the three points of [§10](#10-settled-by-the-owner) (D168, both in the [log](../research/2026-11-18-decision-log.md)). Drafts 1 to 4 had all devices agree first. They are superseded. Draft 4 is this file at `6ef4051f8`. A proof under named conditions and a random search are in the [note](../research/2026-12-28-epoch-model/local-deletion.md). Gemini reviewed it once and named seven blockers. All are worked in here, without a second look; the code gets a review of its own. Nothing is built.
+- **From** D162, D164, D166, D167, D168, and [ADR 0028](../adr/0028-deleting-old-history.md).
 - **No new op, no new right in a grant, no new rules version.** What an op means does not depend on who still has its past.
 
 ## 1. What a person gets
@@ -111,7 +111,9 @@ A device that never deletes is the archive. A server can be that, and does not h
 - **Reminder:** when the history of one document passes 1 GB on this device (a setting), the program says so once, with what a deletion at the middle would free.
 - **"Delete the older half by itself":** off. When on, the host does §3 with X the oldest ops up to half of the stored bytes, and never past a name.
 
-## 10. To the owner
+## 10. Settled by the owner
+
+D168, as they stand here. The other way is kept for the reason.
 
 1. **Statements are signed.** Without a signature whoever passes them on could make a device delete too early, and then edits of a third one would be set aside. *Cost:* one signature for each device and question, and a new purpose of the device key. Its bytes go to the owner before code.
 2. **What lies below a start is believed.** The signatures there are deleted, so a member that lies could give a new device false letters, or put them under another person's name. *The other way:* compare with a second member. That costs a second connection, and with only two devices there is none. Whoever wants proof takes the document from a device that has the full history.
