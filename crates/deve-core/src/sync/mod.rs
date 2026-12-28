@@ -23,6 +23,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering::Relaxed},
 };
 
+mod scratch;
+pub use scratch::{Block, IdSet, Scratch, Spill, Tape};
 mod cut;
 mod plan;
 mod search;

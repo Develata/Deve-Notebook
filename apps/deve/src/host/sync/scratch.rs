@@ -1,0 +1,157 @@
+//! Unix backing for comparison runs. Only the tiny create/unlink interval
+//! can leave a name. Never reopen a tape to read data.
+use deve_core::sync::{Block, Error, Spill, Tape};
+use deve_ledger::store::Store;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+};
+
+const PREFIX: &str = ".deve-compare-";
+
+/// A private directory chosen by the store owner, swept before admitting peers.
+pub struct Files(PathBuf);
+impl Files {
+    /// The caller holds the corresponding open store's exclusive lock.
+    pub fn prepare(_owner: &Store, path: &Path) -> io::Result<Self> {
+        Self::sweep(path)
+    }
+
+    fn sweep(path: &Path) -> io::Result<Self> {
+        match fs::DirBuilder::new().mode(0o700).create(path) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            result => result?,
+        }
+        let meta = path.symlink_metadata()?;
+        if !meta.is_dir() || meta.mode() & 0o777 != 0o700 {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(token) = name.to_str().and_then(|n| n.strip_prefix(PREFIX)) else {
+                continue;
+            };
+            if token.len() != 32
+                || !token.bytes().all(|b| b.is_ascii_hexdigit())
+                || !entry.file_type()?.is_file()
+            {
+                continue;
+            }
+            let mut file = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(entry.path())?;
+            let info = file.metadata()?;
+            if info.uid() != meta.uid() || info.nlink() != 1 || info.mode() & 0o777 != 0o600 {
+                continue;
+            }
+            let mut tag = [0; 32];
+            if file.read_exact(&mut tag).is_ok() && tag == token.as_bytes() {
+                fs::remove_file(entry.path())?;
+            }
+        }
+        Ok(Self(path.to_owned()))
+    }
+
+    fn create(&self) -> io::Result<(PathBuf, Checked)> {
+        let mut random = [0; 16];
+        (deve_ledger::store::Options::default().entropy)(&mut random)?;
+        let token = format!("{:032x}", u128::from_be_bytes(random));
+        let path = self.0.join(format!("{PREFIX}{token}"));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .mode(0o600)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        let tag = token.as_bytes().try_into().unwrap();
+        if let Err(e) = file.write_all(token.as_bytes()) {
+            fs::remove_file(path)?;
+            return Err(e);
+        }
+        Ok((path, Checked { file, tag, next: 0 }))
+    }
+}
+
+impl Spill for Files {
+    fn open(&self) -> Result<Box<dyn Tape>, Error> {
+        let (path, tape) = self.create()?;
+        fs::remove_file(path)?;
+        Ok(Box::new(tape))
+    }
+}
+
+struct Checked {
+    file: File,
+    tag: [u8; 32],
+    next: usize,
+}
+impl Checked {
+    fn hash(&self, i: usize, b: &Block) -> [u8; 32] {
+        Sha256::new()
+            .chain_update(self.tag)
+            .chain_update(i.to_be_bytes())
+            .chain_update(b)
+            .finalize()
+            .into()
+    }
+}
+impl Tape for Checked {
+    fn append(&mut self, b: &Block) -> Result<(), Error> {
+        let mut buf = [0; 104];
+        buf[..72].copy_from_slice(b);
+        buf[72..].copy_from_slice(&self.hash(self.next, b));
+        if self.file.write(&buf)? != buf.len() {
+            return Err(io::Error::from(io::ErrorKind::WriteZero).into());
+        }
+        self.next += 1;
+        Ok(())
+    }
+    fn read(&self, i: usize) -> Result<Block, Error> {
+        if i >= self.next {
+            return Err(Error::Invalid);
+        }
+        let mut buf = [0; 104];
+        if self.file.read_at(&mut buf, 32 + 104 * i as u64)? != buf.len() {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+        }
+        let b = buf[..72].try_into().unwrap();
+        if self.hash(i, &b) != buf[72..] {
+            return Err(io::Error::from(io::ErrorKind::InvalidData).into());
+        }
+        Ok(b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn private_sweep_and_corruption() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("runs");
+        let files = Files::sweep(&dir).unwrap();
+        let (name, mut t) = files.create().unwrap();
+        assert_eq!(name.metadata().unwrap().mode() & 0o777, 0o600);
+        t.append(&[1; 72]).unwrap();
+        assert_eq!(t.read(0).unwrap(), [1; 72]);
+        t.file.write_at(&[2], 33).unwrap();
+        assert!(t.read(0).is_err());
+        t.file.set_len(40).unwrap();
+        assert!(t.read(0).is_err());
+        drop(t);
+        let other = dir.join(format!("{PREFIX}{:032x}", 1));
+        fs::write(&other, b"foreign").unwrap();
+        let link = dir.join(format!("{PREFIX}{:032x}", 2));
+        std::os::unix::fs::symlink(&other, &link).unwrap();
+        Files::sweep(&dir).unwrap();
+        assert!(!name.exists() && link.is_symlink());
+        assert_eq!(fs::read(&other).unwrap(), b"foreign");
+        let _open = files.open().unwrap();
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+}
