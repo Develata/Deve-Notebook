@@ -1129,6 +1129,12 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
             assert!(!s.enabled(Paste));
             s.handle(0, Event::Insert("more".into()));
             assert_eq!(read(&mut s).0, text);
+            if undo {
+                // Reading accessibility does not present the refused intent.
+                s.handle(2, Event::Close);
+                assert_eq!(decision(&mut s, 2).await, Effect::Stay);
+                display(&mut s);
+            }
             close(&mut s, task).await;
             drop(s);
             if !undo {
