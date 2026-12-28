@@ -536,8 +536,8 @@ impl Shell {
             Kept => self.drawer(true),
             Repository => self.page.request = Some(DesktopAction::Start),
             WindowClose => self.page.request = Some(DesktopAction::Close),
-            Quit => self.quit(now),
-            Close if self.doc == Id::ROOT => self.quit(now),
+            Quit => self.page.request = Some(DesktopAction::Quit),
+            Close if self.doc == Id::ROOT => self.page.request = Some(DesktopAction::Close),
             Close => self.close_tab(self.doc),
             Edit(c) => self.handle(now, Event::Command(c)),
             Toggle => self.handle(

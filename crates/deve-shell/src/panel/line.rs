@@ -115,29 +115,6 @@ impl Panel {
             }
         }
     }
-    pub(crate) fn refusal_line(&mut self, refused: Option<String>) {
-        if self.refusal.as_ref().map(|(d, _)| d.text()) != refused.as_deref() {
-            if let Some((d, _)) = self.refusal.take() {
-                self.resources.borrow_mut().forget(d.id());
-            }
-            self.refusal = refused.map(|s| {
-                label(
-                    self.theme,
-                    s,
-                    self.size.width(),
-                    &mut self.resources.borrow_mut(),
-                )
-            });
-            self.layers[5].mark();
-        }
-        self.layers[5].place(self.refusal.as_ref().map(|_| Rect {
-            x: self.left(),
-            y: self.size.height() - BAR * 2.,
-            width: self.size.width() - self.left(),
-            height: BAR,
-        }));
-    }
-
     pub(crate) fn start(&self, doc: &Document) -> Option<Rect> {
         let s = self.selection?;
         let at = if s.anchor.offset < s.head.offset {

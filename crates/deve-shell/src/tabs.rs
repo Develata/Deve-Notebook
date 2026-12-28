@@ -15,6 +15,8 @@ pub(super) struct Tabs {
     replacing: bool,
     pub(super) quitting: Option<u64>,
     pub group: bool,
+    pub restoring: bool,
+    preserve: Option<Workspace>,
     pub ready: bool,
     first: usize,
     discard: Option<TargetId>,
@@ -305,6 +307,7 @@ impl Shell {
         if self.tabs.quitting.is_some() {
             return;
         }
+        self.tabs.preserve = Some(self.workspace());
         self.actions.confirm_quit();
         self.tabs.quitting = Some(now.saturating_add(1000));
         self.tabs.pending = None;
@@ -408,6 +411,17 @@ impl Shell {
             {
                 let (_, o) = self.tabs.background.remove(i);
                 self.switch(id, o)
+            }
+            // A sibling document can have completed its final disk write
+            // while this one failed. Restore its tab as a sleeping tab.
+            if let Some(w) = self.tabs.preserve.take() {
+                for (i, t) in w.tabs.iter().enumerate() {
+                    let id = Id(t.id);
+                    if !self.tabs.order.contains(&id) {
+                        self.tabs.order.insert(i.min(self.tabs.order.len()), id);
+                        self.tabs.asleep.insert(id, t.place());
+                    }
+                }
             }
             self.focus_control(None);
             effect = Some(Effect::Stay);

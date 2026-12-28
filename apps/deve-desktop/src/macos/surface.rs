@@ -179,6 +179,8 @@ impl Surfaces {
             if self.layer.superlayer().is_none() {
                 self.layer.setZPosition(if id == PanelId::Field {
                     11.
+                } else if id == PanelId::Recovery {
+                    9.5
                 } else if id == PanelId::Picker {
                     10.
                 } else {

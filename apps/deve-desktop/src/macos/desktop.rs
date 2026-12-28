@@ -106,13 +106,18 @@ impl Desktop {
             let p = layout::path(&w.path);
             let found = d.network.borrow().as_ref().unwrap().identify(&p);
             let repo = found.ok().filter(|(r, _)| r.0 == w.repo);
+            if repo.is_none() && d.windows.borrow().iter().any(|n| n.repo.is_none()) {
+                continue;
+            }
             d.create(repo, Some(w), None)?;
         }
         if d.windows.borrow().is_empty() {
             d.create(None, None, None)?;
         }
         d.starting.set(false);
-        d.reveal(&d.first().1);
+        if !d.first().0.isMiniaturized() {
+            d.reveal(&d.first().1);
+        }
         d.snapshot(false);
         Ok(d)
     }
@@ -158,6 +163,9 @@ impl Desktop {
             ),
         );
         l.recent.truncate(10);
+        if !self.starting.get() {
+            self.writer.save(l.clone(), false)
+        }
     }
     fn create(
         self: &Rc<Self>,
@@ -372,6 +380,29 @@ impl Desktop {
             }
         }
     }
+    pub fn terminating(&self) -> NSApplicationTerminateReply {
+        let windows = self.live();
+        if windows.iter().all(|w| {
+            w.view
+                .ivars()
+                .borrow()
+                .as_ref()
+                .is_none_or(|s| s.done && s.restart.is_none())
+        }) {
+            NSApplicationTerminateReply::TerminateNow
+        } else if windows.iter().any(|w| {
+            w.view
+                .ivars()
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.restart.is_some() || s.quitting)
+        }) {
+            NSApplicationTerminateReply::TerminateCancel
+        } else {
+            self.request(&windows[0].view, true);
+            NSApplicationTerminateReply::TerminateLater
+        }
+    }
     pub fn request(&self, v: &View, all: bool) {
         if self.quitting.get() {
             return;
@@ -424,10 +455,7 @@ impl Desktop {
         let Some(rx) = s.drained.as_mut() else {
             return true;
         };
-        if std::pin::Pin::new(rx)
-            .poll(&mut Context::from_waker(&s.events.waker))
-            .is_pending()
-        {
+        if !drained(rx, &s.events.waker) {
             return true;
         }
         let w = s.restart.take().unwrap();
@@ -505,6 +533,7 @@ impl Desktop {
         let job = v.ivars().borrow_mut().as_mut().unwrap().shell.scan();
         self.scan(v, job);
         let stay = decision == Some(Effect::Stay);
+        let voting = self.voting.get();
         if self.voting.get()
             && (stay
                 || windows
@@ -521,6 +550,36 @@ impl Desktop {
             }
         }
         if stay {
+            // A sibling may have finished its final write before this refusal.
+            // Restore its view only after that driver has released its files.
+            if self.quitting.get() && !voting {
+                for other in &windows {
+                    if other.id == id {
+                        continue;
+                    }
+                    let mut state = other.view.ivars().borrow_mut();
+                    let s = state.as_mut().unwrap();
+                    if let Some((repo, _)) = &other.repo {
+                        if let Some(saved) = self
+                            .layout
+                            .borrow()
+                            .windows
+                            .iter()
+                            .find(|w| w.repo == repo.0)
+                        {
+                            s.restart = Some(saved.workspace());
+                            if s.done {
+                                s.client.take();
+                            }
+                            s.events.waker.wake_by_ref();
+                        }
+                    } else {
+                        s.shell.resolve_quit(false);
+                        s.done = false;
+                        s.quitting = false;
+                    }
+                }
+            }
             if self.shown
                 && let Some(w) = v.window()
             {
@@ -587,6 +646,8 @@ impl Desktop {
                     let _ = self.create(None, None, None);
                 }
             }
+            Some(DesktopAction::Quit) if self.shown => app.terminate(None),
+            Some(DesktopAction::Quit) => self.request(v, true),
             Some(DesktopAction::Close) => self.request(v, false),
             Some(DesktopAction::Folder) if self.shown => {
                 let panel = NSOpenPanel::openPanel(self.mtm);
@@ -594,7 +655,11 @@ impl Desktop {
                 panel.setCanChooseFiles(false);
                 if panel.runModal() == 1
                     && let Some(p) = panel.URL().and_then(|url| url.to_file_path())
-                    && v.ivars().borrow().is_some()
+                    && !self.quitting.get()
+                    && v.ivars()
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| !s.done && !s.quitting)
                 {
                     self.choose(v, id, p, None)
                 }
@@ -639,6 +704,31 @@ impl Desktop {
             .folder_error(conflict.as_deref());
         v.setNeedsDisplay(true)
     }
+    #[cfg(feature = "testkit")]
+    pub fn inventoried(&self) -> bool {
+        self.reader.borrow().as_ref().unwrap().idle()
+            && self.live().iter().all(|w| {
+                w.view
+                    .ivars()
+                    .borrow()
+                    .as_ref()
+                    .unwrap()
+                    .shell
+                    .tree_loaded()
+            })
+    }
+    #[cfg(feature = "testkit")]
+    pub fn progress(&self) -> Vec<(usize, bool)> {
+        self.live()
+            .into_iter()
+            .map(|w| {
+                let state = w.view.ivars().borrow();
+                let s = state.as_ref().unwrap();
+                assert!(!s.shown);
+                (s.calls, s.done)
+            })
+            .collect()
+    }
     pub fn stop(&self) {
         self.timer.borrow_mut().take();
         for w in self.windows.take() {
@@ -651,4 +741,19 @@ impl Desktop {
             n.finish(self.waived.get())
         }
     }
+}
+
+fn drained(rx: &mut tokio::sync::oneshot::Receiver<()>, wake: &std::task::Waker) -> bool {
+    std::pin::Pin::new(rx)
+        .poll(&mut Context::from_waker(wake))
+        .is_ready()
+}
+
+#[test]
+fn drain_before_replacement() {
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let w = std::task::Waker::noop();
+    assert!(!drained(&mut rx, w));
+    tx.send(()).unwrap();
+    assert!(drained(&mut rx, w));
 }

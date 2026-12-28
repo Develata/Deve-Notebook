@@ -190,10 +190,31 @@ impl Shell {
             _ => {}
         }
         let snapshot = matches!(event, Snapshot);
+        #[cfg(feature = "testkit")]
+        if snapshot {
+            self.page.snapshot = true
+        }
         match event {
             Snapshot => self.side.update(self.tree.as_ref().unwrap(), None),
             Changed(ids) => self.side.update(self.tree.as_ref().unwrap(), Some(&ids)),
             other => return self.command_news(other),
+        }
+        if snapshot && std::mem::take(&mut self.tabs.restoring) {
+            self.tabs
+                .asleep
+                .retain(|id, _| self.side.live(*id) && !self.side.folder(*id));
+            self.tabs.order.retain(|id| {
+                *id == self.doc
+                    || self.tabs.asleep.contains_key(id)
+                    || self.tabs.background.iter().any(|(d, _)| d == id)
+            });
+            if self.doc != Id::ROOT
+                && !self.side.live(self.doc)
+                && self.active.editor.is_none()
+                && self.active.restore.is_some()
+            {
+                self.close_tab(self.doc)
+            }
         }
         self.check_trash();
         self.reconcile(snapshot);

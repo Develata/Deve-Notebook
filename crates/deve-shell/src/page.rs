@@ -17,10 +17,14 @@ pub enum DesktopAction {
     Recent(PathBuf, [u8; 32]),
     /// Leave this window.
     Close,
+    /// Quit the entire application from the palette.
+    Quit,
 }
 #[derive(Default)]
 pub(super) struct Page {
     pub start: bool,
+    #[cfg(feature = "testkit")]
+    pub snapshot: bool,
     pub paused: Option<String>,
     pub terminal: bool,
     pub inventory: bool,
@@ -29,7 +33,18 @@ pub(super) struct Page {
     focus: usize,
     pub request: Option<DesktopAction>,
 }
+impl Page {
+    pub(super) fn repository_name(&self, id: [u8; 32]) -> Option<String> {
+        let (p, _) = self.recent.iter().find(|(_, r)| *r == id)?;
+        Some(printable(&p.to_string_lossy()))
+    }
+}
 impl Shell {
+    /// A hidden-window idle check waits for each subscription to initialize.
+    #[cfg(feature = "testkit")]
+    pub fn tree_loaded(&self) -> bool {
+        self.page.start || self.page.snapshot
+    }
     /// Wake a live client. A terminal limit always needs a user gesture.
     pub fn try_now(&mut self, manual: bool) {
         if self.tabs.quitting.is_some() {
@@ -101,7 +116,7 @@ impl Shell {
         let p = &mut self.active.panel;
         let width = p.width();
         let height = p.height() - 38.;
-        p.layers[10].place(Some(deve_render::Rect {
+        p.layers[PanelId::Recovery as usize].place(Some(deve_render::Rect {
             x: 0.,
             y: 38.,
             width,

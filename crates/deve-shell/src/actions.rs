@@ -33,7 +33,7 @@ impl Pending {
         }
     }
 }
-fn description(cmd: &Cmd, l: Lang, side: &sidebar::Sidebar) -> (&'static str, String) {
+pub(super) fn description(cmd: &Cmd, l: Lang, side: &sidebar::Sidebar) -> (&'static str, String) {
     match cmd {
         Cmd::Create {
             kind: NodeKind::Doc,

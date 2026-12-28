@@ -11,7 +11,16 @@ pub(super) fn menu(view: &View) -> Retained<NSMenu> {
         let key = chord
             .chars()
             .last()
-            .map(|k| k.to_ascii_lowercase().to_string())
+            // AppKit infers Shift from the case of a letter. A lower-case
+            // equivalent for ⇧⌘W can consume the unshifted tab shortcut.
+            .map(|k| {
+                if chord.contains('⇧') {
+                    k
+                } else {
+                    k.to_ascii_lowercase()
+                }
+                .to_string()
+            })
             .unwrap_or_default();
         let (group, title) = (group(lang), title(lang));
         if group != last {

@@ -595,7 +595,15 @@ fn discard_updates_backup() {
         assert_eq!(read(&mut s).0, "body");
         assert_eq!(s.refused().next(), Some("甲"));
         refuse(&mut s, "乙");
-        assert!(s.lines().any(|l| l == "Not in the document (2)  甲"));
+        s.handle(0, Event::Invoke(deve_shell::MenuAction::Kept));
+        for word in ["甲", "乙"] {
+            assert!(
+                s.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(word))
+            );
+        }
         let backups = std::rc::Rc::new(std::cell::Cell::new(0));
         let log = backups.clone();
         s.observe_handoff(move |request| {
@@ -608,7 +616,18 @@ fn discard_updates_backup() {
         });
         s.handle(0, Event::Command(DiscardRefused));
         assert_eq!(backups.get(), 1);
-        assert!(s.lines().any(|l| l == "Not in the document (1)  乙"));
+        assert!(
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("乙"))
+        );
+        assert!(
+            !s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("甲"))
+        );
         close(&mut s, t).await;
     });
 }
@@ -809,8 +828,11 @@ fn composition_survives_empty_mark_in_pause() {
         commit(&mut s, "ignored");
         assert_eq!(s.refused().collect::<Vec<_>>(), ["你"]);
         let body = s.panels()[PanelId::Body as usize].frame.unwrap();
-        let line = s.panels()[PanelId::Refusal as usize].frame.unwrap();
-        assert!(body.y + body.height <= line.y);
+        let drawer = s.panels()[PanelId::Recovery as usize].frame.unwrap();
+        assert_eq!(drawer.width, 320.);
+        if drawer.x + drawer.width >= 900. {
+            assert!(body.x + body.width <= drawer.x)
+        }
         assert!(!s.enabled(PutRefused));
         assert_eq!(
             ime(&mut s, Call::Mark("拒".into(), 0..0, None)),
@@ -2179,3 +2201,43 @@ fn refused_text_pins_a_place_and_wait_can_be_cancelled() {
 
 #[path = "desktop_shell/tree.rs"]
 mod tree;
+#[test]
+fn desktop_drafts_without_layout() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut peer, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut peer, "body").await;
+        let home = f.base.path().join("client");
+        desktop::seed(&f, peer, &home, at(doc)).await;
+        drop(host);
+        let files = Files::open(home).unwrap();
+        let fonts = deve_shell::Fonts::new(vec![]).unwrap();
+        let mut shell = fonts.start_page(
+            deve_shell::Lang {
+                locale: deve_shell::Locale::En,
+                platform: deve_shell::Platform::Macos,
+            },
+            str::cmp,
+        );
+        shell.welcome(vec![], false);
+        for job in [
+            deve_shell::Scan::Refresh,
+            deve_shell::Scan::Read(f.repo, at(doc)),
+        ] {
+            let f = files.clone();
+            let result = tokio::task::spawn_blocking(move || job.run(&f))
+                .await
+                .unwrap();
+            shell.inventory(None, std::sync::Arc::new(result));
+        }
+        let tree = shell.accessibility();
+        for label in ["previous", "Copy", "May be in the document already"] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                "{label}"
+            )
+        }
+        assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Discard")));
+    });
+}

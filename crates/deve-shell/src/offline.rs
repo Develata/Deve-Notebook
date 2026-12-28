@@ -16,6 +16,7 @@ pub enum Scan {
 /// Immutable worker reply, shared by the windows.
 pub struct Inventory {
     pub(super) list: Overview,
+    pub(super) read_at: u64,
     pub(super) read: Option<(RepoId, Address, Vec<deve_editor::Kept>)>,
 }
 impl Scan {
@@ -65,7 +66,14 @@ impl Scan {
                 }
             }
         }
-        Inventory { list, read }
+        Inventory {
+            list,
+            read,
+            read_at: std::time::UNIX_EPOCH
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs(),
+        }
     }
 }
 
@@ -100,10 +108,12 @@ impl Shell {
                     .commands
                     .iter()
                     .any(|d| repo.is_none_or(|r| d.repo == r)));
+        // Only the opening inventory can raise the drawer. A newly
+        // submitted command must not steal keys from its own name field.
+        self.offline.offered = true;
         self.offline.inventory = Some(data);
         self.active.panel.damage(PanelId::Recovery);
         if show {
-            self.offline.offered = true;
             self.drawer(true)
         }
         self.sync_ui()

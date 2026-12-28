@@ -155,7 +155,7 @@ struct State {
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
     fonts: Rc<RefCell<fonts::Faces>>,
     events: Events,
-    surfaces: [Surfaces; 11],
+    surfaces: [Surfaces; 10],
     clock: Rc<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
@@ -338,9 +338,7 @@ define_class!(
     unsafe impl NSApplicationDelegate for View {
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(&self,_:&NSApplication)->NSApplicationTerminateReply{
-            if self.ivars().borrow().as_ref().is_none_or(|s|s.done){return NSApplicationTerminateReply::TerminateNow;}
-            self.request(true);
-            NSApplicationTerminateReply::TerminateLater
+            self.desktop().map_or(NSApplicationTerminateReply::TerminateNow,|d|d.terminating())
         }
     }
 );
@@ -861,10 +859,14 @@ impl Application {
     }
     /// Exercise the menu directly. Never send a key to the window.
     pub fn shortcut(&self, key: &str, code: u16) -> bool {
+        let mut modifiers = NSEventModifierFlags::Command;
+        if key.starts_with(char::is_uppercase) {
+            modifiers |= NSEventModifierFlags::Shift;
+        }
         assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
         let key = NSString::from_str(key);
         let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
+            NSEventType::KeyDown,NSPoint::default(),modifiers,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
         self.bar.performKeyEquivalent(&event)
     }
     /// Inject the system appearance edge without changing system preferences.
@@ -1029,6 +1031,14 @@ impl Application {
     /// Is the disk finished?
     pub fn done(&self) -> bool {
         self.view.ivars().borrow().as_ref().unwrap().done
+    }
+    /// True after the initial inventory and queued changes have been delivered.
+    pub fn inventoried(&self) -> bool {
+        self.desktop.inventoried()
+    }
+    /// Per hidden window, dispatch count and whether it has finished closing.
+    pub fn windows(&self) -> Vec<(usize, bool)> {
+        self.desktop.progress()
     }
     /// Number of main pane surfaces, deadline and application callback count.
     pub fn activity(&self) -> (usize, Option<u64>, usize) {

@@ -157,7 +157,7 @@ impl Tab {
             backward,
         }
     }
-    fn place(&self) -> Place {
+    pub(super) fn place(&self) -> Place {
         let [before, after, c, d, a, b] = self.names.map(|n| {
             n.map(|(run, offset)| Name {
                 run: deve_editor::RunId(run),
@@ -209,6 +209,7 @@ impl Shell {
         self.side.expanded = w.folders.iter().copied().map(Id).collect();
         self.outline.pinned = w.pinned;
         self.active.panel.pinned = w.pinned;
+        self.tabs.restoring = true;
         self.tabs.order.clear();
         for t in &w.tabs {
             let id = Id(t.id);

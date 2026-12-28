@@ -56,6 +56,8 @@
 | 实时 / 源码 / 分屏 / 预览 | 视图菜单 | `view.mode.live` / `view.mode.source` / `view.mode.split` / `view.mode.preview` |
 | 剪切 / 复制 / 粘贴 / 全选 | ⌘X / ⌘C / ⌘V / ⌘A | `cut` / `copy` / `paste` / `select-all` |
 | 撤销 / 重做 / 退出 | ⌘Z / ⇧⌘Z / ⌘Q | `undo` / `redo` / `app.quit` |
+| 打开仓库 / 关闭窗口 | ⌘O / ⇧⌘W | `repo.open` / `window.close` |
+| 保留的文字 | 编辑菜单 | `kept.open` |
 | 打开文档 / 查找命令 | ⌘K / ⇧⌘P | `palette.open` / `palette.commands` |
 | 打开大纲 / 固定或取消固定 | ⇧⌘O / 图钉 | `outline.open` / `outline.pin` |
 
@@ -90,13 +92,7 @@
 
 点框内不会移动光标。点框外、从菜单执行命令、切换模式或退出，都会先提交正在组的字。单击框外时，光标移到刚才点中的字符处。这一次不会启动拖选或选词。切到其他应用时，由输入法决定是否结束组字。
 
-暂停期间不能开始组字。已经开始的可以继续或取消。如果提交时不能写入，状态栏上方会出现 **Not in the document**，显示总数和最早一段的开头。**Edit** 菜单里的三个命令都针对最早一段。
-
-- **Insert Refused Text** 在当前光标处放回，若有选区就替换选区。等文档恢复可写后再试。
-- **Copy Refused Text** 复制完整内容，仍保留这一段。磁盘写入失败时也能用。
-- **Discard Refused Text** 放弃这一段。
-
-这些文字也随本地副本保存。关闭后它们会成为之前会话的副本，当前还没有浏览这些副本或放回旧草稿的界面。重要文字请在退出前复制出来。
+暂停期间不能开始组字。已经开始的可以继续或取消。如果提交时不能写入，请打开“保留的文字”，逐条放回、复制或丢弃。关闭后可以在开始页找到本地副本。
 
 组字暂时显示在独立框内。正文不向输入法提供周围文字，不能直接用长按重音菜单替换正文。单行框支持范围替换。由窗口结束组字后，下一次按键前的迟到输入会被忽略，这也可能挡住用鼠标选择的候选字或表情。真实拼音和重音菜单仍待实机验证。加粗、斜体快捷键尚未实现。
 
@@ -113,7 +109,7 @@
 | 提示 | 含义和处理 |
 |---|---|
 | Connecting to Deve… | 正在连接本机 host。 |
-| Deve is busy. Waiting for a connection… | 连接已满，会等待空位。 |
+| Deve is busy. Free a connection and try again. | 连接已满，请释放一个连接后手动重试。 |
 | The deve program is missing. Put it beside deve-desktop. | 检查同目录下的可执行文件。 |
 | Checking previous changes… | 正在向 host 核对先前的修改。 |
 | Reading or saving local backups… | 正在读取或写入本地恢复副本。 |

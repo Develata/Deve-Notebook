@@ -5,7 +5,7 @@ const W: usize = 1140;
 const H: usize = 660;
 fn picture(s: &mut Shell) -> Vec<u8> {
     let mut rgb = vec![0; W * H * 3];
-    for i in [0, 1, 2, 3, 5, 6, 7, 9, 8, 4] {
+    for i in [0, 1, 2, 3, 6, 7, 9, 5, 8, 4] {
         let layer = s.panels()[i];
         let Some(r) = layer.frame else { continue };
         let w = r.width.round() as usize;
@@ -108,6 +108,132 @@ fn window_frames() {
                     previous = Some(pixels);
                 }
             })
+        }
+    }
+}
+#[test]
+fn recovery_pictures() {
+    use deve_client::{Overview, SavedDocument, TextSize};
+    use deve_editor::{Kept, Swap};
+    use std::sync::Arc;
+    let out = std::env::var_os("DEVE_RECOVERY_PICTURES").map(std::path::PathBuf::from);
+    let fonts: Vec<_> = std::env::var_os("DEVE_SHELL_FONT")
+        .into_iter()
+        .map(|p| Font {
+            data: Arc::new(std::fs::read(p).unwrap()),
+            index: 0,
+        })
+        .collect();
+    for (locale, lang) in [(Locale::En, "en"), (Locale::ZhCn, "zh")] {
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let l = Lang { locale, ..EN };
+            let capture = |s: &mut Shell, name: &str| {
+                s.sync_ui();
+                let pixels = picture(s);
+                if let Some(dir) = &out {
+                    let mut f =
+                        std::fs::File::create(dir.join(format!("{lang}-{theme}-{name}.ppm")))
+                            .unwrap();
+                    write!(f, "P6\n{W} {H}\n255\n").unwrap();
+                    f.write_all(&pixels).unwrap()
+                }
+            };
+            let init = |s: &mut Shell| {
+                s.active.lang = l;
+                s.active.panel.lang = l;
+                s.handle(0, Event::Resize(W as f32, H as f32, 1.));
+                s.set_fonts(fonts.clone()).unwrap();
+                s.handle(0, Event::Appearance(dark, false));
+            };
+            let mut page = Fonts::new(fonts.clone()).unwrap().start_page(l, str::cmp);
+            page.welcome(vec![], false);
+            init(&mut page);
+            capture(&mut page, "empty");
+            let repo = deve_model::RepoId([5; 32]);
+            page.welcome(
+                vec![
+                    ("/Notes/Fieldwork".into(), repo.0),
+                    ("/Notes/Readings".into(), [4; 32]),
+                ],
+                false,
+            );
+            page.inventory(
+                None,
+                Arc::new(Inventory {
+                    read_at: 1700007200,
+                    list: Overview {
+                        unreadable: vec![("damaged.bak".into(), std::io::ErrorKind::InvalidData)],
+                        documents: vec![SavedDocument {
+                            repo,
+                            address: Address {
+                                branch: deve_model::BranchId::MAIN,
+                                doc: Id([7; 32]),
+                            },
+                            open: false,
+                            texts: vec![TextSize {
+                                open: false,
+                                gone: 0,
+                                come: 52,
+                                perhaps: true,
+                                modified: std::time::UNIX_EPOCH
+                                    + std::time::Duration::from_secs(1700000000),
+                            }],
+                        }],
+                        ..Default::default()
+                    },
+                    read: None,
+                }),
+            );
+            capture(&mut page, "recent");
+            fixture::window(|s| {
+                let (body, word, extra) = if locale == Locale::En {
+                    (
+                        "# Shorebirds\n\nThree birds at sunrise.",
+                        "The tide rose.",
+                        "West inlet",
+                    )
+                } else {
+                    ("# 滨鸟观察\n\n日出时有三只鸟。", "潮水涨了。", "西岸")
+                };
+                let mut start = fixture::start(body);
+                start.earlier.push(Kept {
+                    edit: None,
+                    perhaps: true,
+                    words: vec![Swap {
+                        come: word.into(),
+                        gone: String::new(),
+                    }],
+                });
+                s.active.editor = Some(Editor::open(start, 0).unwrap());
+                init(s);
+                s.active.input.refused.push_back(extra.into());
+                s.drawer(true);
+                capture(s, "texts");
+                let r = s
+                    .active
+                    .panel
+                    .widgets
+                    .iter()
+                    .find(|w| w.name == msg::desktop::discard(l))
+                    .unwrap()
+                    .rect;
+                s.handle(0, Event::Press(r.x + 5., r.y + 6., 1, false));
+                capture(s, "question");
+                s.drawer(false);
+                let access = deve_editor::Access::Paused("Disconnected".into());
+                s.news(deve_client::TreeEvent::Access(access.clone()));
+                s.active
+                    .editor
+                    .as_mut()
+                    .unwrap()
+                    .take(0, HostEvent::Access(access));
+                s.active.say();
+                capture(s, "connection");
+                s.active.retry = true;
+                s.active.say();
+                s.drawer(true);
+                capture(s, "disk")
+            });
         }
     }
 }

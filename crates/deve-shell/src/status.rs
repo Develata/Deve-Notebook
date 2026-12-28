@@ -19,13 +19,6 @@ pub fn printable(text: &str) -> String {
     out
 }
 
-pub fn refused(l: Lang, text: &str, count: usize) -> String {
-    msg::composition::preview(
-        l,
-        count as u64,
-        &printable(&text.chars().take(512).collect::<String>()),
-    )
-}
 pub fn retry(l: Lang, editor: &Editor) -> String {
     match editor.closed() {
         Some(Reason::Closed(code)) => s::retry_closed(l, code.as_str()),

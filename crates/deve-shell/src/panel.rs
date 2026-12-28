@@ -77,8 +77,8 @@ pub enum PanelId {
     Caret,
     /// Input field.
     Field,
-    /// Refusal above the status.
-    Refusal,
+    /// Start page and recovery drawer.
+    Recovery,
     /// Tab strip.
     Tabs,
     /// Visible tree.
@@ -87,8 +87,6 @@ pub enum PanelId {
     Picker,
     /// Heading marks, list or pinned column.
     Outline,
-    /// Start page and recovery drawer.
-    Recovery,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -179,8 +177,7 @@ pub(super) struct Panel {
     styles: [Settings; 3],
     right: Option<Page>,
     line: Option<line::Line>,
-    refusal: Option<(Document, Page)>,
-    pub layers: [LayerInfo; 11],
+    pub layers: [LayerInfo; 10],
     pub sidebar: bool,
     pub outside: bool,
     pub widgets: Vec<super::Widget>,
@@ -289,7 +286,6 @@ impl Panel {
             styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
             right: None,
             line: None,
-            refusal: None,
             sidebar: false,
             outside: false,
             widgets: vec![],
@@ -299,12 +295,11 @@ impl Panel {
                 PanelId::Status,
                 PanelId::Caret,
                 PanelId::Field,
-                PanelId::Refusal,
+                PanelId::Recovery,
                 PanelId::Tabs,
                 PanelId::Sidebar,
                 PanelId::Picker,
                 PanelId::Outline,
-                PanelId::Recovery,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -448,7 +443,6 @@ impl Panel {
         for style in &mut self.styles {
             style.palette = theme.body;
         }
-        self.refusal_line(None);
         self.invalidate();
         true
     }
@@ -464,7 +458,6 @@ impl Panel {
         {
             self.size = size;
             self.scale = scale;
-            self.refusal_line(None);
             // The platform also resizes on return from occlusion, after
             // dropping the surfaces, even when no point has moved.
             for p in &mut self.layers {
@@ -571,13 +564,7 @@ impl Panel {
                 } else {
                     1.
                 },
-            self.size.height()
-                - TOP
-                - if self.refusal.is_some() {
-                    2. * BAR
-                } else {
-                    BAR
-                },
+            self.size.height() - TOP - BAR,
         )
         .unwrap()
     }
@@ -902,7 +889,6 @@ impl Panel {
                 self.path.as_str(),
                 self.position.as_str(),
             ])
-            .chain(self.refusal.iter().map(|(d, _)| d.text()))
     }
 
     pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
@@ -912,7 +898,6 @@ impl Panel {
             }
         }
         *self.resources.borrow_mut() = Resources::new(fonts, Limits::default())?;
-        self.refusal_line(None);
         Ok(())
     }
 
@@ -1029,7 +1014,6 @@ impl Panel {
                     }
                 }
             }
-            PanelId::Refusal => paint(&self.refusal.as_ref().unwrap().1, pixels)?,
             PanelId::Status => {
                 let mut right = frame.width - 12.;
                 let state = caption(&self.status, right - 12., &mut self.resources.borrow_mut());

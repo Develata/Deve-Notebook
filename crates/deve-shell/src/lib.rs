@@ -564,6 +564,7 @@ impl Shell {
         let was_empty = self.active.input.refused.is_empty();
         let answer = self.active.input(now, id, call);
         if was_empty != self.active.input.refused.is_empty() {
+            self.offer_kept();
             self.sync_ui();
         }
         answer
@@ -785,12 +786,6 @@ impl Opening {
         if !self.panel.pointer_down {
             self.edge = None;
         }
-        self.panel.refusal_line(
-            self.input
-                .refused
-                .front()
-                .map(|s| status::refused(self.lang, s, self.input.refused.len())),
-        );
         self.panel.selection = f.as_ref().map(|f| f.selection);
         self.panel
             .refresh(f.map(|f| f.document), self.now, scroll, advance);

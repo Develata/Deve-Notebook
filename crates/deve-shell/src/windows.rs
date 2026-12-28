@@ -56,6 +56,7 @@ fn mixed_window_model() {
                     let now = 12000 + seed as u64 * 2000;
                     let mut windows = [&mut *a, &mut *b];
                     let mut words = [String::new(), String::new()];
+                    kept::crash_walk(&mut windows, seed);
                     kept::history(windows[seed as usize % 2], seed);
                     let w = &mut windows[seed as usize % 2];
                     w.active.retry = true;

@@ -18,7 +18,7 @@ struct Row {
     words: Words,
     marked: bool,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Button {
     Expand,
     Copy,
@@ -28,10 +28,10 @@ enum Button {
     Retry,
     CopyAll,
     Give,
-    Read(usize),
+    Read(deve_model::RepoId, Address),
     Open(Id),
-    Dismiss(usize),
-    Reveal(usize),
+    Dismiss(std::path::PathBuf),
+    Reveal(std::path::PathBuf),
     Refresh,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,9 +64,6 @@ impl Drawer {
         discard: bool,
     ) -> Vec<(String, Option<Hit>)> {
         let mut lines = vec![];
-        if rows.is_empty() {
-            lines.push((m::empty(lang).into(), None))
-        }
         for row in rows {
             let r = std::rc::Rc::new(row);
             let hit = |button, confirm| Hit {
@@ -86,14 +83,15 @@ impl Drawer {
                         continue;
                     }
                     for line in text.split('\n') {
-                        let mut chars = line.chars().peekable();
+                        let shown = printable(line);
+                        let mut chars = shown.chars().peekable();
                         loop {
                             if limit == 0 {
                                 break;
                             }
                             let mut text = String::new();
                             for c in chars.by_ref().take(16) {
-                                text.push_str(&printable(&c.to_string()));
+                                text.push(c);
                                 if gone {
                                     text.push('\u{336}')
                                 }
@@ -280,7 +278,7 @@ impl Shell {
     pub(super) fn kept_widgets(&mut self, list: &mut Vec<Widget>) {
         if !self.kept.open {
             if !self.page.start {
-                self.active.panel.layers[10].place(None)
+                self.active.panel.layers[PanelId::Recovery as usize].place(None)
             }
             return;
         }
@@ -309,12 +307,10 @@ impl Shell {
                 for word in &row.words {
                     for t in [&word.gone, &word.come] {
                         for line in t.split('\n').filter(|s| !s.is_empty()) {
-                            let mut chars = line.chars().peekable();
+                            let shown = printable(line);
+                            let mut chars = shown.chars().peekable();
                             while chars.peek().is_some() {
-                                disk.push((
-                                    printable(&chars.by_ref().take(16).collect::<String>()),
-                                    None,
-                                ))
+                                disk.push((chars.by_ref().take(16).collect::<String>(), None))
                             }
                         }
                     }
@@ -328,12 +324,15 @@ impl Shell {
             lines = disk;
         }
         self.offline_lines(&mut lines);
+        if lines.is_empty() {
+            lines.push((m::empty(l).into(), None))
+        }
         let d = &mut self.kept;
         let p = &mut self.active.panel;
         let x = p.width() - 320.;
         let height = p.height() - 68.;
         if !self.page.start {
-            p.layers[10].place(Some(deve_render::Rect {
+            p.layers[PanelId::Recovery as usize].place(Some(deve_render::Rect {
                 x,
                 y: 38.,
                 width: 320.,
@@ -361,7 +360,7 @@ impl Shell {
                 [x + 9., y, 302., 25.],
             );
             w.focus = action == Action::Line(d.focus);
-            w.bold = y < 76.;
+            w.bold = y < 76. || matches!(action, Action::Line(i) if hits[i].confirm);
             w.overlay = Some(PanelId::Recovery);
             list.push(w)
         };
@@ -412,14 +411,14 @@ impl Shell {
             .filter(|repo| self.offline.repo.is_none_or(|r| *repo == r))
         {
             if self.page.start {
-                extra.push((hex(repo.0), None))
+                extra.push((
+                    self.page
+                        .repository_name(repo.0)
+                        .unwrap_or_else(|| hex(repo.0)),
+                    None,
+                ))
             }
-            for (i, d) in list
-                .documents
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| d.repo == repo && !d.open)
-            {
+            for d in list.documents.iter().filter(|d| d.repo == repo && !d.open) {
                 let id = d.address.doc;
                 let live =
                     !self.page.start && self.side.live(id) && d.address.branch == self.branch;
@@ -438,14 +437,25 @@ impl Shell {
                     )
                 }
                 extra.push((name, None));
-                extra.push((format!("{} · {size} B · {time}", m::count(l, count)), None));
+                extra.push((format!("{} · {size} B", m::count(l, count)), None));
+                if time > 0 {
+                    let minutes = data.read_at.saturating_sub(time) / 60;
+                    let when = if minutes < 60 {
+                        m::minutes(l, minutes)
+                    } else if minutes < 1440 {
+                        m::hours(l, minutes / 60)
+                    } else {
+                        m::days(l, minutes / 1440)
+                    };
+                    extra.push((when, None));
+                }
                 if live && self.page.paused.is_none() && self.doc != id {
                     extra.push((m::open(l).into(), button(Button::Open(id))))
                 }
                 if !live && !self.page.start {
                     extra.push((m::gone(l).into(), None))
                 }
-                extra.push((m::read(l).into(), button(Button::Read(i))));
+                extra.push((m::read(l).into(), button(Button::Read(repo, d.address))));
                 if let Some((r, a, texts)) = &data.read
                     && *r == repo
                     && *a == d.address
@@ -463,12 +473,7 @@ impl Shell {
                     extra.extend(self.kept.lines(rows, l, false, false))
                 }
             }
-            for (i, r) in list
-                .rejected
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.repo == repo)
-            {
+            for r in list.rejected.iter().filter(|r| r.repo == repo) {
                 let name = r.node.map_or_else(
                     || "—".into(),
                     |n| {
@@ -480,32 +485,27 @@ impl Shell {
                     },
                 );
                 let reason = deve_i18n::error(r.code.name(), l).unwrap_or(r.code.name());
+                extra.push((m::record(l, r.method.name(), &name, reason), None));
                 extra.push((
-                    m::record(l, &format!("{:?}", r.method), &name, reason),
-                    None,
-                ));
-                extra.push((m::dismiss(l).into(), button(Button::Dismiss(i))))
-            }
-            for c in list.commands.iter().filter(|c| c.repo == repo) {
-                extra.push((
-                    format!(
-                        "{} · {}",
-                        m::waiting(l),
-                        printable(&format!("{:?}", c.command))
-                    ),
-                    None,
+                    m::dismiss(l).into(),
+                    button(Button::Dismiss(r.record.path().into())),
                 ))
             }
+            for c in list
+                .commands
+                .iter()
+                .filter(|c| c.repo == repo && !c.state.is_end())
+            {
+                let (verb, name) = actions::description(&c.command, l, &self.side);
+                extra.push((format!("{} — {verb} {name}", m::waiting(l)), None))
+            }
         }
-        for (i, (p, _)) in list.unreadable.iter().enumerate() {
+        for (p, _) in &list.unreadable {
             extra.push((
                 printable(&p.file_name().unwrap_or_default().to_string_lossy()),
                 None,
             ));
-            extra.push((m::reveal(l).into(), button(Button::Reveal(i))))
-        }
-        if !extra.is_empty() && self.active.count_kept() == 0 {
-            lines.clear()
+            extra.push((m::reveal(l).into(), button(Button::Reveal(p.clone()))))
         }
         lines.extend(extra)
     }
@@ -517,33 +517,28 @@ impl Shell {
             d.changed = true;
             return;
         };
-        if self.active.panel.layers[10].dirty || d.current.get(i) != Some(&hit) {
+        if self.active.panel.layers[PanelId::Recovery as usize].dirty
+            || d.current.get(i) != Some(&hit)
+        {
             d.changed = true;
             return;
         }
-        if let Some(data) = &self.offline.inventory {
-            let list = &data.list;
-            match hit.button {
-                Button::Read(i) => {
-                    if let Some(doc) = list.documents.get(i) {
-                        self.offline.requested = Some(Scan::Read(doc.repo, doc.address))
-                    }
+        {
+            match hit.button.clone() {
+                Button::Read(repo, address) => {
+                    self.offline.requested = Some(Scan::Read(repo, address));
                     return;
                 }
                 Button::Open(id) => {
                     self.show_document(id);
                     return;
                 }
-                Button::Reveal(i) => {
-                    if let Some((p, _)) = list.unreadable.get(i) {
-                        self.page.request = Some(DesktopAction::Reveal(p.clone()))
-                    }
+                Button::Reveal(path) => {
+                    self.page.request = Some(DesktopAction::Reveal(path));
                     return;
                 }
-                Button::Dismiss(i) => {
-                    if let Some(r) = list.rejected.get(i) {
-                        self.offline.requested = Some(Scan::Dismiss(r.record.path().into()))
-                    }
+                Button::Dismiss(path) => {
+                    self.offline.requested = Some(Scan::Dismiss(path));
                     return;
                 }
                 Button::Refresh => {
@@ -649,7 +644,7 @@ impl Shell {
         }
     }
     pub(super) fn kept_event(&mut self, e: &Event) -> bool {
-        if !self.kept.open {
+        if !self.kept.open || self.actions.edit.is_some() || self.picker.is_some() {
             return false;
         }
         let d = &mut self.kept;
@@ -701,7 +696,7 @@ impl Shell {
 #[cfg(test)]
 fn show(s: &mut Shell) {
     s.sync_ui();
-    let layer = s.panels()[10];
+    let layer = s.panels()[PanelId::Recovery as usize];
     let r = layer.frame.unwrap();
     let mut buf = vec![0; r.width as usize * r.height as usize * 4];
     s.draw(layer.id, &mut buf, r.width as u32).unwrap();
@@ -761,14 +756,14 @@ pub(super) fn history(s: &mut Shell, seed: u32) {
     press(s, Button::Copy, 1);
     assert!(matches!(s.active.effect.take(),Some(Effect::Write(_,text))if text=="甲"));
     check(s, None);
-    let discard = seed % 2 == 0;
+    let discard = seed.is_multiple_of(2);
     let action = if discard {
         Button::Discard
     } else {
         Button::Put
     };
     let n = usize::from(discard);
-    press(s, action, n);
+    press(s, action.clone(), n);
     check(s, None);
     assert_eq!(s.active.count_kept(), 3);
     press(s, action, n);
@@ -817,7 +812,7 @@ fn each_half() {
                 e.give_up(0);
                 s.drawer(true);
                 assert_eq!(s.active.count_kept(), 2);
-                press(s, action, half);
+                press(s, action.clone(), half);
                 if action == Button::Copy {
                     assert!(
                         matches!(s.active.effect.take(),Some(Effect::Write(_,text))if text==["猫","狗"][half])
@@ -827,7 +822,7 @@ fn each_half() {
                 }
                 if action == Button::Discard || half == 0 {
                     assert_eq!(s.active.count_kept(), 2);
-                    press(s, action, half);
+                    press(s, action.clone(), half);
                 }
                 let rows = s.active.kept_rows();
                 assert_eq!(rows.len(), 1);
@@ -850,6 +845,7 @@ fn each_half() {
 fn incomplete_and_idle() {
     fixture::window(|s| {
         let data = Inventory {
+            read_at: 0,
             list: deve_client::Overview {
                 more: true,
                 changing: true,
@@ -872,6 +868,17 @@ fn incomplete_and_idle() {
 fn give_up_needs_the_current_presented_loss() {
     fixture::window(|s| {
         s.active.retry = true;
+        s.inventory(
+            None,
+            std::sync::Arc::new(Inventory {
+                read_at: 0,
+                list: deve_client::Overview {
+                    more: true,
+                    ..Default::default()
+                },
+                read: None,
+            }),
+        );
         s.offer_kept();
         press(s, Button::CopyAll, 0);
         assert!(matches!(s.active.effect.take(),Some(Effect::Write(_,t)) if t=="abc"));
@@ -892,4 +899,119 @@ fn give_up_needs_the_current_presented_loss() {
         press(s, Button::Give, 0);
         assert!(s.active.stopped)
     });
+}
+#[cfg(test)]
+pub(super) fn crash_walk(windows: &mut [&mut Shell; 2], seed: u32) {
+    // Each typed scalar has a unique owner. Branch at every action boundary
+    // into a simulated kill with either the old or the newly published file.
+    let mut random = seed.wrapping_add(11777);
+    let mut pick = |n: u32| {
+        random = random.wrapping_mul(1664525).wrapping_add(1013904223);
+        (random >> 8) % n
+    };
+    let mut written = [Vec::new(), Vec::new()];
+    let mut discarded = Vec::new();
+    for w in windows.iter_mut() {
+        w.active.input.refused.clear();
+        w.active.editor = Some(Editor::open(fixture::start("base"), w.active.now).unwrap());
+        w.drawer(false);
+    }
+    for step in 0..20 {
+        let i = pick(2) as usize;
+        let w = &mut windows[i];
+        let now = w.active.now;
+        let durable = |w: &Shell| {
+            let mut b = w.active.editor.as_ref().unwrap().backup();
+            w.active.input.include(&mut b);
+            b
+        };
+        let old = durable(w);
+        let rows = w.active.kept_rows();
+        let mut entered = false;
+        let mut just_discarded = None;
+        if rows.is_empty() || pick(4) == 0 {
+            let c = char::from_u32(0x5000 + seed * 20 + step).unwrap();
+            written[i].push(c);
+            w.handle(now, Event::Insert(c.to_string()));
+            w.active.editor.as_mut().unwrap().end_step(now);
+            entered = true;
+        } else {
+            let row = &rows[pick(rows.len() as u32) as usize];
+            let action = [Button::Copy, Button::Expand, Button::Discard, Button::Put]
+                [pick(4) as usize]
+                .clone();
+            w.drawer(true);
+            let click = |w: &mut Shell| {
+                // The physical list is paged. Move only to an acknowledged action.
+                for _ in 0..128 {
+                    show(w);
+                    if let Some(i) = w
+                        .kept
+                        .shown
+                        .iter()
+                        .position(|h| h.button == action && h.row.as_deref() == Some(row))
+                    {
+                        w.kept_press(i);
+                        return;
+                    }
+                    w.kept.first += 5;
+                }
+                panic!("missing row {seed} {step}")
+            };
+            click(w);
+            if action == Button::Copy {
+                assert!(matches!(w.active.effect.take(), Some(Effect::Write(..))))
+            }
+            if action == Button::Discard || action == Button::Put && row.marked {
+                assert_eq!(old, durable(w));
+                if pick(3) != 0 {
+                    click(w);
+                    if action == Button::Discard {
+                        just_discarded = Some(row.words[0].come.clone());
+                    }
+                }
+            }
+        }
+        // A submission cannot pass its backup fence. An old publication
+        // after discard may still contain the text and must offer it again.
+        let kill = pick(4);
+        if kill < 3 {
+            let mut start = fixture::start("base");
+            start.earlier = if kill == 0 && !entered {
+                old
+            } else {
+                durable(w)
+            };
+            if kill == 1 {
+                let workspace = w.workspace();
+                w.restore_workspace(&workspace)
+            } else {
+                w.active.restore = None
+            }
+            w.active.editor = Some(Editor::open(start, now).unwrap());
+            w.active.input.refused.clear();
+            w.drawer(false);
+        }
+        if let Some(t) = just_discarded {
+            discarded.extend(t.chars())
+        }
+        for (i, w) in windows.iter().enumerate() {
+            let text = w.active.editor.as_ref().unwrap().view().to_string();
+            let rows = w.active.kept_rows();
+            for &c in &written[i] {
+                let row = rows
+                    .iter()
+                    .find(|r| r.words.iter().any(|x| x.come.contains(c)));
+                assert!(
+                    text.contains(c) || row.is_some() || discarded.contains(&c),
+                    "{seed} {step} {c}"
+                );
+                if let Some(r) = row
+                    && text.contains(c)
+                {
+                    assert!(r.marked)
+                }
+            }
+        }
+    }
 }

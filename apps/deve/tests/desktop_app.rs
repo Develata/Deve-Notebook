@@ -13,6 +13,11 @@ fn main() {
     unsafe {
         libc::umask(0o077);
     }
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("DEVE_HIDDEN_CHILD").is_some() {
+        cases::child();
+        return;
+    }
     let mut args = libtest_mimic::Arguments::from_args();
     args.test_threads = Some(1);
     #[cfg(target_os = "macos")]
@@ -50,6 +55,26 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("desktop_drafts", || {
+                desktop_drafts();
+                Ok(())
+            }),
+            Trial::test("desktop_layout", || {
+                desktop_layout();
+                Ok(())
+            }),
+            Trial::test("desktop_one_process", || {
+                desktop_one_process();
+                Ok(())
+            }),
+            Trial::test("desktop_version", || {
+                desktop_version();
+                Ok(())
+            }),
+            Trial::test("desktop_connection", || {
+                desktop_connection();
+                Ok(())
+            }),
             Trial::test("desktop_outline", || {
                 desktop_outline();
                 Ok(())
@@ -125,6 +150,305 @@ mod cases {
         ]
     }
 
+    fn subprocess(o: &Options, kind: &str) -> std::process::Command {
+        let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+        cmd.env("DEVE_HIDDEN_CHILD", kind)
+            .env("DEVE_TEST_ROOT", &o.root)
+            .env("DEVE_TEST_CLI", &o.program)
+            .env("DEVE_TEST_RUN", o.runtime.as_ref().unwrap())
+            .env("DEVE_TEST_STORE", &o.store)
+            .env(
+                "DEVE_TEST_DOC",
+                serde_json::to_string(&o.doc.unwrap().0).unwrap(),
+            );
+        cmd
+    }
+    pub fn child() {
+        let get = |k| std::path::PathBuf::from(std::env::var_os(k).unwrap());
+        let opts = Options {
+            root: get("DEVE_TEST_ROOT"),
+            program: get("DEVE_TEST_CLI"),
+            runtime: Some(get("DEVE_TEST_RUN")),
+            store: get("DEVE_TEST_STORE"),
+            doc: Some(NodeId(
+                serde_json::from_str(&std::env::var("DEVE_TEST_DOC").unwrap()).unwrap(),
+            )),
+        };
+        let home = opts.root.join("desktop/client");
+        let app = match Application::new(opts, false, || 0) {
+            Ok(a) => a,
+            Err("Deve is running") => {
+                eprintln!("Deve is running");
+                std::process::exit(1)
+            }
+            Err(e) => panic!("{e}"),
+        };
+        assert_eq!(std::env::var("DEVE_HIDDEN_CHILD").unwrap(), "kill");
+        wait(&app, Role::TextRun, "中文");
+        app.visibility(true, true, 1.);
+        app.key();
+        app.mark("a");
+        app.insert("unpublished", Some((0, 2)));
+        until(&app, || {
+            fs::read_dir(&home).unwrap().flatten().any(|e| {
+                e.path().extension().is_some_and(|x| x == "bak")
+                    && fs::read(e.path())
+                        .unwrap_or_default()
+                        .windows(11)
+                        .any(|s| s == b"unpublished")
+            })
+        });
+        // Lose the replacement, even on a fast disk. The prior published
+        // text must survive both confirmed discard and process death.
+        press(&app, "Discard");
+        wait(&app, Role::Button, "Discard for good");
+        common::mode(&home, 0o500);
+        press(&app, "Discard for good");
+        assert!(
+            !app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("unpublished"))
+        );
+        fs::write(home.parent().unwrap().join("ready"), []).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while Instant::now() < deadline {
+            app.turn(Duration::from_millis(50))
+        }
+        panic!("kill not received")
+    }
+    fn desktop_one_process() {
+        let (f, p, doc, _) = page();
+        let o = options(&f, &p, doc);
+        let app = start(o.clone(), &Rc::default());
+        let home = o.root.join("desktop/client");
+        let files = || {
+            fs::read_dir(&home)
+                .unwrap()
+                .flatten()
+                .map(|e| (e.file_name(), fs::read(e.path()).unwrap()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = files();
+        let result = subprocess(&o, "lock").output().unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Deve is running"));
+        assert_eq!(before, files());
+        assert_eq!(body(&app), "中文");
+        assert!(app.shortcut("W", 13));
+        until(&app, || app.done())
+    }
+    fn check_damaged_layouts(dir: &std::path::Path, repo: deve_model::RepoId, doc: NodeId) {
+        use deve_shell::{Fonts, Lang, Locale, Platform, Scan};
+        let files = deve_client::Files::open(dir.join("client")).unwrap();
+        let at = deve_client::Address {
+            doc,
+            branch: BranchId::MAIN,
+        };
+        let fonts = Fonts::new(vec![]).unwrap();
+        let good = br#"{"version":1,"windows":[],"recent":[]}"#;
+        let wrong = br#"{"version":1,"windows":false,"recent":[]}"#;
+        for bytes in (0..good.len())
+            .map(|i| good[..i].to_vec())
+            .chain([wrong.to_vec(), vec![0; 1_048_577]])
+        {
+            fs::write(dir.join("layout.json"), &bytes).unwrap();
+            assert_eq!(deve_desktop::restored_windows(dir), 0);
+            assert_eq!(fs::read(dir.join("layout.broken.json")).unwrap(), bytes);
+            let mut s = fonts.start_page(
+                Lang {
+                    locale: Locale::En,
+                    platform: Platform::Macos,
+                },
+                str::cmp,
+            );
+            s.welcome(vec![], false);
+            let job = Scan::Read(repo, at);
+            s.inventory(None, std::sync::Arc::new(job.run(&files)));
+            assert!(
+                s.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("unpublished"))
+            );
+        }
+    }
+    fn desktop_drafts() {
+        let (f, p, doc, _) = page();
+        cli(&f, &p);
+        let mut o = options(&f, &p, doc);
+        let dir = o.root.join("desktop");
+        let mut child = subprocess(&o, "kill").spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !dir.join("ready").exists() {
+            assert!(child.try_wait().unwrap().is_none(), "child exited");
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("backup deadline")
+            }
+            std::thread::yield_now()
+        }
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+        p.end();
+        common::mode(&dir.join("client"), 0o700);
+        check_damaged_layouts(&dir, f.repo, doc);
+        fs::write(dir.join("layout.json"), b"{").unwrap();
+        o.store.clear();
+        o.doc = None;
+        o.program = f.base.path().join("absent");
+        let app = Application::new(o, false, || 0).unwrap();
+        app.visibility(true, true, 1.);
+        until(&app, || app.inventoried());
+        assert!(
+            app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Button && n.label() == Some("Read"))
+        );
+        assert_eq!(fs::read(dir.join("layout.broken.json")).unwrap(), b"{");
+        press(&app, "Read");
+        wait(&app, Role::Button, "unpublished");
+        wait(&app, Role::Label, "May be in the document already");
+        press(&app, "Copy");
+        assert_eq!(app.clipboard().as_deref(), Some("unpublished"));
+        close(app)
+    }
+    fn press(app: &Application, title: &str) {
+        app.display();
+        let r = app
+            .tree()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(title))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        app.click((r.x0 + r.x1) / 2., (r.y0 + r.y1) / 2., 1);
+    }
+    fn desktop_layout() {
+        let (f, p, doc, _) = page();
+        let mut o = options(&f, &p, doc);
+        let app = start(o.clone(), &Rc::default());
+        menu(&app, View(Mode::Split));
+        let path = o.root.join("desktop/layout.json");
+        app.close();
+        until(&app, || {
+            app.done() && fs::read_to_string(&path).is_ok_and(|j| j.contains("\"mode\":3"))
+        });
+        drop(app);
+        let json = fs::read_to_string(path).unwrap();
+        assert!(!json.contains("中文") && !json.contains("page.md"));
+        o.store.clear();
+        o.doc = None;
+        // Add another pinned repository, with no open tabs, then
+        // open a third window using the real menu.
+        let other = Fixture::of_another_repository();
+        configure(&f, &other.store, &other.repo.0);
+        let mut layout: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let mut win = layout["windows"][0].clone();
+        win["repo"] = serde_json::json!(other.repo.0);
+        win["path"] = serde_json::json!(
+            other
+                .store
+                .canonicalize()
+                .unwrap()
+                .as_os_str()
+                .as_encoded_bytes()
+        );
+        win["front"] = serde_json::Value::Null;
+        win["tabs"] = serde_json::json!([]);
+        layout["windows"].as_array_mut().unwrap().push(win);
+        fs::write(
+            o.root.join("desktop/layout.json"),
+            serde_json::to_vec(&layout).unwrap(),
+        )
+        .unwrap();
+        let clock = Rc::new(Cell::new(0));
+        let app = start(o, &clock);
+        app.display();
+        assert!(app.preview_pixels().is_some());
+        assert_eq!(app.windows().len(), 2);
+        menu(&app, Repository);
+        assert_eq!(app.windows().len(), 3);
+        app.visibility(false, false, 1.);
+        clock.set(11000);
+        app.tick();
+        await_idle(&app);
+        let before = app.windows();
+        assert_eq!(app.activity().1, None);
+        let end = Instant::now() + Duration::from_millis(400);
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            app.turn(left)
+        }
+        assert_eq!(before, app.windows());
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|x| x.1));
+    }
+    fn desktop_version() {
+        use common::relay::{self, Fate};
+        use deve_model::wire::{Error, IncompatibleDetail, IncompatibleReason, SupportedVersions};
+        let (mut f, p, doc, _) = page();
+        let old = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = old.clone();
+        let (front, seen) = relay::behind(&mut f, move |raw| {
+            if flag.load(std::sync::atomic::Ordering::SeqCst) && relay::method(raw) == "hello" {
+                relay::answered(
+                    raw,
+                    &Error::IncompatibleClient(IncompatibleDetail {
+                        reason: IncompatibleReason::Version(SupportedVersions {
+                            supported: vec![2],
+                        }),
+                    }),
+                )
+            } else {
+                Fate::Pass
+            }
+        });
+        cli(&f, &p);
+        let mut opts = options(&f, &p, doc);
+        opts.runtime = Some(front.run.clone());
+        let app = Application::new(opts, false, || 0).unwrap();
+        app.visibility(true, true, 1.);
+        until(&app, || status(&app).contains("ten minutes"));
+        assert_eq!(seen.methods(), ["hello"]);
+        old.store(false, std::sync::atomic::Ordering::SeqCst);
+        press(&app, "Try now");
+        wait(&app, Role::TextRun, "中文");
+        close(app)
+    }
+    fn desktop_connection() {
+        for kill in [true, false] {
+            let (f, p, doc, _) = page();
+            let app = start(options(&f, &p, doc), &Rc::default());
+            // Make the outage observable however quickly the launcher retries.
+            let parked = f.base.path().join("parked");
+            fs::rename(&p.exe, &parked).unwrap();
+            app.insert("before", None);
+            if kill {
+                p.end()
+            } else {
+                common::async_test(async { common::writes::end_host(&f).await })
+            }
+            app.front(false);
+            until(&app, || {
+                status(&app).contains("missing") || status(&app).contains("paused")
+            });
+            assert_eq!(body(&app), "before中文");
+            wait(&app, Role::Button, "Try now");
+            fs::rename(parked, &p.exe).unwrap();
+            press(&app, "Try now");
+            wait(&app, Role::Status, "Saved");
+            assert_eq!(body(&app), "before中文");
+            close(app);
+            let app = Application::new(options(&f, &p, doc), false, || 0).unwrap();
+            wait(&app, Role::TextRun, "before中文");
+            close(app)
+        }
+    }
+
     fn page() -> (Fixture, Spawner, NodeId, OpId) {
         page_with("中文")
     }
@@ -189,7 +513,16 @@ mod cases {
     fn until(app: &Application, mut done: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(12);
         while !done() {
-            assert!(Instant::now() < deadline, "desktop deadline");
+            assert!(
+                Instant::now() < deadline,
+                "desktop deadline {:?} {:?}",
+                app.windows(),
+                app.tree()
+                    .nodes
+                    .iter()
+                    .map(|(_, n)| (n.role(), n.label(), n.value()))
+                    .collect::<Vec<_>>()
+            );
             app.turn(Duration::from_millis(50));
         }
     }
@@ -356,13 +689,17 @@ mod cases {
         app.visibility(true, true, 1.);
         wait(&app, Role::Button, "Dismiss");
         app.display();
+        // Acknowledging a tree notice does not dispose of the separate
+        // rejection record. Only check the button in the status bar.
+        let notice = || {
+            app.tree().nodes.iter().any(|(_, n)| {
+                n.label() == Some("Dismiss") && n.bounds().is_some_and(|r| r.y0 >= 610.)
+            })
+        };
+        until(&app, notice);
+        app.display();
         app.click(900., 625., 1);
-        until(&app, || {
-            !app.tree()
-                .nodes
-                .iter()
-                .any(|(_, n)| n.label() == Some("Dismiss"))
-        });
+        until(&app, || !notice());
         close(app)
     }
     fn desktop_commands() {
@@ -981,6 +1318,19 @@ mod cases {
         Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
     }
 
+    fn await_idle(app: &Application) {
+        until(app, || app.inventoried());
+        // Consume any already signaled source whose reply was drained by
+        // an earlier callback. No sleep and no advancing the app clock.
+        for _ in 0..64 {
+            let before = app.windows();
+            app.turn(Duration::ZERO);
+            if app.inventoried() && before == app.windows() {
+                return;
+            }
+        }
+        panic!("startup never settled")
+    }
     fn idle() {
         let (f, spawner, doc, _) = page();
         let now = Rc::new(Cell::new(0));
@@ -1005,6 +1355,9 @@ mod cases {
         assert_eq!(app.activity().1, Some(10_000));
         now.set(10_000);
         app.tick();
+        // A real inventory reply is work. Drain all startup requests
+        // before checking for an unrequested wake.
+        await_idle(&app);
         let (count, timer, calls) = app.activity();
         assert_eq!(count, 1);
         assert_eq!(timer, None);

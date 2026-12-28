@@ -11,6 +11,12 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Application;
 
+/// Read the same layout as startup without constructing a native window.
+#[cfg(all(feature = "testkit", target_os = "macos"))]
+pub fn restored_windows(dir: &std::path::Path) -> usize {
+    layout::Layout::read(dir).windows.len()
+}
+
 use deve_model::NodeId;
 use std::{ffi::OsString, path::PathBuf};
 
