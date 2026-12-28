@@ -67,6 +67,7 @@ fn erased(by_delete: bool) -> Trace {
     let mut t = Trace::new(Rule::Dual);
     t.push(Op::new(Ins(0, "λ"), 0).by(2, 1));
     t.push(Op::new(if by_delete { Del(0, 1) } else { Undo(2, 1) }, 1).by(1, 2));
+    t.push(Op::new(Grant(1, true), 0));
     t.seal();
     t
 }
@@ -79,14 +80,16 @@ fn r3_and_lag() {
         t.replica.fault = Fault::None;
         t.reclaim();
         let m2 = t.seal();
-        let barrier_or_receipt = ids(t.log[m2].deps()).last().unwrap();
+        let barrier = ids(t.log[m2].deps())
+            .find(|&i| t.log[i].kind == Barrier)
+            .unwrap();
         t.replica.fault = Fault::NoLag;
         let mut mutant = t.replica.snapshot(0);
         assert_eq!(mutant.order[0].value, None);
         t.replica.fault = Fault::None;
         t.reclaim();
         let action = Op::new(if del { Undo(1, 2) } else { Revert(2) }, 2)
-            .with(bit(barrier_or_receipt))
+            .with(bit(barrier))
             .v2();
         let i = t.push(action);
         mutant.add(i, action).unwrap();

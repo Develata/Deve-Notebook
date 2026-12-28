@@ -45,6 +45,22 @@ pub struct Writer {
     pub uncertain: bool,
 }
 impl Writer {
+    // Pre-publication messages are disjoint from displayed or ACKed work.
+    // In particular an ordinary anchor cannot be exempted retroactively.
+    pub fn can_vote(&self, h: &Hot, private: Set, f: Set, rule: Rule) -> bool {
+        let shown = self.shown | self.committed;
+        shown & private == 0
+            && shown & !f == 0
+            && private & !eligible(h, f, rule, Fault::None) == 0
+            && ids(private).all(|i| {
+                let o = h.rows[&i].op;
+                match o.kind {
+                    Kind::Anchor(v, None) => v == h.heads(f),
+                    Kind::Receipt | Kind::Barrier => o.deps() == h.heads(f),
+                    _ => false,
+                }
+            })
+    }
     pub fn prepare(&mut self, owner: &Owner, id: Id, f: Set) -> bool {
         if self.uncertain
             || self.composing
