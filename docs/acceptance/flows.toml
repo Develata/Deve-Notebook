@@ -8622,7 +8622,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_saved" }]
 
 [[flows]]
 id = "desktop_leave"
-outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning."
+outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning. Only a presented status bar counts as warning of an unconfirmed undo or redo."
 surface = "desktop"
 due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"

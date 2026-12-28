@@ -154,12 +154,22 @@ impl Opening {
         }
     }
 
+    pub(super) fn confirming(&self) -> bool {
+        self.leave_by.is_none()
+            && self.closing.is_none()
+            && self.editor.as_ref().is_some_and(|e| {
+                (self.warned.is_some() && self.warned == outstanding(e))
+                    || (e.closed().is_some() && self.lost.is_some() && !self.lost_on_close)
+            })
+    }
+
     pub(super) fn say(&mut self) {
         let Some(e) = &mut self.editor else { return };
         if let Some(reason) = e.lost_undos().pop() {
             self.lost = Some(reason);
             let leaving = self.leave_by.take().is_some();
             self.lost_on_close = e.closed().is_some() && !leaving;
+            self.warning_shown = false;
             if leaving {
                 self.effect = Some(Effect::Stay);
             }
@@ -167,20 +177,11 @@ impl Opening {
         let gate = self.gate();
         self.panel.writable = gate.is_ok();
         let e = self.editor.as_ref().unwrap();
-        let message = if self.warned.is_some()
-            && self.warned == outstanding(e)
-            && self.leave_by.is_none()
-            && self.closing.is_none()
-        {
+        let message = if self.confirming() || self.lost_on_close {
             match gate {
                 Err(reason) => status::ended(self.lang, &reason),
                 Ok(()) => msg::status::unconfirmed(self.lang).into(),
             }
-        } else if e.closed().is_some()
-            && self.lost.is_some()
-            && let Err(reason) = &gate
-        {
-            status::ended(self.lang, reason)
         } else if let Err(reason) = gate {
             reason
         } else if !self.input.refused.is_empty() {
@@ -326,7 +327,7 @@ impl Opening {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
-        if !self.lost_on_close {
+        if !self.lost_on_close && !self.confirming() {
             self.lost.take_if(|why| !status::trashed(why));
         }
         result.unwrap_or_else(|err| {

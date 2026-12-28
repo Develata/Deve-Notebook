@@ -2,6 +2,100 @@
 use super::*;
 use deve_model::wire::Node;
 
+fn bar(o: &mut Opening, a: &Actions) -> Vec<u8> {
+    let mut list = Vec::new();
+    status_widgets(&mut list, &o.panel, true, a.bar(o, None));
+    o.panel.widgets(list, true, "Page".into());
+    let r = o.panel.layers[PanelId::Status as usize].frame.unwrap();
+    let mut pixels = vec![0; r.width as usize * r.height as usize * 4];
+    o.panel
+        .draw(PanelId::Status, &mut pixels, r.width as u32)
+        .unwrap();
+    assert!(pixels.chunks_exact(4).any(|p| p[0] < 150));
+    pixels
+}
+
+#[test]
+fn document_warnings_own_the_drawn_bar() {
+    use deve_editor::{Access, Names, Revision, Start, Text};
+    let resources = std::rc::Rc::new(std::cell::RefCell::new(
+        Resources::new(vec![], Limits::default()).unwrap(),
+    ));
+    for locale in [Locale::En, Locale::ZhCn] {
+        let l = Lang { locale, ..EN };
+        let clear = Actions::default();
+        let mut notice = Actions::default();
+        notice.notice(None, m::key_changed(l).into());
+        let mut open = Actions::default();
+        open.pending.push_back((
+            [1; 16],
+            Pending {
+                cmd: Cmd::Rename {
+                    node: Id([1; 32]),
+                    name: "Chapter".into(),
+                },
+                since: 0,
+                durable: true,
+                parent: None,
+                abandoning: false,
+                delay: None,
+            },
+        ));
+        let trash = Actions {
+            trash: Some((Id([2; 32]), Id::ROOT)),
+            ..Default::default()
+        };
+        for cause in ["undo", "lost", "refused", "disk"] {
+            let mut o = Opening::new(None, resources.clone(), l);
+            let mut e = Editor::open(
+                Start::new(Revision(0), Text::default(), Names::default()),
+                0,
+            )
+            .unwrap();
+            e.take(0, HostEvent::Access(Access::ReadWrite));
+            e.insert(0, "word").unwrap();
+            e.end_step(0);
+            assert!(e.undo(0).unwrap());
+            o.editor = Some(e);
+            o.handle(0, Event::Resize(1400., 640., 1.));
+            let ordinary = bar(&mut o, &clear);
+            match cause {
+                "undo" => {
+                    o.leave_by = Some(0);
+                    o.try_close();
+                    assert_eq!(o.effect.take(), Some(Effect::Stay));
+                }
+                "lost" => {
+                    o.editor.as_mut().unwrap().take(
+                        1,
+                        HostEvent::Closed {
+                            code: "Offline".into(),
+                        },
+                    );
+                }
+                "refused" => o.input.refused.push_back("word".into()),
+                _ => o.retry = true,
+            }
+            o.say();
+            let warning = bar(&mut o, &clear);
+            assert!(warning != ordinary, "{locale:?} {cause}");
+            for (cover, a) in [("notice", &notice), ("pending", &open), ("trash", &trash)] {
+                assert!(
+                    bar(&mut o, a) == warning,
+                    "{locale:?} {cause} under {cover}"
+                );
+            }
+            if cause == "undo" {
+                assert!(o.editor.as_mut().unwrap().redo(1).unwrap());
+                o.say();
+                for a in [&notice, &open, &trash] {
+                    assert!(bar(&mut o, a) != bar(&mut o, &clear), "stale warning");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn tree_and_tabs_in_both_languages() {
     let out = std::env::var_os("DEVE_SHELL_PICTURES").map(std::path::PathBuf::from);

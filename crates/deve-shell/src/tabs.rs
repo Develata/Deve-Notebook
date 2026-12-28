@@ -43,6 +43,7 @@ impl Opening {
             || self.retry
             || self.failed
             || self.lost_on_close
+            || self.confirming()
             || self.composing()
             || !self.input.refused.is_empty()
             || self.clipboard.is_some()

@@ -151,6 +151,28 @@ impl Actions {
         let index = self.pending.iter().position(|(key, _)| *key == id)?;
         Some(self.pending.remove(index)?.1)
     }
+    fn bar(
+        &self,
+        opening: &Opening,
+        tree: Option<&deve_client::Tree>,
+    ) -> Option<(String, Action, &'static str)> {
+        let l = opening.lang;
+        if opening.retry
+            || opening.lost_on_close
+            || opening.confirming()
+            || !opening.input.refused.is_empty()
+        {
+            return None;
+        }
+        self.message(l, opening.now).or_else(|| {
+            let (node, _) = self.trash?;
+            let name = tree
+                .and_then(|t| t.node(node))
+                .map(|n| printable(&n.name))
+                .unwrap_or_else(|| sidebar::short(node));
+            Some((m::trashed(l, &name), Action::Restore, m::menu::put_back(l)))
+        })
+    }
     fn message(&self, l: Lang, now: u64) -> Option<(String, Action, &'static str)> {
         if let Some(n) = self.notices.front() {
             return Some((n.text.clone(), Action::Dismiss, m::dismiss(l)));
@@ -323,10 +345,15 @@ impl Shell {
     pub(super) fn acknowledge(&mut self, layer: PanelId) {
         let Some(tree) = &mut self.tree else { return };
         let a = &mut self.actions;
-        if layer == PanelId::Status
-            && let Some(n) = a.notices.front_mut()
-        {
-            n.presented = true
+        if layer == PanelId::Status {
+            let widgets = &self.active.panel.widgets;
+            if widgets.iter().any(|w| w.action == Action::Dismiss)
+                && let Some(n) = a.notices.front_mut()
+            {
+                n.presented = true
+            } else if !widgets.iter().any(|w| w.status) && self.active.confirming() {
+                self.active.warning_shown = true;
+            }
         }
         if layer == PanelId::Sidebar && self.side.visible {
             a.ready.retain(|&id| tree.shown(id).is_err())
@@ -678,24 +705,8 @@ impl Shell {
                 list.push(w);
             }
         }
-        let message = a.message(l, self.active.now).or_else(|| {
-            if self.active.retry
-                || self.active.lost_on_close
-                || self.active.warned.is_some()
-                || !self.active.input.refused.is_empty()
-            {
-                return None;
-            }
-            let (node, _) = a.trash?;
-            let name = self
-                .tree
-                .as_ref()?
-                .node(node)
-                .map(|n| printable(&n.name))
-                .unwrap_or_else(|| sidebar::short(node));
-            Some((m::trashed(l, &name), Action::Restore, m::menu::put_back(l)))
-        });
-        status_widgets(list, panel, self.side.visible, message);
+        let message = a.bar(&self.active, self.tree.as_ref());
+        status_widgets(list, &self.active.panel, self.side.visible, message);
     }
     fn drag_tree(&mut self, node: Id, x: f32, y: f32) {
         if self.actions.busy(node) {

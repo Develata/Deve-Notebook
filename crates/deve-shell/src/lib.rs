@@ -138,6 +138,7 @@ struct Opening {
     closing: Option<Closing>,
     leave_by: Option<u64>,
     warned: Option<deve_editor::EditId>,
+    warning_shown: bool,
     lost_on_close: bool,
     lost: Option<deve_editor::Reason>,
     clipboard: Option<(Ticket, Command, u64, deve_editor::Selection)>,
@@ -243,6 +244,7 @@ impl Shell {
         self.active.now = now;
         if matches!(event, Event::Close) {
             self.quit(now);
+            self.sync_ui();
             return;
         }
         if let Event::Taken(ticket, _) | Event::Pasted(ticket, _) = &event {
@@ -399,7 +401,12 @@ impl Shell {
         if self.focus.is_some() {
             return Answer::None;
         }
-        self.active.input(now, id, call)
+        let was_empty = self.active.input.refused.is_empty();
+        let answer = self.active.input(now, id, call);
+        if was_empty != self.active.input.refused.is_empty() {
+            self.sync_ui();
+        }
+        answer
     }
     #[cfg(feature = "probe")]
     /// Exact source for the fixture guard and for comparing replay steps.
@@ -518,6 +525,7 @@ impl Opening {
             closing: None,
             leave_by: None,
             warned: None,
+            warning_shown: false,
             lost_on_close: false,
             lost: None,
             clipboard: None,
@@ -762,6 +770,12 @@ impl Opening {
                 if self.leave_by.is_some() || self.document.is_none() {
                     return;
                 }
+                // A presentation during a later wait cannot authorize
+                // a close requested before the warning reached the screen.
+                if self.confirming() && !self.warning_shown {
+                    self.effect = Some(Effect::Stay);
+                    return;
+                }
                 self.leave_by = Some(now.saturating_add(1000));
                 self.clipboard = None;
                 self.effect = None;
@@ -808,15 +822,13 @@ impl Opening {
         };
         // Text backups cannot represent history commands. Require a second
         // close for the same outstanding command, never replay it blindly.
-        if std::mem::take(&mut self.lost_on_close) {
-            self.say();
-            self.effect = Some(Effect::Stay);
-            return;
-        }
-        if let Some(id) = outstanding(editor)
-            && self.warned != Some(id)
+        let pending = outstanding(editor);
+        if std::mem::take(&mut self.lost_on_close)
+            || pending.is_some() && (self.warned != pending || !self.warning_shown)
         {
-            self.warned = Some(id);
+            self.warned = pending;
+            self.warning_shown = false;
+            self.panel.damage(PanelId::Status);
             self.say();
             self.effect = Some(Effect::Stay);
             return;

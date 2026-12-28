@@ -655,6 +655,7 @@ mod cases {
             app.tick();
             assert!(status(&app).contains("Close again"));
             assert!(!app.done());
+            app.display();
             app.close();
             now.set(2000);
             app.tick();

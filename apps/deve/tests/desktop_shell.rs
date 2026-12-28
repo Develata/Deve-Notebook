@@ -1541,8 +1541,18 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             }
             assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
             assert!(read(&mut s).1.contains("Close again"));
+            let picture = s.panels()[PanelId::Status as usize];
+            s.presented(picture); // no draw
+            let r = picture.frame.unwrap();
+            let mut pixels = vec![0; r.width as usize * r.height as usize * 4];
+            s.draw(picture.id, &mut pixels, r.width as u32).unwrap();
+            s.handle(1000, Event::Resize(1024., 640., 1.));
+            s.presented(picture); // stale
             s.handle(1001, Event::Close);
-            assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+            assert_eq!(decision(&mut s, 2001).await, Effect::Stay);
+            display(&mut s);
+            s.handle(2002, Event::Close);
+            assert_eq!(decision(&mut s, 3002).await, Effect::Quit);
             task.await.unwrap();
         }
     })
