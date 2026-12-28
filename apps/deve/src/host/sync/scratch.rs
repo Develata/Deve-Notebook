@@ -77,6 +77,78 @@ impl Files {
     }
 }
 
+use deve_core::sync::{Frozen, IdSet, Scratch};
+use deve_model::{OpId, wire::sync::Abort};
+use std::sync::{Arc, Weak};
+
+/// Distinctness for one Lane. The driver releases the shared set on
+/// Boundary and End. Holding a witness never pins a retired cut.
+pub struct Witness {
+    cut: Weak<Frozen>,
+    ids: Arc<std::sync::Mutex<IdSet>>,
+}
+
+/// Kept by the driver while Lane owns the witness.
+pub struct Release {
+    pool: Scratch,
+    ids: Weak<std::sync::Mutex<IdSet>>,
+}
+
+impl Release {
+    /// Call immediately after accepting Boundary or End.
+    pub fn clear(&self) {
+        if let Some(ids) = self.ids.upgrade() {
+            *ids.lock().unwrap() = IdSet::new(&self.pool);
+        }
+    }
+}
+impl Witness {
+    /// Both halves of the driver share the same byte allowances.
+    pub fn new(cut: &Arc<Frozen>, pool: &Scratch) -> (Self, Release) {
+        let ids = Arc::new(std::sync::Mutex::new(IdSet::new(pool)));
+        (
+            Self {
+                cut: Arc::downgrade(cut),
+                ids: ids.clone(),
+            },
+            Release {
+                pool: pool.clone(),
+                ids: Arc::downgrade(&ids),
+            },
+        )
+    }
+}
+
+fn abort(error: Error) -> Abort {
+    match error {
+        Error::Limit => Abort::Limit,
+        Error::Invalid => Abort::Protocol,
+        Error::Reset => Abort::Reset,
+        _ => Abort::Store,
+    }
+}
+impl deve_protocol::sync::Scratch for Witness {
+    fn inferred(&self, g: u8, d: [u8; 32]) -> Result<u64, Abort> {
+        self.cut
+            .upgrade()
+            .ok_or(Abort::Reset)?
+            .infer(g, d, &mut self.ids.lock().unwrap())
+            .map_err(abort)
+    }
+    fn insert(&mut self, _plan: Option<u64>, id: OpId) -> Result<(), Abort> {
+        self.ids
+            .lock()
+            .unwrap()
+            .insert(id)
+            .map_err(abort)?
+            .then_some(())
+            .ok_or(Abort::Protocol)
+    }
+}
+
+#[cfg(test)]
+mod lanes;
+
 impl Spill for Files {
     fn open(&self) -> Result<Box<dyn Tape>, Error> {
         let (path, tape) = self.create()?;
