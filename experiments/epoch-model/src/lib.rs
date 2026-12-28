@@ -3,6 +3,7 @@ pub mod delivery;
 pub mod durable;
 pub mod epoch;
 pub mod judge;
+pub mod manual;
 pub mod replay;
 pub mod scenario;
 pub mod search;
