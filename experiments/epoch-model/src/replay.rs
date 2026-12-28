@@ -169,17 +169,23 @@ impl Hot {
         Ok(i)
     }
     pub fn add(&mut self, i: Id, op: Op) -> Result<(), Error> {
-        self.index(i, op, false)
+        self.index(i, op, false, None)
     }
 
     /// The authenticated chain already includes the net effect of this
     /// primary. Its intent and graph still matter to later checks.
     pub(crate) fn frozen_primary(&mut self, i: Id, op: Op) -> Result<(), Error> {
         assert_eq!(op.kind, Ins(0, ""));
-        self.index(i, op, true)
+        self.index(i, op, true, None)
     }
 
-    fn index(&mut self, i: Id, mut op: Op, frozen: bool) -> Result<(), Error> {
+    // Draft 2 can void an earlier decision. The ordinary epoch model
+    // instead takes the union of all seals visible when signing.
+    pub(crate) fn at_start(&mut self, i: Id, op: Op, start: Set) -> Result<(), Error> {
+        self.index(i, op, false, Some(start))
+    }
+
+    fn index(&mut self, i: Id, mut op: Op, frozen: bool, start: Option<Set>) -> Result<(), Error> {
         use Error as E;
         let deps = op.deps();
         assert!(self.all & bit(i) == 0 && deps < bit(i));
@@ -205,6 +211,7 @@ impl Hot {
                 floor |= cut
             }
         }
+        let h = start.unwrap_or(h);
         let mut any = false;
         let mut reach = 0;
         match op.kind {

@@ -4,6 +4,7 @@ pub mod delivery;
 pub mod durable;
 pub mod epoch;
 pub mod judge;
+pub mod ledger;
 pub mod manual;
 pub mod promise;
 pub mod replay;
