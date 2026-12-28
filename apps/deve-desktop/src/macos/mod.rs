@@ -166,7 +166,8 @@ struct State {
     desktop: Weak<Desktop>,
     id: u64,
     client: Option<deve_client::Client>,
-    drained: Option<std::sync::mpsc::Receiver<()>>,
+    drained: Option<tokio::sync::oneshot::Receiver<()>>,
+    restart: Option<deve_shell::Workspace>,
 }
 impl State {
     fn schedule(&mut self, view: &View, now: u64) {
@@ -235,6 +236,11 @@ define_class!(
             // SAFETY: forward this NSView notification to the superclass.
             unsafe{let _:()=msg_send![super(self),viewDidChangeEffectiveAppearance];}
             self.appearance_changed();
+        }
+        #[unsafe(method(deveWake:))]
+        fn wake_connection(&self,_:&NSNotification){
+            if let Some(s)=self.ivars().borrow_mut().as_mut(){s.shell.try_now(false)}
+            self.drive(None)
         }
         #[unsafe(method(deveContrast:))]
         fn contrast(&self,_:&NSNotification){self.appearance_changed();}
@@ -488,6 +494,11 @@ impl View {
     fn dispatch(&self, event: Option<Event>, from_input: bool) {
         #[cfg(feature = "trace")]
         let probe;
+        if let Some(d) = self.desktop()
+            && d.restarting(self)
+        {
+            return;
+        }
         let (redraw, quit, decision, shown, discard, invalidate) = {
             let mut state = self.ivars().borrow_mut();
             let Some(s) = state.as_mut() else { return };
@@ -520,6 +531,14 @@ impl View {
             s.schedule(self, now);
             let quit = s.quitting;
             s.done = result == Some(Effect::Quit);
+            if s.done && s.restart.is_some() {
+                s.client.take();
+                s.events.waker.wake_by_ref();
+                return;
+            }
+            if result == Some(Effect::Stay) {
+                s.restart = None;
+            }
             if matches!(result, Some(Effect::Stay | Effect::Quit)) {
                 s.quitting = false;
             }

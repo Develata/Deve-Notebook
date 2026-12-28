@@ -33,6 +33,7 @@ pub enum KeyPress {
 pub(super) enum Action {
     Label,
     Page(usize),
+    Retry,
     Result(usize),
     Heading(usize),
     Pin,
@@ -174,6 +175,17 @@ impl Shell {
     }
     pub(super) fn news(&mut self, event: deve_client::TreeEvent) {
         use deve_client::TreeEvent::*;
+        match &event {
+            Access(deve_editor::Access::Paused(c)) => self.page.paused = Some(c.as_str().into()),
+            Access(_) => self.page.paused = None,
+            Closed(c) => {
+                self.page.terminal = true;
+                self.page.paused = Some(c.as_str().into())
+            }
+            Failed { id: None, .. } => self.page.inventory = true,
+            Given(_) | Snapshot => self.page.inventory = false,
+            _ => {}
+        }
         let snapshot = matches!(event, Snapshot);
         match event {
             Snapshot => self.side.update(self.tree.as_ref().unwrap(), None),
@@ -205,6 +217,7 @@ impl Shell {
             Action::Tab(id) => self.open_tab(id, true),
             Action::Close(id) => self.close_tab(id),
             Action::Cancel => self.cancel(),
+            Action::Retry => self.try_now(true),
             Action::Sidebar => {
                 self.side.visible = !self.side.visible;
                 self.active.panel.sidebar = self.side.visible;

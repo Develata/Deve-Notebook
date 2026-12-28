@@ -43,14 +43,19 @@ pub fn opening(l: Lang, wait: Waiting) -> String {
         Waiting::Host(code) => connection(l, code.as_str()),
     }
 }
-fn connection(l: Lang, code: &str) -> String {
+pub(super) fn connection(l: Lang, code: &str) -> String {
     match code {
         "Connecting" => s::connecting(l),
         "Settling" => s::settling(l),
         "ConnectionLimit" => s::busy(l),
         "ProgramMissing" => s::missing(l),
         "ClientIo" => s::retry_backup(l),
-        _ => return s::paused(l, code),
+        _ => {
+            return match deve_i18n::error(code, l) {
+                Some(reason) => format!("{} {reason}", s::paused(l, code)),
+                None => s::paused(l, code),
+            };
+        }
     }
     .into()
 }
@@ -58,6 +63,7 @@ fn stopped(l: Lang, code: &str) -> String {
     match code {
         "StoreCorrupt" => s::damaged(l, code),
         "ClientWrongHost" => msg::problem::wrong_repo(l).into(),
+        "ConnectionLimit" => s::busy(l).into(),
         "Incompatible" => msg::problem::incompatible(l).into(),
         _ => s::stopped(l, code),
     }

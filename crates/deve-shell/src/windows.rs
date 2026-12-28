@@ -80,6 +80,24 @@ fn mixed_window_model() {
                         }
                     }
                     for w in &mut windows {
+                        for access in [
+                            deve_editor::Access::Paused("Disconnected".into()),
+                            deve_editor::Access::ReadWrite,
+                        ] {
+                            w.news(deve_client::TreeEvent::Access(access.clone()));
+                            let e = w.active.editor.as_mut().unwrap();
+                            e.take(now, HostEvent::Access(access));
+                            assert_eq!(w.connection_message().is_some(), w.page.paused.is_some());
+                            assert!(words.iter().any(|x| {
+                                w.active
+                                    .editor
+                                    .as_ref()
+                                    .unwrap()
+                                    .view()
+                                    .to_string()
+                                    .contains(x)
+                            }));
+                        }
                         w.prepare_quit(now)
                     }
                     windows[1].active.effect = Some(Effect::Stay);

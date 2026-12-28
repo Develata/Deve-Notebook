@@ -943,6 +943,11 @@ impl Shell {
                     && self.active.input.refused.is_empty())
                 .then(|| (m::done(l).to_owned(), Action::Label, ""))
             });
+        let message = if self.page.terminal || self.page.inventory {
+            self.connection_message().or(message)
+        } else {
+            message.or_else(|| self.connection_message())
+        };
         status_widgets(list, &self.active.panel, self.side.visible, message);
     }
     fn drag_tree(&mut self, node: Id, x: f32, y: f32) {

@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub enum DesktopAction {
     /// Reveal the start window.
     Start,
+    /// Replace a terminal connection after closing its documents.
+    Restart,
     /// System directory chooser.
     Folder,
     /// Recheck the pin on this recent folder.
@@ -17,12 +19,54 @@ pub enum DesktopAction {
 #[derive(Default)]
 pub(super) struct Page {
     pub start: bool,
+    pub paused: Option<String>,
+    pub terminal: bool,
+    pub inventory: bool,
     recent: Vec<(PathBuf, [u8; 32])>,
     message: String,
     focus: usize,
     pub request: Option<DesktopAction>,
 }
 impl Shell {
+    /// Wake a live client. A terminal limit always needs a user gesture.
+    pub fn try_now(&mut self, manual: bool) {
+        if self.tabs.quitting.is_some() {
+            return;
+        }
+        if self.page.terminal || self.active.stopped {
+            if manual || self.page.paused.as_deref() != Some("ConnectionLimit") {
+                self.page.request = Some(DesktopAction::Restart)
+            }
+        } else if let Some(c) = &self.client {
+            c.try_now()
+        }
+    }
+    pub(super) fn connection_message(&self) -> Option<(String, Action, &'static str)> {
+        let l = self.language();
+        if self.active.retry
+            || self.active.confirming()
+            || self.active.lost_on_close
+            || self.tabs.quitting.is_some()
+        {
+            return None;
+        }
+        let text = if self.page.inventory {
+            m::inventory(l).into()
+        } else if let Some(code) = &self.page.paused {
+            if let Some(editor) = &self.active.editor {
+                m::pending(l, editor.pending().count() as u64)
+            } else if self.doc == Id::ROOT {
+                status::connection(l, code)
+            } else {
+                String::new()
+            }
+        } else if self.active.stopped {
+            String::new()
+        } else {
+            return None;
+        };
+        Some((text, Action::Retry, m::try_now(l)))
+    }
     /// No host is required for the start page.
     pub fn welcome(&mut self, recent: Vec<(PathBuf, [u8; 32])>, missing: bool) {
         self.side.visible = false;
@@ -163,4 +207,14 @@ fn start_by_keyboard() {
         w.desktop_action(),
         Some(DesktopAction::Recent("/safe\npath".into(), [1; 32]))
     );
+}
+#[test]
+fn limit_waits_for_manual_retry() {
+    fixture::window(|s| {
+        s.news(deve_client::TreeEvent::Closed("ConnectionLimit".into()));
+        s.try_now(false);
+        assert!(s.desktop_action().is_none());
+        s.try_now(true);
+        assert_eq!(s.desktop_action(), Some(DesktopAction::Restart));
+    })
 }

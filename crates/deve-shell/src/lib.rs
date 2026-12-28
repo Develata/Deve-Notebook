@@ -39,6 +39,10 @@ use deve_i18n::msg;
 pub use deve_i18n::{Context as Lang, Locale, Platform};
 use deve_model::{NodeId as Id, NodeKind};
 pub use status::printable;
+/// A connection code for the opening and the status bar.
+pub fn explain_connection(lang: Lang, code: &str) -> String {
+    status::connection(lang, code)
+}
 pub use ui::KeyPress;
 use ui::{Action, Widget};
 const EN: Lang = Lang {

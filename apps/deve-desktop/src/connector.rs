@@ -34,7 +34,7 @@ fn refused(error: StartError, program: &std::path::Path) -> ConnectError {
         StartError::HostStartTimeout {
             reason: TimeoutReason::ConnectionLimit,
             ..
-        } => Later("ConnectionLimit".into()),
+        } => Final("ConnectionLimit".into()),
         StartError::HostStartTimeout { .. } => Later("StartTimeout".into()),
         StartError::HostDied { .. } => Later("StartFailed".into()),
         StartError::StoreLocked => Later("StoreLocked".into()),
@@ -106,7 +106,8 @@ impl Local {
 pub(super) struct Network {
     pub files: Files,
     pub options: Options,
-    jobs: tokio::sync::mpsc::UnboundedSender<(Driver, Arc<Local>, std::sync::mpsc::Sender<()>)>,
+    jobs:
+        tokio::sync::mpsc::UnboundedSender<(Driver, Arc<Local>, tokio::sync::oneshot::Sender<()>)>,
     turn: Arc<tokio::sync::Mutex<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
@@ -140,7 +141,7 @@ impl Network {
         let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel::<(
             Driver,
             Arc<Local>,
-            std::sync::mpsc::Sender<()>,
+            tokio::sync::oneshot::Sender<()>,
         )>();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -181,7 +182,7 @@ impl Network {
         &self,
         repo: RepoId,
         instance: PathBuf,
-    ) -> Result<(Client, std::sync::mpsc::Receiver<()>), &'static str> {
+    ) -> Result<(Client, tokio::sync::oneshot::Receiver<()>), &'static str> {
         let bytes = Bytes(instance.as_os_str().as_bytes().to_vec());
         let (client, driver) = client(repo, bytes, self.files.clone()).map_err(|_| STATE)?;
         let local = Arc::new(Local {
@@ -195,7 +196,7 @@ impl Network {
                 .join("device"),
             turn: self.turn.clone(),
         });
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = tokio::sync::oneshot::channel();
         self.jobs.send((driver, local, tx)).map_err(|_| STATE)?;
         Ok((client, rx))
     }
@@ -205,6 +206,33 @@ impl Network {
             && crate::macos::join_worker(waived, worker.is_finished())
         {
             let _ = worker.join();
+        }
+    }
+}
+#[test]
+fn connector_sentences() {
+    use deve_shell::{Lang, Locale, Platform};
+    for locale in [Locale::En, Locale::ZhCn] {
+        let l = Lang {
+            locale,
+            platform: Platform::Macos,
+        };
+        let source = include_str!("connector.rs")
+            .split("fn connector_sentences")
+            .next()
+            .unwrap();
+        for line in source.lines() {
+            for c in
+                line.split('"').skip(1).step_by(2).filter(|c| {
+                    c.starts_with(char::is_uppercase) && c.chars().all(char::is_alphabetic)
+                })
+            {
+                assert_ne!(
+                    deve_shell::explain_connection(l, c),
+                    deve_shell::explain_connection(l, "FutureFailure").replace("FutureFailure", c),
+                    "{c}"
+                )
+            }
         }
     }
 }

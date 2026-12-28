@@ -259,6 +259,7 @@ impl Desktop {
             id,
             client,
             drained,
+            restart: None,
         }));
         let target = view.ivars().borrow().as_ref().unwrap().shell.target();
         view.install(target, shown);
@@ -275,6 +276,14 @@ impl Desktop {
             window.setAcceptsMouseMovedEvents(true);
             // SAFETY: the main-thread observer takes one notification and is removed on drop.
             unsafe {
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .addObserver_selector_name_object(
+                        &view,
+                        sel!(deveWake:),
+                        Some(NSWorkspaceDidWakeNotification),
+                        None,
+                    );
                 NSWorkspace::sharedWorkspace()
                     .notificationCenter()
                     .addObserver_selector_name_object(
@@ -402,6 +411,66 @@ impl Desktop {
         self.reveal(&next);
         next.drive(None);
     }
+    pub fn restarting(&self, v: &View) -> bool {
+        let mut state = v.ivars().borrow_mut();
+        let Some(s) = state.as_mut() else { return true };
+        if !s.done || s.restart.is_none() {
+            return false;
+        }
+        let Some(rx) = s.drained.as_mut() else {
+            return true;
+        };
+        if std::pin::Pin::new(rx)
+            .poll(&mut Context::from_waker(&s.events.waker))
+            .is_pending()
+        {
+            return true;
+        }
+        let w = s.restart.take().unwrap();
+        let Some((id, path)) = self
+            .live()
+            .into_iter()
+            .find(|n| n.id == s.id)
+            .and_then(|n| n.repo)
+        else {
+            return true;
+        };
+        let l = s.shell.language();
+        let next = self
+            .network
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .start(id, path)
+            .ok()
+            .and_then(|(c, rx)| {
+                let mut shell = self
+                    .fonts
+                    .repository(c.clone(), BranchId::MAIN, w.front.map(NodeId), l, compare)
+                    .ok()?;
+                shell.restore_workspace(&w);
+                Some((shell, c, rx))
+            });
+        if let Some((shell, c, rx)) = next {
+            s.shell = shell;
+            s.client = Some(c);
+            s.drained = Some(rx)
+        } else {
+            s.shell = self.fonts.start_page(l, compare);
+            s.shell.welcome(vec![], true)
+        }
+        s.done = false;
+        s.quitting = false;
+        drop(state);
+        let size = v.bounds().size;
+        let scale = v.ivars().borrow().as_ref().unwrap().scale;
+        v.drive(Some(Event::Resize(
+            size.width as f32,
+            size.height as f32,
+            scale as f32,
+        )));
+        true
+    }
     pub fn after(self: &Rc<Self>, v: &View, decision: Option<Effect>, closing: bool) {
         let Some(id) = v.ivars().borrow().as_ref().map(|s| s.id) else {
             return;
@@ -470,6 +539,14 @@ impl Desktop {
             .shell
             .desktop_action();
         match action {
+            Some(DesktopAction::Restart) => {
+                let mut state = v.ivars().borrow_mut();
+                let s = state.as_mut().unwrap();
+                s.restart = Some(s.shell.workspace());
+                s.quitting = true;
+                s.shell.handle((self.clock)(), Event::Close);
+                s.events.waker.wake_by_ref()
+            }
             Some(DesktopAction::Start) => {
                 if let Some(start) = windows.iter().find(|w| w.repo.is_none()) {
                     self.reveal(&start.view)
