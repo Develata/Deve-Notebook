@@ -302,6 +302,10 @@ impl Source {
         })
     }
 
+    pub(super) fn all_heads_known(&self) -> bool {
+        // Probe positives can make the counts coincide despite missing heads.
+        self.round == 0 && self.common.len == self.cut.heads.len
+    }
     pub(super) fn finished(&self) -> bool {
         self.walk.is_none()
     }

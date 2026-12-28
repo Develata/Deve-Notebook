@@ -142,6 +142,164 @@ fn ordered_scan_matches_walk_and_live_want() {
 }
 
 #[test]
+fn seeded_reference_both_directions() {
+    use deve_model::wire::sync::Exceptions;
+    let w = World::build();
+    let mut seed = 418123u64;
+    let mut draw = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    for n in 0..12 {
+        let (_da, mut a) = create(Options {
+            simulated: &[2],
+            ..Default::default()
+        });
+        let (_db, mut b) = create(Options {
+            limits: store::Limits::uniform(if n % 3 == 0 { 3 } else { 1 << 24 }),
+            ..Default::default()
+        });
+        for s in [&mut a, &mut b] {
+            let mut names = vec!["g1", "c0", "t0", "gB"];
+            for name in [
+                "tX", "m1", "tm", "g2", "g7", "e1", "k1", "AN2", "AN3", "g4", "rw", "ng",
+            ] {
+                if draw() % 3 != 0 {
+                    names.push(name)
+                }
+            }
+            names.sort_by_cached_key(|_| draw());
+            put(s, &w, &names);
+        }
+        put(&mut a, &w, &["n5"]);
+        for (src, dst) in [(&a, &b), (&b, &a)] {
+            let width = 1 + draw() as usize % 4;
+            let share = [72, 4096, 1 << 20][draw() as usize % 3];
+            let pool = Scratch::new(share, 1 << 25, Memory);
+            let left = super::tests::capture(src, width);
+            let right = super::tests::capture(dst, width);
+            let reference = left.compare(&right).unwrap();
+            let (tx, hint, rx) = compare(freeze(src, &pool), freeze(dst, &pool), width);
+            let mut ids = Vec::new();
+            for i in 0..tx.common.len {
+                ids.push(scratch::id_at(tx.common.get(i).unwrap()))
+            }
+            assert_eq!(ids.into_iter().collect::<Frontier>(), reference.common);
+            let scan = tx.cut.scan(&tx.common).unwrap();
+            assert_eq!(scan.len, reference.residual.len());
+            for (i, &(h, id)) in reference.residual.iter().enumerate() {
+                assert_eq!(scan.get(i).unwrap(), source::ordered(h, id));
+            }
+            let bloom = match &hint {
+                Body::Hint {
+                    summary: Summary::Bloom(b),
+                } => Some(b),
+                Body::Hint {
+                    summary: Summary::Exact,
+                } => None,
+                _ => unreachable!(),
+            };
+            let list = bloom.and_then(|b| match &b.exceptions {
+                Exceptions::List(ids) => Some(ids.as_slice()),
+                _ => None,
+            });
+            if bloom.is_some() {
+                assert_eq!(list, right.pending.as_deref())
+            }
+            let oracle = left
+                .ordered(&right, reference, list, |id| {
+                    bloom.map(|b| {
+                        !b.bitmap.0.is_empty()
+                            && receiver::positions(&b.salt.0, id, b.bitmap.0.len())
+                                .all(|i| source::bit(&b.bitmap, i))
+                    })
+                })
+                .unwrap();
+            let mut offers = tx
+                .plan(&hint, &versions(&dst.reader()), width, 2 << 20)
+                .unwrap();
+            assert_eq!(offers.position(), oracle.position());
+            assert_eq!((offers.slots.len, offers.bytes), oracle.totals());
+            assert_eq!(
+                source::bit(&offers.skipped, 2),
+                oracle.skipped().contains(&2)
+            );
+            for page in oracle.pages() {
+                let Body::Page { slots, mode, .. } = offers.page().unwrap() else {
+                    panic!("missing page")
+                };
+                assert_eq!(mode == WireMode::Exact, page.mode == Mode::Exact);
+                assert!(
+                    slots
+                        .iter()
+                        .map(|s| (s.id, s.length as usize))
+                        .eq(page.slots.iter().map(|s| (s.id, s.bytes)))
+                );
+            }
+            assert!(matches!(offers.page().unwrap(), Body::End { .. }));
+            drop((offers, rx, scan));
+            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn filtered_negative_marks_child() {
+    use deve_model::wire::sync::{Bloom, Exceptions};
+    let w = World::build();
+    let (_da, mut a) = create(Options {
+        simulated: &[2, 3],
+        ..Default::default()
+    });
+    let (_db, mut b) = create(Options {
+        simulated: &[3],
+        ..Default::default()
+    });
+    for s in [&mut a, &mut b] {
+        put(s, &w, &["g1", "c0", "t0"])
+    }
+    put(&mut a, &w, &["n5"]);
+    let mut child = w.get("tX").op.clone();
+    child.rules = 3;
+    child.parents = [w.id("n5")].into();
+    let body = deve_ledger::encode(&child);
+    let id = deve_ledger::op_id(&body);
+    let frame = deve_ledger::encode_frame(
+        &body,
+        &deve_ledger::sign_op(&crate::support::seed("D1"), &body),
+    );
+    a.deliver(&frame, &|| None).unwrap();
+    let pool = Scratch::new(4096, 1 << 20, Memory);
+    let (tx, _, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 4);
+    let salt = Bytes(vec![2; 16]);
+    let mut bitmap = Bytes(vec![0; 100]);
+    for d in [id, w.id("t0"), w.id("c0"), w.id("g1")] {
+        for i in receiver::positions(&salt.0, d, 100) {
+            bitmap.0[i / 8] |= 1 << (i % 8)
+        }
+    }
+    let hint = Body::Hint {
+        summary: Summary::Bloom(Bloom {
+            salt,
+            bitmap,
+            count: 80,
+            exceptions: Exceptions::List(vec![]),
+        }),
+    };
+    let mut plan = tx.plan(&hint, &versions(&b.reader()), 4, 2 << 20).unwrap();
+    let mut found = false;
+    for _ in 0..plan.slots.len {
+        if let Body::Page { slots, mode, .. } = plan.page().unwrap()
+            && slots.iter().any(|s| s.id == id)
+        {
+            assert_eq!(mode, WireMode::Direct);
+            found = true;
+        }
+    }
+    assert!(found)
+}
+
+#[test]
 fn whole_rows_or_retry() {
     let w = World::build();
     let (_da, mut a) = create(Options {

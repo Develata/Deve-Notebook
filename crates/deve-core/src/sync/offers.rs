@@ -122,8 +122,12 @@ impl Source {
         let c = &self.cut;
         let mut plan = Offers::new(&c.reader, &c.pool, c.position, slots, bytes)?;
         check_versions(versions)?;
-        if self.common.len == c.heads.len && !matches!(summary, Summary::Exact) {
-            return Err(Error::Invalid);
+        if self.all_heads_known() {
+            return if matches!(summary, Summary::Exact) {
+                Ok(plan)
+            } else {
+                Err(Error::Invalid)
+            };
         }
         let limit = c.pool.walk_limit();
         let order = match c.walk(&self.common, limit)? {
