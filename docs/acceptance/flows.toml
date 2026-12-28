@@ -4836,7 +4836,10 @@ quote = "**CLI auto-spawn:**\n  - **Spawn race:** N CLIs start at once and exact
 covers = ["host-lock", "auto-spawn"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::entry", test = "cli_spawn_race" }]
+tests = [
+  { binary = "deve::entry", test = "cli_spawn_race" },
+  { binary = "deve::entry", test = "spawned_host_releases_the_commands_pipes" },
+]
 
 [[flows]]
 id = "ipc_wire_examples"

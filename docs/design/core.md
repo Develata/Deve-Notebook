@@ -273,7 +273,9 @@ The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startu
 
 **Large requests** wait in the queue as bytes and are decoded just before they are settled (`host/settle.rs`). So only one is expanded at a time.
 
-**Starting** (`host/boot.rs`): check the directories and the limits, read the device key, open the store, build the engine, start the thread, and only then publish the socket. Whoever can connect finds a working store. Only `init` creates one: it gives the host the public descriptor, the root's public key and a nonce, and the host checks it against the pinned `RepoId` first.
+**Starting**. At executable entry, `host --spawned` keeps only standard input, output and error from its parent. Otherwise a command's pipe could stay open for the life of the host. This applies to every launcher, including the desktop. A manual `host` without that flag leaves inherited descriptors alone.
+
+Then `host/boot.rs` checks the directories and the limits, reads the device key, opens the store, builds the engine, starts the thread, and only then publishes the socket. Whoever can connect finds a working store. Only `init` creates one: it gives the host the public descriptor, the root's public key and a nonce, and the host checks it against the pinned `RepoId` first.
 
 **What a host says outside the socket.** One that a command started writes to its standard output `opening`, then `ready` or `failed` with a code, and closes it (`launch/`). Its log lies beside the socket in the runtime directory: a few kinds of events, no text of a user, at most 256 KiB, emptied by the next start (`host/log.rs`).
 
