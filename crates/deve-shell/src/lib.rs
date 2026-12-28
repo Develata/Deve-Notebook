@@ -517,7 +517,7 @@ impl Shell {
         if let Some(e) = &self.actions.edit {
             return e.entry.enabled(c);
         }
-        self.focus.is_none() && self.active.enabled(c)
+        !self.outline.focus && self.focus.is_none() && self.active.enabled(c)
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
@@ -624,6 +624,9 @@ impl Shell {
         if self.active.panel.accepted(picture) {
             if picture.id == PanelId::Recovery {
                 self.kept.present()
+            }
+            if picture.id == PanelId::Outline {
+                self.outline_presented()
             }
             self.acknowledge(picture.id)
         }

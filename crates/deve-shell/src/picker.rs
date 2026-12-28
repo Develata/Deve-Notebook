@@ -135,6 +135,14 @@ impl Shell {
             scans: 0,
         });
     }
+    pub(super) fn renew_picker(&mut self) {
+        if let Some(p) = &mut self.picker {
+            p.target = self.active.target();
+            p.focus = self.focus;
+            p.version = None;
+            self.active.panel.outside = true;
+        }
+    }
     fn dismiss_picker(&mut self) {
         if let Some(p) = self.picker.take()
             && p.entry.field.pending

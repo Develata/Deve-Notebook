@@ -298,6 +298,7 @@ impl Shell {
         }
         self.check_trash();
         self.focus = None;
+        self.renew_picker();
         if let Some(i) = self.tabs.order.iter().position(|&x| x == id) {
             let count = ((w - if self.side.visible { 264. } else { 116. }) / 80.) as usize;
             self.tabs.first = self.tabs.first.clamp((i + 1).saturating_sub(count), i);

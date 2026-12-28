@@ -10,6 +10,8 @@ pub(super) struct Outline {
     pub focus: bool,
     pub due: Option<u64>,
     index: usize,
+    choice: Option<(deve_render::TextRevision, std::ops::Range<usize>)>,
+    unseen: bool,
     first: usize,
     target: Option<TargetId>,
 }
@@ -60,6 +62,8 @@ impl Shell {
         o.open = true;
         o.focus = focus;
         o.due = None;
+        o.choice = None;
+        o.unseen = false;
         o.index = self.active.panel.current.unwrap_or(0);
         o.first = o.index.saturating_sub(3);
         if focus {
@@ -158,8 +162,11 @@ impl Shell {
                 self.hide_outline();
                 return true;
             }
+            Event::Command(_) | Event::Invoke(MenuAction::Edit(_)) if o.focus => return true,
             Event::Key(K::Enter) if o.focus => {
-                self.go_heading(self.outline.index);
+                if !o.unseen {
+                    self.go_heading(self.outline.index);
+                }
                 return true;
             }
             Event::Key(k @ (K::Up | K::Down)) if o.focus => {
@@ -180,6 +187,17 @@ impl Shell {
         }
         false
     }
+    pub(super) fn outline_presented(&mut self) {
+        if self
+            .active
+            .panel
+            .widgets
+            .iter()
+            .any(|w| w.focus && w.action == Action::Heading(self.outline.index))
+        {
+            self.outline.unseen = false;
+        }
+    }
     pub(super) fn outline_widgets(&mut self, list: &mut Vec<Widget>) {
         let l = self.language();
         let target = self.active.target();
@@ -195,6 +213,42 @@ impl Shell {
         }
         let o = &mut self.outline;
         let p = &mut self.active.panel;
+        if o.focus
+            && !p.headings.is_empty()
+            && let Some(doc) = frame(&mut self.active.editor)
+        {
+            // Track both ends. A deletion can leave the next heading at
+            // exactly the old offset, even with the same title.
+            if let Some((rev, span)) = o.choice.take()
+                && rev != doc.revision()
+            {
+                use deve_render::{Affinity, Pos};
+                let start = doc.map(
+                    rev,
+                    Pos {
+                        offset: span.start,
+                        affinity: Affinity::After,
+                    },
+                );
+                let end = doc.map(
+                    rev,
+                    Pos {
+                        offset: span.end,
+                        affinity: Affinity::Before,
+                    },
+                );
+                if let Some(start) = start {
+                    o.index = p.headings.partition_point(|h| h.range.start < start.offset);
+                }
+                o.unseen |= !matches!((start,end),(Some(a),Some(b)) if a.offset < b.offset && p.headings.get(o.index).is_some_and(|h|h.range.start==a.offset));
+                o.first = o.index.saturating_sub(3);
+                if o.unseen {
+                    p.damage(PanelId::Outline);
+                }
+            }
+            o.index = o.index.min(p.headings.len() - 1);
+            o.choice = Some((doc.revision(), p.headings[o.index].range.clone()));
+        }
         let body = p.layers[0].frame.unwrap();
         if p.headings.is_empty() || p.sidebar && p.width() < 900. || self.actions.edit.is_some() {
             p.layers[9].place(None);

@@ -75,3 +75,86 @@ fn pin_and_jump() {
         }
     })
 }
+#[test]
+fn focus_blocks_document_commands() {
+    use deve_editor::{Pos, Selection};
+    window(|s| {
+        crate::fixture::load(s, "# One\n\nword\n\n# Two");
+        let sel = Selection {
+            anchor: Pos(7),
+            head: Pos(11),
+        };
+        s.active.editor.as_mut().unwrap().select(0, sel);
+        s.active.refresh(Scroll::Keep, false);
+        s.handle(0, Event::Invoke(MenuAction::Outline));
+        for cmd in [
+            Command::Cut,
+            Command::Copy,
+            Command::Paste,
+            Command::SelectAll,
+        ] {
+            assert!(s.outline.focus);
+            assert!(s.available(MenuAction::Edit(cmd)).is_err());
+            s.handle(1, Event::Invoke(MenuAction::Edit(cmd)));
+            s.handle(1, Event::Command(cmd));
+            assert!(s.active.effect.is_none() && s.active.clipboard.is_none());
+            assert_eq!(s.active.editor.as_ref().unwrap().selection(), sel);
+        }
+    });
+}
+#[test]
+fn choice_tracks_the_heading() {
+    use deve_editor::{Pos, Revision};
+    for (at, len, expected) in [(0, 0, "Two"), (0, 7, "Two"), (7, 7, "Three")] {
+        window(|s| {
+            load(s, "# One\n\n# Two\n\n# Three\n\nend");
+            s.handle(0, Event::Invoke(MenuAction::Outline));
+            s.handle(1, Event::Key(K::Down));
+            present(s, PanelId::Outline);
+            let e = s.active.editor.as_mut().unwrap();
+            let mut b = deve_editor::Builder::new(e.view().len());
+            if len == 0 {
+                b.insert(
+                    Pos(at),
+                    "# Zero\n\n",
+                    deve_editor::Name {
+                        run: deve_editor::RunId([7; 32]),
+                        offset: 0,
+                    },
+                )
+                .unwrap();
+            } else {
+                b.delete(Pos(at), len).unwrap();
+            }
+            e.take(
+                2,
+                HostEvent::Changed {
+                    from: Revision(0),
+                    to: Revision(1),
+                    changes: b.finish().unwrap(),
+                    answer: None,
+                },
+            );
+            s.active.refresh(Scroll::Keep, false);
+            s.sync_ui();
+            assert!(
+                s.active
+                    .panel
+                    .widgets
+                    .iter()
+                    .any(|w| w.focus && w.name == expected)
+            );
+            if at == 7 {
+                s.handle(3, Event::Key(K::Enter));
+                assert!(s.outline.focus);
+            }
+            present(s, PanelId::Outline);
+            s.handle(4, Event::Key(K::Enter));
+            let e = s.active.editor.as_ref().unwrap();
+            assert!(
+                e.view().to_string()[e.selection().head.0 as usize..]
+                    .starts_with(&format!("# {expected}"))
+            );
+        });
+    }
+}

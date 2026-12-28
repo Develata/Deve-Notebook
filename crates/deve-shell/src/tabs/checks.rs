@@ -198,3 +198,22 @@ fn switch_resets_outline_and_carries_theme() {
         assert!(s.active.panel.theme == theme);
     });
 }
+#[test]
+fn late_tab_renews_palette() {
+    window(|s| {
+        load(s, "abc");
+        s.handle(0, Event::Invoke(MenuAction::Palette(false)));
+        s.handle(0, Event::Insert("n05".into()));
+        s.switch(Id([3; 32]), other(s));
+        s.sync_ui();
+        assert!(
+            s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| matches!(w.action, Action::Result(_)) && !w.disabled)
+        );
+        s.handle(1, Event::Key(KeyPress::Enter));
+        assert!(s.picker.is_none());
+    });
+}
