@@ -30,7 +30,7 @@ objc2-io-surface = { version = "=0.3.2", default-features = false, features = ["
 objc2-quartz-core = { version = "=0.3.2", default-features = false, features = ["std", "CALayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 # Main-thread test harness for the hidden AppKit window.
 libtest-mimic = "=0.8.2"
-# Desktop only. On-demand tree of visible lines, no platform adapter.
+# Desktop only. On-demand tree of visible lines.
 accesskit = "=0.25.2"
 # Expose the shell tree on our existing NSView.
 accesskit_macos = "=0.27.3"

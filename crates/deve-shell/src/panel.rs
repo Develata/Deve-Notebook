@@ -9,7 +9,14 @@ use deve_render::{
     *,
 };
 
-pub(super) const WIDGET: u64 = 1 << 32;
+pub(super) const WIDGET: u64 = 1 << 62;
+// A delayed accessibility press must not authorize a replacement at the
+// same slot. Reserve 24 bits for visible controls and 37 for the picture.
+const SLOT_MASK: u64 = (1 << 24) - 1;
+fn control_id(kind: u64, generation: u64, index: usize) -> NodeId {
+    assert!(index as u64 <= SLOT_MASK);
+    NodeId(kind | ((generation << 24) & (images::IMAGE - 1)) | index as u64)
+}
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
 fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {

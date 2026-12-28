@@ -8640,9 +8640,9 @@ due = "6b-3"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Replaying a recorded trace of an input method in a field gives the text and the answers of the trace."
 covers = ["desktop_text_client_trace"]
-state = "required"
+state = "planned"
+mode = "automated"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_accessibility" }]
 
 [[flows]]
 id = "client_tree_follows"
@@ -8880,9 +8880,9 @@ due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
 covers = ["desktop_accessibility"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_accessibility" }]
 
 [[flows]]
 id = "desktop_vm_window"

@@ -821,8 +821,12 @@ mod cases {
             .unwrap()
             .1;
         assert_eq!(area.text_selection().unwrap().focus.character_index, 1);
+        let before = app.ax_built();
         app.command("moveLeft:");
         app.display();
+        let active = app.ax_built() - before;
+        assert_eq!(active, app.tree().nodes.len());
+        eprintln!("AX nodes for one arrow key before activation 0, after {active}");
         assert!(app.ax_children() > 0);
         assert!(app.ax_press("Toggle Sidebar"));
         until(&app, || {

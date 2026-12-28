@@ -1078,6 +1078,45 @@ fn ax_value_respects_preview() {
     })
 }
 #[test]
+fn ax_old_discard_cannot_confirm() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("keep me".into());
+        s.drawer(true);
+        show(s);
+        let discard = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label()
+                        .is_some_and(|name| name.starts_with(m::discard(EN)))
+                })
+                .unwrap()
+                .0
+        };
+        let click = |s: &mut Shell, target_node| {
+            s.accessible_action(
+                0,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                },
+            );
+            show(s);
+        };
+        let original = discard(s);
+        click(s, original);
+        assert!(s.kept.question.is_some());
+        click(s, original);
+        assert_eq!(s.active.count_kept(), 1);
+        let confirmation = discard(s);
+        click(s, confirmation);
+        assert_eq!(s.active.count_kept(), 0);
+    })
+}
+#[test]
 fn double_press_keeps_text() {
     fixture::window(|s| {
         s.active.input.refused.push_back("keep me".into());

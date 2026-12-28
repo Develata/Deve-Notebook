@@ -51,6 +51,16 @@ impl Panel {
             self.widgets = list;
         }
     }
+    fn widget_id(&self, index: usize, w: &Widget) -> NodeId {
+        let generation = self.layers[w.layer() as usize].generation;
+        control_id(WIDGET, generation, index)
+    }
+    pub(crate) fn widget(&self, id: u64) -> Option<&Widget> {
+        let index = (id & SLOT_MASK) as usize;
+        self.widgets
+            .get(index)
+            .filter(|w| self.widget_id(index, w).0 == id)
+    }
     pub(super) fn controls(&self, tree: &mut TreeUpdate) {
         let px = |v: f32| f64::from(v * self.scale);
         let mut outline = Node::new(Role::Tree);
@@ -89,7 +99,7 @@ impl Panel {
             if !w.hint.is_empty() {
                 n.set_description(w.hint.as_str());
             }
-            let id = NodeId(super::WIDGET + index as u64);
+            let id = self.widget_id(index, w);
             if w.focus {
                 tree.focus = id
             }

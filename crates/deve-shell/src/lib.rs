@@ -645,8 +645,9 @@ impl Shell {
     pub fn accessibility(&mut self) -> TreeUpdate {
         let mut tree = self.active.accessibility();
         for (id, node) in &mut tree.nodes {
-            if let Some(i) = id.0.checked_sub(panel::WIDGET)
-                && let Action::Line(index) = self.active.panel.widgets[i as usize].action
+            if id.0 >= panel::WIDGET
+                && let Some(w) = self.active.panel.widget(id.0)
+                && let Action::Line(index) = w.action
                 && let Some(subject) = self.subject(index)
             {
                 node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
@@ -662,11 +663,11 @@ impl Shell {
         }
         match (request.action, request.target_node.0, request.data) {
             (A::Click, id, _) if (panel::images::IMAGE..panel::WIDGET - 1).contains(&id) => {
-                self.image_click(now, (id - panel::images::IMAGE) as usize)
+                self.image_click(now, id)
             }
             (A::Click, id, _) if id >= panel::WIDGET => {
                 let p = &self.active.panel;
-                let Some(w) = p.widgets.get((id - panel::WIDGET) as usize) else {
+                let Some(w) = p.widget(id) else {
                     return;
                 };
                 if w.disabled || w.action == Action::Label || p.layers[w.layer() as usize].dirty {
@@ -684,8 +685,7 @@ impl Shell {
                     && self
                         .active
                         .panel
-                        .widgets
-                        .get((id - panel::WIDGET) as usize)
+                        .widget(id)
                         .is_some_and(|w| w.action == Action::Field && !w.disabled)
                     && (self.actions.edit.is_some() || self.picker.is_some()) =>
             {

@@ -104,7 +104,7 @@ core_workspace_dependencies required
 crdt_text_differential required
 crdt_text_exhaustive required
 crdt_tree_exhaustive required
-desktop_accessibility planned
+desktop_accessibility required
 desktop_clipboard required
 desktop_commands required
 desktop_composition_bound planned
@@ -112,7 +112,7 @@ desktop_composition_trace planned
 desktop_connection required
 desktop_dependency_boundary required
 desktop_drafts required
-desktop_drop planned
+desktop_drop required
 desktop_idle required
 desktop_last_frame required
 desktop_latency planned
@@ -125,7 +125,7 @@ desktop_open_document required
 desktop_opening required
 desktop_outline required
 desktop_read_only required
-desktop_remote_image planned
+desktop_remote_image required
 desktop_saved required
 desktop_tabs required
 desktop_text_client_trace planned

@@ -314,20 +314,25 @@ impl Panel {
                 px(r.x + r.width),
                 px(r.y + r.height),
             ));
-            let id = NodeId(IMAGE + i as u64);
+            let id = control_id(IMAGE, b.generation, i);
             tree.nodes[0].1.push_child(id);
             tree.nodes.push((id, n));
         }
     }
 }
-pub(crate) const IMAGE: u64 = 1 << 31;
+pub(crate) const IMAGE: u64 = 1 << 61;
 impl Shell {
     /// Drain once after dispatch. No request is produced by layout.
     pub fn image_request(&mut self) -> Option<ImageRequest> {
         self.active.panel.images.request.take()
     }
-    pub(crate) fn image_click(&mut self, now: u64, index: usize) {
-        if let Some(b) = self.active.panel.images.buttons.iter().flatten().nth(index) {
+    pub(crate) fn image_click(&mut self, now: u64, id: u64) {
+        let index = (id & SLOT_MASK) as usize;
+        let p = &self.active.panel;
+        if let Some(b) = p.images.buttons.iter().flatten().nth(index)
+            && control_id(IMAGE, b.generation, index).0 == id
+            && p.image_at(b.rect.x + 4., b.rect.y + 4.).as_ref() == Some(b)
+        {
             let (x, y) = (b.rect.x + 4., b.rect.y + 4.);
             self.handle(now, Event::Press(x, y, 1, false));
             self.handle(now, Event::LinkUp(x, y, false));
@@ -426,16 +431,35 @@ mod tests {
             s.handle(2, Event::LinkUp(x, y, false));
             assert!(s.image_request().is_none());
             fixture::present(s, PanelId::Body);
+            let load = |s: &mut Shell| {
+                let id = s
+                    .accessibility()
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| n.label().is_some_and(|label| label.starts_with("Load · ")))
+                    .unwrap()
+                    .0;
+                move || accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: id,
+                    data: None,
+                }
+            };
+            let old = load(s);
             s.handle(3, Event::Press(x, y, 1, false));
             s.handle(3, Event::LinkUp(x, y, false));
             let job = s.image_request().unwrap();
             assert_eq!(job.url(), "https://example.org/test");
             job.redirect("https://images.example.org/a".into());
             s.poll_image();
-            s.image_click(4, 0);
+            s.accessible_action(4, old());
             assert!(s.image_request().is_none());
             fixture::present(s, PanelId::Body);
-            s.image_click(5, 0);
+            s.accessible_action(5, old());
+            assert!(s.image_request().is_none());
+            let new = load(s);
+            s.accessible_action(5, new());
             assert_eq!(
                 s.image_request().unwrap().url(),
                 "https://images.example.org/a"
