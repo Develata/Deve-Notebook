@@ -290,6 +290,9 @@ impl Shell {
         self.reconcile(snapshot);
     }
     pub(super) fn focus_control(&mut self, action: Option<Action>) {
+        // A deliberate move supersedes a lost control. The host clock need
+        // not have advanced. `sync_ui` marks a loss after its own call.
+        self.focus_lost_at = None;
         if action.is_some() {
             self.active.release();
             self.active.end_input();
