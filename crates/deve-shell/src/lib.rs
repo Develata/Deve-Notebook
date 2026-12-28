@@ -710,6 +710,11 @@ impl Shell {
                 {
                     node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
                 }
+                if let Action::Line(i) = w.action
+                    && self.question_text(i)
+                {
+                    node.clear_actions();
+                }
                 if w.disabled || !self.reachable(w.action) {
                     node.set_disabled();
                     node.clear_actions();

@@ -3,7 +3,7 @@
 use super::*;
 use accesskit::{ActionHandler, ActionRequest, ActivationHandler, Node, NodeId, TreeUpdate};
 use accesskit_macos::SubclassingAdapter;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 struct Handler(objc2::rc::Weak<View>);
 impl ActivationHandler for Handler {
@@ -20,15 +20,36 @@ impl ActionHandler for Handler {
             && let Ok(mut state) = view.ivars().try_borrow_mut()
             && let Some(s) = state.as_mut()
         {
-            s.ax.pending = Some(request);
+            enqueue(&mut s.ax.pending, request);
             s.events.waker.wake_by_ref()
         }
     }
 }
+fn enqueue(queue: &mut VecDeque<ActionRequest>, request: ActionRequest) {
+    if queue.len() < 64 {
+        queue.push_back(request);
+    }
+}
+#[test]
+fn bounded_actions_keep_arrival_order() {
+    let mut queue = VecDeque::new();
+    for i in 0..66 {
+        enqueue(
+            &mut queue,
+            ActionRequest {
+                target_node: NodeId(i),
+                target_tree: accesskit::TreeId::ROOT,
+                action: accesskit::Action::Click,
+                data: None,
+            },
+        );
+    }
+    assert!(queue.into_iter().map(|r| r.target_node.0).eq(0..64));
+}
 pub(super) struct Access {
     adapter: Option<SubclassingAdapter>,
     previous: HashMap<NodeId, Node>,
-    pub pending: Option<ActionRequest>,
+    pub pending: VecDeque<ActionRequest>,
     #[cfg(feature = "testkit")]
     built: usize,
 }
@@ -47,7 +68,7 @@ impl Access {
         Self {
             adapter: Some(adapter),
             previous: HashMap::new(),
-            pending: None,
+            pending: VecDeque::new(),
             #[cfg(feature = "testkit")]
             built: 0,
         }

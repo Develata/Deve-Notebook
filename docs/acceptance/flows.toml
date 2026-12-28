@@ -8802,11 +8802,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_connection" }]
 
 [[flows]]
 id = "desktop_drafts"
-outcome = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation."
+outcome = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation. Return twice keeps the text."
 surface = "desktop"
 due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation."
+quote = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation. Return twice keeps the text."
 covers = ["desktop_drafts"]
 state = "required"
 lane = "macos"

@@ -533,8 +533,11 @@ impl View {
                 s.calls += 1;
             }
             let now = (s.clock)();
-            if let Some(request) = s.ax.pending.take() {
-                s.shell.accessible_action(now, request)
+            if let Some(request) = s.ax.pending.pop_front() {
+                s.shell.accessible_action(now, request);
+                if !s.ax.pending.is_empty() {
+                    s.events.waker.wake_by_ref()
+                }
             }
             if let Some(event) = event {
                 if let Event::Appearance(dark, high) = event {

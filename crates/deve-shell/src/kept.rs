@@ -393,7 +393,10 @@ impl Shell {
                             let shown = printable(line);
                             let mut chars = shown.chars().peekable();
                             while chars.peek().is_some() {
-                                disk.push((chars.by_ref().take(16).collect::<String>(), None))
+                                disk.push((
+                                    chars.by_ref().take(16).collect::<String>(),
+                                    Some(hit(Button::Expand, false)),
+                                ))
                             }
                         }
                     }
@@ -440,6 +443,7 @@ impl Shell {
             }));
             (x + 9., 44., 302.)
         };
+        let opening = d.question.is_some() && d.layout.is_none();
         if d.question.is_some() {
             let layout = Layout {
                 lines: lines.clone(),
@@ -596,6 +600,16 @@ impl Shell {
                 .filter(|w| matches!(w.action, Action::Line(_)))
             {
                 w.focus = false;
+            }
+        }
+        if opening {
+            d.focus = hits.iter().position(|h| {
+                h.button == Button::Expand && d.question.as_ref().is_some_and(|q| q.row == h.row)
+            });
+            for w in list.iter_mut() {
+                if let Action::Line(i) = w.action {
+                    w.focus = Some(i) == d.focus;
+                }
             }
         }
         if d.focus.is_some() {
@@ -801,7 +815,16 @@ impl Shell {
             printable(&text.chars().take(48).collect::<String>())
         ))
     }
+    pub(super) fn question_text(&self, i: usize) -> bool {
+        self.kept.current.get(i).is_some_and(|h| {
+            h.button == Button::Expand
+                && self.kept.question.as_ref().is_some_and(|q| q.row == h.row)
+        })
+    }
     pub(super) fn kept_press(&mut self, i: usize) {
+        if self.question_text(i) {
+            return;
+        }
         let d = &mut self.kept;
         let question = d.question.take();
         d.layout = None;
@@ -1139,6 +1162,85 @@ pub(super) fn history(s: &mut Shell, seed: u32) {
     s.drawer(false);
 }
 
+#[test]
+fn ax_value_requires_the_whole_editable_document() {
+    for case in ["drawer", "composition", "partial"] {
+        fixture::window(|s| {
+            let original = if case == "partial" {
+                "line\n".repeat(1000)
+            } else {
+                "mine".into()
+            };
+            fixture::load(s, &original);
+            if case == "drawer" {
+                s.drawer(true);
+                show(s);
+            }
+            if case == "composition" {
+                s.input(0, s.target(), Call::Key);
+                s.input(0, s.target(), Call::Mark("ni".into(), 2..2, None));
+                assert!(s.active.composing());
+            }
+            let before = s.active.editor.as_ref().unwrap().selection();
+            s.accessible_action(
+                1,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::SetValue,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: s.active.panel.area,
+                    data: Some(accesskit::ActionData::Value("wrong".into())),
+                },
+            );
+            let e = s.active.editor.as_ref().unwrap();
+            assert_eq!(e.view().to_string(), original, "{case}");
+            assert_eq!(e.selection(), before, "{case}");
+            assert_eq!(s.active.composing(), case == "composition");
+        })
+    }
+}
+
+#[test]
+fn return_twice_stops_on_the_text() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("keep".into());
+        s.drawer(true);
+        show(s);
+        let i = s
+            .kept
+            .shown
+            .iter()
+            .position(|h| h.button == Button::Discard)
+            .unwrap();
+        s.kept.focus = Some(i);
+        show(s);
+        s.handle(0, Event::Key(KeyPress::Enter));
+        show(s);
+        let tree = s.accessibility();
+        let focused = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .unwrap()
+            .1;
+        assert_eq!(focused.role(), Role::Label);
+        assert_eq!(focused.label(), Some("keep"));
+        assert!(!focused.supports_action(accesskit::Action::Click));
+        s.handle(0, Event::Key(KeyPress::Enter));
+        assert!(s.kept.question.is_some());
+        assert_eq!(s.active.count_kept(), 1);
+        let names = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .map(|(id, n)| (id, n.label().map(str::to_owned)))
+                .collect::<Vec<_>>()
+        };
+        let before = names(s);
+        s.handle(0, Event::Key(KeyPress::Tab(false)));
+        show(s);
+        assert_eq!(names(s), before);
+    })
+}
 #[test]
 fn ax_palette_owns_covered_rows() {
     fixture::window(|s| {
