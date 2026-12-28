@@ -9893,6 +9893,7 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::kill_root_batch" },
   { binary = "deve", test = "host::sync::harness::membership::meetings_against_sets" },
   { binary = "deve", test = "host::sync::harness::membership::breaks_and_one_commit" },
+  { binary = "deve", test = "host::sync::harness::membership::one_ticket_across_batches" },
 ]
 
 [[flows]]

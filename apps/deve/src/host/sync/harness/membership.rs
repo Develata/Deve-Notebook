@@ -245,6 +245,61 @@ fn breaks_and_one_commit() {
 }
 
 #[test]
+fn one_ticket_across_batches() {
+    run(async {
+        let a = Host::new(&[]);
+        let b = Host::new(&[]);
+        a.append(grant(device(&a).public_key(), 1, 0).1).await;
+        b.append(grant(device(&b).public_key(), 2, 0).1).await;
+        b.worker
+            .queue
+            .visit(&Default::default(), true, |e| {
+                let mut op = support::World::build().get("g1").op.clone();
+                op.parents = (1..=5).map(|n| OpId([n; 32])).collect();
+                let raw: Vec<_> = (10..266)
+                    .map(|n| {
+                        op.intent = IntentId::from_u64(n);
+                        signed(op.clone()).1
+                    })
+                    .collect();
+                assert!(raw[0].len() * 255 > 65536);
+                let frames: Vec<_> = raw.iter().map(Vec::as_slice).collect();
+                let limits = deve_ledger::store::DeliverySliceLimits {
+                    time: Duration::MAX,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    e.deliver_product_slice(&frames, limits, &|| Some(1))?
+                        .consumed,
+                    256
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let (session, _) = a.session(EndPoint::Dialler, 7);
+        let waiter = RefCell::new(None);
+        let wants = std::cell::Cell::new(0);
+        let stop = |listener: bool, msg: &Msg| {
+            if !listener && matches!(msg, Msg::RootWant { .. }) {
+                wants.set(wants.get() + 1);
+                let mut w = waiter.borrow_mut();
+                let t = w.get_or_insert_with(|| session.follower.ticket(65537, false).unwrap());
+                assert!(t.queued(), "lost both places at want {}", wants.get());
+                return wants.get() < 2;
+            }
+            true
+        };
+        assert_eq!(traced(&a, &b, 1, |_, _| {}, &stop).await, Err(Abort::Reset));
+        assert_eq!(wants.get(), 2);
+        assert!(!waiter.into_inner().unwrap().queued());
+        drop(session);
+        a.close();
+        b.close()
+    })
+}
+
+#[test]
 fn reverse_waiters() {
     run(async {
         for reverse in [true, false] {

@@ -66,7 +66,9 @@ slots through 256 and 4 MiB, then repeat RootIds, RootWant and requested
 parts. Each selected frame carries the time in its slot, including absence.
 Each page is verified in memory before one engine visit with the soft
 slice clock disabled. A proof keeps its private 64 KiB, borrowing both
-page places together for larger input until the last writer releases it.
+page places together once from the first larger batch through the end
+of reception or its last writer, whichever comes later. Send one part
+at a time from the retained original.
 The 30 second clock includes the FIFO and writer queue. Cancellation
 cannot roll back dispatched work. A fresh exchange starts from retained IDs.
 
@@ -74,7 +76,8 @@ The root reserve is separate from ordinary waiting usage. Reserve for the
 whole new input staying unadmitted before dispatch. A refusal blocks peers
 until occupancy falls. This can refuse a batch that would free space inside
 its transaction. Open visits separate root originals from ordinary slots.
-At publication refresh from one committed cut, including waiting originals.
+The pool signals every committed root grant or revocation transition,
+including entry to waiting or rejection. Refresh from one committed cut.
 The provisional host projection stops at 32768 root IDs or 131072 edges
 and refuses sync on overflow or more than 32768 pending IDs. Metadata,
 including the sorted offer and seen IDs, is separate from raw batch space.

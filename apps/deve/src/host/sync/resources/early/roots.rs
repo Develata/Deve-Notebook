@@ -125,16 +125,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 if !selected(&mask, i) {
                     continue;
                 }
-                let mut frame = Vec::with_capacity(s.length as usize);
-                self.copy(s, &mut frame)?;
-                for part in frame.chunks(PART) {
-                    self.write(
-                        Msg::RootPart {
-                            bytes: Bytes(part.to_vec()),
-                        },
-                        allowed,
-                    )
-                    .await?;
+                for offset in (0..s.length as usize).step_by(PART) {
+                    let end = (offset + PART).min(s.length as usize);
+                    let bytes = self
+                        .auth
+                        .reader
+                        .at_cut(|cut| {
+                            cut.original(s.id, |raw| {
+                                Bytes(raw.get(offset..end).unwrap_or_default().to_vec())
+                            })
+                        })
+                        .map_err(|e| self.failed(e))?
+                        .ok_or(Abort::Reset)?;
+                    if bytes.0.is_empty() {
+                        return Err(Abort::Reset);
+                    }
+                    self.write(Msg::RootPart { bytes }, allowed).await?;
                 }
             }
         }
@@ -154,6 +160,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
         }
         let mut ids = BTreeSet::new();
         let mut previous = None;
+        // One large receive turn for this direction of the exchange.
+        // Each writer keeps a reference even if the socket times out.
+        let mut held = None;
         for _ in 0..count {
             if ids.len() as u64 == count {
                 break;
@@ -191,8 +200,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             if ids.len() == count as usize && digest(&ids) != hash {
                 return Err(Abort::Protocol);
             }
-            let ticket = self.place.ticket(size, true).ok_or(Abort::Busy)?;
-            ticket.ready().await;
+            let ticket = if let Some(ticket) = &held {
+                Arc::clone(ticket)
+            } else {
+                let t = Arc::new(self.place.ticket(size, true).ok_or(Abort::Busy)?);
+                t.ready().await;
+                if size > PART as u64 {
+                    held = Some(t.clone());
+                }
+                t
+            };
             self.write(Msg::RootWant { mask }, |p, r, t| {
                 p.class(r, t) != Trust::Stranger
             })
@@ -287,7 +304,6 @@ fn store(
         },
         limits,
     )?;
-    auth.changed();
     if slice.consumed != input.len()
         || slice
             .slots

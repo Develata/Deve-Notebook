@@ -196,7 +196,6 @@ impl Attempt {
             {
                 return Err(Abort::Limit);
             }
-            auth.changed();
             return Ok((
                 deve_ledger::store::Pending {
                     rows: u64::MAX,

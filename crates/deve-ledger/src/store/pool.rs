@@ -29,7 +29,7 @@ pub(super) struct Pool {
     // A trial shares the committed index until its first revocation change.
     waiting: Arc<Waiting>,
     count: u64,
-    pub admitted_rights: bool,
+    rights_changed: bool,
 }
 
 impl Pool {
@@ -54,6 +54,7 @@ impl Pool {
                 pool.transition(id, &decoded.op, root, false, record.state)?;
             }
         }
+        pool.rights_changed = false;
         Ok(pool)
     }
     pub fn transition(
@@ -67,10 +68,10 @@ impl Pool {
         if op.signer != root {
             return Ok(());
         }
-        if state == State::Admitted
-            && matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_))
-        {
-            self.admitted_rights = true;
+        // Pre-Open also offers parked grants. A later rejection must
+        // remove a shown grant from trust even without a new admission.
+        if matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_)) {
+            self.rights_changed = true;
         }
         let Payload::Revocation(r) = &op.payload else {
             return Ok(());
@@ -164,7 +165,7 @@ impl Store {
     }
 
     pub(super) fn publish_pool(&mut self, mut pool: Pool) {
-        let notify = std::mem::take(&mut pool.admitted_rights)
+        let notify = std::mem::take(&mut pool.rights_changed)
             || pool.count != self.pool.count
             || (!Arc::ptr_eq(&pool.waiting, &self.pool.waiting)
                 && pool.waiting != self.pool.waiting);
