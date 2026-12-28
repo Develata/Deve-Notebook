@@ -20,18 +20,7 @@ impl Pending {
     }
 
     fn warning(&self, l: Lang, side: &sidebar::Sidebar, uncertain: bool) -> String {
-        let (action, name) = match &self.cmd {
-            Cmd::Create {
-                kind: NodeKind::Doc,
-                name,
-                ..
-            } => (m::menu::create_doc(l), printable(name)),
-            Cmd::Create { name, .. } => (m::menu::create_folder(l), printable(name)),
-            Cmd::Rename { name, .. } => (m::menu::rename(l), printable(name)),
-            Cmd::Move { node, .. } => (m::menu::move_to(l), side.title(*node)),
-            Cmd::Delete { node } => (m::menu::delete(l), side.title(*node)),
-            Cmd::Restore { node, .. } => (m::menu::put_back(l), side.title(*node)),
-        };
+        let (action, name) = description(&self.cmd, l, side);
         let action = if self.abandoning {
             m::abandon(l)
         } else {
@@ -44,7 +33,22 @@ impl Pending {
         }
     }
 }
+fn description(cmd: &Cmd, l: Lang, side: &sidebar::Sidebar) -> (&'static str, String) {
+    match cmd {
+        Cmd::Create {
+            kind: NodeKind::Doc,
+            name,
+            ..
+        } => (m::menu::create_doc(l), printable(name)),
+        Cmd::Create { name, .. } => (m::menu::create_folder(l), printable(name)),
+        Cmd::Rename { name, .. } => (m::menu::rename(l), printable(name)),
+        Cmd::Move { node, .. } => (m::menu::move_to(l), side.title(*node)),
+        Cmd::Delete { node } => (m::menu::delete(l), side.title(*node)),
+        Cmd::Restore { node, .. } => (m::menu::put_back(l), side.title(*node)),
+    }
+}
 struct Notice {
+    restore: Option<Id>,
     id: Option<RequestId>,
     loss: Option<RequestId>,
     asking: bool,
@@ -134,12 +138,12 @@ struct Drag {
 pub(super) struct Actions {
     pub edit: Option<Edit>,
     drag: Option<Drag>,
-    origin:(f32,f32),
-    pub auto_open:Option<RequestId>,
-    pub interacted:bool,
-    offer_open:Option<Id>,
-    pub beep:bool,
-    pub last_beep:Option<u64>,
+    origin: (f32, f32),
+    pub auto_open: Option<RequestId>,
+    pub interacted: bool,
+    offer_open: Option<Id>,
+    pub beep: bool,
+    pub last_beep: Option<u64>,
     pending: VecDeque<(RequestId, Pending)>,
     notices: VecDeque<Notice>,
     done: BTreeMap<RequestId, (Id, Cmd)>,
@@ -157,7 +161,10 @@ fn valid(s: &str) -> bool {
     (1..=255).contains(&s.len()) && !s.contains(['/', '\0']) && !matches!(s, "." | "..")
 }
 impl Actions {
-    fn end_offer(&mut self){self.trash=None;self.expires=None;}
+    fn end_offer(&mut self) {
+        self.trash = None;
+        self.expires = None;
+    }
     fn busy(&self, node: Id) -> bool {
         self.pending
             .iter()
@@ -184,6 +191,7 @@ impl Actions {
     }
     fn notice(&mut self, id: Option<RequestId>, text: String) {
         self.notices.push_back(Notice {
+            restore: None,
             id,
             loss: None,
             asking: false,
@@ -193,6 +201,7 @@ impl Actions {
     }
     fn loss(&mut self, id: RequestId, text: String) {
         self.notices.push_back(Notice {
+            restore: None,
             id: None,
             loss: Some(id),
             asking: false,
@@ -200,7 +209,14 @@ impl Actions {
             presented: false,
         });
     }
+    pub(super) fn cancel_destination(&mut self) {
+        self.destination = None;
+        for n in &mut self.notices {
+            n.restore = None;
+        }
+    }
     fn dismiss(&mut self) {
+        self.destination = self.notices.front().and_then(|n| n.restore);
         if let Some(id) = self.notices.pop_front().and_then(|n| n.loss)
             && let Some((_, p)) = self.pending.iter_mut().find(|(key, _)| *key == id)
         {
@@ -236,18 +252,28 @@ impl Actions {
         {
             return None;
         }
-        self.message(l, opening.now).or_else(||{
-            let id=self.offer_open?;
-            let name=printable(&tree?.node(id)?.name);
-            Some((m::created(l,&name),Action::Created(id),m::menu::open(l)))
-        }).or_else(|| {
-            let (node, _) = self.trash?;
+        if self.notices.is_empty()
+            && let Some(id) = self.destination
+        {
             let name = tree
-                .and_then(|t| t.node(node))
-                .map(|n| printable(&n.name))
-                .unwrap_or_else(|| sidebar::short(node));
-            Some((m::trashed(l, &name), Action::Restore, m::menu::put_back(l)))
-        })
+                .and_then(|t| t.node(id))
+                .map_or_else(|| sidebar::short(id), |n| printable(&n.name));
+            return Some((m::destination(l, &name), Action::Root, m::root(l)));
+        }
+        self.message(l, opening.now)
+            .or_else(|| {
+                let id = self.offer_open?;
+                let name = printable(&tree?.node(id)?.name);
+                Some((m::created(l, &name), Action::Created(id), m::menu::open(l)))
+            })
+            .or_else(|| {
+                let (node, _) = self.trash?;
+                let name = tree
+                    .and_then(|t| t.node(node))
+                    .map(|n| printable(&n.name))
+                    .unwrap_or_else(|| sidebar::short(node));
+                Some((m::trashed(l, &name), Action::Restore, m::menu::put_back(l)))
+            })
     }
     fn message(&self, l: Lang, now: u64) -> Option<(String, Action, &'static str)> {
         if let Some(n) = self.notices.front() {
@@ -260,13 +286,6 @@ impl Actions {
         }
         if let Some(text) = &self.local {
             return Some((text.clone(), Action::Clear, m::dismiss(l)));
-        }
-        if let Some(id) = self.destination {
-            return Some((
-                m::destination(l, &sidebar::short(id)),
-                Action::Root,
-                m::root(l),
-            ));
         }
         for (id, p) in &self.pending {
             if p.durable && !p.abandoning && (self.offline || now.saturating_sub(p.since) >= 10000)
@@ -370,7 +389,7 @@ impl Shell {
                     TreeState::Done(node) => {
                         match row.command {
                             Cmd::Delete { .. } => {
-                                a.expires=Some(now.saturating_add(10000));
+                                a.expires = Some(now.saturating_add(10000));
                                 a.trash =
                                     Some((node, pending.and_then(|p| p.parent).unwrap_or(Id::ROOT)))
                             }
@@ -384,10 +403,17 @@ impl Shell {
                         self.reconcile(false)
                     }
                     TreeState::Refused(code) => {
-                        if let Cmd::Restore { node, .. } = row.command {
-                            a.destination = Some(node)
+                        let (verb, name) = description(&row.command, l, &self.side);
+                        a.notice(
+                            id,
+                            format!("{verb} — {name} — {}", refusal(l, code.as_str())),
+                        );
+                        // A replayed refusal is information, never a latent move.
+                        if pending.is_some()
+                            && let Cmd::Restore { node, .. } = row.command
+                        {
+                            a.notices.back_mut().unwrap().restore = Some(node);
                         }
-                        a.notice(id, refusal(l, code.as_str()));
                     }
                     TreeState::Unknown => a.notice(id, m::key_changed(l).into()),
                     TreeState::NotCarriedOut => a.notice(id, m::unknown(l).into()),
@@ -443,10 +469,11 @@ impl Shell {
                     }
                 ) && n.is_some_and(|n| n.parent != Id::TRASH)
                 {
-                    a.created.push_back((id,*node))
+                    a.created.push_back((id, *node))
                 }
                 a.ready.push(id);
                 self.active.panel.damage(PanelId::Sidebar);
+                self.active.panel.damage(PanelId::Status);
             }
             !seen
         });
@@ -455,13 +482,16 @@ impl Shell {
         if self.actions.edit.is_none()
             && self.tabs.available()
             && !self.active.leaving()
-            && let Some((request,id)) = self.actions.created.pop_front() && self.side.live(id)
+            && let Some((request, id)) = self.actions.created.pop_front()
+            && self.side.live(id)
         {
-            if (!self.actions.interacted||self.actions.auto_open==Some(request)) && !self.marked_text(){
-                self.open_tab(id,true)
-            }else{
-                self.side.chosen=Some(id);
-                self.actions.offer_open=Some(id);
+            if (!self.actions.interacted || self.actions.auto_open == Some(request))
+                && !self.marked_text()
+            {
+                self.open_tab(id, true)
+            } else {
+                self.side.chosen = Some(id);
+                self.actions.offer_open = Some(id);
             }
         }
     }
@@ -478,7 +508,13 @@ impl Shell {
                 self.active.warning_shown = true;
             }
         }
-        if layer == PanelId::Sidebar && self.side.visible {
+        if layer
+            == if self.side.visible {
+                PanelId::Sidebar
+            } else {
+                PanelId::Status
+            }
+        {
             a.ready.retain(|&id| tree.shown(id).is_err())
         }
     }
@@ -523,12 +559,21 @@ impl Shell {
                 return false;
             }
         }
+        self.actions.cancel_destination();
         match t.submit(cmd.clone()) {
             Ok(id) => {
                 self.actions.local = None;
                 self.actions.end_offer();
-                self.actions.offer_open=None;
-                if matches!(cmd,Cmd::Create{kind:NodeKind::Doc,..}){self.actions.auto_open=Some(id);}
+                self.actions.offer_open = None;
+                if matches!(
+                    cmd,
+                    Cmd::Create {
+                        kind: NodeKind::Doc,
+                        ..
+                    }
+                ) {
+                    self.actions.auto_open = Some(id);
+                }
                 self.actions.pending.push_back((
                     id,
                     Pending {
@@ -551,6 +596,7 @@ impl Shell {
     }
     fn begin_name(&mut self, kind: Option<NodeKind>) {
         self.actions.end_offer();
+        self.actions.cancel_destination();
         let chosen = self.side.chosen.unwrap_or(Id::ROOT);
         let Some(t) = &self.tree else { return };
         let n = t.node(chosen);
@@ -654,8 +700,17 @@ impl Shell {
                     self.active.panel.damage(PanelId::Status)
                 }
             }
-            Action::Created(id)=>{self.actions.offer_open=None;if self.side.live(id){self.open_tab(id,true)}}
-            Action::EndOffer=> {self.actions.end_offer();self.actions.offer_open=None;},
+            Action::Created(id) => {
+                self.actions.offer_open = None;
+                if self.side.live(id) {
+                    self.open_tab(id, true)
+                }
+            }
+            Action::EndOffer => {
+                self.actions.end_offer();
+                self.actions.offer_open = None;
+                self.actions.cancel_destination();
+            }
             Action::Clear => self.actions.local = None,
             Action::Abandon(id) => {
                 if let Some(tree) = &mut self.tree
@@ -684,8 +739,22 @@ impl Shell {
     }
     pub(super) fn restoring(&self) -> bool {
         self.actions.destination.is_some()
+            && self
+                .active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.action == Action::Root)
     }
     pub(super) fn tree_input(&mut self, event: &Event) -> bool {
+        if matches!(
+            event,
+            Event::Mode(_)
+                | Event::Command(_)
+                | Event::Key(KeyPress::Cycle(_) | KeyPress::Sidebar | KeyPress::Close)
+        ) {
+            self.actions.cancel_destination();
+        }
         match event {
             Event::Front(false) => {
                 self.held = None;
@@ -696,14 +765,16 @@ impl Shell {
                 self.held = None;
                 self.actions.drag = None;
                 self.actions.local = None;
-                self.actions.destination = None;
+                self.actions.cancel_destination();
                 self.finish_name(true);
                 return false;
             }
-            Event::Press(x,y,..)|Event::CommandPress(x,y)=>self.actions.origin=(*x,*y),
+            Event::Press(x, y, ..) | Event::CommandPress(x, y) => self.actions.origin = (*x, *y),
             Event::Drag(x, y) if let Some(Action::Row(node)) = self.held => {
-                let (a,b)=self.actions.origin;
-                if self.actions.drag.is_some()|| (x-a).hypot(y-b)>=4. {self.drag_tree(node,*x,*y);}
+                let (a, b) = self.actions.origin;
+                if self.actions.drag.is_some() || (x - a).hypot(y - b) >= 4. {
+                    self.drag_tree(node, *x, *y);
+                }
                 return true;
             }
             Event::Release if let Some(d) = self.actions.drag.take() => {
@@ -752,7 +823,9 @@ impl Shell {
         true
     }
     pub(super) fn tree_widgets(&mut self, list: &mut Vec<Widget>) {
-        if self.actions.expires.is_some_and(|t| t<=self.active.now){self.actions.end_offer()}
+        if self.actions.expires.is_some_and(|t| t <= self.active.now) {
+            self.actions.end_offer()
+        }
         let l = self.language();
         let a = &self.actions;
         let panel = &mut self.active.panel;
@@ -839,7 +912,9 @@ impl Shell {
                 list.push(w);
             }
         }
-        let message = a.bar(&self.active, self.tree.as_ref());
+        let message = a.bar(&self.active, self.tree.as_ref()).or_else(||{
+            (!self.side.visible && !a.ready.is_empty() && !self.active.confirming() && !self.active.retry && !self.active.lost_on_close && self.active.input.refused.is_empty()).then(||(m::done(l).to_owned(),Action::Label,""))
+        });
         status_widgets(list, &self.active.panel, self.side.visible, message);
     }
     fn drag_tree(&mut self, node: Id, x: f32, y: f32) {
@@ -928,31 +1003,39 @@ fn status_widgets(
         let x = if visible { 264. } else { 0. };
         let y = panel.height() - 30.;
         let button = if title.is_empty() { 0. } else { 132. };
-        let extra = matches!(action, Action::Restore|Action::Root|Action::Created(_));
-        let button = if extra { 108. } else {button};
-        let end=panel.width()-if extra{30.}else{0.};
+        let extra = matches!(action, Action::Restore | Action::Root | Action::Created(_));
+        let button = if extra { 108. } else { button };
+        let end = panel.width() - if extra { 30. } else { 0. };
         if extra {
-            let mut w=Widget::new(Action::EndOffer,Role::Button,m::dismiss(panel.lang),[end,y,30.,30.]);w.status=true;list.push(w);
+            let mut w = Widget::new(
+                Action::EndOffer,
+                Role::Button,
+                m::dismiss(panel.lang),
+                [end, y, 30., 30.],
+            );
+            w.status = true;
+            list.push(w);
         }
-        let space=end-x-button;
-        let state=panel.status_width(space);
-        let mut w=Widget::new(Action::Label,Role::Label,panel.status.as_str(),[x,y,state,30.]);
-        w.status=true;list.push(w);
+        let space = end - x - button;
+        let state = panel.status_width(space);
+        let mut w = Widget::new(
+            Action::Label,
+            Role::Label,
+            panel.status.as_str(),
+            [x, y, state, 30.],
+        );
+        w.status = true;
+        list.push(w);
         let mut label = Widget::new(
             Action::Label,
             Role::Label,
             text,
-            [x+state, y, space-state, 30.],
+            [x + state, y, space - state, 30.],
         );
         label.status = true;
         list.push(label);
         if button > 0. {
-            let mut w = Widget::new(
-                action,
-                Role::Button,
-                title,
-                [end - button, y, button, 30.],
-            );
+            let mut w = Widget::new(action, Role::Button, title, [end - button, y, button, 30.]);
             w.status = true;
             list.push(w)
         }

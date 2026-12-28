@@ -244,10 +244,22 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
-        if matches!(event,Event::Key(_)|Event::Mode(_)|Event::Command(_)|Event::Insert(_)|Event::Press(..)|Event::Middle(..)|Event::CommandPress(..)){
-            self.actions.interacted=true;self.actions.auto_open=None;
+        if matches!(
+            event,
+            Event::Key(_)
+                | Event::Mode(_)
+                | Event::Command(_)
+                | Event::Insert(_)
+                | Event::Press(..)
+                | Event::Middle(..)
+                | Event::CommandPress(..)
+        ) {
+            self.actions.interacted = true;
+            self.actions.auto_open = None;
         }
-        if matches!(event,Event::Insert(_)) && self.navigating(){self.missed(now)}
+        if matches!(event, Event::Insert(_)) && self.navigating() {
+            self.missed(now)
+        }
         if matches!(event, Event::Close) {
             self.quit(now);
             self.sync_ui();
@@ -308,7 +320,7 @@ impl Shell {
         let effect = self
             .poll_tabs(now, cx)
             .or_else(|| self.actions.edit.as_mut()?.effect())
-            .or_else(||std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
+            .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
         // At small widths the sidebar overlays the left part of the bar.
         if effect == Some(Effect::Stay) && self.active.panel.width() < 900. {
             self.side.visible = false;
@@ -403,15 +415,26 @@ impl Shell {
     pub fn refused(&self) -> impl ExactSizeIterator<Item = &str> {
         self.active.refused()
     }
-    fn missed(&mut self,now:u64){
-        self.actions.beep |= self.actions.last_beep.is_none_or(|t|now.saturating_sub(t)>400);
-        self.actions.last_beep=Some(now);
+    fn missed(&mut self, now: u64) {
+        self.actions.beep |= self
+            .actions
+            .last_beep
+            .is_none_or(|t| now.saturating_sub(t) > 400);
+        self.actions.last_beep = Some(now);
     }
     /// Route an input method call to its original target.
     pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
-        if id==self.target() && matches!(call,Call::Key|Call::Mark(..)|Call::Insert(..)|Call::Command(_)|Call::Unmark){
-            self.actions.interacted=true;self.actions.auto_open=None;
-            if matches!(call,Call::Insert(..)) && self.navigating(){self.missed(now)}
+        if id == self.target()
+            && matches!(
+                call,
+                Call::Key | Call::Mark(..) | Call::Insert(..) | Call::Command(_) | Call::Unmark
+            )
+        {
+            self.actions.interacted = true;
+            self.actions.auto_open = None;
+            if matches!(call, Call::Insert(..)) && self.navigating() {
+                self.missed(now)
+            }
         }
         if self.actions.edit.is_some() && id == self.target() {
             self.active.now = now;

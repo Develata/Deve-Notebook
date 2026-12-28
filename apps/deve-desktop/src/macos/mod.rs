@@ -282,11 +282,15 @@ impl View {
             123 if nav => Left,
             124 if nav => Right,
             _ => {
-                if nav && !cmd && !ctrl && event.characters().is_some_and(|s| !s.is_empty()) { self.drive(Some(Event::Insert(String::new()))); }
-                return nav
-            },
+                if nav && !cmd && !ctrl && event.characters().is_some_and(|s| !s.is_empty()) {
+                    self.drive(Some(Event::Insert(String::new())));
+                }
+                return nav;
+            }
         };
-        if event.isARepeat()&&!matches!(key,Up|Down|Left|Right){return true}
+        if event.isARepeat() && !matches!(key, Up | Down | Left | Right) {
+            return true;
+        }
         self.drive(Some(Event::Key(key)));
         true
     }
@@ -461,11 +465,11 @@ impl View {
             self.drive(Some(answer));
             return;
         }
-        if decision==Some(Effect::Beep){
+        if decision == Some(Effect::Beep) {
             if shown {
                 NSBeep()
             }
-            return
+            return;
         }
         if shown && let Some(effect) = decision {
             let app = NSApplication::sharedApplication(self.mtm());

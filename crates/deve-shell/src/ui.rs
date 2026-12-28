@@ -179,6 +179,11 @@ impl Shell {
         self.active.refresh(Scroll::Keep, false);
     }
     fn activate(&mut self, a: Action) {
+        if !matches!(a, Action::Root | Action::Dismiss)
+            && !matches!(a,Action::Row(id) if self.side.folder(id)&&self.restoring())
+        {
+            self.actions.cancel_destination();
+        }
         match a {
             Action::Tab(id) => self.open_tab(id, true),
             Action::Close(id) => self.close_tab(id),

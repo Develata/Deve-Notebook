@@ -386,8 +386,8 @@ impl Panel {
             layer.drawn = false;
         }
     }
-    pub(super) fn status_width(&self, space:f32)->f32{
-        (caption(&self.status,space,&mut self.resources.borrow_mut()).width()+16.).min(space)
+    pub(super) fn status_width(&self, space: f32) -> f32 {
+        (caption(&self.status, space, &mut self.resources.borrow_mut()).width() + 16.).min(space)
     }
     pub fn say(&mut self, s: String) {
         if self.status != s {
@@ -850,9 +850,21 @@ impl Panel {
             PanelId::Refusal => paint(&self.refusal.as_ref().unwrap().1, pixels)?,
             PanelId::Status => {
                 let mut right = frame.width - 12.;
-                let state=caption(&self.status, right-12., &mut self.resources.borrow_mut());
-                raster::label(&state,Point::new(12.,6.).unwrap(),SECONDARY,&mut self.resources.borrow_mut(),Target{width,height,scale,pixels,layer:Layer::Content})?;
-                let left=state.width()+30.;
+                let state = caption(&self.status, right - 12., &mut self.resources.borrow_mut());
+                raster::label(
+                    &state,
+                    Point::new(12., 6.).unwrap(),
+                    SECONDARY,
+                    &mut self.resources.borrow_mut(),
+                    Target {
+                        width,
+                        height,
+                        scale,
+                        pixels,
+                        layer: Layer::Content,
+                    },
+                )?;
+                let left = state.width() + 30.;
                 for text in [&self.position, "main"] {
                     if right <= left {
                         break;
