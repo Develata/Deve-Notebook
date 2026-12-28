@@ -1052,3 +1052,59 @@ fn only_a_durable_command_can_be_abandoned() {
         close(&mut s, task).await;
     })
 }
+#[test]
+fn link_ends_naming_before_sidebar_hides() {
+    run(async {
+        for width in [800., 960.] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut peer, _) = host.client().await;
+            let (doc,rev)=make_doc(&f,&mut peer,"start of a text that is long enough to pass the sidebar on its way to the [other](other) end\n\nx").await;
+            make(
+                &f,
+                &mut peer,
+                3,
+                NodeKind::Doc,
+                NodeId::ROOT,
+                "other",
+                &[rev],
+            )
+            .await;
+            let (app, task) = connected(&f);
+            let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+            settled(&mut s, "other").await;
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Resize(width, 640., 1.));
+            click(&mut s, 192., 55.);
+            s.handle(0, Event::Insert("half".into()));
+            assert!(s.naming());
+            let mut hit = None;
+            'search: for y in (40..400).step_by(5) {
+                for x in (268..width as i32).step_by(5) {
+                    s.handle(0, Event::Hover(x as f32, y as f32, true));
+                    if s.pointing() {
+                        hit = Some((x as f32, y as f32));
+                        break 'search;
+                    }
+                }
+            }
+            let (x, y) = hit.expect("link outside sidebar");
+            display(&mut s);
+            s.handle(1, Event::LinkDown(x, y, false));
+            s.handle(2, Event::LinkUp(x, y, true));
+            until(&mut s, |t, m| t.is_empty() && m == "Saved").await;
+            ime(&mut s, Call::Key);
+            commit(&mut s, " first line");
+            ime(&mut s, Call::Key);
+            key(&mut s, K::Enter);
+            assert!(read(&mut s).0.starts_with(" first line"));
+            assert!(!s.naming());
+            if !has(&mut s, Role::TreeItem, "other") {
+                click(&mut s, 92., 20.)
+            }
+            settled(&mut s, "half").await;
+            assert!(!has(&mut s, Role::TreeItem, "half first line"));
+            close(&mut s, task).await;
+        }
+    });
+}

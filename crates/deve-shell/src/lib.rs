@@ -334,6 +334,14 @@ impl Shell {
             self.sync_ui();
             return;
         }
+        // The link and the outline can both move focus or hide the
+        // sidebar before ordinary pointer dispatch reaches the tree.
+        if let Event::LinkDown(x, y, _) = event
+            && !self.leave_name(x, y)
+        {
+            self.sync_ui();
+            return;
+        }
         if self.outline_event(&event) {
             self.sync_ui();
             return;

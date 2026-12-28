@@ -656,7 +656,10 @@ impl Shell {
             original,
         });
     }
-    fn finish_name(&mut self, cancel: bool) -> bool {
+    pub(super) fn leave_name(&mut self, x: f32, y: f32) -> bool {
+        self.actions.edit.is_none() || (!self.active.panel.inside(x, y) && self.finish_name(false))
+    }
+    pub(super) fn finish_name(&mut self, cancel: bool) -> bool {
         let Some(edit) = &self.actions.edit else {
             return true;
         };
@@ -827,10 +830,7 @@ impl Shell {
                 self.finish_name(false);
             }
             Event::Press(x, y, ..) | Event::CommandPress(x, y) => {
-                if self.active.panel.inside(*x, *y) {
-                    return true;
-                }
-                return !self.finish_name(false);
+                return !self.leave_name(*x, *y);
             }
             Event::Insert(s) => {
                 self.name_input(Call::Insert(s.clone(), None));

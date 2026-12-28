@@ -84,6 +84,9 @@ impl Shell {
         self.active.refresh(Scroll::Keep, false);
     }
     fn go_heading(&mut self, i: usize) {
+        if !self.finish_name(false) {
+            return;
+        }
         if let Some(h) = self.active.panel.headings.get(i) {
             let start = h.range.start;
             self.hide_outline();

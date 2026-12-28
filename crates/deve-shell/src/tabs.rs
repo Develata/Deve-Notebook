@@ -185,6 +185,9 @@ impl Shell {
         if self.tabs.quitting.is_some() || self.active.leaving() || self.tabs.replacing {
             return;
         }
+        if !self.finish_name(false) {
+            return;
+        }
         if self.active.panel.width() < 900. {
             self.side.visible = false;
             self.active.panel.sidebar = false
