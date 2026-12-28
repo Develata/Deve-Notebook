@@ -20,6 +20,9 @@ struct State {
 }
 struct Entry {
     id: u64,
+    proof: bool,
+    connection: Option<(deve_model::SignerKey, bool, u64)>,
+    released: watch::Sender<()>,
     attempt: Arc<Attempt>,
     idle: Option<(u64, watch::Receiver<u64>)>,
     wake: Option<Waker>,
@@ -65,10 +68,67 @@ impl Places {
         })))
     }
     pub fn enter(&self) -> Option<Arc<Follower>> {
+        self.allocate(false, None)
+    }
+    pub fn proof(&self) -> Option<Arc<Follower>> {
+        self.allocate(true, None)
+    }
+    // Only overlapping opposite dials compete by key. A later reconnect
+    // from either direction supersedes an established attempt.
+    pub async fn replace(
+        &self,
+        proof: &Follower,
+        peer: deve_model::SignerKey,
+        preferred: bool,
+    ) -> Option<Arc<Follower>> {
+        let old = {
+            let state = self.0.lock().unwrap();
+            let old = state
+                .followers
+                .iter()
+                .find(|e| matches!(e.connection,Some((key,..)) if key==peer));
+            if let Some(e) = old {
+                let (_, winner, start) = e.connection?;
+                if proof.id < e.id
+                    && (winner && !preferred || winner == preferred && start > proof.id)
+                {
+                    return None;
+                }
+                e.attempt.cancel();
+                if let Some(w) = &e.wake {
+                    w.wake_by_ref()
+                }
+                Some(e.released.subscribe())
+            } else {
+                None
+            }
+        };
+        if let Some(mut done) = old {
+            let _ = done.changed().await;
+        }
+        self.allocate(false, Some((peer, preferred, proof.id)))
+    }
+    fn allocate(
+        &self,
+        proof: bool,
+        connection: Option<(deve_model::SignerKey, bool, u64)>,
+    ) -> Option<Arc<Follower>> {
         let mut state = self.0.lock().unwrap();
         state.next = state.next.checked_add(1)?;
         let id = state.next;
-        if state.followers.len() >= state.limit {
+        if let Some((peer, ..)) = connection
+            && state
+                .followers
+                .iter()
+                .any(|e| matches!(e.connection,Some((key,..)) if key==peer))
+        {
+            return None;
+        }
+        let proofs = state.followers.iter().filter(|e| e.proof).count();
+        if proof && proofs >= 4 {
+            return None;
+        }
+        if !proof && state.followers.len() - proofs >= state.limit {
             let (i, _) = state
                 .followers
                 .iter()
@@ -86,6 +146,9 @@ impl Places {
         }
         let attempt = Arc::new(Attempt::default());
         state.followers.push(Entry {
+            proof,
+            connection,
+            released: watch::channel(()).0,
             id,
             attempt: attempt.clone(),
             idle: None,
@@ -219,6 +282,37 @@ impl Drop for Ticket {
             .ticket = false;
         state.grant();
     }
+}
+#[test]
+fn replacement_and_proof_limit() {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let p = Places::new(1);
+            let proofs: Vec<_> = (0..4).map(|_| p.proof().unwrap()).collect();
+            assert!(p.proof().is_none());
+            let peer = deve_model::SignerKey([1; 32]);
+            let old = p.replace(&proofs[0], peer, false).await.unwrap();
+            let held = old.ticket(65537, false).unwrap();
+            let mut next = std::pin::pin!(p.replace(&proofs[1], peer, true));
+            poll_fn(|cx| {
+                assert!(next.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            assert!(old.attempt.cancelled());
+            drop(old);
+            poll_fn(|cx| {
+                assert!(next.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(held);
+            let winner = next.await.unwrap();
+            assert!(p.replace(&proofs[2], peer, false).await.is_none());
+            assert!(!winner.attempt.cancelled());
+        })
 }
 #[test]
 fn fifo_rights_and_last_owner() {

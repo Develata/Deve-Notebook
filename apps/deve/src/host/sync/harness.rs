@@ -40,6 +40,7 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 }
 mod faults;
 mod live;
+mod membership;
 mod turns;
 #[test]
 fn uncertain_peer_commit_stops_every_lane() {
@@ -635,7 +636,7 @@ impl Host {
         let engine =
             Engine::new(store, &path, 1 << 20, Box::new(key), Box::new(|| Some(42))).unwrap();
         let session = engine.open_session(host).unwrap();
-        let mut worker = Worker::start(
+        let worker = Worker::start_sync(
             engine,
             session,
             host,
@@ -647,9 +648,9 @@ impl Host {
                 log: None,
                 scope,
             },
+            resources,
         )
         .unwrap();
-        worker.sync = resources;
         Self {
             worker,
             retry: Default::default(),

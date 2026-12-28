@@ -1,6 +1,6 @@
 //! One Open, two independent flows. A borrowed future owns the entire
 //! connection so dropping it also drops partial input and pending replies.
-mod io;
+pub(super) mod io;
 use self::io::Port;
 use super::places::{Follower, Ticket};
 use super::{intake::Intake, scratch::Witness};
@@ -29,7 +29,7 @@ enum Exit {
     Displaced,
 }
 
-pub(super) struct Binding(Digest);
+pub(super) struct Binding(pub(super) Digest);
 #[cfg(all(test, feature = "testkit"))]
 impl Binding {
     pub fn fixture(n: u8) -> Self {
@@ -146,7 +146,7 @@ impl Session {
     }
     pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, stream: S) -> Result<()> {
         let last_read = Cell::new(tokio::time::Instant::now());
-        let mut socket = io::within(
+        let socket = io::within(
             5,
             Socket::upgrade(
                 io::Watched(stream, &last_read),
@@ -156,6 +156,30 @@ impl Session {
         )
         .await?
         .map_err(|_| Abort::Reset)?;
+        self.connected(socket, &last_read).await
+    }
+    pub(super) async fn connected<S: AsyncRead + AsyncWrite + Unpin>(
+        self,
+        mut socket: Socket<S>,
+        last_read: &Cell<tokio::time::Instant>,
+    ) -> Result<()> {
+        let attempt = &self.follower.attempt;
+        let mut changes = attempt.changes();
+        let mut withdrawn = std::pin::pin!(async {
+            if let Some(watch) = changes.as_mut() {
+                loop {
+                    attempt.allowed(|| ())?;
+                    if matches!(
+                        tokio::time::timeout(std::time::Duration::from_secs(1), watch.changed())
+                            .await,
+                        Ok(Err(_))
+                    ) {
+                        return Err(Abort::Authority);
+                    }
+                }
+            }
+            std::future::pending::<Result<Exit>>().await
+        });
         let remote = match self.local {
             EndPoint::Dialler => EndPoint::Acceptor,
             EndPoint::Acceptor => EndPoint::Dialler,
@@ -167,7 +191,7 @@ impl Session {
             let mut stopped = std::pin::pin!(opening.wait_for(|v| v.is_err()));
             let mut io = std::pin::pin!(io::pump(
                 &mut socket,
-                &last_read,
+                last_read,
                 &ports,
                 self.exchange(&ports),
                 &self
@@ -176,10 +200,23 @@ impl Session {
                 if stopped.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Err(Abort::Store));
                 }
+                if let Poll::Ready(r) = withdrawn.as_mut().poll(cx) {
+                    return Poll::Ready(r);
+                }
+                attempt.allowed(|| ())?;
                 io.as_mut().poll(cx)
             })
             .await
         };
+        attempt.allowed(|| ())?;
+        if attempt.lease.get().is_some() {
+            // With both lanes retired there is no further authenticated use.
+            return match result? {
+                Exit::Peer(r) => r,
+                Exit::Displaced => Err(Abort::Busy),
+                Exit::Local => Ok(()),
+            };
+        }
         self.follower.attempt.cancel();
         self.pool.cancel();
         let result = match result {
@@ -237,6 +274,7 @@ impl Session {
         };
         let pool = self.pool.clone();
         let reader = self.reader.clone();
+        self.follower.attempt.allowed(|| ())?;
         let (tip, cut) = subscribed(
             &self.tip,
             self.compare(move || Frozen::capture(&reader, &pool).map(Arc::new)),

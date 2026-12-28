@@ -303,9 +303,10 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         #[cfg(feature = "testkit")]
         scope: env.engine_scope,
     };
-    let mut worker = Worker::start(engine, session, host_key, &config, instance, services)
-        .map_err(|e| io_failure("Worker::start", e))?;
-    worker.sync = resources;
+    let mut worker = Worker::start_sync(
+        engine, session, host_key, &config, instance, services, resources,
+    )
+    .map_err(|e| io_failure("Worker::start", e))?;
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),

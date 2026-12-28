@@ -297,7 +297,7 @@ impl Port {
 // The codec hides control frames. Observe incoming bytes below it so
 // that pongs keep a queued or quiet connection alive. The separate
 // fixed deadlines for partial frames, pushes and assembly still apply.
-pub(super) struct Watched<'a, S>(pub S, pub &'a Cell<Instant>);
+pub(in crate::host::sync) struct Watched<'a, S>(pub S, pub &'a Cell<Instant>);
 use std::{pin::Pin, task::Context};
 impl<S: AsyncRead + Unpin> AsyncRead for Watched<'_, S> {
     fn poll_read(
@@ -378,7 +378,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 .is_ready();
         let quiet = pending.is_none() && ports.iter().all(|p| p.quiet(by));
         let parked = ports[0].parked.borrow();
-        let flushed = socket.poll_flush(cx);
+        let flushed = follower.attempt.allowed(|| socket.poll_flush(cx))?;
         follower.observe(
             quiet && !gap && parked.is_some() && flushed.is_ready(),
             parked.as_ref().unwrap_or(&session.tip),
@@ -394,7 +394,10 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 return Poll::Ready(Ok(Exit::Local));
             }
             if ping.as_mut().poll(cx).is_ready() {
-                socket.ping().map_err(|_| Abort::Reset)?;
+                follower
+                    .attempt
+                    .allowed(|| socket.ping())?
+                    .map_err(|_| Abort::Reset)?;
                 ping.as_mut()
                     .reset(Instant::now() + Duration::from_secs(10));
                 cx.waker().wake_by_ref();
@@ -407,7 +410,10 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                         if !(session.handoff)(&p) {
                             return Poll::Ready(Err(Abort::Reset));
                         }
-                        socket.start(&p).map_err(|_| Abort::Reset)?;
+                        follower
+                            .attempt
+                            .allowed(|| socket.start(&p))?
+                            .map_err(|_| Abort::Reset)?;
                         first = 1 - i;
                         cx.waker().wake_by_ref();
                         if !credit {
@@ -420,7 +426,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         }
         if pending.is_none()
             && ports.iter().all(|p| p.input.borrow().is_none())
-            && let Poll::Ready(input) = socket.poll_read(cx)
+            && let Poll::Ready(input) = follower.attempt.allowed(|| socket.poll_read(cx))?
         {
             let push = input.map_err(|e| match e {
                 ReadError::Abort(a) => a,
