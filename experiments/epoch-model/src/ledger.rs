@@ -1,5 +1,6 @@
 //! Draft 2. A book is a corpus of intrinsic candidates, never the set
 //! displayed at a replica. Only signed edges can contribute to validation.
+pub mod kept;
 use crate::{Kind::*, replay::Hot, *};
 
 type Letters = Vec<(Char, char, u8)>;
