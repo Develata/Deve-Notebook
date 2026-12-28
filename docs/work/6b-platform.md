@@ -189,7 +189,7 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_vm_pinyin` (`external`) | F6 | Pinyin composes inside the text in live mode, and its candidate window stands at the caret. | 6b-6 |
 | `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. A stalled connection does not delay another repository. | 6b-7 |
 | `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. | 6b-7 |
-| `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. | 6b-7 |
+| `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched. | 6b-7 |
 | `desktop_one_process` | F1 | A second process on the same state directory says that Deve is running and ends with code 1. | 6b-7 |
 | `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. Retry keeps the window appearance. | 6b-7 |
 | `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. | 6b-8 |

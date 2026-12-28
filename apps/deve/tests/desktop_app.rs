@@ -87,6 +87,43 @@ mod cases {
                 desktop_drafts();
                 Ok(())
             }),
+            Trial::test("desktop_logout_busy", || {
+                let (f, p, doc, _) = page();
+                let app = start(options(&f, &p, doc), &Rc::default());
+                settled(&app, "page.md");
+                app.insert("latest", None);
+                app.close();
+                assert!(app.logout_cancelled());
+                app.display();
+                let named = app.tree().nodes.iter().any(|(_, n)| {
+                    n.label()
+                        .is_some_and(|label| label.contains("Log out") && label.contains("page.md"))
+                });
+                until(&app, || app.done());
+                assert!(named, "refusing window must identify the busy text");
+                Ok(())
+            }),
+            Trial::test("desktop_newer_layout", || {
+                let (f, p, doc, _) = page();
+                let opts = options(&f, &p, doc);
+                let dir = opts.root.join("desktop");
+                fs::create_dir_all(&dir).unwrap();
+                common::mode(&dir, 0o700);
+                let file = dir.join("layout.json");
+                let bytes = br#"{"version":2,"unknown":true}"#;
+                fs::write(&file, bytes).unwrap();
+                let app = Application::new(opts, false, || 0).unwrap();
+                app.visibility(true, true, 1.);
+                wait(&app, Role::Button, "Open Folder…");
+                app.finder_path(&f.store);
+                until(&app, || app.inventoried());
+                let mut app = app;
+                app.pick(0);
+                close(app);
+                assert_eq!(fs::read(file).unwrap(), bytes);
+                assert!(!dir.join("layout.broken.json").exists());
+                Ok(())
+            }),
             Trial::test("desktop_layout", || {
                 desktop_layout();
                 Ok(())

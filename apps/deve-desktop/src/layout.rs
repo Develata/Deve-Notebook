@@ -19,7 +19,7 @@ const LIMIT: u64 = 1 << 20;
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
-    version: u8,
+    version: u64,
     pub windows: Vec<Window>,
     pub recent: Vec<(Id, Vec<u8>, u64)>,
 }
@@ -110,6 +110,9 @@ fn valid_path(bytes: &[u8]) -> bool {
         && !bytes.split(|b| *b == b'/').any(|c| c == b".." || c == b".")
 }
 impl Layout {
+    pub fn newer(&self) -> bool {
+        self.version > 1
+    }
     fn valid(&self) -> bool {
         let mut repos = BTreeSet::new();
         let mut recent = BTreeSet::new();
@@ -151,6 +154,19 @@ impl Layout {
                 .ok()?;
             if buf.len() as u64 > LIMIT {
                 return None;
+            }
+            // Probe the envelope before applying v1's strict field rules.
+            #[derive(Deserialize)]
+            struct Header {
+                version: u64,
+            }
+            if let Ok(Header { version }) = serde_json::from_slice(&buf)
+                && version > 1
+            {
+                return Some(Self {
+                    version,
+                    ..Self::default()
+                });
             }
             serde_json::from_slice::<Self>(&buf)
                 .ok()
@@ -220,6 +236,9 @@ impl Writer {
         writer
     }
     pub fn save(&self, layout: Layout, flush: bool) {
+        if layout.newer() {
+            return;
+        }
         *self.slot.lock().unwrap() = Some(layout);
         let _ = self.tx.send(flush);
     }
@@ -265,13 +284,22 @@ fn desktop_layout() {
     many.windows[0]
         .tabs
         .resize(1025, l.windows[0].tabs[0].clone());
-    let mut wrong = l.clone();
-    wrong.version = 2;
+    for bytes in [
+        br#"{"version":2,"new":true}"#.as_slice(),
+        br#"{"version":300,"windows":{}}"#,
+    ] {
+        fs::write(&file, bytes).unwrap();
+        let later = Layout::read(&dir);
+        assert!(later.windows.is_empty());
+        later.write(&dir).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert!(!dir.join("layout.broken.json").exists());
+    }
     let mut unsafe_path = l.clone();
     unsafe_path.windows[0].path = b"/../x".to_vec();
     for bytes in (0..b.len())
         .map(|i| b[..i].to_vec())
-        .chain([duplicate, many, wrong, unsafe_path].map(|bad| serde_json::to_vec(&bad).unwrap()))
+        .chain([duplicate, many, unsafe_path].map(|bad| serde_json::to_vec(&bad).unwrap()))
         .chain([vec![0; LIMIT as usize + 1], b"true".to_vec()])
     {
         fs::write(&file, &bytes).unwrap();

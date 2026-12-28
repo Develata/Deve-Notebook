@@ -8622,7 +8622,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_saved" }]
 
 [[flows]]
 id = "desktop_leave"
-outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning. Only a presented status bar counts as warning of an unconfirmed undo or redo."
+outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning. Only a presented status bar counts as warning of an unconfirmed undo or redo. Busy logout names the text or command in the refusing window."
 surface = "desktop"
 due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
@@ -8630,7 +8630,7 @@ quote = "Closing or quitting right after a key has the text in the document if t
 covers = ["desktop_leave"]
 state = "required"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }, { binary = "deve::desktop_app", test = "two_windows_vote" }, { binary = "deve::desktop_app", test = "two_windows_write" }]
+tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }, { binary = "deve::desktop_app", test = "two_windows_vote" }, { binary = "deve::desktop_app", test = "two_windows_write" }, { binary = "deve::desktop_app", test = "desktop_logout_busy" }]
 
 [[flows]]
 id = "desktop_text_client_trace"
@@ -8814,15 +8814,15 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_drafts" }]
 
 [[flows]]
 id = "desktop_layout"
-outcome = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
+outcome = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched."
 surface = "desktop"
 due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
+quote = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched."
 covers = ["desktop_layout"]
 state = "required"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }, { binary = "deve::desktop_app", test = "two_windows_duplicate" }]
+tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }, { binary = "deve::desktop_app", test = "two_windows_duplicate" }, { binary = "deve::desktop_app", test = "desktop_newer_layout" }]
 
 [[flows]]
 id = "desktop_one_process"

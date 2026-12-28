@@ -240,6 +240,7 @@
 "desktop.put" = "Put back"
 "desktop.anyway" = "Put back anyway"
 "desktop.copy_failed" = "Copy failed. Try again."
+"desktop.logout" = "Log out cancelled. Waiting for {name}"
 "desktop.copy" = "Copy"
 "desktop.discard" = "Discard"
 "desktop.forever" = "Discard for good"

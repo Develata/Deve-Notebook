@@ -59,7 +59,7 @@ impl Desktop {
     ) -> Result<Rc<Self>, &'static str> {
         let dir = network.options.root.join("desktop");
         let layout = Layout::read(&dir);
-        let arg = if network.options.store.as_os_str().is_empty() {
+        let arg = if layout.newer() || network.options.store.as_os_str().is_empty() {
             None
         } else {
             Some(network.identify(&network.options.store)?)
@@ -403,13 +403,21 @@ impl Desktop {
                 .is_none_or(|s| s.done && s.restart.is_none())
         }) {
             NSApplicationTerminateReply::TerminateNow
-        } else if windows.iter().any(|w| {
+        } else if let Some(busy) = windows.iter().find(|w| {
             w.view
                 .ivars()
                 .borrow()
                 .as_ref()
                 .is_some_and(|s| s.restart.is_some() || s.quitting)
         }) {
+            busy.view
+                .ivars()
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .shell
+                .logout_refused();
+            busy.view.setNeedsDisplay(true);
             NSApplicationTerminateReply::TerminateCancel
         } else {
             self.request(&windows[0].view, true);

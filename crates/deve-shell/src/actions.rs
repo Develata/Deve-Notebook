@@ -847,6 +847,28 @@ impl Shell {
         }
         true
     }
+    /// Identify the outstanding work when logout arrives during another close.
+    pub fn logout_refused(&mut self) {
+        let lang = self.language();
+        let name = if let Some((_, p)) = self.actions.pending.iter().find(|(_, p)| p.writing()) {
+            let (verb, name) = description(&p.cmd, lang, &self.side);
+            format!("{verb} · {name}")
+        } else {
+            let id = self
+                .tabs
+                .background
+                .iter()
+                .find(|(_, o)| o.waiting())
+                .map_or(self.doc, |(id, _)| *id);
+            if id == Id::ROOT {
+                msg::desktop::waiting(lang).into()
+            } else {
+                self.side.title(id)
+            }
+        };
+        self.actions.local = Some(msg::desktop::logout(lang, &name));
+        self.sync_ui();
+    }
     pub(super) fn tree_widgets(&mut self, list: &mut Vec<Widget>) {
         if self.actions.expires.is_some_and(|t| t <= self.active.now) {
             self.actions.end_offer()

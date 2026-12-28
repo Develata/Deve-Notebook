@@ -240,6 +240,7 @@
 "desktop.put" = "放回"
 "desktop.anyway" = "仍然放回"
 "desktop.copy_failed" = "复制失败，请重试。"
+"desktop.logout" = "已取消注销，正在等待“{name}”。"
 "desktop.copy" = "复制"
 "desktop.discard" = "丢弃"
 "desktop.forever" = "永久丢弃"

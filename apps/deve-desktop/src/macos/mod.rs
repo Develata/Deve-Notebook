@@ -1073,6 +1073,10 @@ impl Application {
     pub fn done(&self) -> bool {
         self.view.ivars().borrow().as_ref().unwrap().done
     }
+    /// Ask the hidden delegate, without sending a system termination request.
+    pub fn logout_cancelled(&self) -> bool {
+        self.desktop.terminating() == NSApplicationTerminateReply::TerminateCancel
+    }
     /// True after the initial inventory and queued changes have been delivered.
     pub fn inventoried(&self) -> bool {
         self.desktop.inventoried()
