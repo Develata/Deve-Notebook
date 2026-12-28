@@ -121,3 +121,72 @@ fn identity_names_and_start() {
     assert_eq!(wrong.rows[&8].targets, [(1, 0)]);
     assert_eq!(h.rows[&8].targets, [(1, 1)]);
 }
+
+// The five surviving mutations in the earlier selective-promise model.
+fn first() -> (Decision, Replica) {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Ins(0, "xλ"), 0));
+    let d = Decision::issue(&t.replica, 1, 1).unwrap();
+    let r = d.join(1, &t.replica.local).unwrap();
+    (d, r)
+}
+
+#[test]
+fn aware_still_needs_replay_coverage() {
+    let (_, mut r) = first();
+    let stale = Op::new(Ins(0, "ab"), 0).with(bit(1)).v2();
+    assert_eq!(r.receive(2, stale.into()), New(State::Pending));
+    assert_eq!(r.read().unwrap().main.string(), "xλ");
+}
+
+#[test]
+fn promised_reach_subtracts_the_known_floor() {
+    let (_, mut r) = first();
+    let y = Op::new(Ins(2, "yz"), 1).by(1, 2);
+    assert_eq!(r.receive(2, y.into()), New(State::Applied));
+    Promise::begin(&mut r, 5, 0).unwrap();
+    let z = Op::new(Ins(4, "στ"), bit(2)).with(bit(1)).v2();
+    assert_eq!(r.receive(3, z.into()), New(State::Applied));
+    let u = Op::new(Undo(1, 1), bit(3)).v2();
+    assert_eq!(r.receive(4, u.into()), New(State::Applied));
+    assert_eq!(r.hot.unwrap().rows[&4].reach, bit(3));
+}
+
+fn batch() -> Trace {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Ins(0, "xλ"), 0));
+    t.push(Op::new(Ins(2, "yz"), 1).by(1, 2));
+    t.push(Op::new(Undo(1, 2), bit(1)));
+    t.push(Op::new(Undo(1, 1), bit(2)));
+    t
+}
+
+#[test]
+fn only_the_last_target_crosses() {
+    let mut t = batch();
+    Promise::begin(&mut t.replica, 1, 0).unwrap();
+    let r = Op::new(Revert(12), bit(3));
+    assert_eq!(t.offer(r), New(State::Pending));
+}
+
+#[test]
+fn reload_preserves_both_revert_edges() {
+    let mut t = batch();
+    t.push(Op::new(Revert(12), bit(3)));
+    let d = Decision::issue(&t.replica, 5, 31).unwrap();
+    let fresh = d.join(5, &t.replica.local).unwrap();
+    let h = fresh.hot.unwrap();
+    assert_eq!(h.rows[&4].reach, 3);
+    assert_eq!(h.view(h.all).controls[&4].1, 3);
+}
+
+#[test]
+fn compare_image_even_before_local_pruning() {
+    let mut t = batch();
+    let mut d = Decision::issue(&t.replica, 4, 15).unwrap();
+    Promise::begin(&mut t.replica, 15, 0).unwrap();
+    // Same pixels, wrong intent index. Catch it even on the full arm.
+    d.image.facts.get_mut(&0).unwrap().payload = Payload::Primary(9);
+    assert!(d.install(&mut t.replica, false).is_none());
+    assert!(t.replica.promise.is_some());
+}
