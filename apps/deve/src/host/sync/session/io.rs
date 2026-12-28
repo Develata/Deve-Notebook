@@ -65,6 +65,7 @@ pub(super) struct Port {
     input: RefCell<Option<(u64, Body)>>,
     sent: Cell<u64>,
     ack: Cell<u64>,
+    lent_credit: Cell<bool>,
     // One deadline per uncredited message, bounded by the lane's 64 sizes.
     deadlines: RefCell<std::collections::VecDeque<Instant>>,
     parked: RefCell<Option<watch::Receiver<u64>>>,
@@ -86,6 +87,7 @@ impl Port {
             input: Default::default(),
             sent: Cell::new(0),
             ack: Cell::new(0),
+            lent_credit: Cell::new(false),
             deadlines: Default::default(),
             parked: Default::default(),
             gap: Cell::new(false),
@@ -174,19 +176,59 @@ impl Port {
         self.check.replace(Some(check));
         Ok(())
     }
-    fn complete(&self, cx: &mut Context<'_>) -> Result<()> {
+    // Do not let a credit for the borrowed lane stop the other lane's
+    // reads. Validate against actual handoffs, never the pending send.
+    fn credit(&self, peer: &EndPoint, p: Push) -> Result<()> {
+        let Push::Credit {
+            binding,
+            lane,
+            through,
+        } = &p
+        else {
+            return Err(Abort::Protocol);
+        };
+        if *binding != self.binding || lane != &self.source || *through > self.sent.get() {
+            return Err(Abort::Protocol);
+        }
+        if *through <= self.ack.get() {
+            return Ok(());
+        }
+        if let Some(lane) = self.lane.borrow_mut().as_mut() {
+            lane.receive(peer, &p)?;
+        } else {
+            self.lent_credit.set(true);
+        }
+        self.blocked.set(false);
+        self.deadlines
+            .borrow_mut()
+            .drain(..(*through - self.ack.get()) as usize);
+        self.ack.set(*through);
+        Ok(())
+    }
+    fn complete(&self, cx: &mut Context<'_>, peer: &EndPoint) -> Result<()> {
         let mut slot = self.check.borrow_mut();
         if let Some(rx) = slot.as_mut()
             && let Poll::Ready(answer) = Pin::new(rx).poll(cx)
         {
             *slot = None;
-            let done = answer.map_err(|_| Abort::Reset)??;
+            let mut done = answer.map_err(|_| Abort::Reset)??;
+            let credited = self.lent_credit.replace(false);
+            if credited {
+                done.lane.receive(
+                    peer,
+                    &Push::Credit {
+                        binding: self.binding,
+                        lane: self.source.clone(),
+                        through: self.ack.get(),
+                    },
+                )?;
+            }
             self.lane.replace(Some(done.lane));
             if done.incoming {
                 self.accept(done.push)?;
             } else {
                 self.checked.set(done.accepted);
-                self.blocked.set(!done.accepted);
+                self.blocked.set(!done.accepted && !credited);
                 self.out.replace(Some(done.push));
             }
         }
@@ -207,15 +249,7 @@ impl Port {
             Push::Data { m, body, .. } => {
                 self.input.replace(Some((m, body)));
             }
-            Push::Credit { through, .. } => {
-                if through > self.ack.get() {
-                    self.blocked.set(false);
-                    let count = (through - self.ack.get()) as usize;
-                    self.deadlines.borrow_mut().drain(..count);
-                    self.ack.set(through);
-                }
-            }
-            _ => return Err(Abort::Reset),
+            _ => return Err(Abort::Protocol),
         }
         Ok(())
     }
@@ -327,7 +361,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             return Poll::Ready(Ok(Exit::Displaced));
         }
         for port in ports {
-            port.complete(cx)?;
+            port.complete(cx, peer)?;
         }
         if let Poll::Ready(done) = work.as_mut().poll(cx) {
             return Poll::Ready(done.map(|_| Exit::Local));
@@ -403,13 +437,21 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 Push::Stop(_) => return Poll::Ready(Ok(Exit::Peer(Ok(())))),
                 Push::Abort(_, reason) => return Poll::Ready(Ok(Exit::Peer(Err(reason)))),
-                _ => pending = Some(push),
+                Push::Credit { ref lane, .. } => {
+                    ports[usize::from(lane != by)].credit(peer, push)?;
+                    cx.waker().wake_by_ref();
+                }
+                Push::Data { .. } => {
+                    // The idle snapshot above predates this read.
+                    follower.observe(false, &session.tip, cx.waker());
+                    pending = Some(push);
+                }
             }
         }
         if let Some(push) = pending.take() {
             let i = match &push {
-                Push::Data { lane, .. } | Push::Credit { lane, .. } => usize::from(lane != by),
-                _ => 0,
+                Push::Data { lane, .. } => usize::from(lane != by),
+                _ => unreachable!(),
             };
             let port = &ports[i];
             if port.lane.borrow().is_none() || port.checked.get() || port.input.borrow().is_some() {
@@ -431,4 +473,26 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         Poll::Pending
     })
     .await
+}
+
+#[test]
+fn credit_during_loan() {
+    let repo = crate::host::sync::scratch::support::repo("R1");
+    let port = Port::new([1; 32], EndPoint::Dialler, repo);
+    let _loan = port.lane.take();
+    let credit = |n, through| Push::Credit {
+        binding: [n; 32],
+        lane: EndPoint::Dialler,
+        through,
+    };
+    let peer = &EndPoint::Acceptor;
+    port.sent.set(2);
+    port.deadlines.borrow_mut().extend([Instant::now(); 2]);
+    assert_eq!(port.credit(peer, credit(1, 3)), Err(Abort::Protocol));
+    assert_eq!(port.credit(peer, credit(2, 1)), Err(Abort::Protocol));
+    for n in [1, 1, 2, 1] {
+        port.credit(peer, credit(1, n)).unwrap();
+    }
+    assert!(port.lent_credit.get() && port.deadlines.borrow().is_empty());
+    assert_eq!(port.ack.get(), 2);
 }

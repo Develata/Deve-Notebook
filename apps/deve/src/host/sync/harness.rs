@@ -665,7 +665,7 @@ impl Host {
 
 type GateState = (usize, bool, Option<Waker>);
 #[derive(Clone, Default)]
-struct Gate(Rc<RefCell<GateState>>);
+struct Gate(Rc<RefCell<GateState>>, Rc<std::cell::Cell<usize>>);
 impl Gate {
     fn set(&self, bytes: usize, cut: bool) {
         let wake = self.0.replace((bytes, cut, None)).2;
@@ -706,6 +706,10 @@ impl AsyncWrite for Link {
             return Poll::Pending;
         }
         let n = std::task::ready!(Pin::new(&mut this.0).poll_write(cx, &b[..gate.0.min(b.len())]))?;
+        // Count empty WebSocket ping frames even if data also flowed.
+        if n > 0 && b.first() == Some(&0x89) {
+            this.1.1.set(this.1.1.get() + 1);
+        }
         gate.0 -= n;
         Poll::Ready(Ok(n))
     }

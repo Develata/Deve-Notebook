@@ -52,6 +52,8 @@ fn stalled_merge_leaves_ping_and_other_follower_live() {
         let first = start(x, tx, false);
         let second = start(y, rx, true);
         assert_ne!(blocked.await.unwrap(), std::thread::current().id());
+        b.append(frame(support::World::build().get("g1"))).await;
+        observation(&mut left, false, 1).await;
         let (other, _) = a.session(EndPoint::Dialler, 2);
         tokio::time::pause();
         let (done, mut ready) = oneshot::channel();
@@ -71,12 +73,12 @@ fn stalled_merge_leaves_ping_and_other_follower_live() {
         }
         assert!(task.is_finished());
         task.await.unwrap();
-        let before = writes.0.borrow().0;
+        let before = writes.1.get();
         tokio::time::advance(Duration::from_secs(11)).await;
         for _ in 0..64 {
             tokio::task::yield_now().await;
         }
-        assert!(writes.0.borrow().0 < before);
+        assert!(writes.1.get() > before);
         assert!(!first.is_finished());
         tokio::time::resume();
         release.send(()).unwrap();
