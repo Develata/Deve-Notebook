@@ -38,10 +38,26 @@ impl Reader {
 }
 
 impl ReadCut<'_> {
-    /// Upper bound for history pages at this snapshot, across all targets.
-    pub fn history_rows(&self) -> Result<u64> {
-        use redb::ReadableTableMetadata;
-        Ok(self.rows[Tab::HistoryOrder].len()?)
+    /// The immutable local log position of a frozen admitted head.
+    pub fn sync_sequence(&self, target: Target, id: OpId) -> Result<u64> {
+        charge_rows(1);
+        self.rows
+            .record(&id)?
+            .filter(|r| r.header.target == target && r.state == State::Admitted)
+            .and_then(|r| r.seq)
+            .ok_or(StoreError::StoreCorrupt("sync log position"))
+    }
+
+    /// Read exactly one required admission. A missing row cannot end a scan.
+    pub fn sync_entry(&self, target: Target, seq: u64) -> Result<(u64, OpId)> {
+        use crate::store::{disk::log_key, probes::decode_kept};
+        charge_rows(2);
+        let row = self.rows.required(Tab::DagLog, &log_key(target, seq))?;
+        let id = decode_kept(self.versions, row.value())?.id;
+        if self.sync_sequence(target, id)? != seq {
+            return Err(StoreError::StoreCorrupt("sync log entry"));
+        }
+        Ok((command_cut::height(self.rows, id)?, id))
     }
 }
 

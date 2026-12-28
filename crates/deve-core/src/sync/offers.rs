@@ -2,7 +2,7 @@
 //! borrowed for sizing and copied only as selected parts leave.
 use super::{
     DeliveryPosition, Error, Frozen, IdSet, Reader, Result, Source, Target,
-    frozen::{name, position, snapshot, target, visiting},
+    frozen::{name, position, snapshot, target},
     receiver::{mask, positions},
     required,
     scratch::{Run, id_at, named},
@@ -21,7 +21,6 @@ impl Frozen {
     // appends. On exhaustion refuse to publish an incomplete scan.
     pub(super) fn scan(&self, diff: &super::frozen::Difference) -> Result<Run> {
         let mut out = IdSet::new(&self.pool);
-        let rows = self.reader.at_cut(|v| v.history_rows())?;
         let mut start = 0;
         let candidates = &diff.candidates;
         for _ in 0..candidates.len {
@@ -48,37 +47,25 @@ impl Frozen {
                 1 => Target::Tree,
                 _ => Target::Doc(NodeId(key[1..].try_into().unwrap())),
             };
-            let mut after = None;
-            let mut done = false;
-            for _ in 0..=rows / 256 {
-                let mut n = 0;
-                snapshot(&self.reader, |v| {
-                    let mut status = Ok(());
-                    v.visit_history(dag, after, |h, id| {
-                        n += 1;
-                        after = Some((h, id));
-                        let keep = visiting(
-                            &mut status,
-                            (|| {
-                                if self.heads.below(&v, range.clone(), id)?
-                                    && !diff.prefixes.covers(&v, id)?
-                                {
-                                    out.add(ordered(h, id))?;
-                                }
-                                Ok(())
-                            })(),
-                        )?;
-                        Ok(keep && n < 256)
-                    })?;
-                    status
-                })?;
-                if n < 256 {
-                    done = true;
-                    break;
-                }
+            // The last admission in this DAG cannot have a successor
+            // there at capture, so it is in the frozen cover (§2).
+            // Local seq only bounds enumeration. Sort by full L height.
+            let mut last = 0;
+            for i in range {
+                let id = name(self.heads.get(i)?);
+                last = last.max(self.reader.at_cut(|v| v.sync_sequence(dag, id))?);
             }
-            if !done {
-                return Err(Error::Limit);
+            for first in (0..=last).step_by(256) {
+                snapshot(&self.reader, |v| {
+                    for seq in first..=last.min(first.saturating_add(255)) {
+                        self.pool.check()?;
+                        let (h, id) = v.sync_entry(dag, seq)?;
+                        if !diff.prefixes.covers(&v, id)? {
+                            out.add(ordered(h, id))?;
+                        }
+                    }
+                    Ok(())
+                })?;
             }
         }
         out.sorted()

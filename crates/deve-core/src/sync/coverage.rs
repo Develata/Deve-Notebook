@@ -248,3 +248,197 @@ fn cancel_during_capture() {
     assert!(worst <= 256);
     a.reader().at_cut(|v| v.delivery_position()).unwrap();
 }
+
+fn sign(op: &deve_model::Op, by: &str) -> (OpId, Vec<u8>) {
+    let body = encode(op);
+    (
+        op_id(&body),
+        encode_frame(&body, &sign_op(&seed(by), &body)),
+    )
+}
+fn base(w: &World, n: usize) -> Vec<Vec<u8>> {
+    let mut out = vec![encode_frame(&w.get("g1").body, &w.get("g1").signature)];
+    let mut last: Option<OpId> = None;
+    for i in 0..n as u64 {
+        let mut op = w.get("c0").op.clone();
+        op.intent = IntentId::from_u64(200_000 + 2 * i);
+        op.parents = last.into_iter().collect();
+        let Payload::Move(m) = &mut op.payload else {
+            unreachable!()
+        };
+        m.name = format!("b{i}.md");
+        let (id, f) = sign(&op, "D1");
+        last = Some(id);
+        out.push(f);
+        let mut t = w.get("t0").op.clone();
+        t.target = Target::Doc(NodeId(id.0));
+        t.intent = IntentId::from_u64(200_001 + 2 * i);
+        t.auth_deps = [id].into();
+        out.push(sign(&t, "D1").1);
+    }
+    out
+}
+fn load(s: &mut Store, f: &[Vec<u8>]) {
+    s.set_shadow_oracle(false);
+    for b in f.chunks(200) {
+        s.deliver_batch(&b.iter().map(Vec::as_slice).collect::<Vec<_>>(), &|| None)
+            .unwrap();
+    }
+}
+#[test]
+fn sixteen_missing_among_equal_heads() {
+    let w = World::build();
+    for (n, d) in [(400, 16), (800, 16), (1600, 16), (3200, 16)] {
+        let (_da, mut a) = create(Default::default());
+        let (_db, mut b) = create(Default::default());
+        let f = base(&w, n);
+        load(&mut a, &f);
+        load(&mut b, &f);
+        let mut p = {
+            let r = a.reader();
+            let c = Frozen::capture(&r, &Scratch::new(1 << 22, 1 << 28, Memory)).unwrap();
+            c.heads.get(c.heads.len / 2).unwrap()
+        };
+        let doc = NodeId(frozen::target(p)[1..].try_into().unwrap());
+        let mut edits = vec![];
+        for i in 0..d as u64 {
+            let mut op = w.get("tX").op.clone();
+            op.target = Target::Doc(doc);
+            op.intent = IntentId::from_u64(900_000 + i);
+            op.parents = [frozen::name(p)].into();
+            let (id, fr) = sign(&op, "D1");
+            p = frozen::head(frozen::target(p), id);
+            edits.push(fr);
+        }
+        load(&mut a, &edits);
+        let s = Scratch::new(1 << 22, 1 << 28, Memory);
+        let x = Arc::new(Frozen::capture(&a.reader(), &s).unwrap());
+        let y = Arc::new(Frozen::capture(&b.reader(), &s).unwrap());
+        let (mut rx, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
+        let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
+        let mut reply = rx.answer(&dir).unwrap();
+        let mut hint = None;
+        for _ in 0..200 {
+            let m = tx.advance(reply.as_ref()).unwrap();
+            if matches!(m, Body::Boundary { .. }) {
+                reset();
+                hint = Some(rx.boundary(&m).unwrap());
+                break;
+            }
+            reply = rx.answer(&m).unwrap();
+        }
+
+        let (rows, reach) = counts();
+        let hint_reads = rows + reach;
+        reset();
+        let mut versions = Bytes(vec![0; 8192]);
+        versions.0[0] = 2;
+        let plan = tx.plan(&hint.unwrap(), &versions, 256, 2 << 20).unwrap();
+        let (rows, reach) = counts();
+        let plan_reads = rows + reach;
+        println!("n={n} hint {hint_reads} plan {plan_reads}");
+        assert!(hint_reads.max(plan_reads) < 16 * n as u64);
+        assert!(plan.slots.len >= 16);
+    }
+}
+
+#[test]
+fn appends_cannot_starve_the_scan() {
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+    #[derive(Clone)]
+    struct Typing {
+        store: Arc<Mutex<Option<Store>>>,
+        queue: Arc<Mutex<Vec<Vec<u8>>>>,
+        n: Arc<AtomicUsize>,
+    }
+    struct T(Typing, Vec<Block>);
+    impl Spill for Typing {
+        fn open(&self) -> Result<Box<dyn Tape>> {
+            Ok(Box::new(T(self.clone(), vec![])))
+        }
+    }
+    impl Tape for T {
+        fn append(&mut self, b: &Block) -> Result<()> {
+            self.1.push(*b);
+            // One keystroke per so many scratch blocks.
+            if self.0.n.fetch_add(1, Relaxed) % 8 == 7
+                && let Some(s) = self.0.store.lock().unwrap().as_mut()
+                && let Some(f) = self.0.queue.lock().unwrap().pop()
+            {
+                s.deliver(&f, &|| None).unwrap();
+            }
+            Ok(())
+        }
+        fn read(&self, i: usize) -> Result<Block> {
+            Ok(self.1[i])
+        }
+    }
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    a.set_shadow_oracle(false);
+    let mut frames = vec![encode_frame(&w.get("g1").body, &w.get("g1").signature)];
+    let mut last = w.id("g1");
+    for i in 0..1200u64 {
+        let mut op = w.get("AN3").op.clone();
+        op.intent = IntentId::from_u64(500_000 + i);
+        op.auth_deps = [last].into();
+        let (id, f) = sign(&op, "D1");
+        last = id;
+        frames.push(f);
+    }
+    load(&mut a, &frames[..500]);
+    let store = Arc::new(Mutex::new(None));
+    let typing = Typing {
+        store: store.clone(),
+        queue: Arc::new(Mutex::new(frames[500..].iter().rev().cloned().collect())),
+        n: Arc::default(),
+    };
+    let s = Scratch::new(0, 1 << 28, typing.clone());
+    let quiet = Scratch::new(1 << 20, 1 << 24, Memory);
+    let x = Arc::new(Frozen::capture(&a.reader(), &s).unwrap());
+    let y = Arc::new(Frozen::capture(&b.reader(), &quiet).unwrap());
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x, &y.cut(), None, 256).unwrap();
+    let mut reply = rx.answer(&dir).unwrap();
+    let mut hint = None;
+    for _ in 0..8 {
+        let m = tx.advance(reply.as_ref()).unwrap();
+        if matches!(m, Body::Boundary { .. }) {
+            hint = Some(rx.boundary(&m).unwrap());
+            break;
+        }
+        reply = rx.answer(&m).unwrap();
+    }
+    *store.lock().unwrap() = Some(a);
+    let got = tx.plan(
+        &hint.unwrap(),
+        &{
+            let mut v = Bytes(vec![0; 8192]);
+            v.0[0] = 2;
+            v
+        },
+        256,
+        2 << 20,
+    );
+    let typed = 701 - typing.queue.lock().unwrap().len();
+    println!(
+        "500 rows frozen, {typed} appended meanwhile: {:?}",
+        got.as_ref().map(|p| p.slots.len).map_err(|e| e.to_string())
+    );
+    assert!(typed > 500);
+    assert_eq!(got.unwrap().slots.len, 500);
+}
+
+#[test]
+fn scan_cannot_accept_a_short_prefix() {
+    let (_d, mut a) = create(Default::default());
+    let w = World::build();
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    let s = Scratch::new(4096, 1 << 23, Memory);
+    let x = Frozen::capture(&a.reader(), &s).unwrap();
+    let diff = x.difference(&s.run()).unwrap();
+    a.test_remove_log(w.get("t0").op.target, 0).unwrap();
+    assert!(matches!(x.scan(&diff), Err(Error::Store(_))));
+}

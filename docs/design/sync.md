@@ -177,7 +177,11 @@ This costs two ledger reads per K member plus distinct trie nodes, then two
 per candidate membership, independent of K width. Large cross-DAG histories
 can have more trie nodes than heads. Binary scratch merges cost extra local
 I/O. Scratch::cancel interrupts run reads and growth in both directions.
-Scan reads at most 256 history rows per snapshot.
+Scan enumerates at most 256 required dag_log frames per snapshot. In each
+differing DAG its last frozen admission is maximal in that slice, hence in
+its cover. The maximum head seq bounds the exact immutable log prefix even
+under low-height appends. This reads frames instead of history keys and
+uses seq only to enumerate. Output still sorts by (full L height, ID).
 Follow reads at most 256 admission headers per snapshot and revalidates the
 whole row fingerprint on every slice. A concurrent eviction invalidates the
 attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows
