@@ -431,7 +431,7 @@ fn every_scratch_access_or_cancel() {
     for fail in 0..steps {
         let pool = Scratch::new(0, 1 << 22, Fail(Arc::default(), fail));
         assert!(
-            matches!(run(&pool, usize::MAX), Err(Error::Io(_))),
+            matches!(run(&pool, usize::MAX), Err(Error::Reset)),
             "failure {fail}"
         );
         assert_eq!(pool.usage(), (0, 0, 0));

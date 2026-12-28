@@ -147,6 +147,14 @@ impl Drop for Run {
     }
 }
 
+// A spill implementation cannot signal a failure of the ledger.
+fn spill_error(e: Error) -> Error {
+    match e {
+        Error::Limit => Error::Limit,
+        _ => Error::Reset,
+    }
+}
+
 impl Run {
     fn free_ram(&mut self) {
         self.ram = Vec::new();
@@ -170,17 +178,21 @@ impl Run {
                 self.charge = Some(charge);
             } else {
                 self.reserve_disk(next)?;
-                self.file = Some(self.pool.0.spill.open()?);
+                self.file = Some(self.pool.0.spill.open().map_err(spill_error)?);
                 for b in &self.ram {
                     self.pool.check()?;
-                    self.file.as_mut().unwrap().append(b)?;
+                    self.file.as_mut().unwrap().append(b).map_err(spill_error)?;
                 }
                 self.free_ram();
             }
         }
         if self.file.is_some() {
             self.reserve_disk(next)?;
-            self.file.as_mut().unwrap().append(&block)?;
+            self.file
+                .as_mut()
+                .unwrap()
+                .append(&block)
+                .map_err(spill_error)?;
         } else {
             self.ram.push(block);
         }
@@ -211,7 +223,7 @@ impl Run {
             return Err(Error::Invalid);
         }
         match &self.file {
-            Some(f) => f.read(i),
+            Some(f) => f.read(i).map_err(spill_error),
             None => Ok(self.ram[i]),
         }
     }

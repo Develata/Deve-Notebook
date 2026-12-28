@@ -143,8 +143,8 @@ from the same open instance. Following validates whole commits before filtering.
 Scratch supplies append-only runs and membership by handle. The host owns private
 temporary files and verifies each block before use. Charge memory and disk before
 growth, including both merge inputs and output, until drop deletes storage.
-Exhaustion, damaged scratch and cancellation discard the attempt. Ledger errors
-return through the reader gate. No scratch survives as a cursor.
+Exhaustion, damaged scratch and cancellation discard the attempt. Exhaustion gives Limit, missing or
+damaged blocks give Reset. Only ledger errors return through the reader gate. No scratch survives as a cursor.
 
 Prepare Files once under the store lock and clone it for every follower.
 Its startup callback reports only the retained count or the reason sync is
