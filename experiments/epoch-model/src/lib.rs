@@ -66,6 +66,8 @@ pub struct Op {
     pub parents: Set,
     pub auth: Set,
     pub author: u8,
+    pub signer: u8,
+    pub grant_author: Option<u8>,
     pub intent: u8,
     pub proposal: bool,
     pub version: u8,
@@ -96,6 +98,16 @@ impl Op {
             parents: if repo { 0 } else { base },
             auth: if repo { base } else { 0 },
             author: 1,
+            signer: if matches!(kind, Grant(..) | Revoke(_)) {
+                0
+            } else {
+                1
+            },
+            grant_author: if let Grant(w, _) = kind {
+                Some(w)
+            } else {
+                None
+            },
             intent: 1,
             proposal: false,
             version,
@@ -105,7 +117,12 @@ impl Op {
     }
     pub fn by(mut self, a: u8, k: u8) -> Self {
         self.author = a;
+        self.signer = a;
         self.intent = k;
+        self
+    }
+    pub fn signed(mut self, w: u8) -> Self {
+        self.signer = w;
         self
     }
     pub fn with(mut self, auth: Set) -> Self {
@@ -144,7 +161,6 @@ pub enum Error {
     Branch,
     Dependency,
     Structure,
-    Reserved,
 }
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct View {

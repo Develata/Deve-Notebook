@@ -94,7 +94,7 @@ impl Epoch {
             return Err(Error::Structure);
         };
         let deps = o.deps();
-        if (fault != Fault::NoOwner && o.author != 0) || rule == Rule::Unsealed {
+        if (fault != Fault::NoOwner && o.signer != 0) || rule == Rule::Unsealed {
             return Err(Error::Unauthorized);
         }
         if cut & !h.rows[&i].ledger != 0
@@ -125,9 +125,9 @@ impl Epoch {
                     if row.op.deps() == heads
                         || (fault == Fault::WrongHeads && row.ledger == cut) =>
                 {
-                    votes |= bit(row.op.author as Id);
+                    votes |= bit(row.op.signer as Id);
                 }
-                Receipt if row.op.author == ARCHIVIST && cut & !row.ledger == 0 => receipt = true,
+                Receipt if row.op.signer == ARCHIVIST && cut & !row.ledger == 0 => receipt = true,
                 _ => (),
             }
         }

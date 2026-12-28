@@ -49,7 +49,9 @@ impl Writer {
     // In particular an ordinary anchor cannot be exempted retroactively.
     pub fn can_vote(&self, h: &Hot, private: Set, f: Set, rule: Rule) -> bool {
         let shown = self.shown | self.committed;
-        shown & private == 0
+        f & !h.all == 0
+            && h.close(f) == f
+            && shown & private == 0
             && shown & !f == 0
             && private & !eligible(h, f, rule, Fault::None) == 0
             && ids(private).all(|i| {
@@ -87,7 +89,11 @@ impl Writer {
     }
     // Check at enqueue, also on another window's delayed callback.
     pub fn enqueue(&mut self, h: &Hot, rule: Rule, i: Id) -> bool {
-        if self.uncertain || eligible(h, self.floor, rule, Fault::None) & bit(i) == 0 {
+        if self.uncertain
+            || (self.floor | bit(i)) & !h.all != 0
+            || self.floor & bit(i) != 0
+            || eligible(h, self.floor, rule, Fault::None) & bit(i) == 0
+        {
             return false;
         }
         self.outbox |= bit(i);
@@ -98,6 +104,7 @@ impl Writer {
         if self.uncertain
             || subscription != self.round
             || (self.floor | self.shown) & !v != 0
+            || v & !h.all != 0
             || h.close(v) != v
             || v & !eligible(h, self.floor, rule, Fault::None) != 0
         {
@@ -143,15 +150,15 @@ impl Writer {
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Rejoin<'a> {
-    Exact(FrameId),
+    Exact(Id),
     Review {
-        source: FrameId,
+        source: Id,
         base: &'a str,
         end: &'a str,
     },
-    Waiting(FrameId),
+    Waiting(Id),
 }
-type FrameId = Id;
+
 pub fn rejoin<'a>(i: Id, complete: bool, snapshots: Option<(&'a str, &'a str)>) -> Rejoin<'a> {
     if complete {
         Rejoin::Exact(i)

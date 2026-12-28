@@ -155,11 +155,12 @@ impl Replica {
         if op.version > self.version {
             return Reply::UnknownRules;
         }
-        if (op.version == 1
-            && matches!(
-                op.kind,
-                Seal { .. } | Receipt | Barrier | Adopt(_) | Anchor(_, Some(_))
-            ))
+        if op.version == 0
+            || (op.version == 1
+                && matches!(
+                    op.kind,
+                    Seal { .. } | Receipt | Barrier | Adopt(_) | Anchor(_, Some(_))
+                ))
             || op.parents & op.auth != 0
             || matches!(op.kind, Ins(_, "") | Del(_, 0) | Revert(0))
         {

@@ -194,6 +194,7 @@ fn v1() {
             layer = next;
         }
     }
+    assert_eq!(seen, 149);
     println!("v1 agreement: {seen} valid nonempty prefixes");
 }
 #[test]

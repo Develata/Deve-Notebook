@@ -237,10 +237,13 @@ impl Hot {
             _ => (),
         }
         // None means pre-authorized in this slice. A named grant binds
-        // one signer-author, both branches and a variable undo level.
+        // one signer to one author, both branches and an undo level.
+        if matches!(op.kind, Grant(..) | Revoke(_)) && op.signer != 0 {
+            return Err(E::Unauthorized);
+        }
         if let Some(g) = op.grant
             && (ledger & bit(g) == 0
-                || !matches!(self.rows[&g].op.kind,Grant(a,wide) if a==op.author && (wide||!any))
+                || !matches!(self.rows[&g].op.kind,Grant(a,wide) if a==op.signer && self.rows[&g].op.grant_author==Some(op.author) && (wide||!any))
                 || ids(ledger).any(|j| self.rows[&j].op.kind == Revoke(g)))
         {
             return Err(E::Unauthorized);

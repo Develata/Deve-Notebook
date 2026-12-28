@@ -169,3 +169,27 @@ fn ancestor_fork_after_reclamation() {
         );
     }
 }
+#[test]
+fn incomplete_remote_base() {
+    let mut w = Writer::default();
+    let t = Trace::new(Rule::Ledger);
+    assert!(!w.display(t.h(), t.replica.rule, None, 1));
+    w.floor = 1;
+    assert!(!w.enqueue(t.h(), t.replica.rule, 0));
+}
+#[test]
+fn same_signer_distinct_authors() {
+    let mut t = Trace::new(Rule::Ledger);
+    let mut g = Op::new(Grant(1, false), 0);
+    t.push(g);
+    g.grant_author = Some(2);
+    assert_eq!(t.offer(g.signed(1)), New(Rejected(Error::Unauthorized)));
+    t.push(g);
+    t.push(Op::new(Revoke(0), 1));
+    let m = t.seal();
+    assert_eq!(t.log[m].votes, bit(1));
+    let agent = Op::new(Ins(0, "a"), 0).with(bit(m)).by(2, 1).under(2).v2();
+    assert_eq!(t.offer(agent), New(Rejected(Error::Unauthorized)));
+    t.push(agent.signed(1));
+    assert_eq!(t.replica.read().unwrap().main.text[0].2, 2);
+}
