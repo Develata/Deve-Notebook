@@ -354,6 +354,29 @@ fn records(f: &Fixture) -> usize {
         .len()
 }
 #[test]
+fn stay_keeps_open_tabs() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (mut s, t) = window(&f, doc);
+        active_tab(&mut s, "page.md").await;
+        key(&mut s, K::Sidebar);
+        widget(&mut s, Role::TreeItem, "page.md").await;
+        let home = f.base.path().join("client");
+        common::mode(&home, 0o500);
+        new(&mut s, false, "given");
+        s.handle(0, Event::Close);
+        assert_eq!(decision(&mut s, 0).await, Effect::Stay);
+        common::mode(&home, 0o700);
+        assert!(has(&mut s, Role::Tab, "page.md"));
+        assert_eq!(read(&mut s).0, "body");
+        display(&mut s);
+        close(&mut s, t).await;
+    })
+}
+#[test]
 fn quit_names_each_failed_tree_write() {
     use common::relay::{Fate, behind, method};
     run(async {
@@ -411,7 +434,8 @@ fn quit_names_each_failed_tree_write() {
                 s.handle(10000, Event::Close);
                 assert_eq!(decision(&mut s, 10000).await, Effect::Stay);
                 let warning = if abandon { "Do Not Wait" } else { "New" };
-                assert!(s.panels()[PanelId::Sidebar as usize].frame.is_none());
+                let side = s.panels()[PanelId::Sidebar as usize].frame.unwrap();
+                assert!(side.y + side.height <= 610.);
                 assert!(
                     s.accessibility()
                         .nodes

@@ -161,6 +161,7 @@ struct Opening {
     input: ime::Input,
     document: Option<Document>,
     closing: Option<Closing>,
+    hold_close: bool,
     leave_by: Option<u64>,
     warned: Option<deve_editor::EditId>,
     warning_shown: bool,
@@ -363,10 +364,6 @@ impl Shell {
             .or_else(|| self.links.external.take().map(Effect::Open))
             .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
         self.follow_fragment();
-        // At small widths the sidebar overlays the left part of the bar.
-        if effect == Some(Effect::Stay) && self.active.panel.width() < 900. {
-            self.side.visible = false;
-        }
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
@@ -562,9 +559,11 @@ impl Shell {
             .next_wake()
             .into_iter()
             .chain(self.tabs.wake())
-            .chain(self.tabs.quitting.filter(|_| {
-                self.doc == Id::ROOT && self.tabs.background.is_empty() && self.actions.writing()
-            }))
+            .chain(
+                self.tabs
+                    .quitting
+                    .filter(|end| self.actions.writing() && self.active.now < *end),
+            )
             .chain(self.actions.wake(self.active.now))
             .min()
     }
@@ -597,6 +596,7 @@ impl Opening {
             panel,
             editor: None,
             closing: None,
+            hold_close: false,
             leave_by: None,
             warned: None,
             warning_shown: false,
@@ -662,7 +662,7 @@ impl Opening {
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
-        if self.closing.is_some() || self.stopped {
+        if self.closing.is_some() || self.stopped || self.hold_close && !self.waiting() {
             return self.idle_at;
         }
         [
@@ -883,14 +883,25 @@ impl Opening {
         self.idle_at = Some(now.saturating_add(10_000));
     }
 
-    fn try_close(&mut self) {
-        let Some(end) = self.leave_by else { return };
-        if self.now < end
+    fn waiting(&self) -> bool {
+        self.leave_by.is_some_and(|end| self.now < end)
             && !self.failed
             && self
                 .editor
                 .as_ref()
                 .is_some_and(|e| e.may_change().is_ok() && e.pending().next().is_some())
+    }
+    fn try_close(&mut self) {
+        if self.leave_by.is_none() || self.waiting() {
+            return;
+        }
+        if self.hold_close
+            && !self.lost_on_close
+            && self
+                .editor
+                .as_ref()
+                .and_then(outstanding)
+                .is_none_or(|p| self.warned == Some(p) && self.warning_shown)
         {
             return;
         }

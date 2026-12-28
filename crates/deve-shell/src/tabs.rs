@@ -303,6 +303,7 @@ impl Shell {
         }
         for o in self.openings() {
             if !o.leaving() {
+                o.hold_close = true;
                 o.handle(now, Event::Close)
             }
         }
@@ -348,7 +349,39 @@ impl Shell {
             let empty = Opening::new(None, self.active.panel.resources.clone(), self.language());
             self.switch(Id::ROOT, empty);
         }
+        // The same second pays for both waits. Keep every opening live until
+        // neither a history command nor a tree write needs a decision.
+        if let Some(deadline) = self.tabs.quitting
+            && refused.is_none()
+            && !self.openings().any(|o| o.waiting())
+        {
+            match self
+                .actions
+                .leave(self.language(), &self.side, now >= deadline)
+            {
+                Some(Effect::Stay) => {
+                    refused = Some(self.doc);
+                    self.active.panel.damage(PanelId::Status);
+                }
+                Some(Effect::Quit) => {
+                    for o in self.openings().filter(|o| o.hold_close) {
+                        o.hold_close = false;
+                        o.try_close();
+                        cx.waker().wake_by_ref();
+                    }
+                    if self.sub_count() == 0 {
+                        return Some(Effect::Quit);
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Some(id) = refused {
+            for o in self.openings().filter(|o| o.hold_close) {
+                o.hold_close = false;
+                o.leave_by = None;
+                o.say();
+            }
             self.tabs.quitting = None;
             self.tabs.replacing = false;
             self.tabs.pending = None;
@@ -361,18 +394,7 @@ impl Shell {
             self.focus_control(None);
             effect = Some(Effect::Stay);
         }
-        if let Some(deadline) = self.tabs.quitting {
-            if self.sub_count() == 0 {
-                let result = self
-                    .actions
-                    .leave(self.language(), &self.side, now >= deadline);
-                if result == Some(Effect::Stay) {
-                    self.tabs.quitting = None;
-                    self.active.panel.damage(PanelId::Status);
-                }
-                return result;
-            }
-        } else {
+        if self.tabs.quitting.is_none() {
             if self.doc == Id::ROOT && self.tabs.pending.is_none() {
                 self.tabs.pending = self
                     .tabs

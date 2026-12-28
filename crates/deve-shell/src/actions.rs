@@ -245,6 +245,14 @@ impl Actions {
         tree: Option<&deve_client::Tree>,
     ) -> Option<(String, Action, &'static str)> {
         let l = opening.lang;
+        // An explicit close request queues behind a document warning.
+        // Once that frame was seen, show both or neither can be accepted.
+        if self.notices.front().is_some_and(|n| n.asking)
+            && (!opening.confirming() || opening.warning_shown)
+            && !opening.lost_on_close
+        {
+            return self.message(l, opening.now);
+        }
         if opening.retry
             || opening.lost_on_close
             || opening.confirming()
@@ -877,13 +885,13 @@ impl Shell {
                 } else {
                     continue;
                 };
-                if y + 26. > panel.height() {
+                if y + 26. > panel.height() - 30. {
                     continue;
                 }
                 for w in list.iter_mut().filter(|w| w.rect.y >= y) {
                     w.rect.y += 26.;
                 }
-                list.retain(|w| w.rect.y + w.rect.height <= panel.height());
+                list.retain(|w| w.rect.y + w.rect.height <= panel.height() - 30.);
                 let mut w = Widget::new(
                     Action::Label,
                     Role::Label,
@@ -898,13 +906,13 @@ impl Shell {
                 if let Some(w) = list.iter().find(|w| w.action == Action::Row(edit.node)) {
                     y = w.rect.y + if edit.create.is_some() { 26. } else { 0. }
                 }
-                y = y.min(panel.height() - 32.);
+                y = y.min(panel.height() - 30. - 32.);
                 if edit.create.is_some() {
                     for w in list.iter_mut().filter(|w| w.rect.y >= y) {
                         w.rect.y += 26.;
                     }
                 }
-                list.retain(|w| w.rect.y + w.rect.height <= panel.height() && w.rect.y != y);
+                list.retain(|w| w.rect.y + w.rect.height <= panel.height() - 30. && w.rect.y != y);
                 let w = Widget::new(
                     Action::Field,
                     Role::TextInput,
@@ -938,7 +946,7 @@ impl Shell {
         let old = self.actions.drag.take();
         let panel = &self.active.panel;
         let row = panel.widgets.iter().find(|w| w.hit(x, y));
-        let target = if (0.0..264.).contains(&x) && y >= 82. && y < panel.height() {
+        let target = if (0.0..264.).contains(&x) && y >= 82. && y < panel.height() - 30. {
             match row.map(|w| w.action) {
                 Some(Action::Row(id)) if self.side.folder(id) => Some(id),
                 None if y
@@ -1012,7 +1020,11 @@ fn status_widgets(
     message: Option<(String, Action, &str)>,
 ) {
     if let Some((text, action, title)) = message {
-        let x = if visible { 264. } else { 0. };
+        let x = if visible && panel.width() >= 900. {
+            264.
+        } else {
+            0.
+        };
         let y = panel.height() - 30.;
         let button = if title.is_empty() { 0. } else { 132. };
         let extra = matches!(action, Action::Restore | Action::Root | Action::Created(_));
@@ -1037,7 +1049,6 @@ fn status_widgets(
             [x, y, state, 30.],
         );
         w.status = true;
-        list.push(w);
         let mut label = Widget::new(
             Action::Label,
             Role::Label,
@@ -1046,6 +1057,7 @@ fn status_widgets(
         );
         label.status = true;
         list.push(label);
+        list.push(w);
         if button > 0. {
             let mut w = Widget::new(action, Role::Button, title, [end - button, y, button, 30.]);
             w.status = true;

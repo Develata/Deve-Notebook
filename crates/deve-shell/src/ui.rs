@@ -101,7 +101,7 @@ impl Widget {
 }
 impl Shell {
     pub(super) fn rows(&self) -> usize {
-        ((self.active.panel.height() - 82.) / 26.) as usize
+        ((self.active.panel.height() - 112.) / 26.) as usize
     }
     pub(super) fn check_trash(&mut self) {
         let trashed = self

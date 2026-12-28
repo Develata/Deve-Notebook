@@ -449,7 +449,7 @@ impl Panel {
             x: 0.,
             y: TOP,
             width: 264.,
-            height: self.size.height() - TOP,
+            height: self.size.height() - TOP - BAR,
         }));
         let left = self.left();
         let body = Rect {
