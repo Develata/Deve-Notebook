@@ -21,68 +21,109 @@ fn undos(e: &Editor) -> Vec<EditId> {
         .map(|p| p.edit)
         .collect()
 }
-#[test]
-fn a_refusal_after_the_warning() {
-    for during_close in [true, false] {
-        let res = std::rc::Rc::new(std::cell::RefCell::new(
-            Resources::new(vec![], Limits::default()).unwrap(),
-        ));
-        let mut o = Opening::new(None, res, EN);
-        let mut e = Editor::open(
-            Start::new(Revision(0), Text::default(), Names::default()),
+fn two() -> Opening {
+    let res = std::rc::Rc::new(std::cell::RefCell::new(
+        Resources::new(vec![], Limits::default()).unwrap(),
+    ));
+    let mut o = Opening::new(None, res, EN);
+    let mut e = Editor::open(
+        Start::new(Revision(0), Text::default(), Names::default()),
+        0,
+    )
+    .unwrap();
+    e.take(0, HostEvent::Access(Access::ReadWrite));
+    for w in ["one", "two"] {
+        e.insert(0, w).unwrap();
+        e.end_step(0);
+    }
+    // Both words are in the document.
+    for rev in 0..2 {
+        let len = rev as u32 * 3;
+        let edit = e.pending().next().map(|p| p.edit);
+        let Some(edit) = edit else { break };
+        let _ = e.requests();
+        let word = ["one", "two"][rev as usize];
+        let name = Name {
+            run: RunId([rev as u8 + 1; 32]),
+            offset: 0,
+        };
+        let mut b = Builder::new(len);
+        b.insert(Pos(len), word, name).unwrap();
+        let changes = b.finish().unwrap();
+        let names = vec![
+            NameRun::new(
+                Name {
+                    run: RunId([rev as u8 + 1; 32]),
+                    offset: 0,
+                },
+                3,
+            )
+            .unwrap(),
+        ];
+        e.take(
             0,
-        )
-        .unwrap();
-        e.take(0, HostEvent::Access(Access::ReadWrite));
-        for w in ["one", "two"] {
-            e.insert(0, w).unwrap();
-            e.end_step(0);
-        }
-        // Both words are in the document.
-        for rev in 0..2 {
-            let len = rev as u32 * 3;
-            let edit = e.pending().next().map(|p| p.edit);
-            let Some(edit) = edit else { break };
-            let _ = e.requests();
-            let word = ["one", "two"][rev as usize];
-            let name = Name {
-                run: RunId([rev as u8 + 1; 32]),
-                offset: 0,
-            };
-            let mut b = Builder::new(len);
-            b.insert(Pos(len), word, name).unwrap();
-            let changes = b.finish().unwrap();
-            let names = vec![
-                NameRun::new(
-                    Name {
-                        run: RunId([rev as u8 + 1; 32]),
-                        offset: 0,
-                    },
-                    3,
-                )
-                .unwrap(),
-            ];
-            e.take(
-                0,
-                HostEvent::Changed {
-                    from: Revision(rev),
-                    to: Revision(rev + 1),
-                    changes,
-                    answer: Some(deve_editor::Answer {
-                        edit,
-                        names,
-                        place: None,
-                    }),
+            HostEvent::Changed {
+                from: Revision(rev),
+                to: Revision(rev + 1),
+                changes,
+                answer: Some(deve_editor::Answer {
+                    edit,
+                    names,
+                    place: None,
+                }),
+            },
+        );
+    }
+    assert!(e.undo(0).unwrap() && e.undo(0).unwrap());
+    let _ = e.requests();
+    assert_eq!(undos(&e).len(), 2);
+    o.editor = Some(e);
+    o.handle(0, Event::Resize(960., 640., 1.));
+    o.refresh(Scroll::Keep, false);
+    show(&mut o);
+
+    o
+}
+#[test]
+fn each_history_loss_has_its_own_frame() {
+    for refused in 0..=2 {
+        let mut o = two();
+        let ids = undos(o.editor.as_ref().unwrap());
+        for &edit in &ids[..refused] {
+            o.editor.as_mut().unwrap().take(
+                1,
+                HostEvent::Refused {
+                    edit,
+                    code: "EmptyUndo".into(),
+                    then: Then::Draft,
                 },
             );
         }
-        assert!(e.undo(0).unwrap() && e.undo(0).unwrap());
-        let _ = e.requests();
-        assert_eq!(undos(&e).len(), 2);
-        o.editor = Some(e);
-        o.handle(0, Event::Resize(960., 640., 1.));
         o.refresh(Scroll::Keep, false);
-        show(&mut o);
+        for i in 0..2 {
+            if i == 0 {
+                o.leave_by = Some(0);
+                o.try_close();
+            }
+            assert_eq!(
+                o.effect.take(),
+                Some(Effect::Stay),
+                "{refused} refusals, loss {i}"
+            );
+            assert!(!o.warning_shown);
+            assert!(o.panel.layers[PanelId::Status as usize].dirty);
+            show(&mut o);
+            assert!(o.warning_shown);
+            o.leave_by = Some(0);
+            o.try_close();
+        }
+        assert!(o.effect.is_none());
+    }
+}
+#[test]
+fn a_refusal_after_the_warning() {
+    for during_close in [true, false] {
+        let mut o = two();
         if !during_close {
             o.leave_by = Some(0);
             o.try_close();
@@ -111,5 +152,10 @@ fn a_refusal_after_the_warning() {
         }
         show(&mut o);
         assert!(o.warning_shown);
+        o.leave_by = Some(0);
+        o.try_close();
+        assert_eq!(o.effect.take(), Some(Effect::Stay));
+        assert!(!o.warning_shown);
+        assert!(o.panel.status.contains("Close again"));
     }
 }

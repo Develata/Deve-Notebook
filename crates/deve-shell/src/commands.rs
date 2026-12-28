@@ -130,8 +130,11 @@ impl Opening {
             Err(status::retry(self.lang, e))
         } else if self.failed {
             Err(msg::status::send(self.lang).into())
-        } else if let Some(why) = &self.lost
-            && status::trashed(why)
+        } else if let Some(why) = self
+            .lost
+            .iter()
+            .chain(&self.more_lost)
+            .find(|r| status::trashed(r))
             && e.may_change().is_ok()
         {
             Err(status::lost(self.lang, why))
@@ -162,7 +165,7 @@ impl Opening {
         self.leave_by.is_none()
             && self.closing.is_none()
             && self.editor.as_ref().is_some_and(|e| {
-                (self.warned.is_some() && self.warned == outstanding(e))
+                (self.warned.is_some() && self.warned == outstanding(e, self.waived))
                     || (self.lost.is_some()
                         && !self.lost_on_close
                         && (!self.warning_shown || e.closed().is_some()))
@@ -171,8 +174,13 @@ impl Opening {
 
     pub(super) fn say(&mut self) {
         let Some(e) = &mut self.editor else { return };
-        if let Some(reason) = e.lost_undos().pop() {
-            self.lost = Some(reason);
+        let lost = e.lost_undos();
+        if !lost.is_empty() {
+            self.more_lost.extend(lost);
+            if self.lost.is_none() || self.warned.is_some() {
+                self.lost = self.more_lost.pop_front();
+            }
+            self.warned = None;
             let leaving = self.leave_by.take().is_some();
             self.lost_on_close = e.closed().is_some() && !leaving;
             self.warn();
@@ -184,6 +192,7 @@ impl Opening {
         self.panel.writable = gate.is_ok();
         let e = self.editor.as_ref().unwrap();
         let message = if let Some(reason) = &self.lost
+            && self.warned.is_none()
             && !self.warning_shown
             && e.closed().is_none()
         {
@@ -211,6 +220,11 @@ impl Opening {
             status::reading(self.lang, e, unreadable)
         };
         self.panel.position(e);
+        let message = match self.warned {
+            Some(id) if self.confirming() => format!("#{} {message}", id.0),
+            _ if !self.more_lost.is_empty() => format!("(+{}) {message}", self.more_lost.len()),
+            _ => message,
+        };
         self.panel.say(message);
     }
 
@@ -338,7 +352,7 @@ impl Opening {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
-        if !self.lost_on_close && !self.confirming() {
+        if self.more_lost.is_empty() && !self.lost_on_close && !self.confirming() {
             self.lost.take_if(|why| !status::trashed(why));
         }
         result.unwrap_or_else(|err| {

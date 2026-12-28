@@ -90,7 +90,8 @@ fn document_warnings_own_the_drawn_bar() {
                 assert!(o.editor.as_mut().unwrap().redo(1).unwrap());
                 o.say();
                 for a in [&notice, &open, &trash] {
-                    assert!(bar(&mut o, a) != bar(&mut o, &clear), "stale warning");
+                    // A queued redo does not supersede the unanswered undo.
+                    assert!(bar(&mut o, a) == warning, "first warning was displaced");
                 }
             }
         }

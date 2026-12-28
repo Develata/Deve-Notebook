@@ -1581,7 +1581,18 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             assert_eq!(decision(&mut s, 2001).await, Effect::Stay);
             display(&mut s);
             s.handle(2002, Event::Close);
-            assert_eq!(decision(&mut s, 3002).await, Effect::Quit);
+            if redo {
+                // The queued redo cannot inherit the undo's consent.
+                assert_eq!(decision(&mut s, 3002).await, Effect::Stay);
+                assert!(read(&mut s).1.contains("Close again"));
+                display(&mut s);
+                s.handle(3003, Event::Close);
+            }
+            assert_eq!(
+                decision(&mut s, if redo { 4003 } else { 3002 }).await,
+                Effect::Quit,
+                "redo={redo}, end={end}"
+            );
             task.await.unwrap();
         }
     })

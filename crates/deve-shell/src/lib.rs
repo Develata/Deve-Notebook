@@ -186,6 +186,8 @@ struct Opening {
     closing: Option<Closing>,
     hold_close: bool,
     leave_by: Option<u64>,
+    waived: Option<deve_editor::EditId>,
+    more_lost: std::collections::VecDeque<deve_editor::Reason>,
     warned: Option<deve_editor::EditId>,
     warning_shown: bool,
     lost_on_close: bool,
@@ -704,6 +706,8 @@ impl Opening {
             closing: None,
             hold_close: false,
             leave_by: None,
+            waived: None,
+            more_lost: Default::default(),
             warned: None,
             warning_shown: false,
             lost_on_close: false,
@@ -995,12 +999,24 @@ impl Opening {
         if self.leave_by.is_none() || self.waiting() {
             return;
         }
+        // Each consent belongs to one command. Edit numbers increase
+        // within this editor, including across retries.
+        if self.warning_shown {
+            if let Some(edit) = self.warned.take() {
+                self.waived = Some(edit);
+            } else if let Some(reason) = self.more_lost.pop_front() {
+                self.lost = Some(reason);
+                self.warn();
+            }
+        }
+        let unseen = self.lost.is_some() && self.warned.is_none() && !self.warning_shown;
         if self.hold_close
+            && !unseen
             && !self.lost_on_close
             && self
                 .editor
                 .as_ref()
-                .and_then(outstanding)
+                .and_then(|e| outstanding(e, self.waived))
                 .is_none_or(|p| self.warned == Some(p) && self.warning_shown)
         {
             return;
@@ -1017,11 +1033,12 @@ impl Opening {
         };
         // Text backups cannot represent history commands. Require a second
         // close for the same outstanding command, never replay it blindly.
-        let pending = outstanding(editor);
+        let pending = outstanding(editor, self.waived);
         if std::mem::take(&mut self.lost_on_close)
+            || unseen
             || pending.is_some() && (self.warned != pending || !self.warning_shown)
         {
-            self.warned = pending;
+            self.warned = pending.filter(|_| !unseen);
             self.warn();
             self.say();
             self.effect = Some(Effect::Stay);
@@ -1142,12 +1159,15 @@ impl Opening {
     }
 }
 
-fn outstanding(editor: &Editor) -> Option<deve_editor::EditId> {
+fn outstanding(
+    editor: &Editor,
+    waived: Option<deve_editor::EditId>,
+) -> Option<deve_editor::EditId> {
     editor
         .pending()
         .filter(|p| p.changes.is_none())
         .map(|p| p.edit)
-        .last()
+        .find(|id| Some(*id) > waived)
 }
 
 fn frame(editor: &mut Option<Editor>) -> Option<&deve_render::Document> {
