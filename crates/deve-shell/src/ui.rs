@@ -70,6 +70,8 @@ pub(super) struct Widget {
     pub overlay: Option<PanelId>,
     pub disabled: bool,
     pub bold: bool,
+    pub secondary: bool,
+    pub field_bg: bool,
 }
 impl Widget {
     pub fn new(
@@ -97,6 +99,8 @@ impl Widget {
             overlay: None,
             disabled: false,
             bold: false,
+            secondary: false,
+            field_bg: false,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {

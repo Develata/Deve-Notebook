@@ -33,6 +33,7 @@ enum Button {
     Dismiss(std::path::PathBuf),
     Reveal(std::path::PathBuf),
     Refresh,
+    Details(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Hit {
@@ -45,6 +46,7 @@ pub(super) struct Drawer {
     pub open: bool,
     offered: Option<TargetId>,
     first: usize,
+    more: bool,
     focus: usize,
     question: Option<Hit>,
     expanded: Option<std::rc::Rc<Row>>,
@@ -59,6 +61,7 @@ impl Drawer {
     fn lines(
         &mut self,
         rows: Vec<Row>,
+        path: &str,
         lang: Lang,
         put: bool,
         discard: bool,
@@ -72,12 +75,21 @@ impl Drawer {
                 confirm,
             };
             let asked = |button| self.question.as_ref() == Some(&hit(button, false));
+            if !path.is_empty() {
+                let age = if matches!(r.source, Source::Earlier(_)) {
+                    m::earlier(lang)
+                } else {
+                    m::session(lang)
+                };
+                lines.push((format!("{age} · {path}"), None));
+            }
             if r.marked {
                 lines.push((m::mark(lang).into(), None))
             }
             let full = self.expanded.as_ref() == Some(&r);
-            let mut limit = if full { usize::MAX } else { 3 };
-            for swap in &r.words {
+            let mut limit = if full { usize::MAX } else { 6 };
+            let mut more = false;
+            'words: for swap in &r.words {
                 for (gone, text) in [(true, &swap.gone), (false, &swap.come)] {
                     if text.is_empty() {
                         continue;
@@ -87,7 +99,8 @@ impl Drawer {
                         let mut chars = shown.chars().peekable();
                         loop {
                             if limit == 0 {
-                                break;
+                                more = true;
+                                break 'words;
                             }
                             let mut text = String::new();
                             for c in chars.by_ref().take(16) {
@@ -102,11 +115,14 @@ impl Drawer {
                                 break;
                             }
                         }
-                        if limit == 0 {
-                            break;
-                        }
                     }
                 }
+            }
+            if more {
+                lines.push((
+                    format!("…  {}", m::read(lang)),
+                    Some(hit(Button::Expand, false)),
+                ));
             }
             if put {
                 let yes = asked(Button::Put);
@@ -290,6 +306,7 @@ impl Shell {
     pub(super) fn drawer(&mut self, open: bool) {
         self.kept = Drawer {
             open,
+            focus: 1,
             offered: Some(self.active.input.id),
             ..Default::default()
         };
@@ -324,6 +341,7 @@ impl Shell {
         let rows = self.active.kept_rows();
         let mut lines = self.kept.lines(
             rows,
+            &self.side.path(self.doc),
             l,
             self.active.gate().is_ok(),
             self.active.can_discard(),
@@ -367,20 +385,24 @@ impl Shell {
         }
         let d = &mut self.kept;
         let p = &mut self.active.panel;
-        let x = p.width() - 320.;
-        let height = p.height() - 68.;
-        if !self.page.start {
+        let (x, top, width) = if self.page.start {
+            (
+                (p.width() - 600.) / 2.,
+                list.last().map_or(120., |w| w.rect.y + w.rect.height + 12.),
+                600.,
+            )
+        } else {
+            let x = p.width() - 320.;
             p.layers[PanelId::Recovery as usize].place(Some(deve_render::Rect {
                 x,
                 y: 38.,
                 width: 320.,
-                height,
-            }))
-        }
-        let count = ((height - 38.) / 25.) as usize;
-        d.first = d.first.min(lines.len().saturating_sub(count));
+                height: p.height() - 68.,
+            }));
+            (x + 9., 44., 302.)
+        };
         let mut hits = vec![];
-        let mut line = |name: String, y: f32, hit: Option<Hit>| {
+        let mut add = |name: String, hit: Option<Hit>, rect: [f32; 4], heading: bool| {
             let action = if let Some(hit) = hit {
                 hits.push(hit);
                 Action::Line(hits.len() - 1)
@@ -395,25 +417,115 @@ impl Shell {
                     Role::Button
                 },
                 name,
-                [x + 9., y, 302., 25.],
+                rect,
             );
-            w.focus = action == Action::Line(d.focus);
-            w.bold = y < 76. || matches!(action, Action::Line(i) if hits[i].confirm);
+            if let Action::Line(i) = action {
+                let text = hits[i].button == Button::Expand;
+                w.field_bg = text;
+                w.selected = !text && !heading;
+                w.focus = i == d.focus && !heading;
+                w.bold = heading || hits[i].confirm;
+            } else {
+                w.secondary = true
+            }
             w.overlay = Some(PanelId::Recovery);
             list.push(w)
         };
-        line(
+        add(
             format!("×   {}", if d.changed { m::changed(l) } else { m::kept(l) }),
-            44.,
             Some(Hit {
                 button: Button::Close,
                 row: None,
                 confirm: false,
             }),
+            [x, top, width, 26.],
+            true,
         );
-        for (i, (name, hit)) in lines.into_iter().skip(d.first).take(count).enumerate() {
-            line(name, 76. + 25. * i as f32, hit)
+        let mut y = top + 32.;
+        // Scroll whole lines, keeping the actions in one indivisible row.
+        let mut lines = lines.into_iter().peekable();
+        let mut index = 0;
+        d.more = false;
+        while let Some((name, hit)) = lines.next() {
+            let actions = |h: &Option<Hit>| {
+                h.as_ref().is_some_and(|h| {
+                    matches!(h.button, Button::Put | Button::Copy | Button::Discard)
+                })
+            };
+            let group = actions(&hit);
+            let mut items = vec![(name, hit)];
+            if group {
+                while lines.peek().is_some_and(|(_, h)| actions(h)) {
+                    items.push(lines.next().unwrap());
+                }
+            }
+            index += 1;
+            if index <= d.first {
+                continue;
+            }
+            let text = items[0]
+                .1
+                .as_ref()
+                .is_some_and(|h| h.button == Button::Expand);
+            let h = if text {
+                22.
+            } else if items[0].1.is_some() {
+                26.
+            } else {
+                21.
+            };
+            if y + h > p.height() - if self.page.start { 4. } else { 32. } {
+                d.more = true;
+                break;
+            }
+            let confirming = items.iter().any(|(_, h)| {
+                h.as_ref()
+                    .is_some_and(|h| h.confirm && h.button == Button::Discard)
+            });
+            let mut left = x;
+            for (name, hit) in items {
+                let mut len = width;
+                if let Some(t) = &hit
+                    && !text
+                {
+                    len = match t.button {
+                        Button::Put if t.confirm => 126.,
+                        Button::Put => 78.,
+                        Button::Copy => 56.,
+                        Button::Discard if t.confirm => 124.,
+                        Button::Discard => 70.,
+                        _ => (name
+                            .chars()
+                            .map(|c| if c.is_ascii() { 8. } else { 14. })
+                            .sum::<f32>()
+                            + 18.)
+                            .min(width),
+                    };
+                    if t.button == Button::Copy && confirming {
+                        left = x + width - len;
+                    }
+                    if t.button == Button::Discard {
+                        // The destructive confirmation must never cover the first press.
+                        left = if t.confirm { x + 86. } else { x + width - len };
+                    }
+                }
+                add(name, hit, [left, y, len, h], false);
+                left += len + 6.;
+            }
+            y += h + if group {
+                12.
+            } else if text && lines.peek().is_some_and(|(_, h)| actions(h)) {
+                5.
+            } else if text {
+                0.
+            } else {
+                3.
+            };
         }
+        if index <= d.first && d.first > 0 {
+            d.first = index.saturating_sub(1);
+        }
+        d.focus = d.focus.min(hits.len().saturating_sub(1));
         if d.current != hits {
             p.damage(PanelId::Recovery);
             d.current = hits
@@ -443,7 +555,12 @@ impl Shell {
         repos.extend(list.documents.iter().filter(|d| !d.open).map(|d| d.repo));
         repos.extend(list.rejected.iter().map(|r| r.repo));
         repos.extend(list.commands.iter().map(|r| r.repo));
-        let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let hex = |id: [u8; 32]| {
+            id[..4]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
         for repo in repos
             .into_iter()
             .filter(|repo| self.offline.repo.is_none_or(|r| *repo == r))
@@ -460,7 +577,11 @@ impl Shell {
                 let id = d.address.doc;
                 let live =
                     !self.page.start && self.side.live(id) && d.address.branch == self.branch;
-                let name = if live { self.side.title(id) } else { hex(id.0) };
+                let name = if live {
+                    self.side.path(id)
+                } else {
+                    format!("{} · {}", m::unnamed(l), hex(id.0))
+                };
                 let mut count = 0;
                 let mut size = 0;
                 let mut time = 0;
@@ -474,11 +595,13 @@ impl Shell {
                             .as_secs(),
                     )
                 }
-                detail(&mut extra, &name);
+                extra.push((name, None));
                 extra.push((format!("{} · {size} B", count_texts(l, count)), None));
                 if time > 0 {
                     let minutes = data.read_at.saturating_sub(time) / 60;
-                    let when = if minutes < 60 {
+                    let when = if minutes == 0 {
+                        m::now(l).into()
+                    } else if minutes < 60 {
                         m::minutes(l, minutes)
                     } else if minutes < 1440 {
                         m::hours(l, minutes / 60)
@@ -508,9 +631,24 @@ impl Shell {
                             marked: true,
                         })
                         .collect();
-                    extra.extend(self.kept.lines(rows, l, false, false))
+                    extra.extend(self.kept.lines(rows, "", l, false, false))
                 }
             }
+            let full = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            extra.push((
+                m::details(l).into(),
+                button(Button::Details(
+                    std::iter::once(full(repo.0))
+                        .chain(
+                            list.documents
+                                .iter()
+                                .filter(|d| d.repo == repo && !d.open)
+                                .map(|d| full(d.address.doc.0)),
+                        )
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )),
+            ));
             for r in list.rejected.iter().filter(|r| r.repo == repo) {
                 let name = r.node.map_or_else(
                     || "—".into(),
@@ -523,7 +661,16 @@ impl Shell {
                     },
                 );
                 let reason = deve_i18n::error(r.code.name(), l).unwrap_or(r.code.name());
-                detail(&mut extra, &m::record(l, r.method.name(), &name, reason));
+                extra.push((name, None));
+                detail(
+                    &mut extra,
+                    if r.method.name() == "doc.edit" {
+                        m::edit_failed(l)
+                    } else {
+                        m::operation_failed(l)
+                    },
+                );
+                detail(&mut extra, reason);
                 extra.push((
                     m::dismiss(l).into(),
                     button(Button::Dismiss(r.record.path().into())),
@@ -579,6 +726,10 @@ impl Shell {
                 }
                 Button::Dismiss(path) => {
                     self.offline.requested = Some(Scan::Dismiss(path));
+                    return;
+                }
+                Button::Details(text) => {
+                    self.active.effect = Some(Effect::Write(Ticket(Default::default()), text));
                     return;
                 }
                 Button::Refresh => {
@@ -663,7 +814,9 @@ impl Shell {
                 }
                 if !put || row.marked {
                     if !hit.confirm {
-                        d.expanded = Some(row.clone());
+                        if put {
+                            d.expanded = Some(row.clone());
+                        }
                         d.question = Some(hit);
                         return;
                     }
@@ -699,7 +852,15 @@ impl Shell {
                 let i = d.focus;
                 self.kept_press(i)
             }
-            Event::Press(x, y, ..) if x >= p.width() - 320. && y >= 38. && y < p.height() - 30. => {
+            Event::Press(x, y, ..)
+                if (self.page.start || x >= p.width() - 320.)
+                    && y >= 38.
+                    && y < p.height()
+                    && (!self.page.start
+                        || p.widgets
+                            .iter()
+                            .any(|w| matches!(w.action, Action::Line(_)) && w.hit(x, y))) =>
+            {
                 if let Some(Action::Line(i)) = p
                     .widgets
                     .iter()
@@ -707,14 +868,17 @@ impl Shell {
                     .find(|w| w.hit(x, y))
                     .map(|w| w.action)
                 {
+                    d.focus = i;
                     self.kept_press(i)
                 }
             }
-            Event::Wheel(x, _, dy) if x >= p.width() - 320. => {
-                d.first = d.first.saturating_add_signed(if dy > 0. { 1 } else { -1 })
+            Event::Wheel(x, _, dy) if self.page.start || x >= p.width() - 320. => {
+                d.first =
+                    d.first
+                        .saturating_add_signed(if dy > 0. { isize::from(d.more) } else { -1 })
             }
             Event::Key(KeyPress::Up) => d.first = d.first.saturating_sub(1),
-            Event::Key(KeyPress::Down) => d.first += 1,
+            Event::Key(KeyPress::Down) => d.first += usize::from(d.more),
             _ => {
                 if matches!(
                     e,
@@ -839,6 +1003,41 @@ pub(super) fn history(s: &mut Shell, seed: u32) {
     s.drawer(false);
 }
 
+#[test]
+fn double_press_keeps_text() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("keep me".into());
+        s.drawer(true);
+        show(s);
+        let rect = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .find(|w| w.name == m::discard(EN))
+            .unwrap()
+            .rect;
+        for _ in 0..2 {
+            s.handle(0, Event::Press(rect.x + 8., rect.y + 6., 1, false));
+            show(s);
+            for w in &s.active.panel.widgets {
+                if let Action::Line(_) = w.action {
+                    assert_eq!(
+                        s.active
+                            .panel
+                            .widgets
+                            .iter()
+                            .filter(|v| matches!(v.action, Action::Line(_))
+                                && v.hit(w.rect.x + 1., w.rect.y + 1.))
+                            .count(),
+                        1
+                    );
+                }
+            }
+        }
+        assert_eq!(s.active.count_kept(), 1);
+    })
+}
 #[test]
 fn each_half() {
     for half in 0..2 {

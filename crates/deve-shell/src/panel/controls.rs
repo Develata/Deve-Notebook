@@ -146,7 +146,7 @@ pub(super) fn paint(
             }
             continue;
         }
-        if w.selected || w.focus {
+        if w.selected || w.focus || w.field_bg {
             let bound = |v: f32| (v * scale).round() as usize;
             let (l, t, b, a) = (
                 bound(x),
@@ -160,7 +160,11 @@ pub(super) fn paint(
                     let ink = if w.focus && (j == t || j + 1 == b || i == l || i + 1 == a) {
                         theme.body.accent
                     } else {
-                        theme.chosen
+                        if w.field_bg && !w.selected && !w.focus {
+                            theme.bar
+                        } else {
+                            theme.chosen
+                        }
                     };
                     pixels[k..k + 4].copy_from_slice(&ink);
                 }
@@ -241,7 +245,7 @@ pub(super) fn paint(
                 },
                 start,
                 end - start,
-                if w.disabled {
+                if w.disabled || w.secondary {
                     theme.body.faint
                 } else {
                     theme.body.text
