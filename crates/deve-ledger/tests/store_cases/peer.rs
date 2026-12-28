@@ -71,30 +71,56 @@ fn waiting_revocations_reopen() {
 
 #[test]
 fn waiting_index_overflow_recovers() {
+    use deve_ledger::store::{ReceiptState, Settlement, codec::RequestKey};
     let w = World::build();
-    let (_dir, mut s) = open(100);
-    let clock = || None;
     let mut frames = vec![frame(w.get("rv1"))];
+    let mut waiting = Vec::new();
     for i in 0..1024 {
         let mut op = w.get("r1").op.clone();
         op.intent = IntentId::from_u64(50500 + i);
-        frames.push(frame(&signed(op, "R")));
+        let revocation = signed(op, "R");
+        waiting.push(revocation.id);
+        frames.push(frame(&revocation));
     }
-    for chunk in frames[..1024].chunks(256) {
-        s.deliver_batch(&chunk.iter().map(Vec::as_slice).collect::<Vec<_>>(), &clock)
-            .unwrap();
+    let cap = Pending {
+        rows: 1025,
+        ..Pending::PEER_LIMITS
+    };
+    let grant = frame(w.get("g1"));
+    for settlement in [false, true] {
+        let (_dir, mut s) = open(100);
+        for chunk in frames[..1024].chunks(256) {
+            let slice: Vec<_> = chunk.iter().map(Vec::as_slice).collect();
+            if settlement {
+                s.deliver_batch(&slice, &|| None).unwrap();
+            } else {
+                peer(&mut s, &slice, cap);
+            }
+        }
+        let mut expected = waiting[..1023].to_vec();
+        expected.sort_unstable();
+        assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), Some(expected));
+        peer(&mut s, &[&frames[1024]], cap);
+        assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), None);
+        // A settlement can only commit admissions, so it can cross down
+        // by waking rv1, never cross up by leaving a new waiter.
+        if settlement {
+            let key = RequestKey {
+                creating_key: crate::support::key("D1"),
+                request_id: [42; 16],
+            };
+            let result = s
+                .settle_signed_entry(key, repo("R1"), [1; 32], &[&grant], &|| None)
+                .unwrap();
+            assert!(matches!(result, Settlement::Receipt(r) if r.state == ReceiptState::Committed));
+        } else {
+            peer(&mut s, &[&grant], cap);
+        }
+        assert_eq!(s.state(&w.id("rv1")).unwrap(), Some(State::Admitted));
+        let mut expected = waiting.clone();
+        expected.sort_unstable();
+        assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), Some(expected));
     }
-    assert_eq!(
-        s.waiting_revocations(w.id("g2")).unwrap().unwrap().len(),
-        1023
-    );
-    s.deliver(&frames[1024], &clock).unwrap();
-    assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), None);
-    s.deliver(&frame(w.get("g1")), &clock).unwrap();
-    assert_eq!(
-        s.waiting_revocations(w.id("g2")).unwrap().unwrap().len(),
-        1024
-    );
 }
 
 fn open(limit: u64) -> (Directory, Store) {
