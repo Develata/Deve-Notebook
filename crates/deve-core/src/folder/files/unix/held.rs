@@ -7,12 +7,20 @@ use std::path::Path;
 use super::{Disk, Hold, READ, blocked, check};
 
 pub(in crate::folder) struct Guard {
-    _file: Option<File>,
+    file: Option<File>,
+    locked: bool,
     mapping: Option<*mut libc::c_void>,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
+        // A fork on another thread can keep the open file description
+        // alive until exec. Release the lock before closing our copy.
+        if self.locked
+            && let Some(file) = &self.file
+        {
+            let _ = file.unlock();
+        }
         if let Some(addr) = self.mapping {
             // SAFETY: this guard owns the single successful mmap of one byte.
             unsafe {
@@ -76,12 +84,14 @@ fn dropping_the_guard_releases_the_lock_even_with_a_duplicate() {
     let dir = tempfile::tempdir().unwrap();
     let disk = Disk::open(dir.path()).unwrap();
     let path = Path::new("lock");
-    let guard = hold(&disk, path, Hold::NewLock).unwrap();
-    let duplicate = guard._file.as_ref().unwrap().try_clone().unwrap();
-    assert!(hold(&disk, path, Hold::Lock).is_err());
-    drop(guard);
-    let _again = hold(&disk, path, Hold::Lock).unwrap();
-    drop(duplicate);
+    for how in [Hold::NewLock, Hold::Lock] {
+        let guard = hold(&disk, path, how).unwrap();
+        let duplicate = guard.file.as_ref().unwrap().try_clone().unwrap();
+        assert!(hold(&disk, path, Hold::Lock).is_err());
+        drop(guard);
+        let _again = hold(&disk, path, Hold::Lock).unwrap();
+        drop(duplicate);
+    }
 }
 
 #[cfg(test)]
@@ -127,7 +137,8 @@ pub(super) fn hold(disk: &Disk, path: &Path, how: Hold) -> io::Result<Guard> {
         }
     };
     let (file, s) = disk.regular(path, flags)?;
-    if matches!(how, Hold::Lock | Hold::NewLock) {
+    let locked = matches!(how, Hold::Lock | Hold::NewLock);
+    if locked {
         if s.links != 1 || !s.ours {
             return Err(blocked());
         }
@@ -159,12 +170,14 @@ pub(super) fn hold(disk: &Disk, path: &Path, how: Hold) -> io::Result<Guard> {
         }
         // The trial must test a mapping *without* a descriptor.
         return Ok(Guard {
-            _file: None,
+            file: None,
+            locked: false,
             mapping: Some(addr),
         });
     }
     Ok(Guard {
-        _file: Some(file),
+        file: Some(file),
+        locked,
         mapping: None,
     })
 }
