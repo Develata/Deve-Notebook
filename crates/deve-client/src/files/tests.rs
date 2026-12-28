@@ -101,20 +101,39 @@ fn one_claim_per_window_even_while_the_first_is_taking_over() {
 }
 
 #[test]
-fn another_window_still_has_the_document_open_without_a_backup_of_its_own() {
+fn only_texts_held_by_a_window_are_open() {
     let tmp = Scratch::new();
     let files = Files::open(&tmp.0).unwrap();
     let b = example();
     let (mut first, _) = files.claim(b.repo, b.address).unwrap();
-    let (second, _) = files.claim(b.repo, b.address).unwrap();
-    first.save(&text("a")).unwrap();
+    let (mut second, _) = files.claim(b.repo, b.address).unwrap();
+    first.save(&text("left")).unwrap();
     drop(first);
-    // The remaining window has not published anything. The start page
-    // must still defer to it when it finds the first window's text.
+
+    // The remaining window never took the first one's file.
     let page = files.overview().unwrap();
     assert_eq!(page.documents.len(), 1);
     assert_eq!(page.documents[0].texts.len(), 1);
-    assert!(page.documents[0].open);
+    assert!(!page.documents[0].open);
+    assert_eq!(
+        words(&files.saved(b.repo, b.address).unwrap().texts),
+        ["left"]
+    );
+
+    second.save(&text("living")).unwrap();
+    let page = files.overview().unwrap();
+    let row = &page.documents[0];
+    assert!(!row.open);
+    assert_eq!(row.texts.len(), 2);
+    for t in &row.texts {
+        assert_eq!(t.open, t.come == "living".len());
+    }
+    let (_third, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(
+        words(&joined(roots).offline().collect::<Vec<_>>()),
+        ["left"]
+    );
+    assert!(files.overview().unwrap().documents[0].open);
     drop(second);
     assert!(!files.overview().unwrap().documents[0].open);
 }
@@ -365,5 +384,53 @@ fn even_an_existing_directory_has_to_force_its_parent() {
             result.unwrap_err().kind(),
             io::ErrorKind::ReadOnlyFilesystem
         );
+    }
+}
+
+thread_local! {
+    pub(super) static MID_CLOSE: std::cell::Cell<Option<fn(&Files)>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn closing_releases_a_takeover_together() {
+    for settled in [true, false] {
+        let tmp = Scratch::new();
+        let files = Files::open(&tmp.0).unwrap();
+        let b = example();
+        write(&files, 1, "draft", &[]);
+        let (mut first, roots) = files.claim(b.repo, b.address).unwrap();
+        let next = if settled {
+            joined(vec![])
+        } else {
+            joined(roots)
+        };
+        first
+            .save_using(
+                &next,
+                |_| (),
+                File::sync_all,
+                |_| Err(io::ErrorKind::StorageFull.into()),
+            )
+            .unwrap_err();
+
+        // Try the other opening exactly after releasing the predecessor.
+        // It must wait or see the successor covering it.
+        MID_CLOSE.set(Some(|files| {
+            if files.0.active.try_lock().is_ok() {
+                let b = example();
+                let (second, _) = files.claim(b.repo, b.address).unwrap();
+                assert_eq!(second.found.len(), 2, "only the predecessor was visible");
+            }
+        }));
+        drop(first);
+        assert!(MID_CLOSE.take().is_none());
+        let (mut second, roots) = files.claim(b.repo, b.address).unwrap();
+        assert_eq!(roots.len(), 1);
+        let next = joined(roots);
+        assert_eq!(next.entries.len(), usize::from(!settled));
+        second.save(&next).unwrap();
+        drop(second);
+        let saved = files.saved(b.repo, b.address).unwrap();
+        assert_eq!(saved.texts.len(), usize::from(!settled));
     }
 }

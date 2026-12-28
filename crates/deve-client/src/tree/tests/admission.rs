@@ -1,5 +1,7 @@
 use super::*;
 
+mod outage;
+
 fn ready(t: &mut Tree) {
     complete(t.commands().flush()).unwrap();
     let peer = Peer {
@@ -133,7 +135,8 @@ fn no_sendable_or_announced_command_when_the_disk_refuses() {
         })
     );
     assert!(files.commands(b.repo).unwrap().entries.is_empty());
-    assert!(complete(t.close()).is_err());
+    // The refused first publication was already reported by the fence.
+    complete(t.close()).unwrap();
     complete(t.commands().stop());
     complete(d.records.stop()).unwrap();
 }
@@ -194,5 +197,34 @@ pub(crate) fn with_given(f: impl FnOnce(&Hub, Box<TreeEntry>)) {
         };
         assert_eq!(row.id, id);
         f(&t.hub, row);
+    });
+}
+
+#[test]
+fn a_later_command_of_the_same_author_also_waits() {
+    check(|t| {
+        ready(t);
+        let first = t.submit(create(NodeId::ROOT)).unwrap();
+        let Some(TreeEvent::Given(a)) = complete(t.next()) else {
+            panic!("first publication")
+        };
+        t.commands().unbound(a.author);
+        let wait = |id| TreeEvent::Waiting {
+            id,
+            code: "AuthorNotBound".into(),
+        };
+        assert_eq!(t.try_next(), Some(wait(first)));
+        let second = t.submit(create(NodeId::ROOT)).unwrap();
+        complete(t.commands().flush()).unwrap();
+        assert!(matches!(t.try_next(), Some(TreeEvent::Given(r)) if r.id==second));
+        assert_eq!(t.try_next(), Some(wait(second)));
+        t.abandon(first).unwrap();
+        complete(t.commands().flush()).unwrap();
+        assert!(t.commands().needs_author());
+        assert!(!t.commands().busy());
+        assert!(matches!(t.commands().first(a.key, &a.store), Due::Idle));
+        t.commands().connected();
+        assert!(!t.commands().needs_author());
+        assert!(t.commands().busy());
     });
 }

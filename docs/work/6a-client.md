@@ -53,7 +53,11 @@
   - **If it connects,** what it heard on the way does not count, since that can be the same host on its way out. Damage on the new connection is the second report.
   - A call that neither connects nor hears damage, as with HTTP 503, has met no damaged host. It is `Later` like any other, and the count stays at one.
 - **What the count is still for.** Under D138 a store whose block failed its checksum does not start again, so the next attempt is `Final` by itself. The count is for what a start does not see: damage above the blocks, such as a row that cannot be decoded, and a host that was killed before it could leave its checksums. Without it the client would start such a host for ever.
-- **"Try now"** ends a pause: that of Waiting, or the one before the same bytes go again.
+- **"Try now"** ends the current retry pause for connecting, subscriptions,
+  status questions, sends, reads and records. It also wakes backup,
+  tree inventory and end retries without a socket. Keep the phase and the evidence still
+  needed, the snapshot deadline and the next backoff. It does not interrupt
+  disk I/O or repeat an action that needs explicit user confirmation.
   - **If an answer is overdue** (O2), that of an acknowledgement included, it drops the connection and with it the call that waits.
   - **If only a new connection can help** (`AuthorNotBound`), it drops the connection too, but lets a call that is not overdue end first.
   - **After such a drop** the connector is called again after 10 s, and no further click shortens that. This limits the rate, no more: a host that hangs keeps every dropped connection, so its 12 places can still fill up.
@@ -101,42 +105,35 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 ## The tree
 
-[D152, desktop contract](6b.md#commands-of-the-tree) extends the original 6a scope.
-One `Client::tree(branch)` at a time uses the document connection. Its `Tree` belongs
-to the shell. `try_next`, `poll_next` (latest waker) and `next` work from opening.
-A `Snapshot` makes the tree available, a `Changed` installs one commit. `Access`
-keeps only the latest state. `Closed` ends the stream. The shell can learn about
-commands even while the first snapshot waits. `close` waits for local work already
-handed over, never for the host. Dropping the handle neither cancels commands nor
-confirms that any result was shown.
+[D152](6b.md#commands-of-the-tree) adds one `Client::tree(branch)` at a time
+on the document connection. The shell's `Tree` offers `try_next`, `poll_next`
+(latest waker) and `next` from opening. `Snapshot` installs a tree, `Changed`
+one commit, `Access` the latest state and `Closed` ends the stream. Commands
+can surface before the first snapshot. `close` waits for local work already
+handed over, never for the host. Drop leaves commands and unacknowledged ends intact.
 
-The handle indexes nodes by ID and children by parent and ID, trash included.
-`ROOT` and `TRASH` are implicit. Names can repeat. The shell orders the children.
-A move changes just that node and its old and new links. Take the whole event
-before exposing any of it, even if a parent comes last. A reset or invalid cursor
-leaves the old tree in place through the last part and heads of its replacement.
-Resume from the last complete event queued. Only taking a version changes the
-base used by `submit`, even on commits with no changes to this scope.
+Index by node ID and by parent and ID, trash included. `ROOT` and `TRASH`
+are implicit. Names can repeat. The shell orders children. Move only the node
+and its two links. Apply the whole event even if a parent comes last. On reset
+or invalid cursor keep the old tree through the replacement's last part and
+heads. Resume from the last complete event queued. Taking a version advances
+the base for `submit` even when this scope did not change.
 
-`submit` returns a fresh request ID immediately. Each action gets a fresh intent.
-It captures the taken heads, author, key and arguments. Missing IDs, invalid wire
-fields, a second action on one open target, no author, a pause, an oversized
-request or a full queue are local errors. No file is made. A create has no
-target until its receipt. No guessed ID or dependent action. The host decides
-conflicts, rights, placement and cycles at the recorded base, per S2 §2.5.
-A `Given` event means the file is durable. A local failure is reported separately
-from a host refusal. `abandon` asks to stop waiting. Its event frees the row and
-warns that the command may still take effect. An end carries the command and
-either the node ID, the refusal code, an unknown outcome or D156's qualified
-negative. Only `shown(id)` after presentation acknowledges an end.
+`submit` immediately returns a fresh request ID, capturing heads, fresh intent, author, key and arguments.
+Missing IDs, invalid fields, an already pending target, no author, a pause, oversize or a full queue
+fail locally without a file. A create supplies no target for dependent actions until its receipt.
+The host checks conflicts, rights, placement and cycles at the recorded base (S2 §2.5).
+`Given` means durable. Distinguish local failure from host refusal. After `abandon`, wait for
+its event to free the row. The command may still take effect. Ends carry the
+command and node ID, refusal code, unknown or D156's qualified negative.
+Only `shown(id)` after presentation acknowledges an end.
 
 ### One file per tree command
 
-The [locked directory](#files) holds `<repo hex>-<request ID hex>.tree`. One worker
-per repository owns its files, in creation order across branches. After publication only summaries need wait in memory. `Files::commands(repo)` reads one file at a time without a host.
-It gives the identity, branch, action with its arguments and state, and lists
-unreadable paths. Check the name, fields, version, exact length, request digest
-and checksum. Leave an unreadable or future file alone. The CLI uses other files.
+The [locked directory](#files) holds `<repo hex>-<request ID hex>.tree`. One worker per repository
+owns all branches in creation order. `Files::commands(repo)` reads one file at a time offline,
+listing identity, branch, action, arguments, state and unreadable paths. Check name, fields,
+version, exact length, digest and checksum. Leave unreadable and newer files intact. The CLI uses other files.
 
 | Field in order | Encoding, big endian |
 |---|---|
@@ -150,18 +147,17 @@ and checksum. Leave an unreadable or future file alone. The CLI uses other files
 
 ### Transitions
 
-Only a matching repository, instance and key permit a call for a command. The protocol checks
-repository, key, request ID and digest on both direct and status receipts.
-A create needs one op and its ID in the detail. The other four return the
-target ID, even on “already achieved”. A receipt never edits the visible tree.
+Only the same repository, instance and key permit a call. Check repository, key, request ID and
+digest on direct and status receipts. A create needs one op and its ID in the detail. The other four
+return the target ID even on “already achieved”. A receipt never edits the visible tree.
 
 | State | Event | What follows |
 |---|---|---|
 | Publishing | File and directory synced | Open, report Given. Before that no call |
 | Publishing | Disk error | No send. Distinguish an absent file from uncertain durability after rename |
 | Open | First send on an uninterrupted connection | Send recorded bytes, one command at a time in order |
-| Open | Restart or connection loss | Status first. On unknown send the identical request before the tree stream opens or resumes |
-| Open | Cannot send for this author | Wait for a new session. A status can still supply a receipt. Never substitute a new author |
+| Open | Restart or connection loss | Ask status first. Only on unknown may the identical request take a send turn beside the streams |
+| Open | Cannot send for this author | Wait for a new session for that author only. Keep the order among the other authors. Status may still supply a receipt. Never substitute an author |
 | Open | Passing error without a record | Stay open, retry with growing pauses as for edits |
 | Open | Abandon | Stop new sends, publish abandoned, report it. A pending call may still answer |
 | Abandoned | Next connection, same store and key | Ask status once. Loss leaves it abandoned for the next connection. Never send |
@@ -176,25 +172,37 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | End | Shown | Remove and sync the directory, except for unknown. Rejected records still require explicit disposal |
 | Unknown | Shown | Retain bytes as shown unknown under S2 §1.7(2). No repeat notice or resend even if the old key returns |
 
-Until a new state is durable, do not announce it. A failed write after rename
-can leave a complete new file. Warn of this uncertainty and stop sending it.
-A failed abandon or end write cannot turn into permission to resend.
-An interrupted status or missing page never counts as an unknown answer. Neither
-does a status already in flight at abandonment. Finish a matching late receipt.
-If an upload was cut short, discard the connection before another upload.
-D51's conflict record retains the bytes. Only D156 permits retiring an
-unanswered, abandoned request on the strength of an unknown status.
+Announce a change only after it is durable. After rename or unlink a failed
+barrier reports `ClientPublicationUncertain`. Check the files before repeating
+a failed first publication. It cannot run in this process. New submissions
+try the disk again. Retry abandon and shown explicitly. A failed change
+blocks resends for this process. Only a durable abandon survives a restart
+reliably. Known ends retry locally with growing pauses even with no handle.
+A close fence reports outstanding changes and an unreported first publication
+failure unless a later publication succeeded. A passing read error gives
+`Waiting` with the ID and `ClientIo`, releases the byte allowance and retries
+with growing pauses. Invalid or newer bytes stay put, with failure by ID and
+an unreadable path. Never send from them.
 
-All other events leave the file alone. Wait for pending publications before
-opening or resuming the tree. Resolve namespace changes and final questions
-ahead of sends, so a missing author cannot hide the last answer. Preserve the
-order of sends. Keep pending commands observable so the user can give one up
-even when it would otherwise prevent the first snapshot.
-Edits and commands share the reservation, status, upload and rejected record
-paths. One socket turn is still one call. A matched late refusal still gets
-its record turns after the last stream closes. Waiting for an author releases
-the current tree bytes and need not keep an idle connection alive. At shutdown
-finish local publications and leave unresolved files for the next opening.
+At hello include earlier publications in progress. Check the namespace and
+ask status for every eligible open or abandoned command before opening or
+resuming the tree. A passing status error holds the tree for just one pause.
+The question continues beside the streams. No error authorizes a send. Other questions precede even
+the disk read for a refusal. Keep their receipt summaries (at most 64 KiB
+inline detail each). Only the current request needs its bytes loaded.
+First sends and resends keep their order beside the streams, even after a
+reset. Keep pending commands visible for abandon. An interrupted question,
+a missing page or a status in flight at abandonment never supplies D156's
+qualified negative. Finish matched late receipts even after the last stream
+closes. D51's conflict still needs its local record with the request bytes if the key changes.
+A cut upload requires a new connection. Edits and commands share the byte
+allowance, status, upload and record paths. Each turn makes at most one call.
+An author wait frees the current bytes and need not keep the socket open.
+
+Finish local work and keep unresolved files at shutdown. In `src/shell.rs`, `Document::close`
+waits for the last write and worker, and `Hub::drained` for all window permits. Likewise
+`src/connection.rs` awaits `Commands::stop` in `src/tree/worker.rs`. Neither wait has a timer.
+Blocked I/O may delay shutdown. Only rejected records have a 10-second limit in `src/connection/exchange.rs`.
 
 ### Crash points
 
@@ -208,10 +216,10 @@ finish local publications and leave unresolved files for the next opening.
 | Durable abandonment | Only the final status question remains |
 | Durable end before showing or during removal | Tell the same end again if present. Only an acknowledged end can be absent |
 
-At most 64 open (including held) or publishing commands per repository. Abandoned and ended
-commands take no such place. Unseen results and abandoned files can accumulate.
-Only the current send consumes the shared allowance. Snapshot, queue, retry and
-stream limits apply as above.
+At most 64 commands per repository may be publishing, open or held. Unseen results and
+abandoned files can accumulate. Each hello collects final questions once. Each turn checks
+just the first unasked or earliest delayed final alongside open commands. Deferred and answered
+questions leave the queue. The snapshot, queue, retry and stream limits above apply.
 
 ## Files
 
@@ -225,6 +233,9 @@ stream limits apply as above.
   3. Only then may the new file drop the names, or go when it is empty.
 
   So a crash at any point, and one after it, offers nothing twice.
+  On close release the window's own file and all unfinished predecessors
+  under the same registry lock. An opening between the two releases could
+  otherwise inherit settled words from a predecessor alone.
 - **The marks** follow the table in `6a-editor.md`, with one addition: **if the store or the host's key is not the one in the file, every entry with a `RequestId` is marked.** Under another key the host answers `unknown` also for what it committed. The marks are set for each file found by itself, before the texts are put together. A text without a mark is surely not in the document only if the ledger was not restored since the text was first sent (`6a-editor.md`, "The marks after a crash").
 - **A damaged file, or one of a newer version,** stays where it is. The document opens and the shell reports the paths from `Document::unreadable_backups` after start. A file with contradictory ownership is also left in place. An unreadable successor may have replaced an older file or submitted a draft. Mark every inherited text at that opening as possibly in the document, even without a request ID. Keep the marks in the takeover file. A file gone between listing and reading restarts the inventory from scratch. Four interrupted scans return `WouldBlock`.
   Whoever defines the next file version must say how its reader learns that an older program ran in between.
@@ -233,16 +244,19 @@ stream limits apply as above.
 
 **The offline list (6b F9).** Call `Files::overview` away from the UI thread.
 It needs neither a host nor a layout. An `Overview` has four lists, up to
-10,000 rows in all. Check `more` before treating the list as complete.
+10,000 rows in all. Check both `more` and `changing` before treating the
+list as complete. Show the available rows and offer to refresh while the
+directory is changing.
 
 - Each `SavedDocument` gives the repository and address (branch and document
   IDs). Its `texts` gives one `TextSize` per text in `Files::saved` order,
   with UTF-8 bytes removed and inserted over all swaps and the modification
   time of that file. Every text is marked as possibly in the document.
-  Leave an `open` document to its window. This includes a window that has
-  yet to publish a backup of its own for that address. Otherwise call
-  `Files::saved(row.repo, row.address)` to read and copy the current texts.
-  The list never claims a file.
+  A text is `open` only if a living window holds its file, either as its
+  own or by takeover. Leave that text to the window. The row is `open`
+  when all its texts are. Another window at the same address can leave a
+  text behind. Call `Files::saved(row.repo, row.address)` to read and copy
+  the current texts. Both reads include held texts and claim nothing.
 - Each `Refusal` gives repository, method, node if known, code and a `Record`
   to read or explicitly dispose of.
 - Tree entries have the same states and order within each repository as
@@ -253,13 +267,17 @@ It needs neither a host nor a layout. An `Overview` has four lists, up to
   The lock and private temporary names are not published files. No file
   is repaired, renamed or removed.
 
-The scan keeps directory names, the output and one document's ownership
-and size information. It decodes one file at a time. The same rule as
-`saved` omits covered files, even when their intact successor is empty.
-The scan checks the names again after reading, so a concurrent takeover
-cannot offer both the retired files and a successor that has shed their
-IDs. Four changes in a row return `WouldBlock`. A later read can of course
-see a new version of a file.
+The scan decodes one file at a time. It keeps the names, ownership and
+size summaries and the rows for this call. As in `saved`, an intact
+successor suppresses the files it covers even when it has no text.
+Recheck published names after reading. A takeover may have removed its
+predecessors and then shed their IDs during the scan. A missing file
+counts as a change even if its name is back by the next listing. Foreign
+names are reported from the last listing and never cause a retry.
+On a retry, reuse summaries only for the same file generation (length,
+modification time and, on Unix, inode). After four interrupted passes
+return the available rows with `changing` set. A later read may see a new
+version even under an unchanged name.
 
 **Rejected records** (O3): one file per refused request, on the disk before `Refused` goes out, also with backups off (S2 §1.7). It holds the request's bytes and digest, the key, and the receipt with its whole detail, whose pages are written as they come. It stays until the user disposes of it: the crate lists the records and deletes one when the shell says so.
 
@@ -272,6 +290,16 @@ no receipt. The node is the document for an edit, the parent for a create
 and the target for a rename, move, delete or restore. Undo and redo name
 intents or operations. Their files have no document ID to show offline.
 A read never resends the command or authorizes disposal.
+
+**Offline read budget.** Before allocating a whole file for a backup
+summary or a refusal, check its open length against the S2 §4.3 aggregate
+assembly budget (64 MiB). Report `FileTooLarge` by path and leave the file
+in place. The overview borrows the request and detail from that one buffer.
+Only `Record::read` makes owned copies. This local read limit can also
+exclude a valid large file. S2 limits the request to 16 MiB and each detail
+page to 64 KiB. It gives no matching bound for the sum. A backup can inherit
+many drafts and their deletions ([6a editor](6a-editor.md#what-a-crash-can-lose)).
+Neither publication nor document takeover nor `Files::saved` changes.
 
 **A slow rejected record.** The socket waits for each write, including each detail page. After 10 seconds all started windows see `Paused(SlowAnswer)`. Their backups and close still work. “Try now” cannot interrupt a disk write. When it finishes the pause clears. Shutdown waits for the current local write until it finishes or reaches its original 10-second deadline. It leaves an overdue write immediately and never waits for another page from the host. A detached worker retains the directory lock until its I/O returns and may finish publication. An application exit can interrupt that work. No `Refused` is promised at shutdown.
 

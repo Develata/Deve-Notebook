@@ -20,7 +20,7 @@ use deve_model::{
     wire::{Node, RequestId},
 };
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::VecDeque,
     path::PathBuf,
     sync::{Arc, Mutex},
     task::{Context, Poll},
@@ -192,7 +192,6 @@ pub struct Tree {
     peer: Option<Peer>,
     access: Option<Access>,
     waiter: Waiter,
-    presented: BTreeSet<RequestId>,
     ended: bool,
 }
 
@@ -217,7 +216,6 @@ impl Tree {
             peer: None,
             access: None,
             waiter: None,
-            presented: BTreeSet::new(),
             ended: false,
         }
     }
@@ -250,8 +248,9 @@ impl Tree {
             return Some(TreeEvent::Access(access));
         }
         if let Some(event) = mail.notices.pop_front() {
+            drop(mail);
             if let TreeEvent::Ended(entry) = &event {
-                self.presented.insert(entry.id);
+                self.commands().presented(entry.id);
             }
             return Some(event);
         }

@@ -14,7 +14,7 @@ use crate::{
 };
 use deve_editor::Code;
 use deve_model::{NodeId, wire::*};
-use std::io;
+use std::{collections::VecDeque, io};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::oneshot,
@@ -24,7 +24,10 @@ use tokio::{
 #[derive(Default)]
 pub(super) struct TreeWork {
     active: Option<Current>,
-    pub blocks: bool,
+    // A status reply may require a local record. Keep the reply until
+    // the other questions have had their turn, before loading any bytes.
+    records: VecDeque<Current>,
+    next_question: Option<Instant>,
 }
 
 struct Current {
@@ -40,7 +43,6 @@ enum Phase {
     Status,
     Send,
     Parts,
-    Author,
     Record(Next),
     Detail(Box<Writing>, Code),
 }
@@ -56,21 +58,26 @@ impl TreeWork {
     // A late refusal can outlive both its stream and the open row.
     // Give it the turns needed for its record before becoming idle.
     pub fn recording(&self) -> bool {
-        self.active.as_ref().is_some_and(Current::recording)
+        !self.records.is_empty() || self.active.as_ref().is_some_and(Current::recording)
     }
 
     pub fn until(&self) -> Option<Instant> {
-        self.active.as_ref()?.retry
+        self.active
+            .as_ref()
+            .and_then(|w| w.retry)
+            .or(self.next_question)
     }
 
-    pub fn clicked(&mut self) -> Round<()> {
-        if let Some(w) = &mut self.active {
-            if matches!(w.phase, Phase::Author) {
+    pub fn clicked(&mut self, hub: &Hub) -> Round<()> {
+        if let Some(commands) = hub.commands.get() {
+            if commands.needs_author() {
                 return Err(Lost::Drop);
             }
-            if matches!(w.phase, Phase::Send) {
-                w.retry = None;
-            }
+            commands.prompt_questions();
+        }
+        self.next_question = None;
+        for w in self.active.iter_mut().chain(self.records.front_mut()) {
+            w.retry = None;
         }
         Ok(())
     }
@@ -78,14 +85,12 @@ impl TreeWork {
     pub fn lost(&mut self, hub: &Hub) {
         // A known conflict needs a local record even if the next hello
         // finds a different host. It will never need a host call.
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|w| matches!(w.phase, Phase::Record(Next::RecordConflict)))
-        {
-            return;
+        self.records.retain(Current::conflict);
+        if self.active.as_ref().is_some_and(Current::conflict) {
+            self.records.push_front(self.active.take().unwrap());
+        } else {
+            self.release(hub);
         }
-        self.release(hub);
     }
 
     fn release(&mut self, hub: &Hub) {
@@ -104,12 +109,17 @@ impl TreeWork {
         let Some(commands) = hub.commands.get() else {
             return Ok(false);
         };
-        self.blocks = true;
+        self.next_question = None;
         if self.active.is_none() {
             match commands.first(socket.peer.key, &hub.store) {
-                Due::Loading => return Ok(false),
-                Due::Idle => {
-                    self.blocks = false;
+                Due::Idle | Due::Ready(_, Route::Send) | Due::Paused(_)
+                    if !self.records.is_empty() && !commands.checking() =>
+                {
+                    self.active = self.records.pop_front();
+                }
+                Due::Idle | Due::Loading => return Ok(false),
+                Due::Paused(at) => {
+                    self.next_question = Some(at);
                     return Ok(false);
                 }
                 Due::Ready(row, route) => {
@@ -144,9 +154,15 @@ impl TreeWork {
             }
             Err(lost) => return Err(lost),
         };
-        self.blocks = !matches!(w.phase, Phase::Author);
         match step {
             Step::Waiting => return Ok(false),
+            Step::Again if w.recording() && w.work.is_none() && w.retry.is_none() => {
+                // Only a matched status can get here. A refusal that
+                // has started reading or writing keeps the single lane.
+                debug_assert!(w.loading.is_none());
+                self.records.push_back(self.active.take().unwrap());
+                return Ok(true);
+            }
             Step::Again => return Ok(true),
             Step::Publish(state) => commands.finish(id, state),
             Step::Retire => {}
@@ -165,12 +181,20 @@ impl TreeWork {
 }
 
 impl Current {
+    fn conflict(&self) -> bool {
+        matches!(self.phase, Phase::Record(Next::RecordConflict))
+    }
+
     fn recording(&self) -> bool {
         matches!(self.phase, Phase::Record(_) | Phase::Detail(..))
     }
 
     fn later(&mut self, commands: &Commands, phase: Phase, why: &str) -> Step {
         self.phase = phase;
+        self.pause(commands, why)
+    }
+
+    fn pause(&mut self, commands: &Commands, why: &str) -> Step {
         self.retry = Some(Instant::now() + self.delay.next());
         commands.waiting(self.row.id, why.into());
         Step::Again
@@ -194,12 +218,11 @@ impl Current {
         hub.wake.notify_one();
     }
 
-    fn author(&mut self, commands: &Commands, hub: &Hub) -> Step {
-        // A new hello will read the original bytes from the file again.
-        self.release(hub);
-        commands.waiting(self.row.id, "AuthorNotBound".into());
-        self.phase = Phase::Author;
-        Step::Waiting
+    fn author(&self, commands: &Commands) -> Step {
+        // Retire just the socket turn. A new hello will ask status
+        // before reading these same request bytes from disk.
+        commands.unbound(self.row.author);
+        Step::Retire
     }
 
     /// Charge before reading. A worker wake, rather than a disk wait
@@ -224,6 +247,12 @@ impl Current {
         }
         match self.loading.as_mut().unwrap().try_recv() {
             Err(oneshot::error::TryRecvError::Empty) => Some(Step::Waiting),
+            Ok(Err(e)) if Commands::retry_read(&e) => {
+                // No bytes were obtained. Keep the phase (including a
+                // known rejection), but give the allowance back now.
+                self.release(hub);
+                Some(self.pause(commands, "ClientIo"))
+            }
             Err(_) | Ok(Err(_)) => Some(Step::Retire),
             Ok(Ok(work)) => {
                 self.loading = None;
@@ -246,14 +275,14 @@ impl Current {
         if !self.recording() && !commands.current(&self.row) {
             return Ok(Step::Retire);
         }
-        if self.retry.is_some_and(|t| t > Instant::now()) || matches!(self.phase, Phase::Author) {
+        if self.retry.is_some_and(|t| t > Instant::now()) {
             return Ok(Step::Waiting);
         }
         self.retry = None;
         if matches!(self.phase, Phase::Send | Phase::Parts)
             && socket.peer.author != Some(self.row.author)
         {
-            return Ok(self.author(commands, &driver.hub));
+            return Ok(self.author(commands));
         }
         if matches!(self.phase, Phase::Send | Phase::Parts | Phase::Record(_))
             && let Some(step) = self.prepare(commands, &driver.hub)
@@ -267,7 +296,14 @@ impl Current {
                     digest: self.row.digest,
                 };
                 match exchange::status(socket, q).await? {
-                    Ok(next) => next,
+                    Ok(next) => {
+                        commands.answered(id);
+                        next
+                    }
+                    Err(code) if self.work.is_none() => {
+                        commands.retry_question(&self.row, code.name().into());
+                        return Ok(Step::Retire);
+                    }
                     Err(code) => return Ok(self.later(commands, Phase::Status, code.name())),
                 }
             }
@@ -298,20 +334,23 @@ impl Current {
                     Err(code) => self.later(commands, Phase::Status, code.name()),
                 });
             }
-            Phase::Author => unreachable!(),
         };
         Ok(match next {
             Next::Committed(r) => Step::Publish(TreeState::Done(committed(&self.row, &r)?)),
-            Next::Record(_) | Next::RecordConflict => {
+            Next::Record(_) => {
                 self.phase = Phase::Record(next);
                 Step::Again
             }
-            Next::Hold(ErrorCode::RequestConflict) => {
+            Next::RecordConflict | Next::Hold(ErrorCode::RequestConflict) => {
+                commands.conflict(id);
                 self.phase = Phase::Record(Next::RecordConflict);
                 Step::Again
             }
             Next::Send => match self.row.absent() {
                 Route::End(state) => Step::Publish(state),
+                // The rest of the startup questions have priority over
+                // preparing a resend. The row now belongs to this hello.
+                Route::Send if self.work.is_none() => Step::Retire,
                 Route::Send => {
                     self.phase = Phase::Send;
                     Step::Again
@@ -320,7 +359,7 @@ impl Current {
             },
             Next::Status => Step::Again,
             Next::Retry(code) => self.later(commands, Phase::Send, code.name()),
-            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands, &driver.hub),
+            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands),
             Next::Hold(code) => self.hold(commands, code.name()),
             Next::Invalid => return Err(Lost::Contradiction),
             Next::Unknown => unreachable!("only a namespace change"),
@@ -384,15 +423,125 @@ fn waiting_for_an_author_does_not_tie_up_the_allowance_or_an_idle_socket() {
             delay: Pause::default(),
             retry: None,
         };
-        assert!(matches!(w.author(commands, hub), Step::Waiting));
+        assert!(matches!(w.author(commands), Step::Retire));
+        w.release(hub);
+        assert!(matches!(TreeWork::default().clicked(hub), Err(Lost::Drop)));
         assert_eq!(hub.orders.lock().unwrap().charged(), 0);
         assert!(w.work.is_none());
         assert!(!commands.busy());
+        assert!(!commands.checking());
+        assert!(matches!(commands.first(w.row.key, &hub.store), Due::Idle));
         commands.connected();
         assert!(commands.busy());
         assert!(matches!(
             commands.first(w.row.key, &hub.store),
             Due::Ready(_, Route::Status)
         ));
+    });
+}
+
+#[test]
+fn a_read_pause_releases_bytes_but_keeps_the_conflict() {
+    crate::tree::with_given(|hub, row| {
+        let commands = hub.commands.get().unwrap();
+        assert!(hub.orders.lock().unwrap().tree(row.size));
+        let (send, received) = oneshot::channel();
+        assert!(send.send(Err(io::ErrorKind::NotFound.into())).is_ok());
+        let mut w = Current {
+            row,
+            phase: Phase::Record(Next::RecordConflict),
+            loading: Some(received),
+            work: None,
+            delay: Pause::default(),
+            retry: None,
+        };
+        assert!(matches!(w.prepare(commands, hub), Some(Step::Again)));
+        assert!(matches!(w.phase, Phase::Record(Next::RecordConflict)));
+        assert!(w.retry.is_some() && w.loading.is_none());
+        assert_eq!(hub.orders.lock().unwrap().charged(), 0);
+    });
+}
+
+#[test]
+fn clicks_resume_every_tree_phase() {
+    crate::tree::with_given(|hub, row| {
+        for phase in [
+            Phase::Send,
+            Phase::Parts,
+            Phase::Status,
+            Phase::Record(Next::RecordConflict),
+        ] {
+            let mut tree = TreeWork::default();
+            let mut w = Current {
+                row: row.clone(),
+                phase,
+                loading: None,
+                work: None,
+                delay: Pause::default(),
+                retry: None,
+            };
+            w.pause(hub.commands.get().unwrap(), "ClientIo");
+            tree.active = Some(w);
+            assert!(tree.until().is_some());
+            assert!(tree.clicked(hub).is_ok());
+            assert!(tree.until().is_none());
+        }
+    });
+}
+
+#[test]
+fn clicking_a_status_never_skips_the_question() {
+    crate::tree::with_given(|hub, row| {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap()
+            .block_on(async {
+                let commands = hub.commands.get().unwrap();
+                commands.connected();
+                commands.retry_question(&row, "ResourceExhausted:Versions".into());
+                let Due::Paused(at) = commands.first(row.key, &row.store) else {
+                    panic!("no pause")
+                };
+                let mut tree = TreeWork {
+                    next_question: Some(at),
+                    ..Default::default()
+                };
+                assert!(tree.clicked(hub).is_ok());
+                assert!(!commands.checking());
+                assert!(tree.until().is_none());
+                assert!(matches!(
+                    commands.first(row.key, &row.store),
+                    Due::Ready(_, Route::Status)
+                ));
+            });
+    });
+}
+
+#[test]
+fn a_queued_conflict_needs_no_more_status_even_after_two_losses() {
+    crate::tree::with_given(|hub, row| {
+        let commands = hub.commands.get().unwrap();
+        commands.conflict(row.id);
+        let mut tree = TreeWork::default();
+        let id = row.id;
+        let key = row.key;
+        tree.records.push_back(Current {
+            row,
+            phase: Phase::Record(Next::RecordConflict),
+            loading: None,
+            work: None,
+            delay: Pause::default(),
+            retry: None,
+        });
+        for _ in 0..2 {
+            tree.lost(hub);
+            commands.connected();
+            assert!(tree.recording());
+            assert_eq!(tree.records.front().unwrap().row.id, id);
+            assert!(!commands.checking());
+            assert!(matches!(commands.first(key, &hub.store), Due::Idle));
+        }
     });
 }

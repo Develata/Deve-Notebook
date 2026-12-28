@@ -217,6 +217,13 @@ impl Files {
         Ok(result)
     }
 
+    #[cfg(test)]
+    pub(crate) fn fail_next_tree_sync(&self) {
+        self.0
+            .fail_tree_sync
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     pub(crate) fn claim_commands(&self, repo: RepoId) -> Result<CommandStore, FileError> {
         if !self.0.trees.lock().unwrap().insert(repo) {
             return Err(FileError::Locked);
@@ -240,7 +247,16 @@ impl Drop for CommandStore {
     }
 }
 
+// Only the directory barrier follows a successful rename or unlink.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct Unsynced(io::Error);
+
 impl CommandStore {
+    pub fn uncertain(error: &io::Error) -> bool {
+        error.get_ref().is_some_and(|e| e.is::<Unsynced>())
+    }
+
     pub fn list(&self) -> Result<TreeCommands, FileError> {
         // A previous owner could have died between rename and sync.
         sync(self.files.path())?;
@@ -303,6 +319,36 @@ impl CommandStore {
         self.read(row, |_| self.publish(row, None, |_| Ok(())))
     }
 
+    /// Acknowledging again after a failed final barrier must not try
+    /// to unlink a second file or overwrite a changed record.
+    pub fn confirm_shown(&self, row: &TreeEntry) -> io::Result<()> {
+        if row.state == TreeState::Unknown {
+            let mut shown = row.clone();
+            shown.state = TreeState::ShownUnknown;
+            self.read(&shown, |_| Ok(()))?;
+        } else {
+            match self.path(row.id).symlink_metadata() {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+                Ok(_) => return Err(invalid()),
+            }
+        }
+        self.barrier()
+    }
+
+    fn barrier(&self) -> io::Result<()> {
+        #[cfg(test)]
+        if self
+            .files
+            .0
+            .fail_tree_sync
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        sync(self.files.path())
+    }
+
     fn publish(
         &self,
         row: &TreeEntry,
@@ -323,7 +369,9 @@ impl CommandStore {
                 Step::Flush => sync_file(&temp.as_ref().unwrap().file)?,
                 Step::Publish => temp.take().unwrap().publish(path.clone())?,
                 Step::Remove(_) => fs::remove_file(&path)?,
-                Step::Barrier => sync(home)?,
+                Step::Barrier => self
+                    .barrier()
+                    .map_err(|e| io::Error::new(e.kind(), Unsynced(e)))?,
             }
             after(step)
         })

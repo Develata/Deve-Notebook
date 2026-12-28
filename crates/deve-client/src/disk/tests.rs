@@ -301,3 +301,42 @@ fn a_digest_cannot_rewrite_an_unrelated_takeover() {
     disk.sent();
     assert_eq!(disk.status().requested, fence);
 }
+
+#[test]
+fn a_click_prompts_the_failed_backup_without_a_new_fence() {
+    use crate::{
+        client,
+        shell::tests::{begin, complete},
+    };
+    let dir = Scratch::new();
+    let b = example();
+    let (app, driver) = client(b.repo, b.store, Files::open(&dir.0).unwrap()).unwrap();
+    let mut doc = begin(&app, true);
+    let disk = driver.hub.live().pop().unwrap().disk.clone();
+    let (retry, failed) = mpsc::channel();
+    let (resume, wait) = mpsc::channel();
+    *disk.before_retry.lock().unwrap() = Some(Box::new(move || {
+        retry.send(()).unwrap();
+        take(&wait);
+    }));
+    let mut fail = true;
+    let (done, again) = mpsc::channel();
+    *disk.before_write.lock().unwrap() = Some(Box::new(move |_| {
+        if std::mem::take(&mut fail) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        let _ = done.send(());
+        Ok(())
+    }));
+    let fence = disk.queue(batch(1, &mut Ids::default()));
+    take(&failed);
+    assert!(disk.state.lock().unwrap().waiting(fence));
+    app.try_now();
+    let waiting = disk.state.lock().unwrap().waiting(fence);
+    assert_eq!(disk.status().requested, fence);
+    resume.send(()).unwrap();
+    take(&again);
+    complete(doc.close(vec![])).unwrap();
+    complete(driver.records.stop()).unwrap();
+    assert!(!waiting, "the same backup was left asleep");
+}

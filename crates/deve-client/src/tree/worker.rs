@@ -4,10 +4,11 @@
 mod jobs;
 
 use super::{Port, Route, TreeEntry, TreeEvent, TreeState};
+use crate::policy::Pause;
 use crate::{FileError, Files, identity::Point, submission::Frozen};
 use deve_editor::Code;
 use deve_model::{
-    IntentId, NodeId, RepoId, SignerKey,
+    ActorId, IntentId, NodeId, RepoId, SignerKey,
     wire::{Bytes, RequestId},
 };
 use std::{
@@ -18,6 +19,7 @@ use std::{
     thread,
 };
 use tokio::sync::{Notify, oneshot, watch};
+use tokio::time::Instant;
 
 const MAX_OPEN: usize = 64;
 type Loaded = oneshot::Receiver<io::Result<Frozen>>;
@@ -29,6 +31,8 @@ pub(super) struct New {
 }
 
 enum Job {
+    Inventory,
+    TryNow,
     Give(Box<New>, u64),
     Change(RequestId, TreeState),
     Shown(RequestId),
@@ -47,12 +51,75 @@ pub(crate) struct Commands {
 struct Slot {
     row: TreeEntry,
     generation: Option<u64>,
-    changing: u8,
+    question: Option<Question>,
+    changing: Option<Pending>,
     waiting: Option<Code>,
-    failed: bool,
+    presented: bool,
+    // A known RequestConflict has only local record work left, even
+    // on another connection with a different key.
+    conflict: bool,
+    unreadable: Option<PathBuf>,
+    // The row is always the last durable one, even if the name on
+    // disk has already changed. A late answer may need the new bytes.
+    error: Option<io::ErrorKind>,
+    applied: Option<Applied>,
+}
+
+// A transient status error is not permission to send. Keep its timer
+// with this question while other rows get their first turn.
+struct Question {
+    at: Instant,
+    delay: Pause,
+    first: bool,
+}
+
+// Only an abandon may have a second write queued behind it, the
+// matched answer already in flight. Keep the last write until it lands.
+enum Pending {
+    Abandon,
+    Other,
+}
+
+enum Applied {
+    Change(TreeState),
+    Shown,
+}
+
+fn failed(id: RequestId, uncertain: bool) -> TreeEvent {
+    TreeEvent::Failed {
+        id: Some(id),
+        code: if uncertain {
+            "ClientPublicationUncertain"
+        } else {
+            "ClientIo"
+        }
+        .into(),
+    }
 }
 
 impl Slot {
+    fn completed(&mut self, state: &TreeState) {
+        if *state != TreeState::Abandoned || matches!(self.changing, Some(Pending::Abandon)) {
+            self.changing = None;
+        }
+    }
+
+    fn blocked(&self) -> bool {
+        self.error.is_some() || self.unreadable.is_some()
+    }
+
+    fn runnable(&self) -> bool {
+        !self.conflict && !self.blocked() && self.changing.is_none()
+    }
+
+    fn on_disk(&self) -> TreeEntry {
+        let mut row = self.row.clone();
+        if let Some(Applied::Change(state)) = &self.applied {
+            row.state = state.clone();
+        }
+        row
+    }
+
     fn event(&self) -> TreeEvent {
         let entry = Box::new(self.row.clone());
         match self.row.state {
@@ -60,6 +127,27 @@ impl Slot {
             TreeState::Open | TreeState::Held(_) => TreeEvent::Given(entry),
             _ => TreeEvent::Ended(entry),
         }
+    }
+
+    fn needs_final(&self, generation: u64) -> bool {
+        self.row.state == TreeState::Abandoned
+            && self.generation != Some(generation)
+            && self.runnable()
+    }
+
+    fn prompt(&mut self, now: Instant) {
+        if let Some(q) = &mut self.question {
+            q.at = now;
+            q.first = false;
+        }
+    }
+
+    fn question_key(&self) -> (Option<Instant>, u64, RequestId) {
+        (
+            self.question.as_ref().map(|q| q.at),
+            self.row.seq,
+            self.row.id,
+        )
     }
 
     fn open(&self) -> bool {
@@ -72,13 +160,21 @@ struct Book {
     port: Weak<Port>,
     generation: u64,
     loaded: bool,
+    unbound: BTreeSet<ActorId>,
+    reconnect: bool,
+    prompting_disk: bool,
     last: u64,
-    pending: BTreeMap<RequestId, Option<NodeId>>,
+    pending: BTreeMap<RequestId, (Option<NodeId>, u64)>,
     slots: BTreeMap<RequestId, Slot>,
-    // Old unseen ends have no cost on the socket's hot path.
+    // Only open and held rows take one of the MAX_OPEN places.
     active: BTreeSet<(u64, RequestId)>,
+    // One final question per abandonment per new hello. Unasked
+    // first in publication order, followed by the earliest retry.
+    finals: BTreeSet<(Option<Instant>, u64, RequestId)>,
+    finals_hold_until: Option<Instant>,
     unreadable: Vec<PathBuf>,
-    error: Option<io::ErrorKind>,
+    inventory_error: Option<io::ErrorKind>,
+    publication_error: Option<io::ErrorKind>,
 }
 
 // Queue in publication order under the lock, but never invoke a shell
@@ -91,6 +187,28 @@ fn wake_notices(state: &Mutex<Book>) {
 }
 
 impl Book {
+    fn recovering_publications(&self) -> bool {
+        !self.loaded
+            || self
+                .pending
+                .values()
+                .any(|(_, generation)| *generation != self.generation)
+            || self.active.iter().any(|(_, id)| {
+                let s = &self.slots[id];
+                matches!(s.changing, Some(Pending::Abandon))
+                    && s.generation != Some(self.generation)
+            })
+    }
+
+    fn flush_error(&mut self) -> Option<io::ErrorKind> {
+        // A refused first publication has no slot to retry. Report it
+        // at the next fence unless a new publication already succeeded.
+        self.publication_error
+            .take()
+            .or(self.inventory_error)
+            .or_else(|| self.slots.values().find_map(|s| s.error))
+    }
+
     fn tell(&self, event: TreeEvent) {
         if let Some(port) = self.port.upgrade() {
             port.notice(event);
@@ -102,24 +220,46 @@ impl Book {
         if row.state == TreeState::ShownUnknown {
             return;
         }
-        if !row.state.is_end() {
-            self.active.insert((row.seq, row.id));
-        }
         let id = row.id;
+        let waiting = (row.state == TreeState::Open && self.unbound.contains(&row.author))
+            .then(|| Code::from("AuthorNotBound"));
         let slot = Slot {
             row,
             generation,
-            changing: 0,
-            waiting: None,
-            failed: false,
+            question: None,
+            changing: None,
+            waiting,
+            presented: false,
+            conflict: false,
+            unreadable: None,
+            error: None,
+            applied: None,
         };
         self.tell(slot.event());
+        if let Some(code) = slot.waiting.clone() {
+            self.tell(TreeEvent::Waiting { id, code });
+        }
         self.slots.insert(id, slot);
+        self.index(id);
+    }
+
+    fn index(&mut self, id: RequestId) {
+        let slot = &self.slots[&id];
+        let key = (slot.row.seq, id);
+        if slot.open() {
+            self.active.insert(key);
+        } else {
+            self.active.remove(&key);
+        }
+        if slot.needs_final(self.generation) {
+            self.finals.insert(slot.question_key());
+        }
     }
 }
 
 pub(crate) enum Due {
     Loading,
+    Paused(Instant),
     Ready(Box<TreeEntry>, Route),
     Idle,
 }
@@ -147,10 +287,17 @@ impl Commands {
     pub fn attach(&self, port: &Arc<Port>) {
         let mut book = self.state.lock().unwrap();
         book.port = Arc::downgrade(port);
-        let mut rows: Vec<_> = book.slots.values().collect();
+        let mut rows: Vec<_> = book.slots.values_mut().collect();
         rows.sort_by_key(|s| s.row.seq);
         for s in rows {
+            s.presented = false;
             port.notice(s.event());
+            if s.blocked() {
+                port.notice(failed(s.row.id, s.applied.is_some()));
+            }
+            if let Some(path) = &s.unreadable {
+                port.notice(TreeEvent::Unreadable(path.clone()));
+            }
             if let Some(code) = s.waiting.clone() {
                 port.notice(TreeEvent::Waiting { id: s.row.id, code });
             }
@@ -158,7 +305,7 @@ impl Commands {
         for path in &book.unreadable {
             port.notice(TreeEvent::Unreadable(path.clone()));
         }
-        if book.error.is_some() {
+        if book.inventory_error.is_some() {
             port.notice(TreeEvent::Failed {
                 id: None,
                 code: "ClientIo".into(),
@@ -178,20 +325,18 @@ impl Commands {
 
     pub(super) fn give(&self, mut new: New) -> Result<RequestId, Code> {
         let mut book = self.state.lock().unwrap();
-        if !book.loaded || book.error.is_some() {
+        if !book.loaded {
             return Err("ClientIo".into());
         }
-        let mut count = book.pending.len();
+        let count = book.pending.len() + book.active.len();
         let target = new.row.command.target();
-        let mut duplicate = target.is_some() && book.pending.values().any(|n| *n == target);
-        for (_, id) in &book.active {
-            let slot = &book.slots[id];
-            if slot.open() {
-                count += 1;
-                duplicate |= target.is_some() && slot.row.command.target() == target;
-            }
-        }
-        if duplicate {
+        if target.is_some()
+            && (book.pending.values().any(|(n, _)| *n == target)
+                || book
+                    .active
+                    .iter()
+                    .any(|(_, id)| book.slots[id].row.command.target() == target))
+        {
             return Err("ClientCommandPending".into());
         }
         if count >= MAX_OPEN {
@@ -208,7 +353,7 @@ impl Commands {
         let generation = book.generation;
         self.post(Job::Give(Box::new(new), generation))?;
         book.last += 1;
-        book.pending.insert(id, target);
+        book.pending.insert(id, (target, generation));
         Ok(id)
     }
 
@@ -218,15 +363,22 @@ impl Commands {
         let Some(slot) = book.slots.get_mut(&id) else {
             return Err("ClientRequestOrder".into());
         };
-        if !slot.open() || slot.changing != 0 || slot.failed {
+        if !slot.open() || slot.changing.is_some() {
             return Err("ClientRequestOrder".into());
         }
         // Block new sends immediately. Release the row only after the
         // worker has made the new state durable.
         self.post(Job::Change(id, TreeState::Abandoned))?;
-        slot.changing = 1;
+        slot.changing = Some(Pending::Abandon);
         slot.generation = Some(generation);
+        slot.question = None;
         Ok(())
+    }
+
+    pub(super) fn presented(&self, id: RequestId) {
+        if let Some(slot) = self.state.lock().unwrap().slots.get_mut(&id) {
+            slot.presented = true;
+        }
     }
 
     pub(super) fn shown(&self, id: RequestId) -> Result<(), Code> {
@@ -234,11 +386,11 @@ impl Commands {
         let Some(slot) = book.slots.get_mut(&id) else {
             return Err("ClientRequestOrder".into());
         };
-        if !slot.row.state.is_end() || slot.changing != 0 {
+        if !slot.presented || !slot.row.state.is_end() || slot.changing.is_some() {
             return Err("ClientRequestOrder".into());
         }
         self.post(Job::Shown(id))?;
-        slot.changing = 1;
+        slot.changing = Some(Pending::Other);
         Ok(())
     }
 
@@ -250,48 +402,124 @@ impl Commands {
     pub fn connected(&self) {
         let mut book = self.state.lock().unwrap();
         book.generation += 1;
-        let Book { active, slots, .. } = &mut *book;
-        for (_, id) in active.iter() {
-            slots.get_mut(id).unwrap().waiting = None;
+        book.unbound.clear();
+        book.reconnect = false;
+        book.finals_hold_until = None;
+        let Book {
+            generation,
+            slots,
+            finals,
+            ..
+        } = &mut *book;
+        finals.clear();
+        for slot in slots.values_mut() {
+            if !slot.row.state.is_end() {
+                slot.waiting = None;
+                slot.question = None;
+                if slot.needs_final(*generation) {
+                    finals.insert(slot.question_key());
+                }
+            }
         }
+    }
+
+    // A session keeps its author. Let other authors and status
+    // questions keep their turns, including after an explicit refusal.
+    pub fn unbound(&self, author: ActorId) {
+        let mut book = self.state.lock().unwrap();
+        if !book.unbound.insert(author) {
+            return;
+        }
+        let Book {
+            slots,
+            active,
+            port,
+            ..
+        } = &mut *book;
+        let port = port.upgrade();
+        for &(_, id) in active.iter() {
+            let s = slots.get_mut(&id).unwrap();
+            if s.row.author == author && s.row.state == TreeState::Open && s.runnable() {
+                let code = Code::from("AuthorNotBound");
+                s.waiting = Some(code.clone());
+                if let Some(p) = &port {
+                    p.notice(TreeEvent::Waiting { id, code });
+                }
+            }
+        }
+        drop(book);
+        if let Some(p) = port {
+            p.wake_notices();
+        }
+    }
+
+    // Wake local work and an idle driver even with no stream. The
+    // author restriction itself lasts until a new hello.
+    pub fn try_now(&self) {
+        let mut book = self.state.lock().unwrap();
+        book.reconnect = !book.unbound.is_empty();
+        if !book.prompting_disk {
+            book.prompting_disk = self.post(Job::TryNow).is_ok();
+        }
+    }
+
+    pub fn prompt_questions(&self) {
+        let mut book = self.state.lock().unwrap();
+        book.finals_hold_until = None;
+        let Book {
+            active,
+            slots,
+            finals,
+            ..
+        } = &mut *book;
+        let now = Instant::now();
+        for (_, id) in active.iter() {
+            slots.get_mut(id).unwrap().prompt(now);
+        }
+        // Unasked and already due questions keep their places.
+        for (_, _, id) in finals.split_off(&(Some(now), 0, [0; 16])) {
+            let slot = slots.get_mut(&id).unwrap();
+            slot.prompt(now);
+            finals.insert(slot.question_key());
+        }
+    }
+
+    pub fn needs_author(&self) -> bool {
+        let book = self.state.lock().unwrap();
+        book.active.iter().any(|(_, id)| {
+            let s = &book.slots[id];
+            s.row.state == TreeState::Open && s.runnable() && book.unbound.contains(&s.row.author)
+        })
     }
 
     pub fn busy(&self) -> bool {
         let book = self.state.lock().unwrap();
-        if !book.pending.is_empty() || !book.loaded {
-            return true;
-        }
-        let mut first = None;
-        for (_, id) in &book.active {
-            let s = &book.slots[id];
-            if s.failed {
-                continue;
-            }
-            if s.changing != 0
-                || s.row.state == TreeState::Abandoned && s.generation != Some(book.generation)
-            {
-                return true;
-            }
-            if s.row.state == TreeState::Open {
-                first.get_or_insert(s);
-            }
-        }
-        // A later send cannot overtake the first one. If only a new
-        // author could help, let the last stream close the idle socket.
-        first.is_some_and(|s| s.waiting.as_ref().map(Code::as_str) != Some("AuthorNotBound"))
+        !book.pending.is_empty()
+            || !book.finals.is_empty()
+            || !book.loaded
+            || book.active.iter().any(|(_, id)| {
+                let s = &book.slots[id];
+                !s.blocked()
+                    && (s.changing.is_some()
+                        || s.row.state == TreeState::Open
+                            && (book.reconnect || !book.unbound.contains(&s.row.author)))
+            })
     }
 
     pub fn first(&self, peer: SignerKey, store: &Bytes) -> Due {
         let book = self.state.lock().unwrap();
-        if !book.loaded {
+        if book.recovering_publications() {
             return Due::Loading;
         }
-        // A final status and a namespace change need no send. An older
-        // request waiting for its author could otherwise hide them forever.
-        let mut first = None;
-        for (_, id) in &book.active {
+        let mut send = None;
+        let mut next = None;
+        let first_final = book.finals.first().map(|(_, _, id)| id);
+        for id in first_final
+            .into_iter()
+            .chain(book.active.iter().map(|(_, id)| id))
+        {
             let slot = &book.slots[id];
-            if slot.failed {
+            if !slot.runnable() {
                 continue;
             }
             let Some(route) = slot
@@ -300,18 +528,92 @@ impl Commands {
             else {
                 continue;
             };
-            if slot.changing != 0 {
-                return Due::Loading;
+            match route {
+                Route::Send => {
+                    if !book.unbound.contains(&slot.row.author) {
+                        send.get_or_insert(&slot.row);
+                    }
+                }
+                Route::Status if let Some(retry) = &slot.question => {
+                    if next.is_none_or(|(at, _)| retry.at < at) {
+                        next = Some((retry.at, &slot.row));
+                    }
+                }
+                _ => return Due::Ready(Box::new(slot.row.clone()), route),
             }
-            if slot.row.state == TreeState::Abandoned || matches!(route, Route::End(_)) {
-                return Due::Ready(Box::new(slot.row.clone()), route);
-            }
-            first.get_or_insert((&slot.row, route));
         }
-        match first {
-            Some((row, route)) => Due::Ready(Box::new(row.clone()), route),
-            None if !book.pending.is_empty() => Due::Loading,
+        if let Some((at, row)) = next {
+            return if at > Instant::now() {
+                Due::Paused(at)
+            } else {
+                Due::Ready(Box::new(row.clone()), Route::Status)
+            };
+        }
+        match send {
+            Some(row) => Due::Ready(Box::new(row.clone()), Route::Send),
             None => Due::Idle,
+        }
+    }
+
+    /// Only startup questions hold the stream, and then for at most the
+    /// first pause on an error. A retry of the send itself never does.
+    pub fn checking(&self) -> bool {
+        let book = self.state.lock().unwrap();
+        book.recovering_publications()
+            || matches!(book.finals.first(), Some((None, _, _)))
+            || book.finals_hold_until.is_some_and(|at| at > Instant::now())
+            || book.active.iter().any(|(_, id)| {
+                let s = &book.slots[id];
+                s.runnable()
+                    && s.row.state == TreeState::Open
+                    && s.generation != Some(book.generation)
+                    && s.question
+                        .as_ref()
+                        .is_none_or(|q| q.first && q.at > Instant::now())
+            })
+    }
+
+    pub fn retry_question(&self, row: &TreeEntry, code: Code) {
+        let mut book = self.state.lock().unwrap();
+        let Some(s) = book.slots.get_mut(&row.id) else {
+            return;
+        };
+        if s.row.state != row.state || s.changing.is_some() {
+            return;
+        }
+        let old = s.question_key();
+        let first = s.question.is_none();
+        let mut delay = s.question.take().map(|q| q.delay).unwrap_or_default();
+        let at = Instant::now() + delay.next();
+        s.question = Some(Question { at, delay, first });
+        if row.state == TreeState::Abandoned {
+            let new = s.question_key();
+            book.finals.remove(&old);
+            book.finals.insert(new);
+            if first {
+                // All first pauses have the same length. No retry
+                // can extend the wait for the stream.
+                book.finals_hold_until = Some(at);
+            }
+        }
+        drop(book);
+        self.waiting(row.id, code);
+    }
+
+    pub fn conflict(&self, id: RequestId) {
+        if let Some(slot) = self.state.lock().unwrap().slots.get_mut(&id) {
+            slot.conflict = true;
+        }
+    }
+
+    pub fn answered(&self, id: RequestId) {
+        let mut book = self.state.lock().unwrap();
+        let generation = book.generation;
+        if let Some(s) = book.slots.get_mut(&id) {
+            let old = s.question_key();
+            s.generation = Some(generation);
+            s.question = None;
+            book.finals.remove(&old);
         }
     }
 
@@ -321,7 +623,7 @@ impl Commands {
         let book = self.state.lock().unwrap();
         book.slots
             .get(&row.id)
-            .is_some_and(|s| !s.failed && s.changing == 0 && s.row.state == row.state)
+            .is_some_and(|s| s.runnable() && s.row.state == row.state)
     }
 
     pub fn finish(&self, id: RequestId, state: TreeState) {
@@ -329,35 +631,32 @@ impl Commands {
         let Some(s) = book.slots.get_mut(&id) else {
             return;
         };
-        if s.row.state.is_end() || s.failed {
+        if s.row.state.is_end() || matches!(s.changing, Some(Pending::Other)) {
             return;
         }
         // A matched answer can follow an abandon already on its way to
         // disk. A hold cannot undo that abandon.
-        if !state.is_end() && (s.changing != 0 || !s.open()) {
+        if !state.is_end() && (s.changing.is_some() || !s.open()) {
             return;
         }
         if self.post(Job::Change(id, state)).is_ok() {
-            s.changing += 1;
+            s.changing = Some(Pending::Other);
+            let key = s.question_key();
+            book.finals.remove(&key);
         }
     }
 
     /// An unusable answer after giving up does not undo it or count
     /// as the qualified negative. Ask once more after another hello.
     pub fn defer(&self, id: RequestId, code: Code) {
-        let mut book = self.state.lock().unwrap();
-        let generation = book.generation;
-        if let Some(s) = book.slots.get_mut(&id) {
-            s.generation = Some(generation);
-        }
-        drop(book);
+        self.answered(id);
         self.waiting(id, code);
     }
 
     pub fn waiting(&self, id: RequestId, code: Code) {
         let mut book = self.state.lock().unwrap();
         if let Some(slot) = book.slots.get_mut(&id)
-            && slot.changing == 0
+            && slot.changing.is_none()
             && slot.waiting.as_ref() != Some(&code)
         {
             slot.waiting = Some(code.clone());
@@ -365,6 +664,15 @@ impl Commands {
             drop(book);
             wake_notices(&self.state);
         }
+    }
+
+    // The decoder also checks identity against the summary. A missing
+    // path or other I/O failure, in contrast, may clear on a later read.
+    pub fn retry_read(error: &io::Error) -> bool {
+        !matches!(
+            error.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::Unsupported
+        )
     }
 
     pub fn load(&self, id: RequestId) -> Result<Loaded, Code> {
@@ -381,7 +689,7 @@ impl Commands {
             // A terminal connector failure can stop the worker before
             // the user closes the handle. Its last writes still count.
             self.join().await;
-            if let Some(kind) = self.state.lock().unwrap().error {
+            if let Some(kind) = self.state.lock().unwrap().flush_error() {
                 return Err(io::Error::from(kind).into());
             }
         }
@@ -398,19 +706,5 @@ impl Commands {
     }
 }
 
-#[test]
-fn a_reconnect_waits_for_a_publication_in_progress() {
-    let mut book = Book {
-        loaded: true,
-        ..Book::default()
-    };
-    book.pending.insert([1; 16], None);
-    let commands = Commands {
-        state: Arc::new(Mutex::new(book)),
-        jobs: Mutex::new(None),
-        stopped: watch::channel(()).1,
-    };
-    commands.connected();
-    let b = crate::backup::example();
-    assert!(matches!(commands.first(b.key, &b.store), Due::Loading));
-}
+#[cfg(test)]
+mod tests;
