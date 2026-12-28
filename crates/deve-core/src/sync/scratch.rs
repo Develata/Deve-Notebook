@@ -186,24 +186,21 @@ impl Run {
 
     fn merge(self, other: Self) -> Result<Self> {
         let mut out = self.pool.run();
-        let (mut a, mut b) = (0, 0);
+        let mut left = (0..self.len).map(|i| self.get(i));
+        let mut right = (0..other.len).map(|i| other.get(i));
+        let mut x = left.next().transpose()?;
+        let mut y = right.next().transpose()?;
         for _ in 0..self.len.checked_add(other.len).ok_or(Error::Limit)? {
-            let x = if a == self.len {
-                None
-            } else {
-                Some(self.get(a)?)
-            };
-            let y = if b == other.len {
-                None
-            } else {
-                Some(other.get(b)?)
-            };
-            if y.is_none() || x.is_some() && x <= y {
-                out.push(x.unwrap())?;
-                a += 1;
-            } else {
-                out.push(y.unwrap())?;
-                b += 1;
+            match (x, y) {
+                (Some(a), b) if b.is_none_or(|b| a <= b) => {
+                    out.push(a)?;
+                    x = left.next().transpose()?;
+                }
+                (_, Some(b)) => {
+                    out.push(b)?;
+                    y = right.next().transpose()?;
+                }
+                _ => return Err(Error::Invalid),
             }
         }
         Ok(out)

@@ -131,12 +131,14 @@ impl DeliveryHeads {
 
 impl crate::store::ReadCut<'_> {
     /// Check a complete S2 transition before exposing any first admission.
-    /// Borrow the row, visiting one header at a time. False stops the visitor
-    /// (the caller must discard its partial result). None means validated tip.
+    /// Visit up to 256 headers starting at offset. The final callback flag
+    /// marks the last admission of the whole row. Never advance to the
+    /// returned position until that admission is consumed. None means tip.
     pub fn visit_commit(
         &self,
         at: DeliveryPosition,
-        mut visit: impl FnMut(OpId, u16) -> Result<bool>,
+        offset: usize,
+        mut visit: impl FnMut(OpId, u16, bool) -> Result<bool>,
     ) -> Result<std::result::Result<Option<DeliveryPosition>, LiveCutInvalid>> {
         use sha2::{Digest, Sha256};
         let rows = self.delivery_rows();
@@ -159,16 +161,20 @@ impl crate::store::ReadCut<'_> {
             .chain_update(row.admissions.as_flattened())
             .finalize()
             .into();
-        if row.admissions.is_empty() || row.fingerprint != fingerprint {
+        if offset >= row.admissions.len() || row.fingerprint != fingerprint {
             return Ok(Err(LiveCutInvalid::PrefixMismatch));
         }
-        for &raw in row.admissions {
+        for (i, &raw) in row.admissions[offset..].iter().take(256).enumerate() {
             let id = OpId(raw);
             let record = rows
                 .record(&id)?
                 .filter(|r| r.state == State::Admitted)
                 .ok_or(StoreError::StoreCorrupt("delivery admission"))?;
-            if !visit(id, record.header.rules)? {
+            if !visit(
+                id,
+                record.header.rules,
+                offset + i + 1 == row.admissions.len(),
+            )? {
                 break;
             }
         }

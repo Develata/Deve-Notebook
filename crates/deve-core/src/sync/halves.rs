@@ -509,3 +509,51 @@ fn round_damage_reaches_stop_gate() {
     }
     panic!("no probe")
 }
+
+#[test]
+fn one_position_across_delivery_slices() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    let pool = Scratch::new(4096, 1 << 24, Memory);
+    let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 256);
+    let v = versions(&b.reader());
+    let zero = tx.cut.position;
+    let start = tx.plan(&hint, &v, 256, 2 << 20).unwrap().follow();
+    a.set_shadow_oracle(false);
+    let mut frames = Vec::new();
+    for i in 0..257 {
+        let mut op = w.get("AN3").op.clone();
+        op.intent = deve_model::IntentId::from_u64(1000 + i);
+        op.auth_deps = [w.id("g1")].into();
+        let body = deve_ledger::encode(&op);
+        frames.push(deve_ledger::encode_frame(
+            &body,
+            &deve_ledger::sign_op(&crate::support::seed("D1"), &body),
+        ));
+    }
+    // Two parking batches, then one grant wakes all 257 in one commit.
+    for group in frames.chunks(256) {
+        a.deliver_batch(
+            &group.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            &|| None,
+        )
+        .unwrap();
+    }
+    put(&mut a, &w, &["g1"]);
+    let p = start.batch(&v).unwrap().unwrap();
+    assert_eq!(p.position().number, 1);
+    assert!(matches!(
+        p.declaration(),
+        Body::Plan {
+            pages: 2,
+            slots: 258,
+            ..
+        }
+    ));
+    let old = a.reader().delivery_commit(zero).unwrap().unwrap().unwrap();
+    for (i, entry) in old.admissions.iter().enumerate() {
+        assert_eq!(scratch::id_at(p.slots.get(i).unwrap()), entry.id);
+    }
+    assert!(p.follow().batch(&v).unwrap().is_none());
+}

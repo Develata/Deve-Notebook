@@ -37,43 +37,66 @@ impl Follow {
         check_versions(versions)?;
         let tip = self.reader.at_cut(|v| v.delivery_position())?;
         let mut plan = Offers::new(&self.reader, &self.pool, self.at, self.slots, self.bytes)?;
-        for _ in 0..tip.number.saturating_sub(self.at.number).max(1) {
+        if self.at.number >= tip.number {
+            return if self.at == tip {
+                Ok(None)
+            } else {
+                Err(Error::Reset)
+            };
+        }
+        for _ in self.at.number..tip.number {
             let first = plan.position == self.at;
             let mut fits = true;
             let mut tentative = Vec::new();
             let mut bytes = plan.bytes;
             let mut skipped = plan.skipped.clone();
-            let next = snapshot(&self.reader, |v| {
-                let mut status = Ok(());
-                let row = v
-                    .visit_commit(plan.position, |id, rules| {
-                        if !bit(versions, rules as usize) {
-                            skipped.0[rules as usize / 8] |= 1 << (rules % 8);
-                            return Ok(true);
-                        }
-                        let len = required(v.original(id, <[u8]>::len)?)?;
-                        if first {
-                            return visiting(&mut status, plan.push(id, len, false));
-                        }
-                        bytes += len as u64;
-                        if tentative.len() + plan.slots.len == self.slots
-                            || bytes > self.bytes as u64
-                        {
-                            fits = false;
-                            return Ok(false);
-                        }
-                        tentative.push((id, len));
-                        Ok(true)
-                    })?
-                    .map_err(|_| Error::Reset)?;
-                status?;
-                Ok(row)
-            })?;
-            if plan.position == tip {
-                break;
+            let mut next = None;
+            let mut complete = false;
+            // S1 encodes the row count as u32. Recheck the entire prefix
+            // on every slice, including after concurrent eviction.
+            for offset in (0..u32::MAX as usize).step_by(256) {
+                let piece = snapshot(&self.reader, |v| {
+                    let mut status = Ok(());
+                    let row = v
+                        .visit_commit(plan.position, offset, |id, rules, last| {
+                            complete = last;
+                            if !bit(versions, rules as usize) {
+                                skipped.0[rules as usize / 8] |= 1 << (rules % 8);
+                                return Ok(true);
+                            }
+                            let len = required(v.original(id, <[u8]>::len)?)?;
+                            if first {
+                                return visiting(&mut status, plan.push(id, len, false));
+                            }
+                            bytes += len as u64;
+                            if tentative.len() + plan.slots.len == self.slots
+                                || bytes > self.bytes as u64
+                            {
+                                fits = false;
+                                return Ok(false);
+                            }
+                            tentative.push((id, len));
+                            Ok(true)
+                        })?
+                        .map_err(|_| Error::Reset)?;
+                    status?;
+                    Ok(row)
+                })?;
+
+                if piece.is_none() || (next.is_some() && piece != next) {
+                    return Err(Error::Reset);
+                }
+                next = piece;
+                if !fits || complete {
+                    break;
+                }
             }
             if !fits {
                 break;
+            }
+
+            if !complete {
+                return Err(Error::Reset);
             }
             let end = next.ok_or(Error::Reset)?;
             if end.number == tip.number && end != tip {

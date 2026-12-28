@@ -86,7 +86,7 @@ impl Run {
         for g in 0..256 {
             let start = index;
             let mut digest = Group::new(g as u8);
-            for _ in index..self.len {
+            for _ in start..self.len {
                 if index == self.len {
                     break;
                 }
