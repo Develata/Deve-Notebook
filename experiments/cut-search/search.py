@@ -1,4 +1,4 @@
-"""docs/work/5b-cut.md, draft 3: a random search over members that keep the rules, removed ones
+"""docs/work/5b-cut.md, draft 4: a random search over members that keep the rules, removed ones
 that do not know it yet, new ones, and any order of delivery. Sets are bit masks over op numbers.
 No code is shared with experiments/epoch-model.
 
@@ -74,14 +74,56 @@ class World:
             out.append(g)
         return out
 
+    def valid(s, V):
+        """The cuts in V that have all answers, by their own pasts alone: (cut, ask, start, past)."""
+        out = []
+        for c in bits(V & s.kinds["cut"]):
+            o = s.ops[c]
+            if not any(s.ops[e].ask == o.ask for e in bits(o.L & (s.kinds["cut"] | s.kinds["cancel"]))) \
+                    and not s.missing(o.ask, o.L):
+                out.append((c, o.ask, s.safe(s.ops[o.ask].X, o.L), o.L))
+        return out
+
+    def standing(s, cuts):
+        """d leaves c out if c needs an op by somebody that d's ask knew as removed, and d had not taken it.
+        c stands if all that leave it out are out. It is out if one that stands leaves it out."""
+        def leaves(d, c):
+            return any(s.removed(d[1], s.ops[e].grant) for e in bits((c[3] | 1 << c[0]) & s.proto() & ~(d[3] | 1 << d[0])))
+        by = {c[0]: [d for d in cuts if d is not c and leaves(d, c)] for c in cuts}
+        stand, out = set(), set()
+        while True:
+            more = {c for c in by if c not in out and all(d[0] in out for d in by[c])}
+            gone = {c for c in by if any(d[0] in more for d in by[c])}
+            if (more, gone) == (stand, out):
+                return [c for c in cuts if c[0] in stand]
+            stand, out = more, gone
+
+    def proto(s):
+        return s.kinds["ask"] | s.kinds["promise"] | s.kinds["cut"] | s.kinds["cancel"]
+
+    def winner(s, cuts):
+        """The one cut that counts: the largest start, then the smaller number."""
+        return max(cuts, key=lambda c: (c[2].bit_count(), -c[0]), default=(None, None, 0, 0))
+
+    def floor(s, V):
+        """The start that the signer of an op with the past V knew."""
+        if ("floor", V) not in s.memo:
+            s.memo["floor", V] = s.winner(s.standing(s.valid(V)))[2]
+        return s.memo["floor", V]
+
     def safe(s, X, V):
+        if (X, V) not in s.memo:
+            s.memo[X, V] = s.safe_(X, V)
+        return s.memo[X, V]
+
+    def safe_(s, X, V):
         T = V & s.T
         C = X & T
         while True:
             D = C
             for o in bits(T & ~C):
                 D &= s.ops[o].R
-                hit = 0 if "reach" in s.off else s.ops[o].reach & D
+                hit = 0 if "reach" in s.off else s.ops[o].reach & D & ~s.floor(s.ops[o].L)
                 D &= ~hit
             for y in bits(D):
                 if s.ops[y].R & ~D:
@@ -95,27 +137,19 @@ class World:
         tag = (S, keys, mine)
         if tag in s.memo:
             return s.memo[tag]
-        cuts, seen = [], []
-        while True:
+        known = s.valid(S)
+        while True:  # a cut that waits does not count and leaves nothing out: the list only shrinks
+            cuts = s.standing(known)
             adm, late = s.pass_(S, keys, mine, cuts)
-            valid = []
-            for c in bits(adm & s.kinds["cut"]):
-                o = s.ops[c]
-                if any(s.ops[e].ask == o.ask for e in bits(o.L & (s.kinds["cut"] | s.kinds["cancel"]))):
-                    continue
-                if not s.missing(o.ask, o.L):
-                    valid.append((c, o.ask, s.safe(s.ops[o.ask].X, o.L), o.L))
-            if valid == cuts:
+            wait = [c for c in cuts if not adm >> c[0] & 1]
+            if not wait:
                 break
-            if valid in seen:
-                raise Fail("the judgement has no fixed point")
-            seen.append(cuts)
-            cuts = valid
-        start = 0
+            known = [c for c in known if c not in wait]
         for c in cuts:
-            if c[2] & ~start and start & ~c[2]:
-                raise Fail("two starts that do not contain each other")
-            start |= c[2]
+            for d in cuts:
+                if c[2] & ~d[2] and d[2] & ~c[2]:
+                    raise Fail("two starts that do not contain each other")
+        start = s.winner(cuts)[2]
         s.memo[tag] = (adm, late, cuts, start)
         return s.memo[tag]
 
@@ -153,6 +187,7 @@ class World:
                     if o.grant is None or not s.removed(a, o.grant):
                         seen |= o.L
             guards.append((a, seen))
+        best = s.winner(cuts)
         for i in bits(S):
             o, b = s.ops[i], 1 << i
             if o.L & late:
@@ -162,14 +197,11 @@ class World:
                 continue
             text = s.T & b
             bad = wait = False
-            for c, a, C, V in cuts:
-                if (V | 1 << c) & b:
-                    continue
-                if text:
-                    if C & ~o.R or (not o.L >> c & 1 and o.reach & C):
-                        bad = True
-                elif o.kind in PROTO and s.removed(a, o.grant):
-                    bad = True
+            c, _, C, V = best
+            if text and c is not None and not (V | 1 << c) & b:
+                bad = bool(C & ~o.R or (not o.L >> c & 1 and o.reach & C))
+            if o.kind in PROTO:
+                bad = any(not (V | 1 << c) & b and s.removed(a, o.grant) for c, a, _, V in cuts)
             for a, seen in guards:
                 if o.grant is None or not s.removed(a, o.grant) or seen & b or "removed" in s.off:
                     continue
@@ -229,17 +261,12 @@ def edit(w, d, k, rnd, old, undo):
         for i in bits(start):
             base |= w.ops[i].R
     reach = 0
-    if undo:
-        pool = list(bits(base & ~start))
-        if not pool:
-            return
-        for i in rnd.sample(pool, min(len(pool), rnd.randint(1, 2))):
+    if undo:  # it may touch the start too, and then acts on the rest only
+        pool = list(bits(base))
+        for i in rnd.sample(pool, min(len(pool), rnd.randint(1, 3))):
             reach |= 1 << i
-    if "duty" in w.off and undo and rnd.random() < .5:
-        # An undo that says nothing of the start, and in truth reaches below it.
-        pool = list(bits(start))
-        if pool:
-            reach |= 1 << rnd.choice(pool)
+        if not reach & ~start:
+            return
     for a in bits(adm & w.kinds["ask"]):  # the rule for signing
         if w.ops[a].key == k or w.over(a, adm, cuts):
             continue
@@ -247,12 +274,11 @@ def edit(w, d, k, rnd, old, undo):
             X = w.ops[a].X
             if "sign-base" not in w.off and X & ~base:
                 return
-            if "sign-undo" not in w.off and reach & X:
+            if "sign-undo" not in w.off and reach & X & (~start if "strict" in w.off else ~0):
                 return
     names = 0
-    if undo and "duty" not in w.off:
-        for c in cuts:
-            names |= 1 << c[0]
+    if undo and cuts and "duty" not in w.off:
+        names = 1 << w.winner(cuts)[0]
     d.put(w.add("ctl" if undo else "ins", k, d.grants[k], 1 << d.grants[k] | names, heads(w, base), reach))
 
 
@@ -266,9 +292,9 @@ def ask(w, d, k, rnd, clear=False):
         if not pool:
             return None
         i = rnd.choice(pool[-4:])
-        X = w.safe(1 << i | w.ops[i].R | start, adm)
-        if start & ~X or X == start:
-            return None
+        X = 1 << i | w.ops[i].R | start
+        if rnd.random() < .5:  # it need not be safe
+            X = w.safe(X, adm)
     return d.put(w.add("ask", k, d.grants[k], tops(w, adm) | 1 << d.grants[k], X=X))
 
 
@@ -317,7 +343,7 @@ def renew(w, d):
 def check(w, d):
     adm, late, cuts, start = d.view()
     for o in bits(adm & w.T & ~start):  # by the definition, not by safe()
-        if start & ~w.ops[o].R or w.ops[o].reach & start and not any(w.ops[o].L >> c[0] & 1 for c in cuts):
+        if start & ~w.ops[o].R or w.ops[o].reach & start & ~w.floor(w.ops[o].L):
             raise Fail(f"{sorted(d.keys)}: the start is not safe for an op that is shown")
     if d.steady:
         if d.shown & ~adm:

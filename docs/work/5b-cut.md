@@ -1,6 +1,6 @@
 # Phase 5b: a person deletes a document's old history
 
-- **Status:** draft 3, 2026-12-29, by Claude. Draft 2 failed in the model. Draft 3 has a proof and a random search without a failure ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)), and no review by the other model family yet. Not signed, nothing is built.
+- **Status:** draft 4, 2026-12-29, by Claude. Draft 2 failed in the model. Draft 3 was reviewed by Gemini, with four blockers, which are worked in here. There is a proof and a random search without a failure ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Not signed, nothing is built.
 - **From** D162, the [study](../research/2026-12-28-epoch-model/manual-cut.md) by Codex and its review by Claude (no blocker; its eight points are worked in here).
 - **It replaces** the epoch protocol of [epochs-v2.md](epochs-v2.md) for the first release: no archive, no receipts, no seal over the repository.
 - **It needs a new rules version** (D31), the same one as adoption or one of its own.
@@ -18,8 +18,8 @@ The text, who wrote each letter, everything after the start and all other docume
 
 Fix a repository and a document d. A *version* V is a set of admitted ops closed under all dependencies. L(o) is the past of an op o through all dependencies, R(o) through its parents only ([B5](1b-b5.md) §B). T(V) are the text ops of d in V.
 
-- **Start.** A set C of text ops of d whose history is deleted. B(V) is the largest start that a cut in V made, ∅ at first.
-- **Reach.** For an `Undo` or `Revert` u, the inserts and deletes that it acts on ([undo spec](1b-undo.md)), without those in the start that u knew, B(L(u)).
+- **Start.** A set C of text ops of d whose history is deleted. B(V) is the start of the cut that [counts](#which-cut-counts) in V, ∅ if there is none. Versions are finite, and hold the ops of proposals too.
+- **Reach.** For an `Undo` or `Revert` u, the inserts and deletes that it acts on ([undo spec](1b-undo.md)), without those in the start that u knew, B(L(u)). Its *full* reach leaves out nothing.
 - **C is safe in V** when
   1. C ⊆ T(V), and C is closed under R,
   2. every o ∈ T(V) ∖ C has C ⊆ R(o),
@@ -34,32 +34,47 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 
 | Kind | Who | Holds | Valid, from its own past V = L(·) alone |
 |---|---|---|---|
-| `Ask` | a key with the right `CUT` | d, the heads of X | X is safe in V, and B(V) ⊆ X |
-| `Answer` | any key with a grant for `MAIN`. It needs no further right, so a server that may add nothing can sign it | the ask | The ask is in V |
-| `Cut` | the key that asked | the ask, and "no" or the heads of C with a digest of all that stays ([§7](#7-what-is-deleted-and-what-stays)) | V holds the ask and no `Cut` for it. If it is not "no": C = S(X, V), and **every grant for `MAIN` in V is answered in V,** with the two exceptions below |
+| `Ask` | a key with the right `CUT` | d, the heads of X | X are text ops of d in V, closed under R |
+| `Answer` | any key with a grant. It needs no further right, so a server that may add nothing can sign it | the ask | The ask is in V |
+| `Cut` | the key that asked | the ask, and "no" or a digest of all that stays ([§7](#7-what-is-deleted-and-what-stays)) | V holds the ask and no `Cut` for it. If it is not "no", **every grant in V is answered in V,** with the two exceptions below |
 
 - **A grant g is answered** when its key signed an `Answer` in whose past g was not revoked. For the key that asked, the `Cut` itself is the answer.
 - **Not needed** are a grant that was revoked in the past of the *ask*, and a grant that has the ask in its own past.
-- **Each names everything it has.** `Ask`, `Answer` and `Cut` depend on the heads of all that the signer has taken of d and of the repository's own history. The host refuses with "too many forks" if they do not fit. So V holds everything that anybody who answered had, and nobody sends lists. Who has the cut has V, and computes C and the digest itself. A cut that does not match is refused.
+- **Every grant,** also one for proposals only: its key can write text of d too. A host signs for each agent key that it holds.
+- **"No" only ends its own ask.** Nothing else that is said here of a cut holds for it.
+- **The start of a cut** is C = S(X, V). It is not written in the cut. Everybody computes it, and nobody has to be believed. If a device comes to another digest, one of the two stores is damaged: it deletes nothing and says so.
+- **Each names everything it has.** `Ask`, `Answer` and `Cut` depend on the heads of all that the signer has taken of d and of the repository's own history. The host refuses with "too many forks" if they do not fit. So V holds everything that anybody who answered had, and nobody sends lists.
 - **Validity reads no clock.** A key whose grants have ended, and that nobody revoked, has to answer too, or the owner revokes it.
-- **Several asks at once** need no order between them. Everybody may answer all of them, and their starts contain each other. The largest counts. A cut whose start lies in one that is already there deletes nothing. It is not computed again, since the ops for that are gone.
-- **After a removal the program asks anew.** The old ask can no longer be completed, since the removed grant was needed for it.
+- **After a removal** the old ask can no longer be completed, since the removed grant was needed for it. The device on which the owner removes a grant asks anew at once, for each open ask that needs it.
+
+### Which cut counts
+
+Several asks can be open at once, and everybody may answer all of them. Their starts contain each other. In a version V **one** cut counts, and only its start:
+
+1. Take the cuts in V that are not "no" and have all their answers.
+2. A cut c′ *leaves out* a cut c if c, or an `Ask`, `Answer` or `Cut` in its past, is not in L(c′) and its grant is revoked in the past of the ask of c′. A cut *stands* if every cut that leaves it out is itself left out by one that stands. What this does not decide, does not stand.
+3. Of those that stand the one with the largest start counts, and of equal ones the smaller ID.
+
+This is a function of the ops alone, and never of an earlier judgement. Members that keep the rules never see one cut leave out another that they have taken ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Point 2 is there so that all come to the same result when somebody does not. A device that has deleted a start need not compute a smaller one, which does not count anyway: X lies in what it has deleted, or no safe set of what is left goes beyond it.
 
 ## 4. The rules for a device
 
 A device is *bound* by an ask from its answer on, or from its first day if its grant has the ask in its past, until the ask is [over](#5-when-an-ask-is-over). The key that asked is not bound: all that it has goes into V.
 
-1. **What it signs while it is bound:** no text op without all of X in its base, no undo or redo that reaches into X, no name for a version of d without all of X. Such a request waits.
-2. **What it takes while it is bound:** everything, as today, with one exception. An op whose grant is revoked in the past of the ask waits, stored, unless it covers X and does not reach into it, or is in the past of an op by somebody who is not removed. For this it is enough that the other op is stored, even if it waits itself. An `Ask`, `Answer` or `Cut` under such a grant waits in the same way.
-3. **When the cut c is there, for an op o ∉ L(c):**
-   - if c ∈ L(o): C ⊆ R(o) must hold, and a `Revert` names no op of C, else o is invalid (`BelowStart`). Its reach leaves out C by definition.
-   - if c ∉ L(o): it is taken if C ⊆ R(o) and reach(o) ∩ C = ∅. Else it is **late.** So is an `Ask`, `Answer` or `Cut` whose grant is revoked in the past of the ask.
-4. **An undo that is signed after a cut names the last cut** of its document in its dependencies. Without it, an undo that also reaches below the start would be late. A host that redoes several undos leaves out those of C and says so.
-5. **A grant names what its host has taken,** the open asks with it. So a new device keeps rule 1 from its first day.
+1. **What it signs while it is bound:** no text op without all of X in its base. No undo or redo whose *full* reach touches X, also where X was deleted before. No other op that names an op of X, other than a head of X. Such a request waits.
+2. **What it takes while it is bound:** everything, as today, with one exception. An op whose grant is revoked in the past of the ask waits, stored, unless it covers X and its full reach does not touch X, or it is in the past of an op by somebody who is not removed. For this it is enough that the other op is stored, even if it waits itself. An `Ask`, `Answer` or `Cut` under such a grant waits in the same way.
+3. **When the cut c counts, for an op o ∉ L(c):**
+   - A text op is taken if C ⊆ R(o), and c ∈ L(o) or its full reach does not touch C. If c ∈ L(o), its reach leaves out C by definition, and a `Revert` that names an op of C is invalid.
+   - An op of any kind that names an op of C directly, other than a head of C, is not taken.
+   - Everything else is taken.
+   - An `Ask`, `Answer` or `Cut` is not taken if its grant is revoked in the past of the ask of *any* cut that stands and does not have it in its past.
+   - What is not taken is **late,** and so is all that depends on it.
+4. **An undo that is signed after a cut names the cut that counts** in its dependencies. A host that redoes several undos leaves out those of C and says so.
+5. **A grant names what its host has taken,** the open asks with it. So a new device keeps rule 1 from its first day. The owner's key signs in a program beside the host. The host takes such a grant only if it names every ask by which the host is bound. Else the program signs it anew.
 
-Rule 3 uses only o, its past and c. So all who have the same ops judge alike, in every order of arrival. **Nothing that a member showed is taken back** if the members keep these rules: what they sign is in V, or it covers X and with it C.
+Rule 3 uses only o, its past and the ops of the ledger. So all who have the same ops judge alike when no ask is open, in every order of arrival. **Nothing that a member showed is taken back** if the members keep these rules: what they sign is in V, or it covers C.
 
-**Late ops** come only from a removed device that returns, or from a program that breaks the rules. They stay with the device that made them, leave the text there, and are shown as unsent with what they changed. The person puts them in again or drops them. Nobody else keeps them.
+**Late ops** come only from a removed device that returns, or from a program that breaks the rules, and with it from those who wrote on top of its op. They stay with the device that made them, leave the text there, and are shown as unsent with what they changed. The person puts them in again or drops them. Nobody else keeps them. A removed device whose own cut is late has deleted what the others keep. It takes the document anew from a member.
 
 **In remote mode** a device signs its own answer. The answer goes through the outbox behind its edits and names them.
 
@@ -68,9 +83,9 @@ Rule 3 uses only o, its past and c. So all who have the same ops judge alike, in
 ## 5. When an ask is over
 
 1. Its `Cut` is there, with a start or with "no". The person who asked can end it at any time.
-2. Or the cut c′ of another ask a′ is there, a ∈ L(c′), and some grant that a needs is revoked in L(a′) and not answered in L(c′). This covers the case that the device that asked is gone. A cut that it had still signed is in L(c′) if any member had taken it in time. If not, it is late.
+2. Or the cut c′ of another ask a′ is there, with all its answers, a ∈ L(c′), and some grant that a needs is revoked in L(a′) and not answered in L(c′). This covers the case that the device that asked is gone. A cut that it had still signed is in L(c′) if any member had taken it in time. If not, it is late.
 
-If nothing is left to delete, an ask for the present start clears the old ones.
+If nothing is left to delete, an ask for the present start clears the old ones. It needs all answers too, and is not a "no".
 
 **What a stuck ask costs:** undo below X, and edits on older copies, wait on the devices that have answered. Nothing else does, and nothing is lost.
 
@@ -89,19 +104,19 @@ After taking the cut, a device computes the start, compares the digest, writes t
 **Goes, for each op of C:** its frame with the signature, and its rows in `intents`, `ops`, `history_order`, `heights`, the reaches, `delivery`.
 
 **Stays:**
-- the start: the visible letters in order, each with its original ID and its author,
-- the list of all ops of C, by height and then by ID: 32 bytes for each ID, and a number for its intent. The intents stand once in a table, author and number, about 20 bytes each. The list tells a repeated op and a late one. Every smaller start is a *beginning* of the list, since each op outside of it is higher than all in it. So the list also answers what an undo reaches that knows an earlier cut, or one that arrived later than this,
-- the heads of C with their height and rules version,
-- for each op of C that an op of L(c) outside of C names directly: its height, and the heads of its past in the other histories. Without them a named version, a move in the tree or a grant whose past goes through C would read differently on a new device,
+- the start: the visible letters in order, each with its original ID, its author and its grant, which gives the device's name,
+- the ID of each op of C, 32 bytes, to know a repeated or a late one,
+- the distinct intents of the inserts and deletes in C, author and number, 48 bytes each or about 20 with a table of authors. They tell whether a full reach touches C,
+- for each head of C, and for each op of C that an op of L(c) outside of C names directly: its two heights, its rules version, and the heads of its past in the other histories. Without them a named version, a move in the tree or a grant whose past goes through C would read differently on a new device,
 - the three ops, all grants, the tree, the request records.
 
-All this follows from V, so everybody has the same, and the digest covers all of it. An op that names a member of C and is not covered by these rows is refused.
+All this follows from V, so everybody has the same, and the digest covers all of it. It answers rule 3 for every op, since a late one is known by what it names.
 
-So about 36 bytes per op and 20 per intent stay in place of 866 to 1,446, plus the text. This is on paper. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Proposed:* the smaller set, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8. *To the owner,* [§10](#10-to-the-owner).
+So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus the text. This is on paper. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Proposed:* the smaller set, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8. *To the owner,* [§10](#10-to-the-owner).
 
 **The file gets smaller** only when the store is compacted, which needs the store for itself. Until then the space is used again. The program offers it, and does not do it unasked.
 
-**Repair** (D119) builds the document from the start and what follows.
+**A repair** builds the document from the start and what follows.
 
 **A new device,** and one that lacks something of C, gets the start from a member instead of the deleted ops. This is the one new content of sync. It checks the digest against the signed cut, and trusts the key that asked for what no longer can be checked: that these letters and authors were right.
 
@@ -109,7 +124,7 @@ So about 36 bytes per op and 20 per intent stay in place of 866 to 1,446, plus t
 
 `CUT`, a new bit of a grant. The owner's own devices have it. *Proposed:* an agent has it only if the owner turns it on for that agent, and the setting of §9 gives it to that one host. Removing a silent device needs the owner's key as today, so neither an agent nor the setting can do it.
 
-**The worst that a holder can do:** delete all history of every document up to now, on all devices. With a program that breaks the rules (a "no" and a start for the same ask) it can also make recent edits of others late, which are then shown as unsent on their devices. It cannot change a text or an author unnoticed, since every member computes the start itself. Copies that are offline and backups keep theirs.
+**The worst that a holder can do:** delete all history of every document up to now, on all devices. With a program that breaks the rules (a "no" and a start for the same ask, or edits on an old copy after its answer) every key that may write can also make recent edits of others late, which are then shown as unsent on their devices. And a key that breaks them by passing on what it should hold back can bring down a cut that some have carried out already. These have then deleted more than the rest. It cannot change a text or an author unnoticed where the history was still there, since every member computes the start itself. A new device has to believe the start that it gets. Copies that are offline and backups keep theirs.
 
 ## 9. Reminder and setting
 
@@ -120,7 +135,7 @@ So about 36 bytes per op and 20 per intent stay in place of 866 to 1,446, plus t
 
 1. **The right to delete** is one of its own, off for every agent until you turn it on. *Settled:* D164.
 2. **Names:** a cut by the owner can go past a named version, which then no longer shows this document. An agent and the setting stop there. *The other way:* keep a full copy of the text for each name, which keeps D6 as it is, and needs one more kind of content in the store and in sync.
-3. **Who undid what in the deleted part** goes too. Nothing later needs it. About 55 bytes stay for each op in place of 100. *The other way:* keep it, so that it can still be shown for text that is still there.
+3. **Who undid what in the deleted part** goes too. Nothing later needs it. About 50 bytes stay for each op in place of 100. *The other way:* keep it, so that it can still be shown for text that is still there.
 
 ## 11. What is shown, and what is owed
 
@@ -128,9 +143,11 @@ The [note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md) has the hist
 
 **Owed before code:**
 
-- a review by the other model family,
+- a second look by the other model family at what the four blockers changed,
 - whether a text op of another document can name an op of d. If it can, the answers have to name those heads too,
 - how many heads an answer names in a large repository, against the limit of an op's size,
 - the way of a waiting op through a server: sync has to offer what it only stores ([rule 2](#4-the-rules-for-a-device)),
 - a grant that the owner signed on a device that they removed afterwards: the new key does not know the ask, and nobody waits for it,
-- the rows of §7 with names, tree and repair, as tests against the full history.
+- a crash in the middle of the deletion,
+- what a device does that has carried out a cut which then no longer stands (§8), if no other member has the history any more,
+- the facts of §7 with names, tree and repair, as tests against the full history.

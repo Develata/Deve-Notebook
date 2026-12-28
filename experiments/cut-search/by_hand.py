@@ -23,12 +23,13 @@ def text(w, d, base, undo=0):
     adm, _, cuts, _ = d.view()
     for a in bits(adm & w.kinds["ask"]):
         if w.ops[a].key != k and not w.over(a, adm, cuts) and (w.promised(d.S, a, k) or w.knows(d.grants[k], a)):
-            if "sign-base" not in w.off and w.ops[a].X & ~base or "sign-undo" not in w.off and undo & w.ops[a].X:
+            if "sign-base" not in w.off and w.ops[a].X & ~base:
+                return None
+            if undo & w.ops[a].X & (~d.view()[3] if "strict" in w.off else ~0):
                 return None
     names = 0
-    if undo and "duty" not in w.off:
-        names = sum(1 << c[0] for c in cuts)
-        undo &= ~d.view()[3]
+    if undo and cuts and "duty" not in w.off:
+        names = 1 << w.winner(cuts)[0]
     return d.put(w.add("ctl" if undo or names else "ins", k, d.grants[k], 1 << d.grants[k] | names, heads(w, base), undo))
 
 def pick(w, d, X):
@@ -82,6 +83,22 @@ def duty(off):  # an undo after the cut that also reaches below the start
     u = text(w, b, x | y, x | y); check(w, b)
     if not b.view()[0] >> u & 1:
         raise Fail("an undo that its own device cannot take")
+    return w, a
+
+def strict(off):  # an undo that also touches an earlier start, while a second ask is open
+    w, a, b, c, x, y = common(off)
+    for X in (x, x | y):
+        q = pick(w, a, X)
+        pass_on(w, a, b, c)
+        assert answer(w, b, 1, q) and answer(w, c, 2, q)
+        pass_on(w, b, a); pass_on(w, c, a)
+        if X == x:
+            assert decide(w, a, 0, q)
+            pass_on(w, a, b, c)
+    z = 1 << text(w, b, x | y)
+    text(w, b, x | y | z, x | z); check(w, b)
+    assert decide(w, a, 0, q)
+    pass_on(w, a, b, c)
     return w, a
 
 def removed(off):  # a removed device comes back with an old edit while an ask is open
@@ -152,7 +169,7 @@ def late_cut(off):  # the asker is removed with all promises in hand
     return w, a
 
 if __name__ == "__main__":
-    for play, rule in ((base, "sign-base"), (duty, "duty"), (removed, "removed"), (later, "revoked-in-ask"),
+    for play, rule in ((base, "sign-base"), (duty, "duty"), (strict, "strict"), (removed, "removed"), (later, "revoked-in-ask"),
                        (new_key, "grant-names"), (late_cut, "removed")):
         play([])  # raises if anything is wrong
         try:
