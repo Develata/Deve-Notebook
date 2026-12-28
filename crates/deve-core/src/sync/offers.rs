@@ -159,6 +159,7 @@ pub(super) fn check_versions(v: &Bytes) -> Result<()> {
 /// Immutable metadata plus a forward-only page cursor. Keep the selected
 /// page alive until its last Part. Lane owns acknowledgements and credit.
 pub struct Offers {
+    pub(super) ended: bool,
     pub(super) end: super::Terminal,
     pub(super) reader: Reader,
     pub(super) position: DeliveryPosition,
@@ -188,6 +189,7 @@ impl Offers {
             return Err(Error::Limit);
         }
         Ok(Self {
+            ended: false,
             end: Default::default(),
             reader: reader.clone(),
             position: p,
@@ -258,8 +260,12 @@ impl Offers {
         self.end.record(result)
     }
     fn try_page(&mut self) -> Result<Body> {
+        if self.ended {
+            return Err(Error::Invalid);
+        }
         self.current.clear();
         if self.cursor == self.slots.len {
+            self.ended = true;
             return Ok(Body::End {
                 pages: self.pages,
                 slots: self.slots.len as u64,

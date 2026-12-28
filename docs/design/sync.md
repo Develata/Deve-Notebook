@@ -186,4 +186,4 @@ Follow reads at most 256 admission headers per snapshot and revalidates the
 whole row fingerprint on every slice. A concurrent eviction invalidates the
 attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows
 the ledger frame because S1 keeps no separate length. Only part copies data.
-Keep Follow after End and wait for the checked reply before calling batch.
+Offers::follow requires an emitted End and consumes the plan. Keep Follow and wait for the checked reply before calling batch.

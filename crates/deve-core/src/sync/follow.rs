@@ -22,6 +22,9 @@ impl Offers {
     /// Release the entire plan at End. Only the session can check its reply.
     pub fn follow(self) -> Result<Follow> {
         self.end.check()?;
+        if !self.ended {
+            return Err(Error::Invalid);
+        }
         Ok(Follow {
             end: Default::default(),
             reader: self.reader,

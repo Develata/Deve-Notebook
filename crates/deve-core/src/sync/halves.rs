@@ -307,6 +307,15 @@ fn filtered_negative_marks_child() {
     assert!(found)
 }
 
+fn finish(mut plan: Offers) -> Follow {
+    for _ in 0..=plan.slots.len {
+        if matches!(plan.page().unwrap(), Body::End { .. }) {
+            return plan.follow().unwrap();
+        }
+    }
+    panic!("missing End")
+}
+
 #[test]
 fn whole_rows_or_retry() {
     let w = World::build();
@@ -318,7 +327,7 @@ fn whole_rows_or_retry() {
     let pool = Scratch::new(72, 1 << 24, Memory);
     let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 2);
     let v = versions(&b.reader());
-    let start = tx.plan(&hint, &v, 2, 2 << 20).unwrap().follow().unwrap();
+    let start = finish(tx.plan(&hint, &v, 2, 2 << 20).unwrap());
     assert!(start.batch(&v).unwrap().is_none());
     put(&mut a, &w, &["g1"]);
     put(&mut a, &w, &["c0", "t0", "tX"]);
@@ -326,7 +335,7 @@ fn whole_rows_or_retry() {
     let first = start.batch(&v).unwrap().unwrap();
     assert_eq!(first.position().unwrap().number, 1);
     assert_eq!(first.slots.len, 1);
-    let mut second = first.follow().unwrap().batch(&v).unwrap().unwrap();
+    let mut second = finish(first).batch(&v).unwrap().unwrap();
     assert_eq!(second.position().unwrap().number, 2);
     assert!(matches!(
         second.declaration().unwrap(),
@@ -343,11 +352,11 @@ fn whole_rows_or_retry() {
             ..
         }
     ));
-    let last = second.follow().unwrap().batch(&v).unwrap().unwrap();
+    let last = finish(second).batch(&v).unwrap().unwrap();
     assert_eq!(last.position().unwrap().number, 3);
     assert_eq!(last.skipped.0[0], 4);
     assert_eq!(last.slots.len, 0);
-    let tail = last.follow().unwrap();
+    let tail = finish(last);
     assert!(tail.batch(&v).unwrap().is_none());
     a.close().unwrap();
     assert!(matches!(
@@ -527,7 +536,7 @@ fn one_position_across_delivery_slices() {
     let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 256);
     let v = versions(&b.reader());
     let zero = tx.cut.position;
-    let start = tx.plan(&hint, &v, 256, 2 << 20).unwrap().follow().unwrap();
+    let start = finish(tx.plan(&hint, &v, 256, 2 << 20).unwrap());
     a.set_shadow_oracle(false);
     let mut frames = Vec::new();
     for i in 0..257 {
@@ -564,7 +573,7 @@ fn one_position_across_delivery_slices() {
     for (i, entry) in old.admissions.iter().enumerate() {
         assert_eq!(scratch::id_at(p.slots.get(i).unwrap()), entry.id);
     }
-    assert!(p.follow().unwrap().batch(&v).unwrap().is_none());
+    assert!(finish(p).batch(&v).unwrap().is_none());
 }
 
 #[test]
@@ -792,4 +801,17 @@ fn empty_peer_and_repeated_heads() {
         ids: vec![w.id("g1")],
     };
     assert!(matches!(rx.answer(&repeated), Err(Error::Invalid)));
+}
+
+#[test]
+fn no_follow_until_end() {
+    let (_dir, a) = create(Default::default());
+    let s = Scratch::new(4096, 1 << 20, Memory);
+    let cut = freeze(&a, &s);
+    let plan = || Offers::new(&a.reader(), &s, cut.position, 256, 2 << 20).unwrap();
+    assert!(matches!(plan().follow(), Err(Error::Invalid)));
+    let mut offer = plan();
+    assert!(matches!(offer.page(), Ok(Body::End { .. })));
+    assert!(matches!(offer.page(), Err(Error::Invalid)));
+    assert!(matches!(offer.follow(), Err(Error::Invalid)));
 }
