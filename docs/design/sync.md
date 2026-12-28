@@ -131,7 +131,7 @@ Receiver consume checked Body values on reader workers. Lane checks the envelope
 transcript and distinctness using the same scratch service. No worker holds a read
 across a message. Have tests inclusive frozen membership, Want tests live records.
 The source owns the cumulative search counters, FIFO and ordered runs. Both ends
-derive K. At Boundary release the walk, after Hint release receiver K, after
+derive K. Reserving a probe consumes no expansion room (§3 step 2). At Boundary release the walk, after Hint release receiver K, after
 packing release source K and marks. Retain received heads for the final gap check.
 
 One network step handles at most one page. Local preparation can scan the cover,

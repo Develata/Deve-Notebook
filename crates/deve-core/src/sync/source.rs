@@ -103,10 +103,10 @@ impl Walk {
         let mut cursor = 0;
         let mut reserved = IdSet::new(s);
         let mut count = 0;
-        for _ in self.expanded + 1..self.missing.checked_mul(2).ok_or(Error::Limit)? {
-            if cursor == queue.len {
-                break;
-            }
+        // Each turn spends either one expansion or one reserved probe.
+        // Reserving a root leaves all expansion room for the next ID.
+        let ceiling = self.missing.checked_mul(2).ok_or(Error::Limit)? - 1;
+        while cursor < queue.len && self.expanded < ceiling {
             let b = queue.get(cursor)?;
             cursor += 1;
             let id = id_at(b);

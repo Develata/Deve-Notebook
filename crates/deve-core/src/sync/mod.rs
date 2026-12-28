@@ -24,6 +24,8 @@ pub use source::Source;
 #[cfg(test)]
 mod coverage;
 #[cfg(test)]
+mod differential;
+#[cfg(test)]
 mod halves;
 mod scratch;
 pub use scratch::{Block, IdSet, MemoryShare, Reservation, Scratch, Spill, Tape};
