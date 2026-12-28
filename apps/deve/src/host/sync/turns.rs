@@ -3,6 +3,7 @@ use super::{Arc, AtomicBool, Engine, Job, Ordering, Queue, StoreError, VecDeque,
 
 #[derive(Default)]
 pub(in crate::host) struct Attempt {
+    pub(in crate::host) lease: std::sync::OnceLock<crate::host::sync::resources::Lease>,
     cancelled: AtomicBool,
     reverse: AtomicBool,
 }

@@ -50,6 +50,17 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
             .await
             .map(Self)
     }
+    /// Hand off one pre-Open message on this same upgraded connection.
+    pub fn before(&mut self, message: &Before) -> std::result::Result<(), crate::transport::Error> {
+        self.0.text(message.to_json())
+    }
+    /// Read only from the pre-Open catalogue.
+    pub fn poll_before(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<Before, ReadError>> {
+        self.poll_message(cx, Before::parse)
+    }
     /// Start one send after checking authority and lane credit.
     pub fn start(&mut self, push: &Push) -> std::result::Result<(), crate::transport::Error> {
         if let Push::Data { body, .. } = push {
@@ -76,6 +87,13 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
         &mut self,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<std::result::Result<Push, ReadError>> {
+        self.poll_message(cx, Push::parse)
+    }
+    fn poll_message<T>(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        parse: fn(&str) -> Result<T>,
+    ) -> std::task::Poll<std::result::Result<T, ReadError>> {
         use crate::transport::{Error, Event};
         use std::task::Poll;
         let error = |e| match e {
@@ -89,7 +107,7 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
         match std::task::ready!(event).map_err(error)? {
             Event::Text(t) => {
                 self.0.reading(false).map_err(error)?;
-                Poll::Ready(Push::parse(&t).map_err(ReadError::Abort))
+                Poll::Ready(parse(&t).map_err(ReadError::Abort))
             }
             Event::Control => {
                 cx.waker().wake_by_ref();

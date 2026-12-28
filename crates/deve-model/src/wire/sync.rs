@@ -202,14 +202,14 @@ pub enum Push {
 }
 
 macro_rules! messages {
-    ($($name:ident { $($field:ident : $ty:ty $(=> $(@$mode:ident)? $read:expr)?,)* })*)=>{
+    ($kind:ident $($name:ident { $($field:ident : $ty:ty $(=> $(@$mode:ident)? $read:expr)?,)* })*)=>{
         /// Data methods, in wire order within each method.
         #[derive(Clone, Debug, PartialEq, Eq)]
-        pub enum Body {
+        pub enum $kind {
             $(#[doc=stringify!($name)]
             $name { $(#[doc=stringify!($field)] $field:$ty,)* },)*
         }
-        impl Body {
+        impl $kind {
             fn method(&self)->&'static str{
                 match self {$(Self::$name{..}=>stringify!($name),)*}
             }
@@ -231,7 +231,77 @@ macro_rules! messages {
     }
 }
 
-messages! {
+variants!(Verdict {
+    Yes => "yes", NoLocalGrant => "no_local_grant", NoPeerGrant => "no_peer_grant",
+    Busy => "busy", Full => "full",
+});
+
+messages! { Before
+    Challenge { key:SignerKey, challenge:Bytes32, }
+    DialProof { repo:RepoId, key:SignerKey, challenge:Bytes32, signature:Signature, }
+    ListenProof { signature:Signature, }
+    LiveGrants { bytes:Bytes => blob::<0,PART>, }
+    RootDigest { digest:Digest, count:u64, revocations:u64, }
+    RootIds { slots:Vec<Slot> => |r,o| decode::list(r,o,1,ITEMS), }
+    RootWant { mask:Bytes => blob::<1,32>, }
+    RootPart { bytes:Bytes => blob::<1,PART>, }
+    Decision { verdict:Verdict, }
+}
+
+struct EarlyParams<'a>(&'a Before);
+impl Encode for EarlyParams<'_> {
+    fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
+        encode::object(out, |o| self.0.fields(o))
+    }
+}
+impl Encode for Before {
+    fn write_json(&self, out: &mut dyn Write) -> io::Result<()> {
+        encode::object(out, |o| {
+            o.put("jsonrpc", "2.0")?;
+            o.put("method", self.method())?;
+            o.put("params", &EarlyParams(self))
+        })
+    }
+}
+impl Before {
+    /// Strict peer profile with a catalogue disjoint from Open.
+    pub fn parse(text: &str) -> std::result::Result<Self, Abort> {
+        if text.len() > MESSAGE {
+            return Err(Abort::Limit);
+        }
+        if text.bytes().any(|b| !b.is_ascii_graphic() || b == b'\\') {
+            return Err(Abort::Protocol);
+        }
+        let raw = parse::parse(text).ok_or(Abort::Protocol)?;
+        Self::envelope(raw).map_err(|_| Abort::Protocol)
+    }
+    fn envelope(raw: Raw<'_>) -> Result<Self> {
+        let mut e = Object::new(raw)?;
+        if e.with("jsonrpc", parse::string)? != "2.0" {
+            return Err(ParamRule::Value.into());
+        }
+        let method = e.with("method", parse::string)?;
+        let fields = e.with("params", Object::new)?;
+        e.finish()?;
+        Self::read(method, fields, Options::default())
+    }
+}
+
+#[test]
+fn before_bounds() {
+    for n in [0, 1, PART, PART + 1] {
+        let msg = Before::LiveGrants {
+            bytes: Bytes(vec![0; n]),
+        };
+        let wire = msg.to_json();
+        assert_eq!(Before::parse(&wire).ok(), (n <= PART).then_some(msg));
+        assert!(Push::parse(&wire).is_err());
+        assert!(Before::parse(&wire.replace("params", "extra")).is_err());
+    }
+    assert!(Before::parse(&Push::Stop([0; 32]).to_json()).is_err());
+}
+
+messages! { Body
     Hello { repo:RepoId, versions:Bytes => blob::<8192,8192>, message:u32, part:u32, window:u32, items:u32, }
     Cut { position:Position, heads:u64, digests:Option<Vec<Digest>> => @optional |r,o| decode::list(r,o,ITEMS,ITEMS), }
     Diff { mask:Bytes => blob::<32,32>, }

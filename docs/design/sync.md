@@ -1,4 +1,94 @@
-# Peer messages after Open
+# Peer sync
+
+## Before Hello (5-5a)
+
+The ledger owns original bytes, admission and pending state. The host's
+authority owns the published projection of root records and the clock.
+It alone evaluates membership. A connection holds identities and its binding,
+never a cached permission. Check both keys at each use under the publication
+lock. Publish before stream wakes, even without a tip change. Withdrawal is
+terminal for an attempt. The writer owns dispatched batches and their places
+to completion. Places owns replacement, proof slots and the shared receive FIFO.
+Only the device backend signs. Transport supplies the channel and expected
+listener, never the statement. Local command authority stays with S2.
+
+Both devices sign exactly the following concatenation with pure Ed25519.
+Numbers in backticks are single hex octets. Keys, challenges and RepoId are
+raw 32-byte strings. The NUL ends the ASCII purpose. The channel is last.
+
+~~~text
+deve-notebook.sync-v1\0 || RepoId ||
+01 || dialler key || dialler challenge ||
+02 || listener key || listener challenge ||
+(00 || exporter[32] | 01 || configured HTTPS origin in ASCII)
+~~~
+
+Use fresh independent challenges. SHA-256 over all these bytes is the
+binding. Reject a peer showing our key or the root. Origin canonicalization
+belongs to the transport. These encoding vectors use repeated octets,
+independent of key validity. RepoId, dialler key and challenge, listener key
+and challenge are respectively 32 copies each of 01,02,03,04,05.
+
+| Channel | Total bytes | Binding in hex |
+|---|---:|---|
+| 32 copies of 06 | 217 | f4a2aaf9e3d28f9a702491100e36ddefe204be12fefb024b63cf235c1eb46359 |
+| `https://a.test` | 199 | d9224090d15c479df0a3610ef0cfe47779983301a09b3ea52f09313232488f33 |
+
+### Authority pushes
+
+The pre-Open catalogue uses the same compact JSON-RPC envelope and scalar
+codecs as Open, on the same socket. No message is valid in both catalogues.
+The role is local configuration. Only a dialler supplies the expected key.
+Apply the handshake clock through the last LiveGrants, including upgrade.
+
+| Order | Parameters |
+|---|---|
+| Challenge | listener key and challenge |
+| DialProof | repo, key, challenge, signature |
+| ListenProof | signature |
+| LiveGrants | bytes of concatenated B5 frames, at most 65536 raw bytes |
+| RootDigest | digest, count, revocations |
+| RootIds | slots as in Page |
+| RootWant | mask as in Want |
+| RootPart | bytes of one requested frame, full parts except its last |
+| Decision | verdict, one of yes, no_local_grant, no_peer_grant, full, busy |
+
+The dialler shows first. Sort infinite terms first, then descending term,
+then ascending ID. Stop at the first grant that cannot fit. Exact kept
+copies cost no fresh check. After the peer proof only one fresh grant
+signature fits the check budget. A stranger receives no reply. For a
+former member the listener skips LiveGrants and sends RootDigest directly.
+
+The listener offers first. Hash all permitted raw IDs in ascending order
+with SHA-256. Even on equality send the list, in two individually sorted
+runs, revocations first. The first run length is revocations. Pack whole
+slots through 256 and 4 MiB, then repeat RootIds, RootWant and requested
+parts. Each selected frame carries the time in its slot, including absence.
+Each page is verified in memory before one engine visit with the soft
+slice clock disabled. A proof keeps its private 64 KiB, borrowing both
+page places together once from the first larger batch through the end
+of reception or its last writer, whichever comes later. Send one part
+at a time from the retained original.
+The 30 second clock includes the FIFO and writer queue. Cancellation
+cannot roll back dispatched work. A fresh exchange starts from retained IDs.
+
+The root reserve is separate from ordinary waiting usage. Reserve for the
+whole new input staying unadmitted before dispatch. A refusal blocks peers
+until occupancy falls. This can refuse a batch that would free space inside
+its transaction. Open visits separate root originals from ordinary slots.
+The pool signals every committed root grant or revocation transition,
+including entry to waiting or rejection. Refresh from one committed cut.
+The provisional host projection stops at 32768 root IDs or 131072 edges
+and refuses sync on overflow or more than 32768 pending IDs. Metadata,
+including the sorted offer and seen IDs, is separate from raw batch space.
+Rebuilding costs a scan of repository history and pending rows on a change.
+The authority clock is checked on every use and at least once a second
+at idle. If the last local grant ends, suppress further dials until
+a live grant not yet tried in this process appears. An overlapping
+opposite dial prefers the smaller dialler key.
+Wait for both decisions before displacing anyone. Wait for the older
+attempt's final place reference before replacement. Give this step five
+seconds. If no place is available, try one bound Busy abort and close.
 
 ## Host ownership (5-4)
 
@@ -9,9 +99,9 @@
 | Places | Proof and follower reservations, idle order, and one receive FIFO. Identify an attempt independently of its key. Cancel waiting tickets on exit. The final user of a grant or follower returns it by drop, including work already dispatched. Sending takes no place. |
 | Session | One binding, both protocol lanes and their credit, tip subscription before capture, deadlines, scan, covered prefix and sticky gap per direction. Recheck before parking. One exit cancels both lanes and drops their work. A new connection starts empty. Only retry delay belongs to the dialler. |
 | Comparison | Both halves share one frozen cut and one follower scratch account. For a message that uses scratch the job exclusively owns the protocol lane and its witness until reply or cancellation. The socket task keeps the timers, staged bytes and the other lane moving. Keep offers through End and advance follow only after its checked reply. |
-| Ledger | Pending counts and committed originals. A withheld slot leaves a gap even for a waiting root revocation. Authority and product load approval remain prerequisites for product intake. |
+| Ledger | Pending counts and committed originals. A withheld ordinary slot leaves a gap. The authority path separately reserves root input. Product load approval remains a prerequisite for serving. |
 
-5-4 runs over an already connected test socket. Only testkit tests can supply a binding. Product authentication, proof places, same-key arbitration, dialling and status presentation await 5-5. The host log records a failed scratch preparation and local work continues. On a host without an enabled peer service only an existing runtime scratch directory needs a sweep. The store lock precedes that sweep.
+5-4 runs over an already connected test socket. The 5-4 fixture can still supply a binding in tests. The 5-5a harness authenticates before Open. Listener setup, dialling and status presentation await 5-5b/c. The host log records a failed scratch preparation and local work continues. On a host without an enabled peer service only an existing runtime scratch directory needs a sweep. The store lock precedes that sweep.
 
 At 512 million bytes use §7's six followers, two incoming W grants and 4 MiB shared scratch. Reserve the serial writer's maximum input and result vectors first. Use a trial 384 MiB disk allowance for six equal 64 MiB shares, enough for multiple spill passes on small histories. Check a separate 256 million byte free-space floor before growth to leave room for local commits. These are refusal thresholds, with no claim about peak use. Scale follower count (round down), scratch and total spill linearly with the configured byte allowance clamped to 128–4096 million. Keep two page grants, fixed message bounds and the same free-space floor. No borrowing between disk shares. A small plan or rights list through 64 KiB uses private space. Above that, rights wait for both grants at once.
 
@@ -19,7 +109,7 @@ Capture must keep one snapshot. Capture, planning and set merges have synchronou
 
 Retiring an idle follower attempts one nonblocking Busy abort. A bound peer Stop returns success and a peer Abort returns its reason without an echo. Ping every 10 s. Treat 30 s of transport silence as loss even at a quiet tip or in the FIFO. Incoming bytes cannot renew the codec's partial-message deadline or the driver's required-message and assembly deadlines. While a lane is on a worker, coalesce validated credit through actual handoffs and apply it to the returning lane. Each outstanding send keeps its own 30 s credit deadline, including the last send. Only Queued suspends waiting for Ready (§7), never credit or silence. Report waiting at Queued. Give writer completion no required-reply deadline. On a gap continue following and request a new attempt after both units and outstanding credit clear. The caller retains only a retry delay doubling from 1 s through 64 s. Reset it to 1 s once both lanes have completed a unit without deferral, even under further edits. A fresh attempt compares from scratch. Report scan separately from the last clean coverage, even when a later unit is clean.
 
-Use the ledger's peer-only pending caps. A root revocation refused for lack of room remains missing and forces Incomplete. Before enabling product intake, 5-5 must decide how authority treats a withheld waiting revocation. Refuse access on uncertainty until it can be recorded and checked, including before relying on a grant in step 3. Load approval is still required.
+The unauthenticated 5-4 fixture uses the ledger's peer-only pending caps directly. Authenticated visits use the reserve above. Product load approval is still required.
 
 [Phase 5 §7](../work/5-sync.md) defines the exchange. [Vectors](../../experiments/sync-model/wire.jsonl)
 fix the JSON spellings. Run `python3 -B experiments/sync-model/wire.py` to reproduce them.
@@ -142,7 +232,7 @@ rows while the document remains resident.
 The move tree stays resident. In `refused_moves_need_no_tree_reload`,
 50 withheld moves and a valid move in the following slice read zero log rows.
 
-At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot. The host reports a gap and requests fresh comparison as above.
+At a full ordinary pool the unextended ledger API still withholds a waiting revocation. Authenticated sync reserves space for these originals before delivery.
 
 ## Comparison workers (5-3)
 

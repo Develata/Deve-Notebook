@@ -149,6 +149,11 @@ impl ReadCut<'_> {
         Ok(Some(read(raw)))
     }
 
+    /// Display time on a retained original, including one waiting for its past.
+    pub fn original_received(&self, id: OpId) -> Result<Option<u64>> {
+        Ok(self.rows.record(&id)?.and_then(|row| row.received))
+    }
+
     /// Full L height, including authorization edges.
     pub fn admitted_height(&self, id: OpId) -> Result<Option<u64>> {
         charge_rows(1);

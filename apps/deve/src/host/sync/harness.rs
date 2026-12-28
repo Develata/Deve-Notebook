@@ -40,6 +40,7 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 }
 mod faults;
 mod live;
+mod membership;
 mod turns;
 #[test]
 fn uncertain_peer_commit_stops_every_lane() {
@@ -589,6 +590,16 @@ impl Host {
         scope: Option<crate::host::EngineScope>,
         delivery: deve_ledger::store::DeliveryBudget,
     ) -> Self {
+        Self::timed(names, limit, root, scope, delivery, Arc::new(|| Some(42)))
+    }
+    fn timed(
+        names: &[&str],
+        limit: Option<u64>,
+        root: Option<std::path::PathBuf>,
+        scope: Option<crate::host::EngineScope>,
+        delivery: deve_ledger::store::DeliveryBudget,
+        clock: crate::host::engine::HostClock,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = root.as_deref().unwrap_or(dir.path());
         let path = root.join("store");
@@ -635,21 +646,21 @@ impl Host {
         let engine =
             Engine::new(store, &path, 1 << 20, Box::new(key), Box::new(|| Some(42))).unwrap();
         let session = engine.open_session(host).unwrap();
-        let mut worker = Worker::start(
+        let worker = Worker::start_sync(
             engine,
             session,
             host,
             &cfg,
             path.as_os_str().as_encoded_bytes(),
             Services {
-                clock: Arc::new(|| Some(42)),
+                clock,
                 hooks: Arc::new(()),
                 log: None,
                 scope,
             },
+            resources,
         )
         .unwrap();
-        worker.sync = resources;
         Self {
             worker,
             retry: Default::default(),

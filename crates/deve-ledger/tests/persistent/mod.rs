@@ -44,8 +44,8 @@ pub fn peer_offer(
 }
 
 // Read the primary records independently of the pool and its index.
-fn scan_rights(store: &Store) -> (BTreeSet<OpId>, BTreeMap<OpId, Vec<OpId>>) {
-    let mut admitted = BTreeSet::new();
+fn scan_rights(store: &Store) -> BTreeMap<OpId, State> {
+    let mut records = BTreeMap::new();
     let mut waiting = BTreeMap::<OpId, Vec<OpId>>::new();
     let cut = store.test_read().unwrap();
     let ops = cut.ops().unwrap();
@@ -54,14 +54,13 @@ fn scan_rights(store: &Store) -> (BTreeSet<OpId>, BTreeMap<OpId, Vec<OpId>>) {
         if op.signer != store.root_key() {
             continue;
         }
-        match op.payload {
-            Payload::Grant(_) | Payload::Revocation(_) if state == State::Admitted => {
-                admitted.insert(id);
-            }
-            Payload::Revocation(r) if state.is_pending() => {
-                waiting.entry(r.grant).or_default().push(id);
-            }
-            _ => {}
+        if matches!(op.payload, Payload::Grant(_) | Payload::Revocation(_)) {
+            records.insert(id, state);
+        }
+        if let Payload::Revocation(r) = op.payload
+            && state.is_pending()
+        {
+            waiting.entry(r.grant).or_default().push(id);
         }
     }
     for grant in ops.iter().map(|&(id, _)| id).chain(waiting.keys().copied()) {
@@ -70,7 +69,7 @@ fn scan_rights(store: &Store) -> (BTreeSet<OpId>, BTreeMap<OpId, Vec<OpId>>) {
             Some(waiting.get(&grant).cloned().unwrap_or_default())
         );
     }
-    (admitted, waiting)
+    records
 }
 
 pub struct Directory(pub PathBuf);

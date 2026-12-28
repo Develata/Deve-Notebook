@@ -157,6 +157,7 @@ pub(super) struct Services {
 pub(super) type Opening = Result<Session, ErrorCode>;
 
 pub(super) struct Worker {
+    #[cfg_attr(not(test), allow(dead_code, reason = "listener in 5-5b"))]
     pub sync: Option<super::sync::resources::Resources>,
     pub queue: Queue,
     /// Carries the code of the cause that stops the host.
@@ -173,6 +174,7 @@ pub(super) struct Worker {
 
 impl Worker {
     /// `session` is the host key's, as `engine` opens it now.
+    #[cfg(test)]
     pub fn start(
         engine: Engine,
         session: Session,
@@ -181,6 +183,24 @@ impl Worker {
         instance: &[u8],
         services: Services,
     ) -> io::Result<Self> {
+        Self::start_sync(engine, session, host, config, instance, services, None)
+    }
+    pub fn start_sync(
+        mut engine: Engine,
+        session: Session,
+        host: SignerKey,
+        config: &Config,
+        instance: &[u8],
+        services: Services,
+        mut sync: Option<super::sync::resources::Resources>,
+    ) -> io::Result<Self> {
+        let authority = sync
+            .as_mut()
+            .map(|s| s.activate(host, services.clock.clone()));
+        if let Some(a) = authority.clone() {
+            a.publish().map_err(io::Error::other)?;
+            engine.watch_rights(move || a.changed());
+        }
         let Services {
             clock,
             hooks,
@@ -221,6 +241,7 @@ impl Worker {
             .name("deve-engine".into())
             .spawn(move || {
                 let mut writer = Writer {
+                    authority,
                     folders: None,
                     store,
                     sender,
@@ -269,7 +290,7 @@ impl Worker {
                 writer.failure.map_or(closed, Err)
             })?;
         Ok(Self {
-            sync: None,
+            sync,
             queue,
             stopped,
             binding,
@@ -336,6 +357,7 @@ impl Client {
 }
 
 struct Writer {
+    authority: Option<Arc<super::sync::resources::Authority>>,
     folders: Option<deve_core::folder::Controls>,
     store: std::path::PathBuf,
     sender: mpsc::Sender<Job>,
@@ -504,7 +526,7 @@ impl Writer {
                     .filter(|c| !c.busy && !c.jobs.is_empty())
                     .map(|c| c.conn),
             ) {
-                if !visit.peer.cancelled() {
+                if !visit.peer.cancelled() && visit.peer.allowed(|| ()).is_ok() {
                     let answer = (visit.work)(&mut self.engine);
                     match answer {
                         Ok(reply) => {
@@ -563,6 +585,12 @@ impl Writer {
     /// was built for (P6, "Failures").
     fn publish(&mut self) {
         if self.failure.is_some() {
+            return;
+        }
+        if let Some(a) = &self.authority
+            && let Err(e) = a.publish()
+        {
+            self.fail(e);
             return;
         }
         let tip = self.engine.delivery_position().number;

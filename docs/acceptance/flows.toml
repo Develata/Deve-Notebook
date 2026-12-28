@@ -9877,9 +9877,24 @@ due = "5-5a"
 spec = "docs/work/5.md#Before Open"
 quote = "Share all grants and revocations, including waiting ones, with trusted keys."
 covers = ["A5", "MAIN", "grant-exchange"]
-state = "planned"
-mode = "automated"
+# 5-5a uses upgraded harness sockets. 5-5b repeats proof, disclosure and admission over a direct TLS connection.
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve", test = "device::sync::sync_vectors" },
+  { binary = "deve", test = "host::sync::resources::rights::tests::membership_table" },
+  { binary = "deve", test = "host::sync::resources::early::roots::batch_edges" },
+  { binary = "deve", test = "host::sync::places::replacement_and_proof_limit" },
+  { binary = "deve", test = "host::sync::harness::membership::disclosure_table" },
+  { binary = "deve", test = "host::sync::harness::membership::proof_timeout" },
+  { binary = "deve", test = "host::sync::harness::membership::renewed_apart" },
+  { binary = "deve", test = "host::sync::harness::membership::fresh_check_budget" },
+  { binary = "deve", test = "host::sync::harness::membership::cloned_key_closes_before_dial_proof" },
+  { binary = "deve", test = "host::sync::harness::membership::kill_root_batch" },
+  { binary = "deve", test = "host::sync::harness::membership::meetings_against_sets" },
+  { binary = "deve", test = "host::sync::harness::membership::breaks_and_one_commit" },
+  { binary = "deve", test = "host::sync::harness::membership::one_ticket_across_batches" },
+]
 
 [[flows]]
 id = "sync_withdraw"
@@ -9889,9 +9904,18 @@ due = "5-5a"
 spec = "docs/work/5.md#What changes in Phase 2"
 quote = "Publish authority changes even then, before waking streams or replying."
 covers = ["A5", "revocation"]
-state = "planned"
-mode = "automated"
+# 5-5a uses upgraded harness sockets. 5-5b repeats idle and in-flight withdrawal over a direct TLS connection.
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve", test = "host::sync::harness::membership::waiting_withdrawal" },
+  { binary = "deve", test = "host::sync::harness::membership::clock_renewal_and_idle" },
+  { binary = "deve", test = "host::sync::harness::membership::root_deadline_and_idle_loss" },
+  { binary = "deve", test = "host::sync::harness::membership::reverse_waiters" },
+  { binary = "deve", test = "host::sync::harness::membership::queued_loss_and_started_slice" },
+  { binary = "deve", test = "host::sync::harness::membership::publication_before_tip" },
+  { binary = "deve", test = "host::sync::harness::membership::full_pool_still_takes_root" },
+]
 
 [[flows]]
 id = "sync_load"

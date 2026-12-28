@@ -13,8 +13,16 @@ use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
 use deve_protocol::server::Admission;
 use std::{io, path::Path, rc::Rc};
 
+pub(in crate::host) mod early;
+mod gate;
+mod rights;
+pub(in crate::host) use gate::{Authority, Lease};
+use std::sync::Arc;
+
 const FLOOR: u64 = 256_000_000;
 pub(in crate::host) struct Resources {
+    pub(in crate::host) authority: Option<Arc<Authority>>,
+    root: deve_model::SignerKey,
     files: Files,
     reader: Reader,
     memory: MemoryShare,
@@ -64,6 +72,8 @@ impl Resources {
                 + std::mem::size_of::<Option<deve_ledger::Response>>());
         let writer = std::sync::Arc::new(memory.reserve(allowance).ok()?);
         Some(Self {
+            root: store.root_key(),
+            authority: None,
             files,
             reader: store.reader(),
             memory,
@@ -74,6 +84,16 @@ impl Resources {
             admission: Admission::new(cfg.limits.clone()).ok()?,
         })
     }
+    pub(in crate::host) fn activate(
+        &mut self,
+        me: deve_model::SignerKey,
+        clock: crate::host::engine::HostClock,
+    ) -> Arc<Authority> {
+        let a = Arc::new(Authority::new(self.reader.clone(), self.root, me, clock));
+        self.authority = Some(a.clone());
+        a
+    }
+    #[cfg(test)]
     pub(super) fn open(
         &self,
         worker: &Worker,
@@ -83,6 +103,17 @@ impl Resources {
         report: impl Fn(bool, &Progress) + 'static,
     ) -> Result<Session, Abort> {
         let follower = self.places.enter().ok_or(Abort::Busy)?;
+        self.session(worker, binding, local, retry, report, follower)
+    }
+    fn session(
+        &self,
+        worker: &Worker,
+        binding: Binding,
+        local: EndPoint,
+        retry: Rc<Retry>,
+        report: impl Fn(bool, &Progress) + 'static,
+        follower: Arc<super::places::Follower>,
+    ) -> Result<Session, Abort> {
         Ok(Session {
             #[cfg(test)]
             handoff: Box::new(|_| true),
