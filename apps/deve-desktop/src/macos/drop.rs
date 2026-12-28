@@ -60,6 +60,15 @@ define_class!(
 );
 #[cfg(feature = "testkit")]
 impl Application {
+    /// Deliver a Finder open request directly, without Launch Services.
+    pub fn finder_path(&self, path: &Path) {
+        let url = NSURL::from_file_path(path).unwrap();
+        let urls = NSArray::from_slice(&[&*url]);
+        // SAFETY: our application delegate, main thread, with a typed NSURL array.
+        unsafe {
+            let _: () = msg_send![&*self.view,application:&*self.app,openURLs:&*urls];
+        }
+    }
     /// Enter, hover and drop, using a private pasteboard without a dragging session.
     pub fn drop_path(&self, path: &Path) -> [bool; 3] {
         let board = NSPasteboard::pasteboardWithUniqueName();

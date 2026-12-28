@@ -348,6 +348,17 @@ define_class!(
     }
     // SAFETY: the app retains the delegate until termination has settled.
     unsafe impl NSApplicationDelegate for View {
+        #[unsafe(method(application:openURLs:))]
+        fn open_folders(&self,_:&NSApplication,urls:&NSArray<NSURL>){
+            if let Some(desktop)=self.desktop(){
+                for url in urls.iter().take(32){
+                    if let Some(path)=drop::folder(&url){
+                        let (_,view)=desktop.first();
+                        desktop.folder(&view,path);
+                    }
+                }
+            }
+        }
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(&self,_:&NSApplication)->NSApplicationTerminateReply{
             self.desktop().map_or(NSApplicationTerminateReply::TerminateNow,|d|d.terminating())

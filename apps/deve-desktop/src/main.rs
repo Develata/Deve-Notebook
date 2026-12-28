@@ -9,7 +9,11 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "macos")]
 fn sibling(path: std::path::PathBuf) -> std::io::Result<std::path::PathBuf> {
-    Ok(path.canonicalize()?.with_file_name("deve"))
+    let host = path.canonicalize()?.with_file_name("deve");
+    if host.is_symlink() {
+        return Err(std::io::Error::other("Expected a sibling executable"));
+    }
+    Ok(host)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -24,6 +28,23 @@ fn a_link_uses_the_real_sibling() {
         found.unwrap(),
         exe.canonicalize().unwrap().with_file_name("deve")
     );
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn bundled_host_is_absolute() {
+    let bundle = std::env::var_os("DEVE_BUNDLE_TEST");
+    let exe = match &bundle {
+        Some(dir) => std::path::Path::new(dir).join("deve-desktop"),
+        None => std::env::current_exe().unwrap(),
+    };
+    let dir = exe.canonicalize().unwrap().parent().unwrap().to_owned();
+    let program = sibling(exe).unwrap();
+    assert!(program.is_absolute());
+    assert_eq!(program, dir.join("deve"));
+    if bundle.is_some() {
+        assert!(program.is_file());
+    }
 }
 
 #[cfg(target_os = "macos")]

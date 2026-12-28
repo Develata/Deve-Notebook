@@ -63,6 +63,10 @@ mod cases {
                 desktop_remote_image();
                 Ok(())
             }),
+            Trial::test("desktop_finder", || {
+                desktop_finder();
+                Ok(())
+            }),
             Trial::test("desktop_drop", || {
                 desktop_drop();
                 Ok(())
@@ -905,6 +909,18 @@ mod cases {
         });
         assert!(!visible(&dest));
         close(app)
+    }
+    fn desktop_finder() {
+        let (f, p, doc, _) = page();
+        let other = Fixture::of_another_repository();
+        configure(&f, &other.store, &other.repo.0);
+        let app = start(options(&f, &p, doc), &Rc::default());
+        app.finder_path(&other.store);
+        app.finder_path(&f.store);
+        until(&app, || app.windows().len() == 2 && app.inventoried());
+        assert_eq!(body(&app), "中文");
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|w| w.1));
     }
     fn desktop_drop() {
         let (f, p, doc, _) = page();
