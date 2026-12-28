@@ -1,5 +1,5 @@
 //! One FIFO. Keep enough stacks for two independent lanes per follower.
-//! results drop on this thread. Store errors must survive cancellation.
+//! Unsent results drop on the worker. Store errors must survive cancellation.
 use super::places::Follower;
 use crate::host::engine::{Job, Queue};
 use deve_core::sync::Error;
@@ -31,7 +31,7 @@ impl Drop for Pool {
     fn drop(&mut self) {
         self.tx.take();
         for handle in self.threads.get_mut().drain(..) {
-            handle.join().expect("comparison thread");
+            let _ = handle.join();
         }
     }
 }
@@ -66,7 +66,7 @@ impl Comparison {
                         loop {
                             let next = rx.lock().unwrap().recv();
                             let Ok(job) = next else { break };
-                            job();
+                            crate::host::log::comparison_job(job);
                         }
                     })
                     .map_err(|_| Abort::Limit)?,

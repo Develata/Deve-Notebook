@@ -31,6 +31,19 @@ pub(super) struct Log(Arc<Mutex<Sink>>);
 // library invocations without a hook never publish a log globally.
 static PANIC_LOG: OnceLock<OnceLock<Weak<Mutex<Sink>>>> = OnceLock::new();
 
+thread_local! {
+    static IN_COMPARISON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Comparison closures own disposable state and Reader handles only. Never
+// unwind the writer or the thread owning the store through this boundary.
+pub(super) fn comparison_job(job: impl FnOnce()) {
+    IN_COMPARISON.set(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+    IN_COMPARISON.set(false);
+    drop(result);
+}
+
 /// Install once in the host process before opening the store.
 pub fn install_panic_hook() {
     let target = PANIC_LOG.get_or_init(OnceLock::new);
@@ -40,7 +53,9 @@ pub fn install_panic_hook() {
         {
             panic_line(&log, location.file(), location.line());
         }
-        std::process::abort();
+        if !IN_COMPARISON.try_with(|flag| flag.get()).unwrap_or(false) {
+            std::process::abort();
+        }
     }));
 }
 
@@ -267,4 +282,33 @@ mod tests {
         file.read_to_string(&mut text).unwrap();
         assert_eq!(text, "restarted\npanic engine.rs:42\n");
     }
+}
+
+#[test]
+fn comparison_hook_logs_and_returns() {
+    use std::{io::Read, process::Command};
+    const CHILD: &str = "DEVE_COMPARE_PANIC_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        assert!(
+            Command::new(std::env::current_exe().unwrap())
+                .arg("comparison_hook_logs_and_returns")
+                .env(CHILD, "1")
+                .status()
+                .unwrap()
+                .success()
+        );
+        return;
+    }
+    install_panic_hook();
+    let (log, mut reader) = Log::scratch();
+    PANIC_LOG
+        .get()
+        .unwrap()
+        .set(Arc::downgrade(&log.0))
+        .unwrap();
+    comparison_job(|| panic!("never log this payload"));
+    reader.rewind().unwrap();
+    let mut line = String::new();
+    reader.read_to_string(&mut line).unwrap();
+    assert!(line.starts_with("panic log.rs:") && !line.contains("payload"));
 }

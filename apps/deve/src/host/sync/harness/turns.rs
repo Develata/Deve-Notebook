@@ -88,3 +88,55 @@ fn stalled_merge_leaves_ping_and_other_follower_live() {
         b.close();
     });
 }
+
+use deve_model::wire::sync::Abort;
+#[test]
+fn panic_is_local() {
+    run(async {
+        let h = Host::new(&["g1"]);
+        let (s, _) = h.session(EndPoint::Dialler, 1);
+        let (tx, rx) = oneshot::channel();
+        let answer = s
+            .comparison
+            .run(&s.queue, &s.follower, move || -> Result<(), Error> {
+                tx.send(std::thread::current().id()).unwrap();
+                panic!("injected worker failure")
+            })
+            .await;
+        assert_eq!(answer, Err(Abort::Reset));
+        drop(s);
+        let (next, _) = h.session(EndPoint::Dialler, 2);
+        let same = tokio::time::timeout(
+            Duration::from_secs(3),
+            next.comparison.run(&next.queue, &next.follower, || {
+                Ok(std::thread::current().id())
+            }),
+        )
+        .await;
+        drop(next);
+        h.close();
+        assert_eq!(same.unwrap().unwrap(), rx.await.unwrap());
+    })
+}
+#[test]
+fn store_failure_survives_cancellation() {
+    use deve_ledger::store::StoreError;
+    run(async {
+        let h = Host::new(&[]);
+        let (s, _) = h.session(EndPoint::Dialler, 1);
+        let attempt = s.follower.attempt.clone();
+        let result = s
+            .comparison
+            .run(&s.queue, &s.follower, move || {
+                attempt.cancel();
+                Err::<(), _>(Error::Store(StoreError::StoreCorrupt("comparison")))
+            })
+            .await;
+        assert_eq!(result, Err(Abort::Reset));
+        drop(s);
+        assert!(matches!(
+            h.worker.shutdown(),
+            Err(StoreError::StoreCorrupt("comparison"))
+        ));
+    })
+}

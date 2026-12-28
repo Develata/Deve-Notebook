@@ -9791,6 +9791,8 @@ tests = [
   { binary = "deve", test = "host::sync::harness::faults::folder_save_while_following" },
   { binary = "deve", test = "host::sync::harness::waiting_root_reoffer_and_local_delivery" },
   { binary = "deve", test = "host::sync::harness::turns::stalled_merge_leaves_ping_and_other_follower_live" },
+  { binary = "deve", test = "host::sync::harness::turns::panic_is_local" },
+  { binary = "deve", test = "host::sync::harness::turns::store_failure_survives_cancellation" },
   { binary = "deve", test = "host::sync::session::watch_precedes_capture" },
   { binary = "deve", test = "host::sync::harness::paused_hello_deadline" },
   { binary = "deve", test = "host::sync::harness::silent_follower_expires" },
