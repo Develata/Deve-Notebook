@@ -34,7 +34,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     let Some((store, doc)) = arguments(std::env::args_os().skip(1)) else {
-        eprintln!("Usage: deve-desktop --store <dir> --doc <id>");
+        eprintln!("Usage: deve-desktop --store <dir> [--doc <id>]");
         return ExitCode::from(2);
     };
     let run = || {

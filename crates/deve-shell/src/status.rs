@@ -1,135 +1,115 @@
-//! All reader-facing sentences for the single-document window.
+//! Map codes and editor states at the UI boundary.
+use super::{Lang, msg};
 use deve_client::{ClientError, Waiting};
 use deve_editor::{Access, Editor, Reason};
+use msg::status as s;
 
-pub const UNCONFIRMED: &str =
-    "Undo or redo unconfirmed. Close again to leave without confirmation.";
-#[cfg(feature = "probe")]
-pub const WRONG_FIXTURE: &str = "Recording refused. Open the input method test document.";
-pub const KEPT: &str = "Not saved. Use Edit to insert, copy or discard the first text.";
-pub const COMPOSING: &str = "Composing…";
-pub fn refused(s: &str, count: usize) -> String {
-    let preview: String = s
-        .chars()
-        .take(512)
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    format!("Not in the document ({count})  {preview}")
-}
-pub const CLOSING: &str = "Closing…";
-pub const INVALID: &str = "Could not open this document.";
-pub const LONG: &str = "This document is too long to display.";
-pub const BACKUP: &str = "Some previous backups could not be read.";
-
-pub fn retry(editor: &Editor) -> String {
-    let problem = match editor.closed() {
-        Some(Reason::Closed(code)) => {
-            format!("Updates stopped ({}). Backup failed.", code.as_str())
+/// Display only. Commands always carry the original name.
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control()
+            || matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+        {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c)
         }
-        Some(_) => "Updates stopped. Backup failed.".into(),
+    }
+    out
+}
+
+pub fn refused(l: Lang, text: &str, count: usize) -> String {
+    msg::composition::preview(
+        l,
+        count as u64,
+        &printable(&text.chars().take(512).collect::<String>()),
+    )
+}
+pub fn retry(l: Lang, editor: &Editor) -> String {
+    match editor.closed() {
+        Some(Reason::Closed(code)) => s::retry_closed(l, code.as_str()),
+        Some(_) => s::retry_stopped(l).into(),
         None => match editor.access() {
-            Access::Paused(code) => {
-                format!("Text may be stale ({}). Backup failed.", code.as_str())
-            }
-            _ => "Could not save the backup.".into(),
+            Access::Paused(code) => s::retry_paused(l, code.as_str()),
+            _ => s::retry(l).into(),
         },
-    };
-    format!("{problem} Check the disk and close again.")
+    }
 }
-
-pub fn opening(wait: Waiting) -> String {
+pub fn opening(l: Lang, wait: Waiting) -> String {
     match wait {
-        Waiting::Disk => "Reading or saving local backups…".into(),
-        Waiting::Text => "Loading the document…".into(),
-        Waiting::Host(code) => connection(code.as_str()),
+        Waiting::Disk => s::disk(l).into(),
+        Waiting::Text => s::loading(l).into(),
+        Waiting::Host(code) => connection(l, code.as_str()),
     }
 }
-
-fn connection(code: &str) -> String {
+fn connection(l: Lang, code: &str) -> String {
     match code {
-        "Connecting" => "Connecting to Deve…".into(),
-        "Settling" => "Checking previous changes…".into(),
-        "ConnectionLimit" => "Deve is busy. Waiting for a connection…".into(),
-        "ProgramMissing" => "The deve program is missing. Put it beside deve-desktop.".into(),
-        "ClientIo" => "Check the disk. Retrying the local backup…".into(),
-        _ => format!("Connection paused ({code}). Retrying…"),
+        "Connecting" => s::connecting(l),
+        "Settling" => s::settling(l),
+        "ConnectionLimit" => s::busy(l),
+        "ProgramMissing" => s::missing(l),
+        "ClientIo" => s::retry_backup(l),
+        _ => return s::paused(l, code),
     }
+    .into()
 }
-
-fn stopped(code: &str) -> String {
+fn stopped(l: Lang, code: &str) -> String {
     match code {
-        "StoreCorrupt" => {
-            "The repository is damaged (StoreCorrupt). Check it with deve check.".into()
-        }
-        "ClientWrongHost" => "Another repository answered. Check the store.".into(),
-        "Incompatible" => {
-            "Another version of Deve is running. Stop it or wait for it to exit.".into()
-        }
-        _ => format!("Cannot continue ({code})."),
+        "StoreCorrupt" => s::damaged(l, code),
+        "ClientWrongHost" => msg::problem::wrong_repo(l).into(),
+        "Incompatible" => msg::problem::incompatible(l).into(),
+        _ => s::stopped(l, code),
     }
 }
-
-pub fn failed(error: &ClientError) -> String {
+pub fn failed(l: Lang, error: &ClientError) -> String {
     match error {
-        ClientError::Closed(code) => stopped(code.as_str()),
-        ClientError::Files(_) => "Could not read local backups. Check the disk.".into(),
-        _ => INVALID.into(),
+        ClientError::Closed(code) => stopped(l, code.as_str()),
+        ClientError::Files(_) => s::read_failed(l).into(),
+        _ => s::invalid(l).into(),
     }
 }
-
-pub const PREVIEW: &str = "Preview is read only.";
-pub const SEND: &str = "Not saved. Copy your changes or close to keep a local backup.";
-pub const LARGE: &str = "Text too large. Nothing inserted.";
-pub const FULL: &str = "Too much pending text. Wait for saving, then try again.";
-pub const REFUSED: &str = "Command refused. Nothing changed.";
-
-fn reason(why: &Reason) -> &str {
-    match why {
-        Reason::Refused(code)
-        | Reason::Unknown(code)
-        | Reason::ReadOnly(code)
-        | Reason::Closed(code) => code.as_str(),
-        Reason::NothingLeft => "nothing left to change",
-        Reason::GivenUp => "cancelled",
-        Reason::NoSnapshot | Reason::BadSnapshot(_) => "could not refresh",
-        _ => "unknown reason",
-    }
-}
-
 pub fn trashed(why: &Reason) -> bool {
     matches!(why, Reason::Refused(code) if matches!(code.as_str(), "TargetTrashed" | "BaseConflict:MovedToTrash"))
 }
-
-pub fn ended(reason: &str) -> String {
-    format!("Undo or redo unconfirmed. Close again to leave without confirmation. {reason}")
+fn explain(l: Lang, why: &Reason, draft: bool) -> String {
+    let pair = match why {
+        Reason::Refused(c) | Reason::Unknown(c) | Reason::ReadOnly(c) | Reason::Closed(c) => {
+            return if draft {
+                s::draft_code(l, c.as_str())
+            } else {
+                s::undo_code(l, c.as_str())
+            };
+        }
+        Reason::NothingLeft => (s::draft_empty(l), s::undo_empty(l)),
+        Reason::GivenUp => (s::draft_cancelled(l), s::undo_cancelled(l)),
+        Reason::NoSnapshot | Reason::BadSnapshot(_) => (s::draft_refresh(l), s::undo_refresh(l)),
+        _ => (s::draft_unknown(l), s::undo_unknown(l)),
+    };
+    if draft { pair.0 } else { pair.1 }.into()
 }
-
-pub fn lost(why: &Reason) -> String {
-    format!("Undo or redo not confirmed ({}).", reason(why))
+pub fn lost(l: Lang, why: &Reason) -> String {
+    explain(l, why, false)
 }
-
-pub fn reading(editor: &Editor, unreadable: bool) -> String {
+pub fn ended(l: Lang, why: &str) -> String {
+    format!("{} {why}", s::unconfirmed(l))
+}
+pub fn reading(l: Lang, editor: &Editor, unreadable: bool) -> String {
     if let Some(reason) = editor.closed() {
         return match reason {
-            Reason::Closed(code) => stopped(code.as_str()),
-            _ => "This document is closed.".into(),
+            Reason::Closed(code) => stopped(l, code.as_str()),
+            _ => s::closed(l).into(),
         };
     }
     match editor.access() {
-        Access::ReadWrite if let Some(draft) = editor.drafts().last() => {
-            format!("Not saved. Local draft ({}).", reason(draft.reason()))
-        }
-        Access::ReadWrite if !editor.earlier().is_empty() => {
-            "Not saved. A copy is kept on this device.".into()
-        }
-        Access::ReadWrite if editor.pending().next().is_some() => "Saving…".into(),
-        Access::ReadWrite if unreadable => BACKUP.into(),
-        Access::ReadWrite => "Saved".into(),
-        Access::ReadOnly(c) if c.as_str() == "AuthorNotBound" => {
-            "Read only. No author is assigned to this device (AuthorNotBound).".into()
-        }
-        Access::ReadOnly(c) => format!("Read only ({}).", c.as_str()),
-        Access::Paused(c) => connection(c.as_str()),
+        Access::ReadWrite if let Some(d) = editor.drafts().last() => explain(l, d.reason(), true),
+        Access::ReadWrite if !editor.earlier().is_empty() => s::kept(l).into(),
+        Access::ReadWrite if editor.pending().next().is_some() => s::saving(l).into(),
+        Access::ReadWrite if unreadable => s::backup(l).into(),
+        Access::ReadWrite => s::saved(l).into(),
+        Access::ReadOnly(c) if c.as_str() == "AuthorNotBound" => s::author(l, c.as_str()),
+        Access::ReadOnly(c) => s::read_only(l, c.as_str()),
+        Access::Paused(c) => connection(l, c.as_str()),
     }
 }
 
@@ -138,4 +118,8 @@ fn trash_before_and_after_the_client_learns_of_it() {
     for code in ["BaseConflict:MovedToTrash", "TargetTrashed"] {
         assert!(trashed(&Reason::Refused(code.into())), "{code}");
     }
+}
+#[test]
+fn names_cannot_steer_a_label() {
+    assert_eq!(printable("a\u{202e}\n\t"), r"a\u{202e}\u{a}\u{9}");
 }

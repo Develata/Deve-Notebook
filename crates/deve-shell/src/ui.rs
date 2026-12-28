@@ -1,0 +1,300 @@
+use super::*;
+use deve_render::Rect;
+
+/// Window bindings outside the editor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum KeyPress {
+    /// Next or previous control.
+    Tab(bool),
+    /// Return to the editor.
+    Escape,
+    /// Toggle the sidebar.
+    Sidebar,
+    /// Previous row.
+    Up,
+    /// Next row.
+    Down,
+    /// Collapse or parent.
+    Left,
+    /// Expand or first child.
+    Right,
+    /// Press a control.
+    Enter,
+    /// Change tab, backwards if true.
+    Cycle(bool),
+    /// Close the front tab.
+    Close,
+    /// Open the chosen document, in a new tab if true.
+    Open(bool),
+    /// Move selected item to trash.
+    Delete,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Action {
+    Label,
+    Sidebar,
+    Row(Id),
+    Tab(Id),
+    Close(Id),
+    Cancel,
+    New(NodeKind),
+    Dismiss,
+    Clear,
+    Restore,
+    Root,
+    Abandon([u8; 16]),
+    Field,
+}
+#[derive(Clone, PartialEq)]
+pub(super) struct Widget {
+    pub action: Action,
+    pub role: Role,
+    pub name: String,
+    pub rect: Rect,
+    pub indent: f32,
+    pub hint: String,
+    pub selected: bool,
+    pub expanded: Option<bool>,
+    pub focus: bool,
+    pub status: bool,
+}
+impl Widget {
+    pub fn new(
+        action: Action,
+        role: Role,
+        name: impl Into<String>,
+        [x, y, width, height]: [f32; 4],
+    ) -> Self {
+        Self {
+            action,
+            role,
+            name: name.into(),
+            rect: Rect {
+                x,
+                y,
+                width,
+                height,
+            },
+            indent: 6.,
+            hint: String::new(),
+            selected: false,
+            expanded: None,
+            focus: false,
+            status: false,
+        }
+    }
+    pub fn hit(&self, x: f32, y: f32) -> bool {
+        let r = self.rect;
+        x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+    }
+    pub fn layer(&self) -> PanelId {
+        if self.status {
+            PanelId::Status
+        } else if self.rect.y < 38. {
+            PanelId::Tabs
+        } else {
+            PanelId::Sidebar
+        }
+    }
+}
+impl Shell {
+    pub(super) fn rows(&self) -> usize {
+        ((self.active.panel.height() - 82.) / 26.) as usize
+    }
+    pub(super) fn check_trash(&mut self) {
+        let trashed = self
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.node(self.doc))
+            .is_some()
+            && !self.side.live(self.doc);
+        if self.active.trashed != trashed {
+            self.active.trashed = trashed;
+            self.active.say();
+        }
+    }
+    pub(super) fn sync_ui(&mut self) {
+        let lang = self.language();
+        let mut list = vec![Widget::new(
+            Action::Sidebar,
+            Role::Button,
+            msg::tree::sidebar(lang),
+            [78., 4., 32., 30.],
+        )];
+        self.tabs
+            .widgets(&mut list, &self.side, &self.active.panel, self.doc);
+        if self.side.visible {
+            list.push(Widget::new(
+                Action::Label,
+                Role::Label,
+                msg::tree::title(lang),
+                [8., 43., 100., 31.],
+            ));
+            list.extend(self.side.widgets(self.rows()));
+        }
+        self.tree_widgets(&mut list);
+        // A transient button (e.g. Dismiss) can disappear while focused.
+        // Keep keyboard navigation on a visible control in that case.
+        if let Some(action) = self.focus
+            && !list.iter().any(|w| w.action == action)
+        {
+            self.focus = Some(Action::Sidebar);
+        }
+        for w in &mut list {
+            w.focus = self.focus == Some(w.action)
+        }
+        let id = if matches!(self.focus, Some(Action::Row(_))) {
+            self.side.chosen
+        } else {
+            None
+        }
+        .unwrap_or(self.doc);
+        self.active
+            .panel
+            .widgets(list, self.side.visible, self.side.path(id));
+    }
+    pub(super) fn news(&mut self, event: deve_client::TreeEvent) {
+        use deve_client::TreeEvent::*;
+        let snapshot = matches!(event, Snapshot);
+        match event {
+            Snapshot => self.side.update(self.tree.as_ref().unwrap(), None),
+            Changed(ids) => self.side.update(self.tree.as_ref().unwrap(), Some(&ids)),
+            other => return self.command_news(other),
+        }
+        self.check_trash();
+        self.reconcile(snapshot);
+        if matches!(self.focus, Some(Action::Row(_))) {
+            self.focus = self.side.chosen.map(Action::Row).or(Some(Action::Sidebar));
+        }
+    }
+    pub(super) fn focus_control(&mut self, action: Option<Action>) {
+        if action.is_some() {
+            self.active.release();
+            self.active.end_input();
+        }
+        self.focus = action;
+        self.active.panel.outside = action.is_some();
+        self.active.refresh(Scroll::Keep, false);
+    }
+    fn activate(&mut self, a: Action) {
+        match a {
+            Action::Tab(id) => self.open_tab(id, true),
+            Action::Close(id) => self.close_tab(id),
+            Action::Cancel => self.cancel(),
+            Action::Sidebar => {
+                self.side.visible = !self.side.visible;
+                self.active.panel.sidebar = self.side.visible;
+                self.focus_control(None);
+            }
+            Action::Row(id) if self.tree.as_ref().and_then(|t| t.node(id)).is_some() => {
+                if self.restoring() && self.side.folder(id) {
+                    self.restore_at(id);
+                    return;
+                }
+                self.side.choose(id);
+                if self.tree.as_ref().unwrap().node(id).unwrap().kind == NodeKind::Doc {
+                    self.open_tab(id, self.tabs.command_click);
+                    return;
+                }
+                self.focus_control(Some(a));
+            }
+            other => self.action(other),
+        }
+    }
+    fn key(&mut self, k: KeyPress) {
+        match k {
+            KeyPress::Sidebar => self.activate(Action::Sidebar),
+            KeyPress::Cycle(back) => self.cycle(back),
+            KeyPress::Close => self.close_tab(self.doc),
+            KeyPress::Open(new) => {
+                if let Some(Action::Row(id)) = self.focus {
+                    self.tabs.command_click = new;
+                    self.activate(Action::Row(id));
+                    self.tabs.command_click = false;
+                }
+            }
+            KeyPress::Escape => {
+                self.cancel();
+                self.held = None;
+                self.focus_control(None)
+            }
+            KeyPress::Tab(back) => {
+                let actions: Vec<_> = self
+                    .active
+                    .panel
+                    .widgets
+                    .iter()
+                    .filter_map(|w| (w.action != Action::Label).then_some(w.action))
+                    .collect();
+                let n = actions.len();
+                let i = actions.iter().position(|&a| Some(a) == self.focus);
+                let next = if back {
+                    (i.unwrap_or(0) + n - 1) % n
+                } else {
+                    i.map_or(0, |i| (i + 1) % n)
+                };
+                let a = actions[next];
+                if let Action::Row(id) = a {
+                    self.side.chosen = Some(id);
+                }
+                self.focus_control(Some(a))
+            }
+            KeyPress::Enter => {
+                if let Some(a) = self.focus {
+                    self.activate(a)
+                }
+            }
+            _ if self.side.visible => {
+                self.side.navigate(k, self.rows());
+                self.focus_control(self.side.chosen.map(Action::Row));
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn route(&mut self, event: &Event) -> bool {
+        match *event {
+            Event::Key(k) => self.key(k),
+            Event::Wheel(x, y, dy) if self.side.visible && x < 264. && y >= 38. => {
+                self.side.scroll(dy, self.rows())
+            }
+            Event::Middle(x, y) => {
+                if let Some(w) = self.active.panel.widgets.iter().find(|w| w.hit(x, y)) {
+                    match w.action {
+                        Action::Tab(id) => self.close_tab(id),
+                        Action::Close(id) => self.close_tab(id),
+                        _ => {}
+                    }
+                }
+            }
+            Event::Wheel(_, y, dy) if y < 38. => self.scroll_tabs(dy < 0.),
+            Event::Press(x, y, ..) | Event::CommandPress(x, y) => {
+                self.tabs.command_click = matches!(event, Event::CommandPress(..));
+                if let Some(w) = self
+                    .active
+                    .panel
+                    .widgets
+                    .iter()
+                    .find(|w| w.hit(x, y) && w.action != Action::Label)
+                {
+                    self.held = Some(w.action);
+                    self.focus_control(Some(w.action));
+                } else if y >= 38. && (!self.side.visible || x >= 264.) {
+                    if self.focus.is_some() {
+                        self.focus_control(None)
+                    }
+                    return false;
+                }
+            }
+            Event::Release if self.held.is_some() => {
+                let a = self.held.take().unwrap();
+                if !matches!(a,Action::Row(id) if !self.side.live(id)) {
+                    self.activate(a);
+                }
+                self.tabs.command_click = false;
+            }
+            Event::Insert(_) | Event::Command(_) if self.focus.is_some() => {}
+            _ => return false,
+        }
+        true
+    }
+}

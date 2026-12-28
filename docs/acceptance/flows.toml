@@ -8622,7 +8622,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_saved" }]
 
 [[flows]]
 id = "desktop_leave"
-outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning."
+outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning. Only a presented status bar counts as warning of an unconfirmed undo or redo."
 surface = "desktop"
 due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
@@ -8670,15 +8670,15 @@ tests = [{ binary = "deve::ipc_flows", test = "client::tree::kill::client_tree_c
 
 [[flows]]
 id = "desktop_tree"
-outcome = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
+outcome = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it. Quit waits for local publication or abandonment and warns by name before leaving a failed write behind."
 surface = "desktop"
 due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
 covers = ["desktop_tree"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_tree" }]
 
 [[flows]]
 id = "desktop_tree_resend"
@@ -8688,21 +8688,21 @@ due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A command of the tree whose answer was lost in a crash has one effect after the restart, whatever others did meanwhile, and the reader sees its end."
 covers = ["desktop_tree_resend"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_tree_resend" }]
 
 [[flows]]
 id = "desktop_tabs"
-outcome = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others."
+outcome = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others. Quitting brings each opening with an unseen undo or redo warning to the front for its own presentation."
 surface = "desktop"
 due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others."
 covers = ["desktop_tabs"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_tabs" }]
 
 [[flows]]
 id = "desktop_outline"

@@ -35,13 +35,13 @@ pub enum Command {
     DiscardRefused,
 }
 
-fn editing(e: &Editor, displayed: bool, preview: bool) -> Result<(), String> {
+fn editing(l: Lang, e: &Editor, displayed: bool, preview: bool) -> Result<(), String> {
     if e.may_change().is_err() {
-        Err(status::reading(e, false))
+        Err(status::reading(l, e, false))
     } else if !displayed {
-        Err(status::LONG.into())
+        Err(msg::status::long(l).into())
     } else if preview {
-        Err(status::PREVIEW.into())
+        Err(msg::status::preview(l).into())
     } else {
         Ok(())
     }
@@ -56,7 +56,10 @@ fn session_explains_a_lock_even_without_a_picture() {
     )
     .unwrap();
     e.take(0, HostEvent::Access(Access::ReadWrite));
-    assert_eq!(editing(&e, false, false).unwrap_err(), status::LONG);
+    assert_eq!(
+        editing(EN, &e, false, false).unwrap_err(),
+        msg::status::long(EN)
+    );
     for (event, code) in [
         (
             HostEvent::Access(Access::Paused("Offline".into())),
@@ -74,12 +77,12 @@ fn session_explains_a_lock_even_without_a_picture() {
         ),
     ] {
         e.take(0, event);
-        assert!(editing(&e, false, false).unwrap_err().contains(code));
+        assert!(editing(EN, &e, false, false).unwrap_err().contains(code));
     }
-    assert!(status::retry(&e).contains("Updates stopped (StoreCorrupt)"));
+    assert!(status::retry(EN, &e).contains("Updates stopped (StoreCorrupt)"));
 }
 
-impl Shell {
+impl Opening {
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
         let Some(e) = &self.editor else { return false };
@@ -119,28 +122,45 @@ impl Shell {
 
     pub(super) fn gate(&self) -> Result<(), String> {
         let Some(e) = &self.editor else {
-            return Err(status::CLOSING.into());
+            return Err(msg::status::closing(self.lang).into());
         };
         if self.closing.is_some() || self.leave_by.is_some() || self.stopped {
-            Err(status::CLOSING.into())
+            Err(msg::status::closing(self.lang).into())
         } else if self.retry {
-            Err(status::retry(e))
+            Err(status::retry(self.lang, e))
         } else if self.failed {
-            Err(status::SEND.into())
+            Err(msg::status::send(self.lang).into())
         } else if let Some(why) = &self.lost
             && status::trashed(why)
             && e.may_change().is_ok()
         {
-            Err(status::lost(why))
+            Err(status::lost(self.lang, why))
         } else if e.drafts().iter().any(|d| status::trashed(d.reason())) {
-            Err(status::reading(e, false))
+            Err(status::reading(self.lang, e, false))
+        } else if self.trashed {
+            Err(if e.pending().next().is_some() {
+                msg::status::saving(self.lang)
+            } else {
+                msg::problem::trashed(self.lang)
+            }
+            .into())
         } else {
             editing(
+                self.lang,
                 e,
                 self.panel.selection.is_some(),
                 self.panel.in_right || self.panel.mode == Mode::Preview,
             )
         }
+    }
+
+    pub(super) fn confirming(&self) -> bool {
+        self.leave_by.is_none()
+            && self.closing.is_none()
+            && self.editor.as_ref().is_some_and(|e| {
+                (self.warned.is_some() && self.warned == outstanding(e))
+                    || (e.closed().is_some() && self.lost.is_some() && !self.lost_on_close)
+            })
     }
 
     pub(super) fn say(&mut self) {
@@ -149,6 +169,7 @@ impl Shell {
             self.lost = Some(reason);
             let leaving = self.leave_by.take().is_some();
             self.lost_on_close = e.closed().is_some() && !leaving;
+            self.warning_shown = false;
             if leaving {
                 self.effect = Some(Effect::Stay);
             }
@@ -156,28 +177,19 @@ impl Shell {
         let gate = self.gate();
         self.panel.writable = gate.is_ok();
         let e = self.editor.as_ref().unwrap();
-        let message = if self.warned.is_some()
-            && self.warned == outstanding(e)
-            && self.leave_by.is_none()
-            && self.closing.is_none()
-        {
+        let message = if self.confirming() || self.lost_on_close {
             match gate {
-                Err(reason) => status::ended(&reason),
-                Ok(()) => status::UNCONFIRMED.into(),
+                Err(reason) => status::ended(self.lang, &reason),
+                Ok(()) => msg::status::unconfirmed(self.lang).into(),
             }
-        } else if e.closed().is_some()
-            && self.lost.is_some()
-            && let Err(reason) = &gate
-        {
-            status::ended(reason)
         } else if let Err(reason) = gate {
             reason
         } else if !self.input.refused.is_empty() {
-            status::KEPT.into()
+            msg::composition::kept(self.lang).into()
         } else if self.composing() {
-            status::COMPOSING.into()
+            msg::composition::composing(self.lang).into()
         } else if let Some(reason) = &self.lost {
-            status::lost(reason)
+            status::lost(self.lang, reason)
         } else if let Some(reason) = self.notice {
             reason.into()
         } else {
@@ -185,8 +197,9 @@ impl Shell {
                 .document
                 .as_ref()
                 .is_some_and(|d| !d.unreadable_backups().is_empty());
-            status::reading(e, unreadable)
+            status::reading(self.lang, e, unreadable)
         };
+        self.panel.position(e);
         self.panel.say(message);
     }
 
@@ -314,27 +327,27 @@ impl Shell {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
-        if !self.lost_on_close {
+        if !self.lost_on_close && !self.confirming() {
             self.lost.take_if(|why| !status::trashed(why));
         }
         result.unwrap_or_else(|err| {
-            self.notice = Some(refusal(err));
+            self.notice = Some(refusal(self.lang, err));
             Scroll::Keep
         })
     }
 }
 
-fn refusal(err: VisualError) -> &'static str {
+fn refusal(l: Lang, err: VisualError) -> &'static str {
     match err {
-        VisualError::Input(InputError::Full) => status::FULL,
-        VisualError::Input(InputError::TooLarge) => status::LARGE,
-        _ => status::REFUSED,
+        VisualError::Input(InputError::Full) => msg::status::full(l),
+        VisualError::Input(InputError::TooLarge) => msg::status::large(l),
+        _ => msg::status::refused(l),
     }
 }
 
 #[test]
 fn full_queue_asks_the_writer_to_wait() {
-    assert!(refusal(InputError::Full.into()).contains("Wait"));
+    assert!(refusal(EN, InputError::Full.into()).contains("Wait"));
 }
 
 pub(super) fn bring(e: &mut Editor) -> Result<Scroll, VisualError> {
@@ -384,48 +397,103 @@ pub enum MenuAction {
     Toggle,
 }
 /// Submenu, title, command key (uppercase adds Shift), action.
-pub type MenuItem = (&'static str, &'static str, &'static str, MenuAction);
+pub type MenuItem = (
+    fn(Lang) -> &'static str,
+    fn(Lang) -> &'static str,
+    &'static str,
+    MenuAction,
+);
 /// System menus in display order.
 pub const MENU: &[MenuItem] = &[
-    ("Deve", "Quit Deve", "q", MenuAction::Quit),
-    ("File", "Close", "w", MenuAction::Close),
-    ("Edit", "Undo", "z", MenuAction::Edit(Command::Undo)),
-    ("Edit", "Redo", "Z", MenuAction::Edit(Command::Redo)),
-    ("Edit", "Cut", "x", MenuAction::Edit(Command::Cut)),
-    ("Edit", "Copy", "c", MenuAction::Edit(Command::Copy)),
-    ("Edit", "Paste", "v", MenuAction::Edit(Command::Paste)),
+    (msg::menu::app, msg::command::quit, "q", MenuAction::Quit),
+    (msg::menu::file, msg::command::close, "w", MenuAction::Close),
     (
-        "Edit",
-        "Select All",
+        msg::menu::edit,
+        msg::command::undo,
+        "z",
+        MenuAction::Edit(Command::Undo),
+    ),
+    (
+        msg::menu::edit,
+        msg::command::redo,
+        "Z",
+        MenuAction::Edit(Command::Redo),
+    ),
+    (
+        msg::menu::edit,
+        msg::command::cut,
+        "x",
+        MenuAction::Edit(Command::Cut),
+    ),
+    (
+        msg::menu::edit,
+        msg::command::copy,
+        "c",
+        MenuAction::Edit(Command::Copy),
+    ),
+    (
+        msg::menu::edit,
+        msg::command::paste,
+        "v",
+        MenuAction::Edit(Command::Paste),
+    ),
+    (
+        msg::menu::edit,
+        msg::command::select_all,
         "a",
         MenuAction::Edit(Command::SelectAll),
     ),
     (
-        "Edit",
-        "Insert Refused Text",
+        msg::menu::edit,
+        msg::composition::put,
         "",
         MenuAction::Edit(Command::PutRefused),
     ),
     (
-        "Edit",
-        "Copy Refused Text",
+        msg::menu::edit,
+        msg::composition::copy,
         "",
         MenuAction::Edit(Command::CopyRefused),
     ),
     (
-        "Edit",
-        "Discard Refused Text",
+        msg::menu::edit,
+        msg::composition::remove,
         "",
         MenuAction::Edit(Command::DiscardRefused),
     ),
-    ("View", "Toggle Live / Source", "/", MenuAction::Toggle),
-    ("View", "Live", "", MenuAction::View(Mode::Live)),
-    ("View", "Source", "", MenuAction::View(Mode::Source)),
-    ("View", "Preview", "", MenuAction::View(Mode::Preview)),
-    ("View", "Split", "", MenuAction::View(Mode::Split)),
+    (
+        msg::menu::view,
+        msg::command::toggle,
+        "/",
+        MenuAction::Toggle,
+    ),
+    (
+        msg::menu::view,
+        msg::command::live,
+        "",
+        MenuAction::View(Mode::Live),
+    ),
+    (
+        msg::menu::view,
+        msg::command::source,
+        "",
+        MenuAction::View(Mode::Source),
+    ),
+    (
+        msg::menu::view,
+        msg::command::preview,
+        "",
+        MenuAction::View(Mode::Preview),
+    ),
+    (
+        msg::menu::view,
+        msg::command::split,
+        "",
+        MenuAction::View(Mode::Split),
+    ),
 ];
 
-impl Shell {
+impl Opening {
     /// Validation and action dispatch use the same availability.
     pub fn menu(&self, index: usize) -> Option<Event> {
         Some(match MENU.get(index)?.3 {

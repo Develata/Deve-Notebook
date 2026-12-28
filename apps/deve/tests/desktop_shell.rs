@@ -65,7 +65,10 @@ fn at(doc: OpId) -> Address {
 
 fn window(f: &Fixture, doc: OpId) -> (Shell, JoinHandle<()>) {
     let (app, task) = connected(f);
-    (Shell::new(app, at(doc), vec![]).unwrap(), task)
+    let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+    // The original pane fixtures use the full window width.
+    s.handle(0, Event::Key(deve_shell::KeyPress::Sidebar));
+    (s, task)
 }
 
 fn connected(f: &Fixture) -> (deve_client::Client, JoinHandle<()>) {
@@ -265,7 +268,8 @@ fn resize_scroll_and_finish_layout() {
             let host = f.start();
             let (mut author, _) = host.client().await;
             let (doc, _) = make_doc(&f, &mut author, text).await;
-            let (mut shell, task) = window(&f, doc);
+            let (app, task) = connected(&f);
+            let mut shell = Shell::new(app, at(doc), vec![]).unwrap();
             until(&mut shell, |_, msg| msg == "Saved").await;
             let mut cx = Context::from_waker(Waker::noop());
             for _ in 0..256 {
@@ -420,7 +424,10 @@ fn each_mode_finishes_and_the_last_frame_wins() {
             shell.presented(old[id as usize]);
             assert!(shell.panels()[id as usize].dirty);
         }
-        assert_eq!(shell.lines().collect::<Vec<_>>(), ["**body**!", "body!"]);
+        assert_eq!(
+            shell.lines().take(2).collect::<Vec<_>>(),
+            ["**body**!", "body!"]
+        );
         let body = shell.panels()[0];
         shell.draw(PanelId::Body, &mut pixels, 480).unwrap();
         for (i, m) in [Preview, Live, Source, Split].into_iter().enumerate() {
@@ -1030,6 +1037,7 @@ fn composition_quit_in_both_orders() {
                         late(&mut s);
                     }
                     assert!(s.enabled(Paste));
+                    display(&mut s);
                     s.handle(1001, Event::Close);
                 }
                 assert_eq!(
@@ -1285,8 +1293,9 @@ fn pointer_stops_on_mode_change_and_session_end() {
         let mut s = Shell::new(app.clone(), at(doc), vec![]).unwrap();
         until(&mut s, |_, m| m == "Saved").await;
         for end in [false, true] {
-            s.handle(0, Event::Press(41., 50., 1, false));
-            s.handle(0, Event::Drag(88., 800.));
+            let left = s.panels()[0].frame.unwrap().x;
+            s.handle(0, Event::Press(left + 41., 50., 1, false));
+            s.handle(0, Event::Drag(352., 800.));
             assert_eq!(s.next_wake(), Some(32));
             if end {
                 app.shutdown();
@@ -1533,8 +1542,18 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             }
             assert_eq!(decision(&mut s, 1000).await, Effect::Stay);
             assert!(read(&mut s).1.contains("Close again"));
+            let picture = s.panels()[PanelId::Status as usize];
+            s.presented(picture); // no draw
+            let r = picture.frame.unwrap();
+            let mut pixels = vec![0; r.width as usize * r.height as usize * 4];
+            s.draw(picture.id, &mut pixels, r.width as u32).unwrap();
+            s.handle(1000, Event::Resize(1024., 640., 1.));
+            s.presented(picture); // stale
             s.handle(1001, Event::Close);
-            assert_eq!(decision(&mut s, 2001).await, Effect::Quit);
+            assert_eq!(decision(&mut s, 2001).await, Effect::Stay);
+            display(&mut s);
+            s.handle(2002, Event::Close);
+            assert_eq!(decision(&mut s, 3002).await, Effect::Quit);
             task.await.unwrap();
         }
     })
@@ -1913,3 +1932,244 @@ fn stale_presentation_cannot_cancel_removing_the_preview() {
         close(&mut s, task).await;
     })
 }
+
+// The CLI's output module is private. Compile just its pure conversion
+// functions so the test exercises both implementations without exporting CLI internals.
+#[test]
+fn every_scalar_agrees_with_terminal_except_line_and_tab() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().join("terminal");
+    let source = include_str!("../src/cli/output.rs");
+    let functions =
+        &source[source.find("pub fn printable(").unwrap()..source.find("#[cfg(test)]").unwrap()];
+    let mut compiler = Command::new("rustc")
+        .args(["--edition=2024", "-Adead_code", "-", "-o"])
+        .arg(&exe)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = compiler.stdin.take().unwrap();
+    input.write_all(functions.as_bytes()).unwrap();
+    input
+        .write_all(
+            br#"
+        fn main(){
+            let all:String=(char::MIN..=char::MAX).collect();
+            print!("{}",printable(&all));
+        }
+    "#,
+        )
+        .unwrap();
+    drop(input);
+    assert!(compiler.wait().unwrap().success());
+    let result = Command::new(exe).output().unwrap();
+    assert!(result.status.success());
+    let expected = String::from_utf8(result.stdout)
+        .unwrap()
+        .replace('\n', r"\u{a}")
+        .replace('\t', r"\u{9}");
+    let all: String = (char::MIN..=char::MAX).collect();
+    assert!(deve_shell::printable(&all) == expected);
+}
+
+async fn widget(s: &mut Shell, role: Role, name: &str) {
+    let mut calls = 0;
+    poll_fn(|cx| {
+        calls += 1;
+        assert!(calls <= 2048, "waiting for {name}");
+        s.poll(0, cx);
+        if s.accessibility()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == role && n.label() == Some(name))
+        {
+            return Poll::Ready(());
+        }
+        if s.next_wake() == Some(0) {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+#[test]
+fn pressed_row_follows_id() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut author, "body").await;
+        let dir = make(
+            &f,
+            &mut author,
+            3,
+            NodeKind::Dir,
+            NodeId::ROOT,
+            "B",
+            &[last],
+        )
+        .await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "B").await;
+        s.handle(0, Event::Press(34., 90., 1, false));
+        make(&f, &mut author, 4, NodeKind::Dir, NodeId::ROOT, "A", &[dir]).await;
+        widget(&mut s, Role::TreeItem, "A").await;
+        s.handle(0, Event::Release);
+        let ax = s.accessibility();
+        let focused = &ax.nodes.iter().find(|(id, _)| *id == ax.focus).unwrap().1;
+        assert_eq!(focused.label(), Some("B"));
+        assert_eq!(focused.is_expanded(), Some(true));
+        display(&mut s);
+        s.handle(0, Event::Key(deve_shell::KeyPress::Escape));
+        until(&mut s, |text, _| text == "body").await;
+        close(&mut s, task).await;
+    })
+}
+
+fn open_row(s: &mut Shell, i: usize) {
+    s.handle(0, Event::CommandPress(50., 90. + 26. * i as f32));
+    s.handle(0, Event::Release);
+}
+async fn active_tab(s: &mut Shell, name: &str) {
+    let mut calls = 0;
+    poll_fn(|cx| {
+        assert!(s.subscriptions() <= 4);
+        calls += 1;
+        assert!(calls <= 1024, "opening {name}");
+        s.poll(0, cx);
+        if s.accessibility().nodes.iter().any(|(_, n)| {
+            n.role() == Role::Tab && n.label() == Some(name) && n.is_selected() == Some(true)
+        }) && read(s).1 == "Saved"
+        {
+            return Poll::Ready(());
+        }
+        if s.next_wake() == Some(0) {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
+const TITLES: [&str; 8] = ["A", "B", "C", "D", "E", "F", "G", "H"];
+#[test]
+fn eight_tabs_keep_named_ranges_and_top_lines() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let mut docs = vec![];
+        let mut base = vec![];
+        let text = Box::leak(
+            (0..90)
+                .map(|i| format!("**paragraph{i}**\n\n"))
+                .collect::<String>()
+                .into_boxed_str(),
+        );
+        for (i, title) in TITLES.iter().enumerate() {
+            let n = 10 * i as u16;
+            let doc = make(&f, &mut p, n + 1, NodeKind::Doc, NodeId::ROOT, title, &base).await;
+            let last = splice(&f, &mut p, n + 2, node(doc), doc, (0, 0), text).await;
+            base = vec![last];
+            docs.push((doc, last))
+        }
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(docs[0].0), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "H").await;
+        let mut tops = vec![];
+        let initial = s.target();
+        for (i, title) in TITLES.iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+            assert_eq!(s.subscriptions(), (i + 2).min(4));
+            if i == 0 {
+                assert_eq!(initial, s.target())
+            }
+            s.handle(0, Event::Mode(Mode::Source));
+            s.handle(0, Event::Command(SelectAll));
+            s.handle(0, Event::Scroll(0., -100000.));
+            s.handle(0, Event::Scroll(0., 400. + i as f32 * 100.));
+            tops.push(read(&mut s).0.lines().next().unwrap().to_string());
+        }
+        assert_eq!(
+            s.input(0, initial, Call::Insert("late".into(), None)),
+            Answer::None
+        );
+        for (i, (doc, last)) in docs.into_iter().enumerate() {
+            let n = i as u16 * 10;
+            let last = splice(&f, &mut p, n + 3, node(doc), last, (0, 0), "!").await;
+            splice(&f, &mut p, n + 4, node(doc), last, (5, 0), "~").await;
+        }
+        for (i, title) in TITLES.iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+            if i == 0 {
+                assert_ne!(initial, s.target())
+            }
+            assert!(s.offset().unwrap().0 > 100.);
+            assert_eq!(read(&mut s).0.lines().next().unwrap(), tops[i], "{i}");
+            let Some(Effect::Write(ticket, value)) = clipboard(&mut s, Copy) else {
+                panic!("selection {i}")
+            };
+            assert_eq!(value, format!("{}~{}", &text[..4], &text[4..]), "{i}");
+            s.handle(0, Event::Taken(ticket, true));
+        }
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn refused_text_pins_a_place_and_wait_can_be_cancelled() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let mut docs = vec![];
+        for (i, title) in TITLES[..4].iter().enumerate() {
+            let base = docs.last().copied().into_iter().collect::<Vec<_>>();
+            docs.push(
+                make(
+                    &f,
+                    &mut p,
+                    1 + i as u16,
+                    NodeKind::Doc,
+                    NodeId::ROOT,
+                    title,
+                    &base,
+                )
+                .await,
+            )
+        }
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(docs[0]), vec![]).unwrap();
+        widget(&mut s, Role::TreeItem, "D").await;
+        for (i, title) in TITLES[..3].iter().enumerate() {
+            open_row(&mut s, i);
+            active_tab(&mut s, title).await;
+            refuse(&mut s, title);
+        }
+        open_row(&mut s, 3);
+        for _ in 0..4 {
+            s.poll(0, &mut Context::from_waker(Waker::noop()));
+        }
+        assert!(
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Cancel Opening"))
+        );
+        s.handle(0, Event::Key(deve_shell::KeyPress::Escape));
+        for (i, title) in TITLES[..3].iter().enumerate() {
+            open_row(&mut s, i);
+            assert_eq!(s.refused().next(), Some(*title));
+        }
+        close(&mut s, task).await;
+    })
+}
+
+#[path = "desktop_shell/tree.rs"]
+mod tree;

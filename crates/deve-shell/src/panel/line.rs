@@ -18,10 +18,14 @@ fn pos(offset: usize) -> Pos {
 
 impl Panel {
     pub(crate) fn overlay(&mut self, field: Option<&Field>, origin: Option<Rect>) {
+        self.place_line(field, origin, false)
+    }
+    pub(crate) fn place_line(&mut self, field: Option<&Field>, origin: Option<Rect>, tree: bool) {
         let pane = self.layers[0].frame.unwrap();
-        let width = pane.width;
+
+        let width = if tree { 244. } else { pane.width };
         if let Some(old) = self.line.take() {
-            self.resources.forget(old.doc.id());
+            self.resources.borrow_mut().forget(old.doc.id());
         }
         self.layers[4].place(None);
         if let (Some(f), Some(at)) = (field, origin) {
@@ -32,8 +36,11 @@ impl Panel {
                 .text
                 .floor_char_boundary((f.head + 4096).min(f.text.len()));
             for _ in 0..15 {
-                let (doc, mut page) =
-                    label(f.text[start..end].to_owned(), width, &mut self.resources);
+                let (doc, mut page) = label(
+                    f.text[start..end].to_owned(),
+                    width,
+                    &mut self.resources.borrow_mut(),
+                );
                 let layout = page.layout(&doc);
                 let Some(c) = layout
                     .caret(pos(f.head - start))
@@ -41,7 +48,7 @@ impl Panel {
                     .map(|c| c.rect)
                     .filter(|r| r.y < BAR && r.x < width)
                 else {
-                    self.resources.forget(doc.id());
+                    self.resources.borrow_mut().forget(doc.id());
                     if start == f.head {
                         break;
                     }
@@ -76,9 +83,17 @@ impl Panel {
                     ink,
                 });
                 self.layers[4].place(Some(Rect {
-                    x: at.x.clamp(0., width - w),
-                    y: at.y.clamp(TOP, TOP + pane.height - BAR),
-                    width: w,
+                    x: if tree {
+                        at.x
+                    } else {
+                        at.x.clamp(pane.x, pane.x + width - w)
+                    },
+                    y: if tree {
+                        at.y
+                    } else {
+                        at.y.clamp(TOP, TOP + pane.height - BAR)
+                    },
+                    width: if tree { width } else { w },
                     height: BAR,
                 }));
                 self.layers[4].mark();
@@ -89,15 +104,16 @@ impl Panel {
     pub(crate) fn refusal_line(&mut self, refused: Option<String>) {
         if self.refusal.as_ref().map(|(d, _)| d.text()) != refused.as_deref() {
             if let Some((d, _)) = self.refusal.take() {
-                self.resources.forget(d.id());
+                self.resources.borrow_mut().forget(d.id());
             }
-            self.refusal = refused.map(|s| label(s, self.size.width(), &mut self.resources));
+            self.refusal =
+                refused.map(|s| label(s, self.size.width(), &mut self.resources.borrow_mut()));
             self.layers[5].mark();
         }
         self.layers[5].place(self.refusal.as_ref().map(|_| Rect {
-            x: 0.,
+            x: self.left(),
             y: self.size.height() - BAR * 2.,
-            width: self.size.width(),
+            width: self.size.width() - self.left(),
             height: BAR,
         }));
     }
@@ -112,6 +128,7 @@ impl Panel {
         let mut r = self.body.as_ref()?.layout(doc).caret(at).ok()?.rect;
         // Leave the selected source visible. Flip above on the last row.
         let pane = self.layers[0].frame?;
+        r.x += pane.x;
         r.y += TOP
             + if r.y + r.height + BAR <= pane.height {
                 r.height
@@ -125,6 +142,7 @@ impl Panel {
         if y < TOP || y >= TOP + pane.height {
             return None;
         }
+        let x = x - pane.x;
         let right = self.mode == ModeChoice::Split && x >= pane.width;
         let p = Point::new(if right { x - pane.width } else { x }, y - TOP)?;
         Some((

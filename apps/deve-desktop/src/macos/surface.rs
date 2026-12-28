@@ -177,6 +177,11 @@ impl Surfaces {
         self.failures = 0;
         transaction(|| {
             if self.layer.superlayer().is_none() {
+                self.layer.setZPosition(if id == PanelId::Field {
+                    9.
+                } else {
+                    id as usize as f64
+                });
                 root.addSublayer(&self.layer);
             }
             self.layer.setFrame(CGRect::new(origin, size));

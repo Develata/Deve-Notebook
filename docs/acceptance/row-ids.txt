@@ -127,11 +127,11 @@ desktop_outline planned
 desktop_read_only required
 desktop_remote_image planned
 desktop_saved required
-desktop_tabs planned
+desktop_tabs required
 desktop_text_client_trace planned
 desktop_theme planned
-desktop_tree planned
-desktop_tree_resend planned
+desktop_tree required
+desktop_tree_resend required
 desktop_typing required
 desktop_version planned
 desktop_vm_pinyin planned

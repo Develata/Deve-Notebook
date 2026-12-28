@@ -151,6 +151,8 @@ Everything here is in the module `macos` of `apps/deve-desktop`. It decides noth
 - **Level 3 is started by a person.** The connection worked only from Terminal.app, because of the Local Network permission. A script does the rest. **Whether posted keys reach the Pinyin input method was prepared there and never run.** If they do not, the proof of F6 with Pinyin is by hand.
 - **The tests with a host** live in `apps/deve/tests`, beside `editor_adapter_*`, since Cargo gives the path of `deve` only to tests of its own package.
 
+For 6b-4, the hidden application uses the responder's binding and drag methods directly for new shortcuts and drag sequences. It does not activate a system input context. Its accessible tree is inspected before the adapter. It drops and reopens the application after a lost answer. The corresponding level 1 test kills isolated clients before sending, in transit and after commit. Neither level establishes delivery by the window server, system IME behaviour or VoiceOver output.
+
 ### Rows
 
 They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146), and each becomes `required` with its own. Surface `desktop`, lane `macos` and kind `gate`, unless the row says otherwise. The two `client_tree_*` rows start as required on the shared client's IPC surface. They leave the desktop checks to 6b-4. `F` is the [flow](6b.md#the-first-version).

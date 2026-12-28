@@ -2,7 +2,7 @@ use super::*;
 use deve_editor::Pointer;
 use deve_render::{Point, Rect};
 
-impl Shell {
+impl Opening {
     pub(super) fn release(&mut self) {
         self.edge = None;
         if let Some(editor) = &mut self.editor {
@@ -19,10 +19,10 @@ impl Shell {
         let Some(r) = self.panel.layers[0].frame else {
             return;
         };
-        if y < r.y || y >= r.y + r.height || x < 0. || !x.is_finite() {
+        if y < r.y || y >= r.y + r.height || x < r.x || !x.is_finite() {
             return;
         }
-        self.panel.in_right = self.panel.mode == Mode::Split && x >= r.width;
+        self.panel.in_right = self.panel.mode == Mode::Split && x >= r.x + r.width;
         let action = match count {
             2 => Pointer::Word,
             1 if shift => Pointer::Extend,

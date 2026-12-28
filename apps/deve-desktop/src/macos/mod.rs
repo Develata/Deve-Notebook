@@ -4,7 +4,27 @@ mod fonts;
 mod input;
 #[cfg(any(feature = "trace", feature = "testkit"))]
 mod trace;
-use deve_shell::Call;
+use deve_shell::{Call, KeyPress, Lang, Locale, Platform};
+fn compare(a: &str, b: &str) -> std::cmp::Ordering {
+    NSString::from_str(a)
+        .localizedStandardCompare(&NSString::from_str(b))
+        .into()
+}
+fn language(shown: bool) -> Lang {
+    let locale = if shown {
+        let names: Vec<_> = NSLocale::preferredLanguages()
+            .iter()
+            .map(|n| n.to_string())
+            .collect();
+        Locale::choose(None, &names.iter().map(String::as_str).collect::<Vec<_>>())
+    } else {
+        Locale::En
+    };
+    Lang {
+        locale,
+        platform: Platform::Macos,
+    }
+}
 use deve_shell::{MENU, MenuAction};
 use input::{missing, plain};
 mod surface;
@@ -71,7 +91,7 @@ struct State {
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
     fonts: fonts::Faces,
     events: Events,
-    surfaces: [Surfaces; 6],
+    surfaces: [Surfaces; 8],
     clock: Box<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
@@ -114,6 +134,7 @@ define_class!(
         fn accepts(&self)->bool{true}
         #[unsafe(method(keyDown:))]
         fn key(&self,event:&NSEvent){
+            if self.bound(event){return}
             if let Some(client) = self.client() {
                 let context = self.inputContext();
                 client.dispatch(Call::Key, Some((event.keyCode(), event.isARepeat())));
@@ -135,7 +156,7 @@ define_class!(
             if let Some(event)=event{
                 match MENU[id].3{
                     MenuAction::Quit=>{NSApplication::sharedApplication(self.mtm()).terminate(None);}
-                    MenuAction::Close=>self.request(false),
+                    MenuAction::Close if matches!(event,Event::Close)=>self.request(false),
                     _=>self.drive(Some(event))
                 }
             }
@@ -150,11 +171,19 @@ define_class!(
         #[unsafe(method(rightMouseDown:))]
         fn right(&self,_:&NSEvent){self.drive(Some(Event::Release));}
         #[unsafe(method(otherMouseDown:))]
-        fn other(&self,_:&NSEvent){self.drive(Some(Event::Release));}
+        fn other(&self,event:&NSEvent){
+            if event.buttonNumber()==2{
+                let p=self.convertPoint_fromView(event.locationInWindow(),None);
+                self.drive(Some(Event::Middle(p.x as f32,p.y as f32)));
+            }else{self.drive(Some(Event::Release))}
+        }
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self,event:&NSEvent){
             let point=self.convertPoint_fromView(event.locationInWindow(),None);
-            if point.y>=38.{
+            if point.y>=38.||self.ivars().borrow().as_ref().is_some_and(|s|s.shell.control_at(point.x as f32,point.y as f32)){
+                if event.modifierFlags().contains(NSEventModifierFlags::Command)&&point.x<264.&&point.y>=38.&&self.ivars().borrow().as_ref().is_some_and(|s|s.shell.control_at(point.x as f32,point.y as f32)){
+                    self.drive(Some(Event::CommandPress(point.x as f32,point.y as f32)));return
+                }
                 self.drive(Some(Event::Press(point.x as f32,point.y as f32,event.clickCount().clamp(1,3) as u8,event.modifierFlags().contains(NSEventModifierFlags::Shift))));
                 return;
             }
@@ -171,7 +200,12 @@ define_class!(
         #[unsafe(method(scrollWheel:))]
         fn wheel(&self,event:&NSEvent){
             let unit=if event.hasPreciseScrollingDeltas(){1.}else{26.};
-            self.drive(Some(Event::Scroll((-unit*event.scrollingDeltaX()) as f32,(-unit*event.scrollingDeltaY()) as f32)));
+            let p=self.convertPoint_fromView(event.locationInWindow(),None);
+            let (x,y)=(p.x as f32,p.y as f32);
+            let (dx,dy)=((-unit*event.scrollingDeltaX()) as f32,(-unit*event.scrollingDeltaY()) as f32);
+            if y<38.||x<264.&&self.ivars().borrow().as_ref().is_some_and(|s|s.shell.panels()[7].frame.is_some()){
+                self.drive(Some(Event::Wheel(x,y,if y<38.&&dx!=0.{dx}else{dy})))
+            }else{self.drive(Some(Event::Scroll(dx,dy)))}
         }
     }
     // SAFETY: AppKit validates our tagged items on the main thread.
@@ -213,6 +247,44 @@ define_class!(
 );
 
 impl View {
+    fn bound(&self, event: &NSEvent) -> bool {
+        use KeyPress::*;
+        let (nav, name, marked) = {
+            let state = self.ivars().borrow();
+            let Some(s) = state.as_ref() else {
+                return false;
+            };
+            (
+                s.shell.navigating(),
+                s.shell.naming(),
+                s.shell.marked_text(),
+            )
+        };
+        if marked {
+            return false;
+        }
+        let flags = event.modifierFlags();
+        let shift = flags.contains(NSEventModifierFlags::Shift);
+        let cmd = flags.contains(NSEventModifierFlags::Command);
+        let ctrl = flags.contains(NSEventModifierFlags::Control);
+        let key = match event.keyCode() {
+            53 => Escape,
+            1 if ctrl && cmd => Sidebar,
+            48 if ctrl => Cycle(shift),
+            48 => Tab(shift),
+            36 | 76 if nav && cmd => Open(true),
+            36 | 76 if nav || name => Enter,
+            51 if nav && cmd => Delete,
+            125 if nav && cmd => Open(false),
+            125 if nav => Down,
+            126 if nav => Up,
+            123 if nav => Left,
+            124 if nav => Right,
+            _ => return nav,
+        };
+        self.drive(Some(Event::Key(key)));
+        true
+    }
     fn request(&self, quit: bool) {
         if let Some(s) = self.ivars().borrow_mut().as_mut() {
             s.quitting |= quit;
@@ -342,6 +414,19 @@ impl View {
             #[cfg(feature = "trace")]
             eprintln!("discardMarkedText returned");
         }
+        let target = self.ivars().borrow().as_ref().unwrap().shell.target();
+        if self.client().is_none() {
+            self.install(target, shown)
+        }
+        // Releasing a context can call back into the view.
+        let retired = {
+            let mut state = self.ivars().borrow_mut();
+            let s = state.as_mut().unwrap();
+            s.bindings
+                .extract_if(.., |b| !s.shell.live_target(b.id()))
+                .collect::<Vec<_>>()
+        };
+        drop(retired);
         if shown
             && invalidate
             && let Some(input) = self.inputContext()
@@ -443,8 +528,15 @@ impl Application {
         }
         let client = connection.client.clone();
         let fonts = fonts::Faces::system();
-        let shell = Shell::new(client.clone(), connection.address, fonts.files())
-            .map_err(|_| "Cannot open document.")?;
+        let shell = Shell::repository(
+            client.clone(),
+            deve_model::BranchId::MAIN,
+            connection.doc,
+            fonts.files(),
+            language(shown),
+            compare,
+        )
+        .map_err(|_| "Cannot open document.")?;
         let size = NSSize::new(960., 640.);
         let frame = NSRect::new(NSPoint::new(0., 0.), size);
         let style = NSWindowStyleMask::Titled
@@ -681,6 +773,49 @@ impl Application {
                 }
             }
         }
+    }
+    /// Exercise the window binding without invoking an input context.
+    pub fn binding(&self, code: u16, command: bool, control: bool) {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        let mut flags = NSEventModifierFlags::empty();
+        if command {
+            flags |= NSEventModifierFlags::Command
+        }
+        if control {
+            flags |= NSEventModifierFlags::Control
+        }
+        let key = NSString::from_str("");
+        let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown,NSPoint::default(),flags,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
+        assert!(self.view.bound(&event))
+    }
+    /// Deliver a drag only to our hidden responder.
+    pub fn drag_row(&self, from: f64, to: f64) {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        for (kind, y) in [
+            (NSEventType::LeftMouseDown, from),
+            (NSEventType::LeftMouseDragged, to),
+            (NSEventType::LeftMouseUp, to),
+        ] {
+            let point = self.view.convertPoint_toView(NSPoint::new(42., y), None);
+            let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,point,NSEventModifierFlags::empty(),0.,self.window.windowNumber(),None,1,1,1.).unwrap();
+            match kind {
+                NSEventType::LeftMouseDown => self.view.mouseDown(&event),
+                NSEventType::LeftMouseDragged => self.view.mouseDragged(&event),
+                _ => self.view.mouseUp(&event),
+            }
+        }
+    }
+    /// Count the actual window's tree and document handles.
+    pub fn subscriptions(&self) -> usize {
+        self.view
+            .ivars()
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .shell
+            .subscriptions()
     }
     /// Call our responder directly. No event posting and no input context.
     pub fn key(&self) {

@@ -62,7 +62,7 @@ impl Input {
     }
 }
 
-impl Shell {
+impl Opening {
     /// Inspect the final request immediately before it crosses into the client.
     #[cfg(feature = "testkit")]
     pub fn observe_handoff(&mut self, f: impl Fn(&Request) + 'static) {
