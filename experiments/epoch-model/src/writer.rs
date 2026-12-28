@@ -6,7 +6,7 @@ use crate::{
     *,
 };
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Owner {
     pub issued: BTreeMap<Option<Id>, Id>,
     pub forks: Set,
@@ -34,7 +34,7 @@ impl Owner {
         }
     }
 }
-#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Writer {
     pub shown: Set,
     pub committed: Set,
