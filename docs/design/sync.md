@@ -83,7 +83,9 @@ The authority clock is checked on every use and at least once a second
 at idle. If the last local grant ends, suppress further dials until
 a live grant not yet tried in this process appears. An overlapping
 opposite dial prefers the smaller dialler key.
-Wait for the older attempt's final place reference before replacement.
+Wait for both decisions before displacing anyone. Wait for the older
+attempt's final place reference before replacement. Give this step five
+seconds. If no place is available, try one bound Busy abort and close.
 
 ## Host ownership (5-4)
 
@@ -94,7 +96,7 @@ Wait for the older attempt's final place reference before replacement.
 | Places | Proof and follower reservations, idle order, and one receive FIFO. Identify an attempt independently of its key. Cancel waiting tickets on exit. The final user of a grant or follower returns it by drop, including work already dispatched. Sending takes no place. |
 | Session | One binding, both protocol lanes and their credit, tip subscription before capture, deadlines, scan, covered prefix and sticky gap per direction. Recheck before parking. One exit cancels both lanes and drops their work. A new connection starts empty. Only retry delay belongs to the dialler. |
 | Comparison | Both halves share one frozen cut and one follower scratch account. For a message that uses scratch the job exclusively owns the protocol lane and its witness until reply or cancellation. The socket task keeps the timers, staged bytes and the other lane moving. Keep offers through End and advance follow only after its checked reply. |
-| Ledger | Pending counts and committed originals. A withheld slot leaves a gap even for a waiting root revocation. Authority and product load approval remain prerequisites for product intake. |
+| Ledger | Pending counts and committed originals. A withheld ordinary slot leaves a gap. The authority path separately reserves root input. Product load approval remains a prerequisite for serving. |
 
 5-4 runs over an already connected test socket. The 5-4 fixture can still supply a binding in tests. The 5-5a harness authenticates before Open. Listener setup, dialling and status presentation await 5-5b/c. The host log records a failed scratch preparation and local work continues. On a host without an enabled peer service only an existing runtime scratch directory needs a sweep. The store lock precedes that sweep.
 

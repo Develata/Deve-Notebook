@@ -144,6 +144,7 @@ impl Session {
             _ => Abort::Reset,
         }
     }
+    #[cfg(test)]
     pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, stream: S) -> Result<()> {
         let last_read = Cell::new(tokio::time::Instant::now());
         let socket = io::within(
@@ -275,9 +276,13 @@ impl Session {
         let pool = self.pool.clone();
         let reader = self.reader.clone();
         self.follower.attempt.allowed(|| ())?;
+        let capture_attempt = self.follower.attempt.clone();
         let (tip, cut) = subscribed(
             &self.tip,
-            self.compare(move || Frozen::capture(&reader, &pool).map(Arc::new)),
+            self.compare(move || {
+                capture_attempt.allowed(|| ()).map_err(|_| Error::Invalid)?;
+                Frozen::capture(&reader, &pool).map(Arc::new)
+            }),
         )
         .await?;
         for port in [tx, rx] {

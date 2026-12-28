@@ -75,7 +75,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
         self.auth
             .reader
             .at_cut(|cut| cut.original(s.id, |b| out.extend_from_slice(b)))
-            .map_err(|_| Abort::Store)?
+            .map_err(|e| self.failed(e))?
             .ok_or(Abort::Reset)
     }
     pub(super) async fn offer(&mut self) -> Result<()> {

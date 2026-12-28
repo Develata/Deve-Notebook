@@ -130,18 +130,7 @@ impl Resources {
         let end = Instant::now() + Duration::from_secs(5);
         p.deadline = end;
         let follower = timeout_at(end, async {
-            let mut verdict = auth.inspect(|r, t| r.verdict(auth.me, peer, t));
-            let mut slot = None;
-            if verdict == Verdict::Yes {
-                slot = self
-                    .places
-                    .replace(&p.place, peer, (auth.me < peer) != listener)
-                    .await;
-                match &slot {
-                    Some(f) => auth.attach(&f.attempt, peer)?,
-                    None => verdict = Verdict::Busy,
-                }
-            }
+            let verdict = auth.inspect(|r, t| r.verdict(auth.me, peer, t));
             p.write(
                 Msg::Decision {
                     verdict: verdict.clone(),
@@ -161,7 +150,29 @@ impl Resources {
             if verdict != Verdict::Yes || other != Verdict::Yes {
                 return Err(Abort::Authority);
             }
-            slot.ok_or(Abort::Busy)
+            // A proved peer can decline. It must not displace a working
+            // follower until both ends have actually said yes.
+            let Some(f) = self
+                .places
+                .replace(&p.place, peer, (auth.me < peer) != listener)
+                .await
+            else {
+                auth.inspect(|r, t| {
+                    if r.verdict(auth.me, peer, t) == Verdict::Yes {
+                        let _ = p
+                            .socket
+                            .start(&deve_model::wire::sync::Push::Abort(binding, Abort::Busy));
+                    }
+                });
+                poll_fn(|cx| {
+                    let _ = p.socket.poll_flush(cx);
+                    std::task::Poll::Ready(())
+                })
+                .await;
+                return Err(Abort::Busy);
+            };
+            auth.attach(&f.attempt, peer)?;
+            Ok(f)
         })
         .await
         .map_err(|_| Abort::Timeout)??;
@@ -178,6 +189,12 @@ impl Resources {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
+    fn failed(&self, e: deve_ledger::store::StoreError) -> Abort {
+        self.worker
+            .queue
+            .send(crate::host::engine::Job::StoreFailed(e));
+        Abort::Store
+    }
     async fn write(
         &mut self,
         msg: Msg,
@@ -335,7 +352,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                     .auth
                     .reader
                     .at_cut(|cut| cut.original(d.id, |raw| raw == frame))
-                    .map_err(|_| Abort::Store)?
+                    .map_err(|e| self.failed(e))?
                     == Some(true)
             {
                 (d.id, Kind::of(&d.op.payload).ok_or(Abort::Copy)?)
