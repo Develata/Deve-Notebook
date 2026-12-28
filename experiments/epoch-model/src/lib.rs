@@ -5,6 +5,7 @@ pub mod epoch;
 pub mod judge;
 pub mod replay;
 pub mod scenario;
+pub mod search;
 pub mod writer;
 
 use std::collections::BTreeMap;
