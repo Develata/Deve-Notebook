@@ -64,17 +64,62 @@ pub(crate) fn open(device: &Path, name: &Name) -> Result<DeviceKey, DeviceKeyErr
     key_in(&agents(device)?, name)
 }
 
+/// A log may contain an entry ID, never a name, path or error payload.
+/// The same ID identifies the entry if its key is replaced.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct Failure {
+    pub entry: Option<[u8; 16]>,
+    pub code: &'static str,
+    pub io: Option<std::io::ErrorKind>,
+}
+
+fn entry_id(name: &CStr) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(name.to_bytes());
+    digest[..16].try_into().unwrap()
+}
+
+impl Failure {
+    fn at(entry: Option<&CStr>, error: &DeviceKeyError) -> Self {
+        Self {
+            entry: entry.map(entry_id),
+            code: error.code(),
+            io: match error {
+                DeviceKeyError::Io(e) => Some(e.kind()),
+                _ => None,
+            },
+        }
+    }
+}
+
 /// The wire proves a public key, never a local name. Open candidates one
 /// by one at bind and at the writer's cut. A missing or unreadable key
 /// conveys no authority. An unrelated bad entry cannot mask a good one.
-pub(crate) fn find(device: &Path, key: SignerKey) -> Option<DeviceKey> {
-    let agents = agents(device).ok()?;
+pub(crate) fn find(
+    device: &Path,
+    key: SignerKey,
+    mut report: impl FnMut(Failure),
+) -> Option<DeviceKey> {
+    let agents = agents(device)
+        .inspect_err(|e| report(Failure::at(None, e)))
+        .ok()?;
     agents
         .find_map(|entry| {
-            let name = Name::parse(entry.to_str().ok()?).ok()?;
-            let candidate = key_in(&agents, &name).ok()?;
+            let Some(name) = entry.to_str().ok().and_then(|s| Name::parse(s).ok()) else {
+                report(Failure {
+                    entry: Some(entry_id(entry)),
+                    code: "InvalidAgentName",
+                    io: None,
+                });
+                return None;
+            };
+            let candidate = key_in(&agents, &name)
+                .inspect_err(|e| report(Failure::at(Some(entry), e)))
+                .ok()?;
             (candidate.public_key() == key).then_some(candidate)
         })
+        .map_err(DeviceKeyError::from)
+        .inspect_err(|e| report(Failure::at(None, e)))
         .ok()
         .flatten()
 }

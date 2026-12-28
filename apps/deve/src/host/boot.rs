@@ -213,6 +213,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     // refused whether or not a store exists.
     let mut options = env.options;
     options.replica_budget = config.replica_budget;
+    options.cache_bytes = config.cache_bytes;
     let store = match &config.descriptor {
         Some(descriptor)
             if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
@@ -253,11 +254,6 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Box::new(move || command_clock()),
     )
     .map_err(store_failure)?;
-    let device_dir = config.device_dir.clone();
-    engine.set_agent_keys(move |key| {
-        crate::device::agent::find(&device_dir, key)
-            .map(|device| Box::new(device) as Box<dyn deve_core::DeviceSigner>)
-    });
     // The CLI validates this capability before contacting the host.
     debug_assert_eq!(engine.accepts_whole_text(), super::WHOLE_TEXT);
     // For the log's anchor report: two clock reads per check.
@@ -277,6 +273,14 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
             return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
         }
     };
+    let device_dir = config.device_dir.clone();
+    let agent_log = log.clone();
+    engine.set_agent_keys(move |key| {
+        crate::device::agent::find(&device_dir, key, |failure| {
+            agent_log.event(Event::AgentKey(failure));
+        })
+        .map(|device| Box::new(device) as Box<dyn deve_core::DeviceSigner>)
+    });
     let reports = Some(log.clone());
     let instance = &context.instance.0;
     let services = Services {
@@ -355,6 +359,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     let served = LocalSet::new().block_on(&env.runtime, async {
         log.event(Event::Ready);
+        log.memory(&server.config);
         pipe.send(PipeEvent::Ready);
         pipe.0.take();
         hooks.reached(Point::Ready);

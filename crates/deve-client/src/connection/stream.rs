@@ -153,6 +153,11 @@ impl Stream {
         self.retry = Some(Instant::now() + self.faults.next());
     }
 
+    pub fn prompt(&mut self) {
+        // Retain the original snapshot deadline and all reset counts.
+        self.retry = None;
+    }
+
     pub fn until(&self) -> Option<Instant> {
         let expires = self.snapshot.and_then(|start| {
             let (elapsed, running) = self.port.active();

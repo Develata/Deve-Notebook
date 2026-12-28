@@ -53,7 +53,7 @@ pub(in crate::store) fn store(
     let stopped = Arc::new(Stop::default());
     let copy =
         guard::Guard::checked_copy(&source, &directory, scratch(&directory)?, stopped.clone())?;
-    let db = open_guarded(copy, true, &stopped)?;
+    let db = open_guarded(copy, true, &stopped, super::CACHE_BYTES)?;
     let verify = || {
         let txn = db.begin_read()?;
         binding(&txn, pin)?;

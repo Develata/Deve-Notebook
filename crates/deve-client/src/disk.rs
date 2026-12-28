@@ -85,7 +85,14 @@ struct State {
     opening: Option<Result<Vec<Backup>, FileError>>,
     latest: Option<Batch>,
     status: Status,
+    prompted: bool,
     stopping: bool,
+}
+
+impl State {
+    fn waiting(&self, fence: u64) -> bool {
+        !self.stopping && !self.prompted && self.status.requested == fence
+    }
 }
 
 #[derive(Default)]
@@ -95,6 +102,8 @@ pub(crate) struct Disk {
     ready: Condvar,
     #[cfg(test)]
     pub before_write: Mutex<Option<BeforeWrite>>,
+    #[cfg(test)]
+    before_retry: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 #[cfg(test)]
@@ -184,6 +193,16 @@ impl Disk {
         }
     }
 
+    // A click can race the notification of the failure, before the
+    // worker enters its wait. Remember it for this attempt alone.
+    pub fn prompt(&self) {
+        let mut s = self.state.lock().unwrap();
+        if s.status.failed.is_some() && s.latest.is_some() && !s.stopping {
+            s.prompted = true;
+            self.ready.notify_one();
+        }
+    }
+
     pub fn stop(&self) {
         self.state.lock().unwrap().stopping = true;
         self.ready.notify_one();
@@ -207,6 +226,7 @@ impl Disk {
                 s = self.ready.wait(s).unwrap();
             }
             let n = s.status.requested;
+            s.prompted = false;
             let mut batch = s.latest.take().expect("a backup was requested");
             drop(s);
 
@@ -225,16 +245,18 @@ impl Disk {
             drop(s);
             changed();
             if retry {
+                #[cfg(test)]
+                if let Some(hook) = self.before_retry.lock().unwrap().take() {
+                    hook();
+                }
                 let s = self.state.lock().unwrap();
                 if s.stopping && s.status.requested == n {
                     return;
                 }
-                // A newer backup or shutdown ends the wait immediately.
+                // A new backup, a click or shutdown ends the wait.
                 drop(
                     self.ready
-                        .wait_timeout_while(s, pause.next(), |s| {
-                            !s.stopping && s.status.requested == n
-                        })
+                        .wait_timeout_while(s, pause.next(), |s| s.waiting(n))
                         .unwrap(),
                 );
             }

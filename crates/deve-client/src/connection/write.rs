@@ -88,9 +88,6 @@ impl Open {
         };
     }
 
-    pub fn interruptible(&self) -> bool {
-        self.retry.is_some() && matches!(self.phase, Phase::Send)
-    }
     pub fn needs_author(&self) -> bool {
         matches!(self.phase, Phase::Held(ErrorCode::AuthorNotBound))
     }

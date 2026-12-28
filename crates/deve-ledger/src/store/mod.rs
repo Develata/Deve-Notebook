@@ -413,6 +413,8 @@ pub struct Options<'a> {
     pub delivery: DeliveryBudget,
     /// Estimated byte budget for resident judging replicas. Zero disables caching.
     pub replica_budget: u64,
+    /// redb page cache budget in bytes, local to this handle (default 64 MiB).
+    pub cache_bytes: usize,
     /// Fills the buffer with OS entropy for publishing and for a new
     /// delivery generation. The default reads the Unix entropy device.
     pub entropy: fn(&mut [u8]) -> io::Result<()>,
@@ -431,6 +433,7 @@ impl Default for Options<'_> {
             lock_fault: None,
             delivery: DeliveryBudget::default(),
             replica_budget: 0,
+            cache_bytes: lifecycle::CACHE_BYTES,
             entropy: lifecycle::os_entropy,
         }
     }

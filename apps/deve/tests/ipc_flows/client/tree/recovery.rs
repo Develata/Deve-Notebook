@@ -98,10 +98,10 @@ fn every_loss_checks_status_before_resend_and_resume() {
                     })
                     .collect();
                 let mut expected = vec![METHODS[i], "request.status"];
+                expected.push("stream.resume");
                 if !committed {
                     expected.push(METHODS[i]);
                 }
-                expected.push("stream.resume");
                 assert_eq!(
                     relevant
                         .iter()
@@ -110,7 +110,7 @@ fn every_loss_checks_status_before_resend_and_resume() {
                     expected
                 );
                 if !committed {
-                    assert_eq!(relevant[0]["params"], relevant[2]["params"]);
+                    assert_eq!(relevant[0]["params"], relevant[3]["params"]);
                 }
                 let expected = read_tree(&mut p).await;
                 converge(&mut t, &expected).await;
@@ -222,11 +222,10 @@ fn shutdown_flushes_the_local_queue_without_a_host_answer() {
         let mut t = app.client.tree(BranchId::MAIN).unwrap();
         assert_eq!(given(&mut t, a).await, kept[0]);
         assert_eq!(given(&mut t, b).await, kept[1]);
-        for id in [a, b] {
-            assert!(matches!(ended(&mut t, id).await.state, TreeState::Done(_)));
-            t.shown(id).unwrap();
+        for row in first_view(&mut t, &[a, b]).await {
+            assert!(matches!(row.state, TreeState::Done(_)));
+            t.shown(row.id).unwrap();
         }
-        snapshot(&mut t).await;
         let methods: Vec<_> = traffic
             .methods()
             .into_iter()
@@ -238,14 +237,15 @@ fn shutdown_flushes_the_local_queue_without_a_host_answer() {
                 "stream.open",
                 "doc.create",
                 "request.status",
-                "doc.create",
                 "request.status",
+                "stream.open",
                 "doc.create",
-                "stream.open"
+                "doc.create"
             ]
         );
-        assert_eq!(t.nodes().len(), 2);
-        agrees(&t, &mut peer(&host).await).await;
+        let expected = read_tree(&mut peer(&host).await).await;
+        assert_eq!(expected.nodes.len(), 2);
+        converge(&mut t, &expected).await;
         t.close().await.unwrap();
         assert!(app.files.commands(f.repo).unwrap().entries.is_empty());
         app.stop().await;

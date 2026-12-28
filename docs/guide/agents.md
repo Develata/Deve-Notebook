@@ -61,6 +61,22 @@ device directory and agent key permissions. Restart an old host.
 If you connected before granting access, reconnect. A read can keep
 the earlier session open until the first write gets `AuthorNotBound`.
 
+For either error, look for `agent_key_failed` in the
+[host log](host.md#stopping). Each entry and cause appears once in the current
+log, starting afresh when the log rolls over or the host restarts.
+`entry=directory` means the host could not open or list the agents
+directory. Otherwise the entry ID is the first 32 hexadecimal digits
+of SHA-256 of the agent directory entry name alone, with no newline.
+For example, compare the ID for `bot` with the start of the output of
+`printf %s bot | shasum -a 256`. Only use the name here.
+
+`DeviceKeyInsecureDirectory` means to check the owner and 0700 mode of
+the directories. For `DeviceKeyInsecureFile` check the owner and 0600
+mode of the key file. `DeviceKeyInvalid` means the key could not be
+decoded. `KeyFileIo` gives the I/O error kind. An `InvalidAgentName`
+does not match the naming rule above. A bad entry can belong to a
+different agent. The host keeps looking for the key it needs.
+
 ## Review and undo
 
 Ask the agent to keep the intent and node ID for each change.

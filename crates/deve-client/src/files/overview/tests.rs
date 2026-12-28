@@ -6,6 +6,7 @@ use crate::{
 };
 use deve_editor::Swap;
 use deve_model::{NodeKind, request::record_checksum};
+use std::fs::File;
 
 fn write(files: &Files, id: u8, backup: &Backup) -> PathBuf {
     let path = files.path().join(format!(
@@ -363,4 +364,325 @@ fn an_unreadable_file_of_each_kind_leaves_the_others_available() {
         page.commands.len(),
         2 - usize::from(denied.contains(&bad[2]))
     );
+}
+
+#[test]
+fn a_claim_is_scoped_to_a_file_at_its_address() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let a = example();
+    let mut b = example();
+    b.address.branch = BranchId([9; 16]);
+    write(&files, 7, &a);
+    write(&files, 7, &b);
+    let (_first, _) = files.claim(a.repo, a.address).unwrap();
+    let page = files.overview().unwrap();
+    assert_eq!(page.documents.len(), 2);
+    for row in &page.documents {
+        assert_eq!(row.texts[0].open, row.address == a.address);
+    }
+    let (_other, roots) = files.claim(b.repo, b.address).unwrap();
+    assert_eq!(roots, [b]);
+}
+
+#[test]
+fn a_file_added_after_listing_is_included() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let b = example();
+    write(&files, 1, &b);
+    let old = Names::list(files.path()).unwrap();
+    write(&files, 2, &b);
+    let page = files.overview_from(old).unwrap();
+    assert_eq!(page.documents[0].texts.len(), 2);
+    sizes(&page, &files);
+}
+
+#[test]
+fn a_file_gone_between_equal_lists_is_retried() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let [backup, refusal, command] = trio(&files, 1);
+    let names = Names::list(files.path()).unwrap();
+    let paths = [backup, refusal, command];
+    let bytes = paths.each_ref().map(|p| fs::read(p).unwrap());
+    for path in &paths {
+        fs::remove_file(path).unwrap();
+    }
+    let mut passes = 0;
+    let page = files
+        .recheck(names, || {
+            passes += 1;
+            if passes == 1 {
+                for (path, data) in paths.iter().zip(&bytes) {
+                    fs::write(path, data)?;
+                }
+            }
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 2);
+    assert!(page.unreadable.is_empty());
+    assert_eq!(page.documents.len(), 1);
+    assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.rejected.len(), 1);
+}
+
+thread_local! {
+    static READS: std::cell::RefCell<BTreeMap<PathBuf, usize>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+pub(super) fn read_at(path: &Path) {
+    READS.with_borrow_mut(|m| *m.entry(path.to_owned()).or_default() += 1);
+}
+
+#[test]
+fn foreign_names_do_not_restart_a_scan() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    trio(&files, 1);
+    let names = Names::list(files.path()).unwrap();
+    let mut passes = 0;
+    let page = files
+        .recheck(names, || {
+            passes += 1;
+            fs::write(files.path().join(format!("foreign-{passes}.tree")), [])?;
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 1);
+    assert!(!page.changing);
+    assert_eq!(
+        page.unreadable,
+        [(
+            files.path().join("foreign-1.tree"),
+            io::ErrorKind::InvalidInput
+        )]
+    );
+    assert_eq!(page.documents.len(), 1);
+}
+
+#[test]
+fn only_changed_files_are_read_again() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let stable = trio(&files, 1);
+    let mut b = example();
+    let replaced = write(&files, 2, &b);
+    let mut passes = 0;
+    READS.take();
+    let page = files
+        .recheck(Names::list(files.path()).unwrap(), || {
+            passes += 1;
+            if passes == 1 {
+                b.entries[0].text.words[0].come = "replacement".into();
+                let temp = write(&files, 4, &b);
+                fs::rename(temp, &replaced)?;
+                write(&files, 3, &b);
+            }
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 2);
+    assert!(!page.changing);
+    assert_eq!(page.documents[0].texts.len(), 3);
+    sizes(&page, &files);
+    let reads = READS.take();
+    assert_eq!(reads[&replaced], 2);
+    for path in stable {
+        assert_eq!(reads[&path], 1, "{path:?}");
+    }
+}
+
+#[test]
+fn the_fourth_change_returns_a_marked_page() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    trio(&files, 1);
+    let b = example();
+    let mut passes = 0;
+    let page = files
+        .recheck(Names::list(files.path()).unwrap(), || {
+            passes += 1;
+            write(&files, 1 + passes, &b);
+            Names::list(files.path())
+        })
+        .unwrap();
+    assert_eq!(passes, 4);
+    assert!(page.changing && !page.more);
+    assert_eq!(page.rejected.len(), 1);
+    assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.documents[0].texts.len(), 4);
+}
+
+#[test]
+fn persistent_disappearance_never_becomes_an_unreadable_file() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let paths = trio(&files, 1);
+    let names = Names::list(files.path()).unwrap();
+    for p in &paths {
+        fs::remove_file(p).unwrap();
+    }
+    let mut passes = 0;
+    let page = files.recheck(names, || {
+        passes += 1;
+        // The listing sees all three paths. The next read sees none.
+        for p in &paths {
+            fs::write(p, [])?;
+        }
+        let listed = Names::list(files.path())?;
+        for p in &paths {
+            fs::remove_file(p)?;
+        }
+        Ok(listed)
+    });
+    assert_eq!(passes, 4);
+    let page = page.unwrap();
+    assert!(page.changing);
+    assert!(page.unreadable.is_empty());
+}
+
+#[test]
+fn the_last_slot_counts_good_and_bad_backups() {
+    for damaged in [false, true] {
+        let tmp = Scratch::new();
+        let files = Files::open(&tmp.0).unwrap();
+        let path = write(&files, 1, &example());
+        if damaged {
+            fs::write(path, b"partial").unwrap();
+        }
+        // Fill the first rows with individual directory read errors, so
+        // the backup needs exactly the last slot or the one beyond it.
+        for preceding in [LIMIT - 1, LIMIT] {
+            let list = || {
+                Ok(Names::collect(
+                    (0..preceding)
+                        .map(|_| Err(io::ErrorKind::PermissionDenied.into()))
+                        .chain(fs::read_dir(files.path())?),
+                ))
+            };
+            let page = files.recheck(list().unwrap(), list).unwrap();
+            assert_eq!(page.unreadable.len() + page.documents.len(), LIMIT);
+            assert_eq!(page.more, preceding == LIMIT);
+            assert_eq!(page.documents.len(), usize::from(!damaged && !page.more));
+            assert_eq!(
+                page.unreadable[0],
+                (files.path().to_owned(), io::ErrorKind::PermissionDenied)
+            );
+        }
+    }
+}
+
+#[test]
+fn commands_follow_sequence_before_file_name() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let repo = example().repo;
+    let store = files.claim_commands(repo).unwrap();
+    for (seq, id) in [(1, 9), (2, 8), (2, 7)] {
+        let (mut row, bytes) = commands::sample(
+            id,
+            repo,
+            TreeCommand::Delete {
+                node: NodeId([id; 32]),
+            },
+        );
+        row.seq = seq;
+        store.give(&row, &bytes).unwrap();
+    }
+    let rows = files.overview().unwrap().commands;
+    assert_eq!(rows, files.commands(repo).unwrap().entries);
+    assert_eq!(rows.iter().map(|r| r.id[0]).collect::<Vec<_>>(), [9, 7, 8]);
+}
+
+#[test]
+fn reads_leave_names_bytes_and_times_untouched() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    trio(&files, 1);
+    let private = files.path().join(format!(".client-{}.tmp", hex(&[7; 16])));
+    fs::write(private, b"half").unwrap();
+    let b = example();
+    let before = image(&files);
+    // Move the timestamps back even on a coarse clock. Directory mtime
+    // also exposes a file created and unlinked during a read.
+    let early = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+    for path in before.keys() {
+        if !path.ends_with("client.lock") {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(early)
+                .unwrap();
+        }
+    }
+    #[cfg(unix)]
+    File::open(files.path())
+        .unwrap()
+        .set_modified(early)
+        .unwrap();
+    let times = || {
+        before
+            .keys()
+            .map(PathBuf::as_path)
+            .chain([files.path()])
+            .map(|path| path.symlink_metadata().unwrap().modified().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let timestamps = times();
+    let page = files.overview().unwrap();
+    assert!(page.unreadable.is_empty());
+    assert_eq!(page.rejected.len(), 1);
+    page.rejected[0].record.read().unwrap();
+    files.saved(b.repo, b.address).unwrap();
+    files.commands(b.repo).unwrap();
+    assert_eq!(image(&files), before);
+    assert_eq!(times(), timestamps);
+}
+
+#[test]
+fn oversized_files_are_named_without_loading_them() {
+    let tmp = Scratch::new();
+    let files = Files::open(&tmp.0).unwrap();
+    let [backup, rejected, _] = trio(&files, 1);
+    let record = Record::from_path(&rejected).unwrap();
+    let bound = deve_protocol::limits::HostLimits::default()
+        .wire
+        .assemblies_bytes;
+    // Exactly the budget gets as far as the checksum. One byte over
+    // is declined at the open file's metadata, even for a sparse file.
+    File::options()
+        .write(true)
+        .open(&rejected)
+        .unwrap()
+        .set_len(bound)
+        .unwrap();
+    assert_eq!(
+        record.read().unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    for path in [&backup, &rejected] {
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_len(bound + 1)
+            .unwrap();
+    }
+    assert_eq!(
+        record.read().unwrap_err().kind(),
+        io::ErrorKind::FileTooLarge
+    );
+    let page = files.overview().unwrap();
+    assert_eq!(page.commands.len(), 1);
+    assert_eq!(page.unreadable.len(), 2);
+    for path in [backup, rejected] {
+        assert_eq!(path.metadata().unwrap().len(), bound + 1);
+        assert!(
+            page.unreadable
+                .contains(&(path, io::ErrorKind::FileTooLarge))
+        );
+    }
 }

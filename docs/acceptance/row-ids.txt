@@ -409,6 +409,7 @@ folder_two_sources required
 folder_uncopied required
 folder_watcher_failed required
 folder_write_fails required
+host_memory_allowance required
 init_terminal_refusal_kept required
 ipc_abort_frontier required
 ipc_abort_write required

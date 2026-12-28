@@ -3,7 +3,6 @@
 
 use super::*;
 use ActorKind::*;
-use std::collections::BTreeSet;
 
 fn authorize(
     e: &mut Engine,
@@ -13,23 +12,46 @@ fn authorize(
     kind: ActorKind,
     lease: u64,
 ) -> OpId {
+    grant_to(e, n, device, &[(who, kind)], lease)
+}
+
+fn grant_to(
+    e: &mut Engine,
+    n: u64,
+    device: &str,
+    authors: &[(ActorId, ActorKind)],
+    lease: u64,
+) -> OpId {
     let mut op = grant(n, lease, Frontier::root());
     let Payload::Grant(g) = &mut op.payload else {
         unreachable!()
     };
     g.grantee = key(device);
-    g.authors[0].actor = who;
-    g.authors[0].kind = kind;
+    g.authors = authors
+        .iter()
+        .map(|&(actor, kind)| AuthorEntry {
+            actor,
+            kind,
+            label: String::new(),
+        })
+        .collect();
+    g.authors.sort_unstable_by_key(|a| a.actor);
     admit(e, &signed(&op, "R"))
 }
 
-fn devices(e: &mut Engine) {
-    e.set_agent_keys(|k| {
-        ["D2", "D4"]
-            .into_iter()
-            .find(|d| key(d) == k)
-            .map(|d| Box::new(Signer(d)) as Box<dyn DeviceSigner>)
+const KEYS: [&str; 2] = ["D2", "D4"];
+
+fn install(engine: &mut Engine, available: [bool; 2]) {
+    engine.set_agent_keys(move |k| {
+        KEYS.into_iter()
+            .zip(available)
+            .find(|&(d, held)| held && key(d) == k)
+            .map(|(d, _)| Box::new(Signer(d)) as Box<dyn DeviceSigner>)
     });
+}
+
+fn devices(e: &mut Engine) {
+    install(e, [true; 2]);
 }
 
 fn note(who: ActorId, n: u8, name: &str) -> RequestV1<'_> {
@@ -61,14 +83,34 @@ fn attempt(
         request_id: [n; 16],
     };
     if let Some(code) = expected {
-        assert_eq!(answer, CommandSettlement::Unrecorded(code));
         assert_eq!(signatures(), before);
+        if matches!(
+            code,
+            Code::SigningRefusedLeaseExpired | Code::SigningRefusedRevoked
+        ) {
+            let r = receipt(answer);
+            assert_eq!(r.key, request_key);
+            assert_eq!(r.digest, request.digest());
+            assert_eq!(
+                r.state,
+                ReceiptState::Rejected {
+                    code: code.name().into(),
+                    failing: None
+                }
+            );
+            assert_eq!(r.op_count, 0);
+            persisted(e, &r);
+            return Some(r);
+        }
+        assert_eq!(answer, CommandSettlement::Unrecorded(code));
         absent(e, request_key, &request);
         return None;
     }
     let r = receipt(answer);
     assert_eq!(r.key, request_key);
     assert_eq!(r.state, ReceiptState::Committed);
+    assert_eq!(r.digest, request.digest());
+    assert_eq!(r.op_count, 1);
     assert_eq!(signatures(), before + 1);
     persisted(e, &r);
     let made = op(e, r.inline_ops[0].id);
@@ -200,130 +242,11 @@ fn every_grant_including_a_revoked_grant_to_another_key_counts_for_kind() {
     }
 }
 
-/// The model retains the input statements, without consulting the grant
-/// index, AuthorGrants, command checks or op headers.
-struct Statement {
-    id: OpId,
-    device: &'static str,
-    actor: ActorId,
-    kind: ActorKind,
-    live: bool,
-}
-
-fn model(history: &[Statement], device: &str) -> Option<ActorId> {
-    let actors: BTreeSet<_> = history
-        .iter()
-        .filter(|s| s.live && s.device == device && s.kind != ExternalEditor)
-        .map(|s| s.actor)
-        .collect();
-    if actors.len() != 1 {
-        return None;
-    }
-    let a = *actors.first().unwrap();
-    history
-        .iter()
-        .filter(|s| s.actor == a)
-        .all(|s| s.kind == Agent)
-        .then_some(a)
-}
+mod history;
 
 #[test]
 fn random_grants_rebinds_and_delayed_commands_match_the_plain_model() {
-    let (mut yes, mut lost, mut late, mut changed) = (0, 0, 0, 0);
-    for seed in 1..=12_u64 {
-        let db = Db::host();
-        let mut e = db.engine();
-        devices(&mut e);
-        let mut history = Vec::<Statement>::new();
-        let mut state = seed;
-        let mut pick = |n: usize| {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (state >> 32) as usize % n
-        };
-        let keys = ["D2", "D4"];
-        let mut held = keys.map(|d| (e.open_session(key(d)).unwrap(), None));
-        for step in 1..=48_u8 {
-            let i = pick(2);
-            let d = keys[i];
-            if pick(3) == 0 {
-                let expected = model(&history, d);
-                let binding = e.open_session(key(d)).unwrap();
-                assert_eq!(binding.author(), expected, "bind {seed} {step}");
-                held[i] = (binding, expected);
-            }
-            let live: Vec<_> = history.iter_mut().filter(|s| s.live).collect();
-            if !live.is_empty() && pick(5) < 2 {
-                let j = pick(live.len());
-                let statement = live.into_iter().nth(j).unwrap();
-                admit(&mut e, &signed(&revoke(statement.id), "R"));
-                statement.live = false;
-            } else {
-                let who = ActorId::from_u64(50 + pick(7) as u64);
-                let kind = [
-                    Agent,
-                    Agent,
-                    Agent,
-                    Agent,
-                    Agent,
-                    Person,
-                    ExternalEditor,
-                    Plugin,
-                    Peer,
-                ][pick(9)];
-                let target = if pick(6) == 0 { "S" } else { d };
-                let id = authorize(&mut e, 700 + u64::from(step), target, who, kind, 0);
-                history.push(Statement {
-                    id,
-                    device: target,
-                    actor: who,
-                    kind,
-                    live: true,
-                });
-            }
-            for device in keys {
-                assert_eq!(
-                    e.open_session(key(device)).unwrap().author(),
-                    model(&history, device),
-                    "fresh {seed} {step}"
-                );
-            }
-            let now = model(&history, d);
-            let (binding, then) = held[i];
-            let allow = match (then, now) {
-                (Some(a), Some(b)) if a == b => {
-                    yes += 1;
-                    true
-                }
-                (Some(_), Some(_)) => {
-                    changed += 1;
-                    false
-                }
-                (Some(_), None) => {
-                    lost += 1;
-                    false
-                }
-                (None, Some(_)) => {
-                    late += 1;
-                    false
-                }
-                (None, None) => false,
-            };
-            let who = then.or(now).unwrap_or(actor("P"));
-            attempt(
-                &mut e,
-                &binding,
-                step,
-                who,
-                (!allow).then_some(Code::AuthorNotBound),
-            );
-        }
-    }
-    assert!(
-        yes > 0 && lost > 0 && late > 0 && changed > 0,
-        "{yes} {lost} {late} {changed}"
-    );
+    history::compare();
 }
 
 #[test]
@@ -334,21 +257,7 @@ fn each_grant_can_name_several_actors() {
     let a = actor("Ada");
     let b = actor("Bob");
     let grant_two = |e: &mut Engine, n, device: &str, kinds: [ActorKind; 2]| {
-        let mut op = grant(n, 0, Frontier::root());
-        let Payload::Grant(g) = &mut op.payload else {
-            unreachable!()
-        };
-        g.grantee = key(device);
-        g.authors = [a, b]
-            .into_iter()
-            .zip(kinds)
-            .map(|(actor, kind)| AuthorEntry {
-                actor,
-                kind,
-                label: String::new(),
-            })
-            .collect();
-        admit(e, &signed(&op, "R"))
+        grant_to(e, n, device, &[(a, kinds[0]), (b, kinds[1])], 0)
     };
     grant_two(&mut e, 600, "D2", [ExternalEditor, Agent]);
     let s = e.open_session(key("D2")).unwrap();

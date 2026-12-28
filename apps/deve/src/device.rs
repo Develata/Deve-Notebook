@@ -84,6 +84,22 @@ pub enum DeviceKeyError {
     Io(#[source] io::Error),
 }
 
+impl DeviceKeyError {
+    /// A stable diagnostic without file contents, paths or OS error text.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Self::InsecureDirectory => "DeviceKeyInsecureDirectory",
+            Self::InsecureFile => "DeviceKeyInsecureFile",
+            Self::InvalidKey => "DeviceKeyInvalid",
+            Self::Encode => "DeviceKeyEncodeFailed",
+            Self::Random => "RandomUnavailable",
+            Self::PathRefused(_) => "KeyPathRefused",
+            Self::Deadline => "DeadlineExceeded",
+            Self::Io(_) => "KeyFileIo",
+        }
+    }
+}
+
 impl From<io::Error> for DeviceKeyError {
     fn from(error: io::Error) -> Self {
         match Refused::of(&error) {

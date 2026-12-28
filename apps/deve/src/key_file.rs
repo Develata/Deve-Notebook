@@ -4,10 +4,9 @@ use deve_local::key_file::{Directory, Refused, check_final_name, check_private_f
 use std::ffi::{CStr, CString};
 use std::fs::{File, Permissions, TryLockError};
 use std::io::{self, Seek};
-use std::os::{
-    fd::AsRawFd,
-    unix::fs::{MetadataExt, PermissionsExt},
-};
+#[cfg(any(test, feature = "owner"))]
+use std::os::unix::fs::MetadataExt;
+use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
 use std::thread;
 use std::time::{Duration, Instant};
 

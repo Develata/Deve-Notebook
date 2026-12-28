@@ -240,7 +240,7 @@ Code: `store/stop.rs`, `finish_write` in `store/mod.rs`, `after_commit` in `core
 
 ## Budgets
 
-The values are the code's defaults (D137; [the plan](../work/2-p6-9.md) has the sums). The measurements at the phase exit can still lower `view_budget`, and set the CLI's start limit.
+The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startup [the allowance](../guide/host.md#memory) scales redb, replicas, views, version and missing caches and connection count by allowance / 512,000,000, clamped to ¼ through 8 and rounded down to whole MiB or slots (`host/size.rs`, D158–159). One anchor page needs 65 slots. One request can supply 16 MiB of IDs, so versions keep at least that much plus prepaid slots and missing lists get at least 17 MiB including metadata. Slots are allocated on demand. Admission charges one decode plus one reservation per connection. Wire limits, per-job work and disk history stay fixed.
 
 | Budget | Default | Covers | At the limit |
 |---|---|---|---|

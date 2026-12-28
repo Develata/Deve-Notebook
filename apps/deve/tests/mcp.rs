@@ -98,6 +98,7 @@ fn bot(f: &Fixture, lease: &str) -> String {
 #[path = "mcp/after_send.rs"]
 mod after_send;
 
+#[cfg(feature = "owner")]
 #[path = "mcp/authority.rs"]
 mod authority;
 #[cfg(feature = "owner")]
@@ -381,8 +382,12 @@ use common::{
     reads::committed,
     relay::{Fate, behind, method},
 };
-use deve_app::device::{DeviceKey, Domain, KeyStore};
-use deve_model::{ActorId, ActorKind, IntentId, Payload, wire::Call};
+#[cfg(feature = "owner")]
+use deve_app::device::Domain;
+use deve_app::device::{DeviceKey, KeyStore};
+#[cfg(feature = "owner")]
+use deve_model::IntentId;
+use deve_model::{ActorId, ActorKind, Payload, wire::Call};
 
 async fn grant(f: &Fixture, host: &Host<'_>, n: u8, lease: u64) {
     let key = DeviceKey::open(&f.device.join("agents/bot")).unwrap();
@@ -408,6 +413,7 @@ fn create(version: &Value, path: &str) -> Value {
     json!({"path":path,"kind":"document","version":version})
 }
 
+#[cfg(feature = "owner")]
 fn replay(m: &mut Mcp, tool: &str, args: Value) -> Value {
     let first = m.call(tool, args.clone());
     assert!(

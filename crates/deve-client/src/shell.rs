@@ -226,6 +226,12 @@ impl Client {
     /// End a retry pause, or drop an overdue call. Repeated clicks cannot
     /// shorten the ten seconds after a user-initiated drop.
     pub fn try_now(&self) {
+        for port in self.0.live() {
+            port.disk.prompt();
+        }
+        if let Some(commands) = self.0.commands.get() {
+            commands.try_now();
+        }
         self.0.clicks.fetch_add(1, Ordering::Release);
         self.0.interrupt.notify_one();
         self.0.wake.notify_one();

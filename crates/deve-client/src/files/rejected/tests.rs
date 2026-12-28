@@ -184,3 +184,7 @@ fn a_published_name_is_not_yet_a_durable_record() {
 }
 
 mod reader;
+
+thread_local! {
+    pub(super) static OWNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}

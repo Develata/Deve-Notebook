@@ -58,22 +58,19 @@ pub struct Files(Arc<Directory>);
 struct Directory {
     home: PathBuf,
     _lock: File,
-    active: Mutex<Claims>,
+    // The canonical repository, branch and document prefix scopes file IDs.
+    active: Mutex<BTreeMap<String, Claims>>,
     trees: Mutex<BTreeSet<RepoId>>,
+    #[cfg(test)]
+    fail_tree_sync: std::sync::atomic::AtomicBool,
 }
 
-// A window can be live before its first publication or after removing
-// an empty backup. Keep its address until drop, independently of which
-// predecessors are still waiting to be retired.
-#[derive(Default)]
-struct Claims {
-    windows: BTreeMap<FileId, (RepoId, Address)>,
-    predecessors: BTreeSet<FileId>,
-}
+// A living window holds its own ID and every unfinished predecessor.
+type Claims = BTreeSet<FileId>;
 
-impl Claims {
-    fn contains(&self, id: &FileId) -> bool {
-        self.windows.contains_key(id) || self.predecessors.contains(id)
+fn retire(active: &mut Claims, found: &mut Vec<FileId>) {
+    for old in found.drain(..) {
+        active.remove(&old);
     }
 }
 
@@ -90,6 +87,39 @@ fn sync(path: &Path) -> io::Result<()> {
     #[cfg(not(unix))]
     let _ = path; // Directory flush is still open on Windows.
     Ok(())
+}
+
+// A request is limited to 16 MiB, but a backup can inherit many drafts
+// (including unbounded deletions), and S2 §1.5 caps detail pages, not
+// their sum. Use S2 §4.3's entire assembly budget (64 MiB) for one offline
+// buffer. This is a local read limit. Neither writer may truncate to it.
+fn read_offline(path: &Path) -> io::Result<(fs::Metadata, Vec<u8>)> {
+    use std::io::Read;
+
+    if !path.symlink_metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut file = File::open(path)?;
+    let info = file.metadata()?;
+    if !info.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let bound = deve_protocol::limits::HostLimits::default()
+        .wire
+        .assemblies_bytes;
+    if info.len() > bound {
+        return Err(io::ErrorKind::FileTooLarge.into());
+    }
+    let len = info.len() as usize;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len)
+        .map_err(|_| io::ErrorKind::OutOfMemory)?;
+    data.resize(len, 0);
+    file.read_exact(&mut data)?;
+    if file.read(&mut [0])? != 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok((info, data))
 }
 
 fn options() -> OpenOptions {
@@ -222,6 +252,8 @@ impl Files {
             _lock: lock,
             active: Mutex::default(),
             trees: Mutex::default(),
+            #[cfg(test)]
+            fail_tree_sync: Default::default(),
         })))
     }
 
@@ -342,8 +374,11 @@ impl Files {
         at: Address,
         load: impl FnMut(&Path) -> io::Result<Vec<u8>>,
     ) -> Result<(Window, Vec<Backup>), FileError> {
-        let mut active = self.0.active.lock().unwrap();
-        let mut files = self.read_with(repo, at, Some(&active), load)?;
+        let prefix = prefix(repo, at);
+        let mut registry = self.0.active.lock().unwrap();
+        let empty = Claims::new();
+        let active = registry.get(&prefix).unwrap_or(&empty);
+        let mut files = self.read_with(repo, at, Some(active), load)?;
         if !files.unreadable.is_empty() {
             // An unreadable successor may have submitted even a draft
             // which had no request ID in an older generation.
@@ -357,13 +392,14 @@ impl Files {
         if files.takes.contains(&id) || active.contains(&id) {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
         }
-        active.windows.insert(id, (repo, at));
-        active.predecessors.extend(&files.found);
+        let active = registry.entry(prefix.clone()).or_default();
+        active.insert(id);
+        active.extend(&files.found);
         Ok((
             Window {
                 files: self.clone(),
                 id,
-                prefix: prefix(repo, at),
+                prefix,
                 unreadable: files.unreadable,
                 found: files.found,
                 takes: files.takes,
@@ -457,10 +493,8 @@ impl Window {
 
     fn retire(&mut self) {
         if !self.found.is_empty() {
-            let mut active = self.files.0.active.lock().unwrap();
-            for old in self.found.drain(..) {
-                active.predecessors.remove(&old);
-            }
+            let mut registry = self.files.0.active.lock().unwrap();
+            retire(registry.get_mut(&self.prefix).unwrap(), &mut self.found);
             self.takes.clear();
         }
     }
@@ -468,8 +502,19 @@ impl Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
-        self.retire();
-        self.files.0.active.lock().unwrap().windows.remove(&self.id);
+        // An interrupted takeover may still have both generations on disk.
+        // An opener must never see a predecessor alone while we close.
+        let mut registry = self.files.0.active.lock().unwrap();
+        let active = registry.get_mut(&self.prefix).unwrap();
+        retire(active, &mut self.found);
+        #[cfg(test)]
+        if let Some(open) = tests::MID_CLOSE.take() {
+            open(&self.files);
+        }
+        active.remove(&self.id);
+        if active.is_empty() {
+            registry.remove(&self.prefix);
+        }
     }
 }
 

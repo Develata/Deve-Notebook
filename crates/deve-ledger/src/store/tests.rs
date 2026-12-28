@@ -159,6 +159,33 @@ fn delivery_commit_error_latches_the_store() {
     ));
 }
 
+#[test]
+fn cache_budget_is_local_to_an_open() {
+    let directory = Directory::new();
+    let root_key = public_key(&[1; 32]);
+    let descriptor = Descriptor {
+        root_key,
+        nonce: [0; 16],
+    };
+    let repo = repo_id(&root_key, &descriptor.nonce);
+    let mut options = Options::default();
+    assert_eq!(options.cache_bytes, 64 << 20);
+    let body = grant_body(repo, root_key, 1);
+    let frame = encode_frame(&body, &sign_op(&[1; 32], &body));
+    for cache_bytes in [16 << 20, 64 << 20, 512 << 20] {
+        options.cache_bytes = cache_bytes;
+        let mut store = Store::create(&directory.0, &descriptor, repo, options, &|| None).unwrap();
+        if cache_bytes == 16 << 20 {
+            store.deliver(&frame, &|| None).unwrap();
+        }
+        assert_eq!(
+            store.state(&crate::op_id(&body)).unwrap(),
+            Some(State::Admitted)
+        );
+        store.close().unwrap();
+    }
+}
+
 fn grant_body(repo: RepoId, root_key: SignerKey, intent: u64) -> Vec<u8> {
     encode(&Op {
         rules: 1,

@@ -20,6 +20,67 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, net::UnixStream};
 
+#[test]
+fn host_memory_allowance() {
+    let f = Fixture::new();
+    let bad =
+        Running::spawn(f.command(&["host", "--memory", "127999999"])).output(Instant::now() + WAIT);
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("at least 128 MB"),
+        "{bad:?}"
+    );
+    assert!(!f.socket().exists());
+
+    let mut spawn = f.command(&["repo", "status"]);
+    spawn.env("DEVE_MEMORY", "127MB");
+    let (message, _) = failed(spawn);
+    assert!(message.contains("at least 128 MB"), "{message}");
+    assert!(!f.socket().exists());
+
+    for (args, memory, source, slots) in [
+        (&["host", "--spawned"][..], "512000000", "DEVE_MEMORY", 12),
+        (
+            &["host", "--spawned", "--memory", "1GB"][..],
+            "1000000000",
+            "--memory",
+            23,
+        ),
+    ] {
+        let mut cmd = f.command(args);
+        cmd.env("DEVE_MEMORY", "512MB");
+        let mut host = ready_command(&f, cmd);
+        let log = f.log();
+        assert!(
+            log.contains(&format!("memory bytes={memory} source={source} ")),
+            "{log}"
+        );
+        assert!(log.contains(&format!(" connections={slots} ")), "{log}");
+        async_test(async {
+            let mut held = Vec::new();
+            for _ in 0..slots {
+                held.push(common::host::raw_to(&f).await);
+            }
+            let mut extra = UnixStream::connect(f.socket()).await.unwrap();
+            let mut reply = String::new();
+            extra.read_to_string(&mut reply).await.unwrap();
+            assert!(reply.starts_with("HTTP/1.1 503 "), "{reply}");
+            // Retiring a reservation is asynchronous. Let the real launcher
+            // retry 503 while the other clients stay. Its own 128 MB setting
+            // would allow only three connections on a new host.
+            drop(held.pop().unwrap());
+            let mut join = f.command(&["repo", "status"]);
+            join.env("DEVE_MEMORY", "128MB");
+            let output = Running::spawn(join).output(Instant::now() + WAIT);
+            assert!(output.status.success(), "{output:?}");
+        });
+        signal(host.child().id() as i32, libc::SIGTERM);
+        let out = host.output(Instant::now() + WAIT);
+        assert!(out.status.success(), "{out:?}");
+        f.closed();
+    }
+}
+
 fn refused(f: &Fixture, reason: EndpointReason) {
     let store = hashes(&f.store);
     let keys = hashes(&f.device);

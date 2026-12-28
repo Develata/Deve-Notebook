@@ -70,8 +70,7 @@ fn a_different_store_or_key_gets_neither_question_nor_command() {
             let app = Shell::at(&front, &home);
             let mut t = app.client.tree(BranchId::MAIN).unwrap();
             assert_eq!(given(&mut t, id).await, open_entry);
-            assert_eq!(ended(&mut t, id).await.state, TreeState::Unknown);
-            snapshot(&mut t).await;
+            assert_eq!(first_view(&mut t, &[id]).await[0].state, TreeState::Unknown);
             assert!(read_tree(&mut p).await.nodes.is_empty());
             t.shown(id).unwrap();
             t.close().await.unwrap();
@@ -153,7 +152,7 @@ fn neither_a_wrong_receipt_nor_a_wrong_created_id_can_settle() {
                         assert_eq!(row.state, TreeState::Held("ClientProtocol".into()));
                         break;
                     }
-                    TreeEvent::Access(_) => (),
+                    TreeEvent::Access(_) | TreeEvent::Changed(_) | TreeEvent::Snapshot => (),
                     other => panic!("mismatched {field} yielded {other:?}"),
                 }
             }
@@ -187,6 +186,110 @@ fn unbound_author_cannot_create_a_command_file() {
         );
         t.close().await.unwrap();
         assert!(app.files.commands(f.repo).unwrap().entries.is_empty());
+        app.stop().await;
+    });
+}
+
+#[test]
+fn only_the_unbound_author_waits() {
+    run(async {
+        let mut f = Fixture::initialized();
+        let first = AtomicBool::new(true);
+        let (front, traffic) = behind(&mut f, move |s| {
+            if method(s) == "doc.create" && first.swap(false, Ordering::Relaxed) {
+                return Fate::Cut;
+            }
+            Fate::Pass
+        });
+        let host = f.start();
+        let app = Shell::new(&front);
+        let mut t = open(&app).await;
+        let action = |name| create(NodeId::ROOT, NodeKind::Doc, name);
+        let old = t.submit(action("old")).unwrap();
+        assert_eq!(given(&mut t, old).await.author, AUTHOR);
+        app.attempting(2).await;
+
+        // Same host key, different sole author at the next hello.
+        let mut p = peer(&host).await;
+        let (new, grant) = second_author(&f, &mut p, f.key()).await;
+        let mut revoke = grant_op(f.repo, f.key(), 51, [grant].into());
+        revoke.payload = Payload::Revocation(deve_model::Revocation {
+            grant: f.genesis(),
+            reason: deve_model::RevocationReason::Revoked,
+        });
+        committed(
+            p.call(&Call::EntrySubmit(f.entry(51, &signed(&revoke))))
+                .await
+                .unwrap(),
+        );
+        let (mut reader, hello) = host.client().await;
+        assert_eq!(hello.author, Some(new));
+        app.allow(1);
+        let mut waiting = false;
+        let mut up = false;
+        for _ in 0..24 {
+            match event(&mut t).await {
+                TreeEvent::Waiting { id, code } => {
+                    assert_eq!((id, code.as_str()), (old, "AuthorNotBound"));
+                    waiting = true;
+                }
+                TreeEvent::Access(Access::ReadWrite) => up = true,
+                TreeEvent::Access(_) | TreeEvent::Snapshot | TreeEvent::Changed(_) => (),
+                other => panic!("before author recovery {other:?}"),
+            }
+            if waiting && up {
+                break;
+            }
+        }
+        assert!(waiting && up);
+        assert_eq!(
+            traffic
+                .methods()
+                .iter()
+                .filter(|s| *s == "doc.create")
+                .count(),
+            1
+        );
+        let a = t.submit(action("first")).unwrap();
+        let b = t.submit(action("second")).unwrap();
+        let mut publications = Vec::new();
+        let mut ends = Vec::new();
+        for _ in 0..32 {
+            match event(&mut t).await {
+                TreeEvent::Given(r) => {
+                    assert_eq!(r.author, new);
+                    publications.push(r.id);
+                }
+                TreeEvent::Ended(r) => {
+                    assert_eq!(r.author, new);
+                    assert!(matches!(r.state, TreeState::Done(_)));
+                    ends.push(r.id);
+                    t.shown(r.id).unwrap();
+                }
+                TreeEvent::Changed(_) | TreeEvent::Access(_) => (),
+                other => panic!("new author {other:?}"),
+            }
+            if ends.len() == 2 {
+                break;
+            }
+        }
+        assert_eq!(publications, [a, b]);
+        assert_eq!(ends, [a, b]);
+        let writes: Vec<_> = traffic
+            .messages()
+            .iter()
+            .filter(|s| method(s) == "doc.create")
+            .map(|s| decode(s, &mut Scratch::default()).request_id)
+            .collect();
+        assert_eq!(writes, [old, a, b]);
+        let expected = read_tree(&mut reader).await;
+        assert_eq!(expected.nodes.len(), 2);
+        converge(&mut t, &expected).await;
+        t.close().await.unwrap();
+        let left = app.files.commands(f.repo).unwrap().entries;
+        assert_eq!(left.len(), 1);
+        assert_eq!((left[0].id, left[0].author), (old, AUTHOR));
+        assert_eq!(app.attempts(), 2);
         app.stop().await;
     });
 }
