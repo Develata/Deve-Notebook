@@ -278,15 +278,7 @@ fn an_older_command_without_an_author_cannot_prevent_the_last_question() {
 fn an_abandoned_partial_upload_releases_the_connection_for_the_next_request() {
     run(async {
         let mut f = Fixture::initialized();
-        let created = {
-            let host = f.start();
-            let mut p = peer(&host).await;
-            make_doc(&f, &mut p, "").await
-        };
-        let store = f.open();
-        let op = store.test_read().unwrap().op(&created).unwrap().unwrap();
-        store.close().unwrap();
-        let key = DeviceKey::open(&f.device).unwrap();
+        super::uploads::wide(&f).await;
         let (reached, held) = oneshot::channel();
         let signal = Mutex::new(Some(reached));
         let (release, wait) = mpsc::channel();
@@ -302,20 +294,6 @@ fn an_abandoned_partial_upload_releases_the_connection_for_the_next_request() {
         });
         let host = f.start();
         let mut p = peer(&host).await;
-        // A branch with 65 concurrent heads requires an upload even
-        // for a short name. Each creation starts at the empty tree.
-        for n in 10..74 {
-            let body = deve_ledger::encode(&Op {
-                intent: IntentId([n; 16]),
-                ..op.clone()
-            });
-            let frame = deve_ledger::encode_frame(&body, &key.sign_op_body(&body).unwrap());
-            committed(
-                p.call(&Call::EntrySubmit(f.entry(n, &frame)))
-                    .await
-                    .unwrap(),
-            );
-        }
         let app = Shell::new(&front);
         let mut t = open(&app).await;
         assert_eq!(t.nodes().len(), 65);

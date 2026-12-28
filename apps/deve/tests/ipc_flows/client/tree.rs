@@ -7,6 +7,7 @@ mod namespace;
 mod progress;
 mod records;
 mod recovery;
+mod uploads;
 use super::*;
 use common::{
     relay::{self, Fate, behind, method},
