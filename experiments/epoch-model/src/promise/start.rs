@@ -6,8 +6,8 @@ use crate::delivery::{Frame, State};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Payload {
     Primary(u8),
-    Cancel(u8, u8),
-    Restore(Set),
+    Undo(u8, u8),
+    Revert(Set),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,8 +28,8 @@ impl Fact {
             author: o.author,
             payload: match o.kind {
                 Ins(..) | Del(..) => Payload::Primary(o.intent),
-                Undo(a, k) => Payload::Cancel(a, k),
-                Revert(t) => Payload::Restore(t),
+                Undo(a, k) => Payload::Undo(a, k),
+                Revert(t) => Payload::Revert(t),
                 _ => unreachable!(),
             },
         }
@@ -39,8 +39,8 @@ impl Fact {
         // These are trusted index inputs, never re-signed or exported.
         let (kind, key) = match self.payload {
             Payload::Primary(k) => (Ins(0, ""), k),
-            Payload::Cancel(a, k) => (Undo(a, k), 0),
-            Payload::Restore(t) => (Revert(t), 0),
+            Payload::Undo(a, k) => (Undo(a, k), 0),
+            Payload::Revert(t) => (Revert(t), 0),
         };
         let mut op = Op::new(kind, self.parents)
             .with(self.auth)

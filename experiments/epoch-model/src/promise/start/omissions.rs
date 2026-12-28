@@ -66,8 +66,8 @@ fn audit_rights_and_intent() {
         image.load(w, &r.local)
     };
     assert!(load(2, Payload::Primary(1)).is_none()); // Revert loses control
-    assert!(load(2, Payload::Cancel(1, 2)).is_none()); // EmptyUndo
-    assert!(load(3, Payload::Restore(2)).is_none()); // targets a primary
+    assert!(load(2, Payload::Undo(1, 2)).is_none()); // EmptyUndo
+    assert!(load(3, Payload::Revert(2)).is_none()); // targets a primary
     assert!(load(3, Payload::Primary(1)).is_none()); // hidden y breaks z's base
     let mut image = d.image.clone();
     image.facts.get_mut(&3).unwrap().payload = Payload::Primary(1);

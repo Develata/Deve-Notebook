@@ -155,3 +155,63 @@ fn an_incomplete_ask_is_not_a_shorter_valid_request() {
     t.push(Op::new(Ins(2, "c"), 2));
     assert!(Decision::issue(&t.replica, 3, 5).is_none());
 }
+
+#[test]
+fn a_second_start_keeps_the_first_horizon_and_mixed_rights() {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Grant(1, false), 0));
+    t.push(Op::new(Ins(0, "x"), 0).by(2, 1));
+    t.push(Op::new(Undo(2, 1), 2));
+    t.push(Op::new(Anchor(2, None), 2));
+    let first = Decision::issue(&t.replica, 4, 6).unwrap();
+    let mut r = first.join(4, &t.replica.local).unwrap();
+    let add = |r: &mut epoch_model::delivery::Replica, i, op: Op| {
+        assert_eq!(r.receive(i, op.into()), New(Applied));
+    };
+    add(&mut r, 5, Op::new(Ins(0, "y"), 4).with(16).by(2, 1).v2());
+    add(&mut r, 6, Op::new(Undo(2, 1), 32).v2());
+    assert_eq!(r.hot.as_ref().unwrap().rows[&6].reach, 32);
+    let second = Decision::issue(&r, 7, 102).unwrap();
+    Promise::begin(&mut r, 102, 0).unwrap();
+    second.install(&mut r, true).unwrap();
+    assert!(first.join(7, &r.local).is_none());
+    let mut r = second.join(7, &r.local).unwrap();
+    assert_eq!(r.read().unwrap().anchors[&3].string(), "x");
+    assert_eq!(r.hot.as_ref().unwrap().rows[&6].reach, 32);
+    // A newly granted writer comes through M2. The first control has
+    // the same author as the final request but required undo-any.
+    add(&mut r, 8, Op::new(Grant(1, true), 128).v2());
+    add(&mut r, 9, Op::new(Ins(0, "z"), 64).with(256).v2());
+    add(&mut r, 10, Op::new(Undo(1, 1), 512).v2());
+    let mix = Op::new(Revert(4 | 1024), 1024).v2();
+    assert_eq!(
+        r.receive(11, mix.under(0).into()),
+        New(Rejected(Error::Unauthorized))
+    );
+    add(&mut r, 12, mix.under(8));
+    assert_eq!(r.read().unwrap().main.string(), "z");
+    assert_eq!(r.hot.as_ref().unwrap().rows[&12].reach, 512);
+    assert_eq!(r.receive(13, Op::new(Del(7, 1), 2).into()), New(Pending));
+    assert_eq!(
+        r.receive(14, Op::new(Del(7, 1), 64).v2().into()),
+        New(Rejected(Error::Range))
+    );
+}
+
+#[test]
+fn refuse_installation_on_unreported_revocation_or_uncovered_work() {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Grant(1, false), 0));
+    t.push(Op::new(Ins(0, "a"), 0).with(1).under(0));
+    let old = Decision::issue(&t.replica, 4, 2).unwrap();
+    let mut continuing = t.replica.clone();
+    Promise::begin(&mut continuing, 2, 0).unwrap();
+    t.push(Op::new(Revoke(0), 1));
+    let changed = Decision::issue(&t.replica, 5, 2).unwrap();
+    assert!(!changed.cover(&mut continuing));
+    assert!(changed.install(&mut continuing, true).is_none());
+    Promise::begin(&mut t.replica, 2, 1).unwrap();
+    assert!(!old.cover(&mut t.replica));
+    assert!(old.install(&mut t.replica, true).is_none());
+    assert!(t.replica.fetch(1).is_some());
+}
