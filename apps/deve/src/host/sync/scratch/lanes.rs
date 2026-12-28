@@ -196,3 +196,121 @@ fn encoded_lane_and_reconnect() {
     }
     assert_eq!(a.ops().unwrap(), b.ops().unwrap());
 }
+
+fn many_documents(n: usize, share: usize) {
+    use deve_ledger::{Response, State, encode, op_id, sign_op};
+    use deve_model::{IntentId, NodeId, Payload, Target};
+    let w = support::World::build();
+    let (d, mut a) = store();
+    let (e, b) = store();
+    a.set_shadow_oracle(false);
+    let grant = w.get("g1");
+    a.deliver(&encode_frame(&grant.body, &grant.signature), &|| None)
+        .unwrap();
+    let mut parent = None;
+    for start in (0..n).step_by(80) {
+        let mut frames = Vec::new();
+        for i in start..(start + 80).min(n) {
+            let mut make = |mut op: deve_model::Op, j: u64| {
+                op.intent = IntentId::from_u64(1000 + i as u64 * 3 + j);
+                let body = encode(&op);
+                frames.push(encode_frame(&body, &sign_op(&support::seed("D1"), &body)));
+                op_id(&body)
+            };
+            let mut create = w.get("c0").op.clone();
+            create.parents = parent.into_iter().collect();
+            let Payload::Move(m) = &mut create.payload else {
+                unreachable!()
+            };
+            m.name = format!("{i}.md");
+            let doc = make(create, 0);
+            parent = Some(doc);
+            let mut text = w.get("t0").op.clone();
+            text.target = Target::Doc(NodeId(doc.0));
+            text.auth_deps = [doc].into();
+            let root = make(text, 1);
+            let mut edit = w.get("tX").op.clone();
+            edit.target = Target::Doc(NodeId(doc.0));
+            edit.parents = [root].into();
+            make(edit, 2);
+        }
+        let replies = a
+            .deliver_batch(
+                &frames.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                &|| None,
+            )
+            .unwrap();
+        for r in replies {
+            assert_eq!(r, Response::New(State::Admitted))
+        }
+    }
+    let pool = Scratch::new(
+        share,
+        512 << 20,
+        Files::prepare(&a, &d.path().join("runs")).unwrap(),
+    );
+    let sink = Scratch::new(
+        share,
+        512 << 20,
+        Files::prepare(&b, &e.path().join("runs")).unwrap(),
+    );
+    let x = Arc::new(Frozen::capture(&a.reader(), &pool, &false.into()).unwrap());
+    let y = Arc::new(Frozen::capture(&b.reader(), &sink, &false.into()).unwrap());
+    let (mut rx, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
+    let mut reply = rx.answer(&dir).unwrap();
+    let mut hint = None;
+    for _ in 0..n + 3 {
+        let msg = tx.advance(reply.as_ref()).unwrap();
+        if matches!(
+            msg,
+            Body::Boundary {
+                rounds: 0,
+                probes: 0
+            }
+        ) {
+            hint = Some(rx.boundary(&msg).unwrap());
+            break;
+        }
+        reply = rx.answer(&msg).unwrap();
+    }
+    let mut versions = Bytes(vec![0; 8192]);
+    versions.0[0] = 2;
+    let mut plan = tx.plan(&hint.unwrap(), &versions, 256, WINDOW).unwrap();
+    let Body::Plan { pages, slots, .. } = plan.declaration() else {
+        unreachable!()
+    };
+    assert_eq!(slots as usize, 3 * n + 1);
+    assert!(pool.usage().1 > 0);
+    let mut count = 0;
+    for _ in 0..pages {
+        let Body::Page {
+            slots,
+            mode: Mode::Direct,
+            ..
+        } = plan.page().unwrap()
+        else {
+            unreachable!()
+        };
+        count += slots.len();
+    }
+    assert_eq!(count, 3 * n + 1);
+    assert_eq!(plan.page().unwrap(), Body::End { pages, slots });
+    drop((plan, rx, x, y));
+    for p in [pool, sink] {
+        let (ram, disk, peak) = p.usage();
+        assert_eq!((ram, disk), (0, 0));
+        assert!(peak <= share);
+        println!("{n} documents, {count} offers, peak run RAM {peak}");
+    }
+}
+#[test]
+fn directory_spills() {
+    many_documents(260, 4096)
+}
+
+#[test]
+#[ignore = "release only, exceeds both old comparison ceilings"]
+fn beyond_both_ceilings() {
+    many_documents(35_001, 4 << 20)
+}
