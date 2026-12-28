@@ -1248,10 +1248,7 @@ fn return_twice_stops_on_the_text() {
                 .collect::<Vec<_>>()
         };
         s.handle(0, Event::Insert("late".into()));
-        assert_eq!(
-            s.active.notice.as_deref(),
-            Some(m::edit_failed(s.language()))
-        );
+        assert_eq!(s.active.notice, Some(m::edit_failed(s.language())));
         assert_eq!(fixture::poll(s, 0), Some(Effect::Beep));
         assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
         let before = names(s);
