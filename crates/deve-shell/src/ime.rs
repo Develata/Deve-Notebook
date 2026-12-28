@@ -100,6 +100,7 @@ impl Opening {
         self.input.refused.iter().map(String::as_str)
     }
     pub(super) fn save_list(&mut self) {
+        self.inventory_changed = true;
         if let (Some(e), Some(d)) = (&mut self.editor, &mut self.document) {
             // Advancing the clock in end_step may already have queued
             // a snapshot from before insert. Never publish that one later.

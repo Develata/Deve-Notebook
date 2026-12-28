@@ -11,6 +11,8 @@ pub enum DesktopAction {
     Restart,
     /// System directory chooser.
     Folder,
+    /// Reveal a damaged file without opening it.
+    Reveal(PathBuf),
     /// Recheck the pin on this recent folder.
     Recent(PathBuf, [u8; 32]),
     /// Leave this window.
@@ -105,7 +107,16 @@ impl Shell {
             width,
             height,
         }));
-        let x = (width - 600.) / 2.;
+        let line_width = if self.kept.open {
+            (width - 340.).min(600.)
+        } else {
+            600.
+        };
+        let x = if self.kept.open {
+            10.
+        } else {
+            (width - 600.) / 2.
+        };
         let mut line = |name: String, y: f32, i: Option<usize>| {
             let mut w = Widget::new(
                 i.map_or(Action::Label, Action::Page),
@@ -115,7 +126,7 @@ impl Shell {
                     Role::Label
                 },
                 name,
-                [x, y, 600., 29.],
+                [x, y, line_width, 29.],
             );
             w.overlay = Some(PanelId::Recovery);
             w.focus = i == Some(self.page.focus);

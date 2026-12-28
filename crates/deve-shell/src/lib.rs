@@ -25,6 +25,8 @@ mod picker;
 mod place;
 pub use place::{Tab, Workspace};
 mod kept;
+mod offline;
+pub use offline::{Inventory, Scan};
 mod page;
 mod pointer;
 mod sidebar;
@@ -155,6 +157,7 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
+    offline: offline::Offline,
     kept: kept::Drawer,
     page: page::Page,
     client: Option<Client>,
@@ -174,6 +177,7 @@ pub struct Shell {
 }
 
 struct Opening {
+    inventory_changed: bool,
     restore: Option<place::Place>,
     trashed: bool,
     lang: Lang,
@@ -294,6 +298,7 @@ impl Fonts {
         let branch = deve_model::BranchId::MAIN;
         let document = None;
         Shell {
+            offline: Default::default(),
             kept: Default::default(),
             page: Default::default(),
             client: None,
@@ -415,6 +420,7 @@ impl Shell {
             let Some(Poll::Ready(Some(event))) = self.tree.as_mut().map(|t| t.poll_next(cx)) else {
                 break;
             };
+            self.offline.dirty = true;
             self.news(event);
             if i == 255 {
                 cx.waker().wake_by_ref();
@@ -430,6 +436,11 @@ impl Shell {
             .or_else(|| self.links.external.take().map(Effect::Open))
             .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
         self.follow_fragment();
+        for o in
+            std::iter::once(&mut self.active).chain(self.tabs.background.iter_mut().map(|(_, o)| o))
+        {
+            self.offline.dirty |= std::mem::take(&mut o.inventory_changed);
+        }
         self.offer_kept();
         self.sync_ui();
         if effect == Some(Effect::Quit) {
@@ -675,6 +686,7 @@ impl Opening {
         Self {
             lang,
             input: ime::Input::default(),
+            inventory_changed: false,
             restore: None,
             trashed: false,
             document,
@@ -1103,6 +1115,7 @@ impl Opening {
                 }
             },
         );
+        self.inventory_changed |= changed || news;
         if changed || news {
             let scroll = if let Some(place) = self.restore.take() {
                 place.restore(editor, now)

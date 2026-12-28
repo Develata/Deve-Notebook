@@ -32,6 +32,7 @@ impl Native {
 }
 pub(super) struct Desktop {
     network: RefCell<Option<Network>>,
+    reader: RefCell<Option<inventory::Reader>>,
     windows: RefCell<Vec<Native>>,
     next: Cell<u64>,
     shown: bool,
@@ -67,6 +68,7 @@ impl Desktop {
         let faces = fonts::Faces::system();
         let fonts = Fonts::new(faces.files()).map_err(|_| "Cannot load fonts.")?;
         let d = Rc::new(Self {
+            reader: RefCell::new(Some(inventory::Reader::new(network.files.clone())?)),
             network: RefCell::new(Some(network)),
             windows: Default::default(),
             next: Cell::new(1),
@@ -315,6 +317,7 @@ impl Desktop {
             }
             view.changed();
         }
+        self.scan(&view, Some(deve_shell::Scan::Refresh));
         view.drive(None);
 
         Ok(())
@@ -409,6 +412,7 @@ impl Desktop {
             .setDelegate(Some(ProtocolObject::from_ref(&*next)));
         old.detach();
         self.reveal(&next);
+        self.scan(&next, Some(deve_shell::Scan::Refresh));
         next.drive(None);
     }
     pub fn restarting(&self, v: &View) -> bool {
@@ -471,12 +475,35 @@ impl Desktop {
         )));
         true
     }
+    fn scan(&self, v: &View, job: Option<deve_shell::Scan>) {
+        let waker = v.ivars().borrow().as_ref().unwrap().events.waker.clone();
+        let result = self
+            .reader
+            .borrow_mut()
+            .as_mut()
+            .and_then(|r| r.drive(job, waker));
+        if let Some(data) = result {
+            for w in self.live() {
+                let mut state = w.view.ivars().borrow_mut();
+                if let Some(s) = state.as_mut()
+                    && !s.done
+                {
+                    s.shell.inventory(w.repo.map(|r| r.0), data.clone());
+                    if s.visible && s.shell.marked() {
+                        w.view.setNeedsDisplay(true)
+                    }
+                }
+            }
+        }
+    }
     pub fn after(self: &Rc<Self>, v: &View, decision: Option<Effect>, closing: bool) {
         let Some(id) = v.ivars().borrow().as_ref().map(|s| s.id) else {
             return;
         };
         let app = NSApplication::sharedApplication(self.mtm);
         let windows = self.live();
+        let job = v.ivars().borrow_mut().as_mut().unwrap().shell.scan();
+        self.scan(v, job);
         let stay = decision == Some(Effect::Stay);
         if self.voting.get()
             && (stay
@@ -547,6 +574,12 @@ impl Desktop {
                 s.shell.handle((self.clock)(), Event::Close);
                 s.events.waker.wake_by_ref()
             }
+            Some(DesktopAction::Reveal(path)) if self.shown => {
+                if let Some(url) = NSURL::from_file_path(path) {
+                    NSWorkspace::sharedWorkspace()
+                        .activateFileViewerSelectingURLs(&NSArray::from_slice(&[&*url]))
+                }
+            }
             Some(DesktopAction::Start) => {
                 if let Some(start) = windows.iter().find(|w| w.repo.is_none()) {
                     self.reveal(&start.view)
@@ -610,6 +643,9 @@ impl Desktop {
         self.timer.borrow_mut().take();
         for w in self.windows.take() {
             w.detach()
+        }
+        if let Some(reader) = self.reader.borrow_mut().take() {
+            reader.end()
         }
         if let Some(n) = self.network.borrow_mut().take() {
             n.finish(self.waived.get())

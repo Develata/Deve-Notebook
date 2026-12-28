@@ -344,6 +344,7 @@ impl Shell {
                     if !self.tabs.asleep.contains_key(id) {
                         self.tabs.order.retain(|x| x != id)
                     }
+                    self.offline.dirty = true;
                     self.tabs.background.remove(i);
                 }
                 Some(other) => effect = Some(other),
@@ -351,6 +352,7 @@ impl Shell {
             }
         }
         if closed {
+            self.offline.dirty = true;
             if self.tabs.replacing
                 && let Some(new) = self.tabs.pending
                 && let Some(old) = self.tabs.order.iter_mut().find(|x| **x == self.doc)

@@ -1,6 +1,7 @@
 //! AppKit owns the event loop. No callbacks reach the connection thread.
 mod client;
 mod desktop;
+mod inventory;
 use desktop::Desktop;
 use std::rc::{Rc, Weak};
 mod fonts;

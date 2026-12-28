@@ -8,6 +8,7 @@ enum Source {
     Draft(DraftId, Half),
     Earlier(usize),
     Input(usize),
+    Offline(usize),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
@@ -23,6 +24,11 @@ enum Button {
     Put,
     Discard,
     Close,
+    Read(usize),
+    Open(Id),
+    Dismiss(usize),
+    Reveal(usize),
+    Refresh,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Hit {
@@ -32,7 +38,7 @@ struct Hit {
 }
 #[derive(Default)]
 pub(super) struct Drawer {
-    open: bool,
+    pub open: bool,
     offered: Option<TargetId>,
     first: usize,
     focus: usize,
@@ -197,6 +203,7 @@ impl Opening {
                     )
                 }
             }
+            (Source::Offline(_), _) => return Err(deve_editor::InputError::NoDraft),
             (Source::Earlier(i), true) => {
                 e.put_in(now, i)?;
             }
@@ -252,12 +259,13 @@ impl Shell {
         }
         let l = self.language();
         let rows = self.active.kept_rows();
-        let lines = self.kept.lines(
+        let mut lines = self.kept.lines(
             rows,
             l,
             self.active.gate().is_ok(),
             self.active.can_discard(),
         );
+        self.offline_lines(&mut lines);
         let d = &mut self.kept;
         let p = &mut self.active.panel;
         let x = p.width() - 320.;
@@ -312,6 +320,133 @@ impl Shell {
             d.current = hits
         }
     }
+    fn offline_lines(&mut self, lines: &mut Vec<(String, Option<Hit>)>) {
+        let Some(data) = &self.offline.inventory else {
+            return;
+        };
+        let l = self.language();
+        let list = &data.list;
+        let button = |b| {
+            Some(Hit {
+                button: b,
+                row: None,
+                confirm: false,
+            })
+        };
+        let mut extra = vec![];
+        if list.more {
+            extra.push((m::more(l).into(), button(Button::Refresh)))
+        }
+        if list.changing {
+            extra.push((m::changing(l).into(), button(Button::Refresh)))
+        }
+        let mut repos = std::collections::BTreeSet::new();
+        repos.extend(list.documents.iter().filter(|d| !d.open).map(|d| d.repo));
+        repos.extend(list.rejected.iter().map(|r| r.repo));
+        repos.extend(list.commands.iter().map(|r| r.repo));
+        let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        for repo in repos
+            .into_iter()
+            .filter(|repo| self.offline.repo.is_none_or(|r| *repo == r))
+        {
+            if self.page.start {
+                extra.push((hex(repo.0), None))
+            }
+            for (i, d) in list
+                .documents
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.repo == repo && !d.open)
+            {
+                let id = d.address.doc;
+                let live =
+                    !self.page.start && self.side.live(id) && d.address.branch == self.branch;
+                let name = if live { self.side.title(id) } else { hex(id.0) };
+                let mut count = 0;
+                let mut size = 0;
+                let mut time = 0;
+                for t in d.texts.iter().filter(|t| !t.open) {
+                    count += 1;
+                    size += t.come + t.gone;
+                    time = time.max(
+                        t.modified
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs(),
+                    )
+                }
+                extra.push((name, None));
+                extra.push((format!("{} · {size} B · {time}", m::count(l, count)), None));
+                if live && self.page.paused.is_none() && self.doc != id {
+                    extra.push((m::open(l).into(), button(Button::Open(id))))
+                }
+                if !live && !self.page.start {
+                    extra.push((m::gone(l).into(), None))
+                }
+                extra.push((m::read(l).into(), button(Button::Read(i))));
+                if let Some((r, a, texts)) = &data.read
+                    && *r == repo
+                    && *a == d.address
+                {
+                    let rows = texts
+                        .iter()
+                        .enumerate()
+                        .map(|(j, t)| Row {
+                            target: self.active.input.id,
+                            words: t.words.clone(),
+                            source: Source::Offline(j),
+                            marked: true,
+                        })
+                        .collect();
+                    extra.extend(self.kept.lines(rows, l, false, false))
+                }
+            }
+            for (i, r) in list
+                .rejected
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.repo == repo)
+            {
+                let name = r.node.map_or_else(
+                    || "—".into(),
+                    |n| {
+                        if self.side.live(n) {
+                            self.side.title(n)
+                        } else {
+                            hex(n.0)
+                        }
+                    },
+                );
+                let reason = deve_i18n::error(r.code.name(), l).unwrap_or(r.code.name());
+                extra.push((
+                    m::record(l, &format!("{:?}", r.method), &name, reason),
+                    None,
+                ));
+                extra.push((m::dismiss(l).into(), button(Button::Dismiss(i))))
+            }
+            for c in list.commands.iter().filter(|c| c.repo == repo) {
+                extra.push((
+                    format!(
+                        "{} · {}",
+                        m::waiting(l),
+                        printable(&format!("{:?}", c.command))
+                    ),
+                    None,
+                ))
+            }
+        }
+        for (i, (p, _)) in list.unreadable.iter().enumerate() {
+            extra.push((
+                printable(&p.file_name().unwrap_or_default().to_string_lossy()),
+                None,
+            ));
+            extra.push((m::reveal(l).into(), button(Button::Reveal(i))))
+        }
+        if !extra.is_empty() && self.active.count_kept() == 0 {
+            lines.clear()
+        }
+        lines.extend(extra)
+    }
     fn kept_press(&mut self, i: usize) {
         let d = &mut self.kept;
         let question = d.question.take();
@@ -324,11 +459,43 @@ impl Shell {
             d.changed = true;
             return;
         }
+        if let Some(data) = &self.offline.inventory {
+            let list = &data.list;
+            match hit.button {
+                Button::Read(i) => {
+                    if let Some(doc) = list.documents.get(i) {
+                        self.offline.requested = Some(Scan::Read(doc.repo, doc.address))
+                    }
+                    return;
+                }
+                Button::Open(id) => {
+                    self.show_document(id);
+                    return;
+                }
+                Button::Reveal(i) => {
+                    if let Some((p, _)) = list.unreadable.get(i) {
+                        self.page.request = Some(DesktopAction::Reveal(p.clone()))
+                    }
+                    return;
+                }
+                Button::Dismiss(i) => {
+                    if let Some(r) = list.rejected.get(i) {
+                        self.offline.requested = Some(Scan::Dismiss(r.record.path().into()))
+                    }
+                    return;
+                }
+                Button::Refresh => {
+                    self.offline.requested = Some(Scan::Refresh);
+                    return;
+                }
+                _ => {}
+            }
+        }
         let Some(row) = &hit.row else {
             self.drawer(false);
             return;
         };
-        if !self.active.kept_rows().contains(row) {
+        if !matches!(row.source, Source::Offline(_)) && !self.active.kept_rows().contains(row) {
             d.changed = true;
             return;
         }
@@ -386,7 +553,7 @@ impl Shell {
                 d.changed = self.active.recover(&row.source, put).is_err();
                 d.expanded = None;
             }
-            Button::Close => unreachable!(),
+            _ => unreachable!(),
         }
     }
     pub(super) fn kept_event(&mut self, e: &Event) -> bool {
@@ -586,4 +753,26 @@ fn each_half() {
             })
         }
     }
+}
+#[test]
+fn incomplete_and_idle() {
+    fixture::window(|s| {
+        let data = Inventory {
+            list: deve_client::Overview {
+                more: true,
+                changing: true,
+                ..Default::default()
+            },
+            read: None,
+        };
+        s.inventory(None, std::sync::Arc::new(data));
+        for text in [m::more(EN), m::changing(EN)] {
+            assert!(s.active.panel.widgets.iter().any(|w| w.name == text))
+        }
+        let _ = s.scan();
+        for now in [1, 1000, 90000] {
+            s.handle(now, Event::Wake);
+            assert_eq!(s.scan(), None)
+        }
+    })
 }
