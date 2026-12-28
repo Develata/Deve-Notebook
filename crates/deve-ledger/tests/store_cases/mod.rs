@@ -3,6 +3,7 @@
 mod delivery;
 mod fixtures;
 mod lifecycle;
+mod peer;
 
 use crate::harness::{descriptor, frame, frame_with, insert, node, second, signed, text_op};
 use crate::oracle::history;

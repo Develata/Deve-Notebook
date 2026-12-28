@@ -31,7 +31,9 @@ impl Store {
         crate::store::crash::begin();
         let mut txn = immediate(&self.db)?;
         let savepoint = txn.ephemeral_savepoint()?;
+        let mut pool = self.pool.clone();
         let settings = Settings {
+            pool: &mut pool,
             versions: &self.versions,
             repo: self.repo,
             root: self.root_key,
@@ -149,6 +151,7 @@ impl Store {
         #[cfg(feature = "testkit")]
         self.settlement_fault
             .check(crate::store::SettlementFault::AfterCommit)?;
+        self.publish_pool(pool);
         self.retained_delivery_bytes = retained;
         self.active()?;
         self.publish_command_replicas(replicas);

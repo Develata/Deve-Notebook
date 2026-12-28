@@ -63,6 +63,36 @@ pub fn run(store: &mut Store, frames: &[Signed], clock: Clock<'_>) {
     }
 }
 
+#[test]
+fn folder_wakes_pending() {
+    use super::{cases, persistent::Directory, support::World};
+    let dir = Directory::new();
+    let mut store = cases::create(&dir.0, Default::default());
+    let w = World::build();
+    store.deliver(&frame(w.get("tX")), &|| None).unwrap();
+    store.deliver(&frame(w.get("g1")), &|| None).unwrap();
+    run(&mut store, std::slice::from_ref(w.get("c0")), &|| None);
+    assert_eq!(store.pending_usage().unwrap().rows, 1);
+    let ops = std::slice::from_ref(w.get("t0"));
+    let outcome = store
+        .write_folder(&|| None, |_, _, changes| {
+            let bytes = b"saved";
+            changes.set(
+                (NodeId([1; 32]), Fingerprint::of(bytes).hash),
+                &Kept(bytes.to_vec()),
+            )?;
+            Ok(Write::Entry {
+                plan: Plan(ops),
+                frame_budget: u64::MAX,
+                value: (),
+            })
+        })
+        .unwrap();
+    assert!(matches!(outcome,Outcome::Done((),Some(c)) if c.admissions.len()==2));
+    assert_eq!(store.pending_usage().unwrap(), store::Pending::default());
+    assert!(store.table_rows("pending_frames").unwrap().is_empty());
+}
+
 pub fn wires(ops: &[Signed]) -> Vec<Vec<u8>> {
     ops.iter().map(frame).collect()
 }

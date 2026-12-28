@@ -23,6 +23,17 @@ fn bits(mask: &Bytes, n: usize) -> Result<()> {
     require(mask.0.len() == n.div_ceil(8) && (n.is_multiple_of(8) || mask.0[n / 8] >> (n % 8) == 0))
 }
 
+/// A lost transport carries no protocol verdict.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    /// The link ended or the transport failed.
+    #[error(transparent)]
+    Transport(#[from] crate::transport::Error),
+    /// A wire violation or deadline, if authority still permits reporting it.
+    #[error("sync abort: {0:?}")]
+    Abort(Abort),
+}
+
 /// Upgraded peer byte stream. Admission and reading while a write is
 /// pending belong to the driver. Only text messages carry pushes.
 pub struct Socket<S>(crate::transport::Socket<S>);
@@ -46,6 +57,10 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
         }
         self.0.text(push.to_json())
     }
+    /// Send an empty WebSocket ping. Flush it like a data write.
+    pub fn ping(&mut self) -> std::result::Result<(), crate::transport::Error> {
+        self.0.ping()
+    }
     /// Flush with the transport deadline. Keep polling reads during this wait.
     pub fn poll_flush(
         &mut self,
@@ -57,12 +72,15 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
         r
     }
     /// Poll alongside poll_flush so a full outgoing socket cannot hide Credit.
-    pub fn poll_read(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<Push>> {
+    pub fn poll_read(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::result::Result<Push, ReadError>> {
         use crate::transport::{Error, Event};
         use std::task::Poll;
         let error = |e| match e {
-            Error::Timeout(_) => Abort::Timeout,
-            _ => Abort::Protocol,
+            Error::Timeout(_) => ReadError::Abort(Abort::Timeout),
+            e => ReadError::Transport(e),
         };
         self.0.check().map_err(error)?;
         self.0.reading(true).map_err(error)?;
@@ -71,14 +89,15 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
         match std::task::ready!(event).map_err(error)? {
             Event::Text(t) => {
                 self.0.reading(false).map_err(error)?;
-                Poll::Ready(Push::parse(&t))
+                Poll::Ready(Push::parse(&t).map_err(ReadError::Abort))
             }
             Event::Control => {
                 cx.waker().wake_by_ref();
                 Poll::Pending
             }
-            Event::TooLarge => Poll::Ready(Err(Abort::Limit)),
-            _ => Poll::Ready(Err(Abort::Protocol)),
+            Event::PeerClose => Poll::Ready(Err(Error::Closed.into())),
+            Event::TooLarge => Poll::Ready(Err(ReadError::Abort(Abort::Limit))),
+            _ => Poll::Ready(Err(ReadError::Abort(Abort::Protocol))),
         }
     }
 }
@@ -157,7 +176,8 @@ impl<S: Scratch> Lane<S> {
         self.follow && matches!(self.step, Step::Plan)
     }
 
-    /// One cumulative credit for everything staged from the other end.
+    /// Covers **everything received** from the other end. Call only after
+    /// all of it is staged, including the latest validated Part.
     /// Hand it off via send before sending more data.
     pub fn credit(&self, by: &EndPoint) -> Option<Push> {
         let w = &self.windows[usize::from(*by == self.source)];
@@ -253,10 +273,22 @@ impl<S: Scratch> Lane<S> {
                     (
                         Step::Plan,
                         Body::Plan {
-                            position, pages, ..
+                            position,
+                            pages,
+                            slots,
+                            skipped_versions,
+                            ..
                         },
                     ) => {
-                        require(self.follow || self.search.work || *pages == 0)?;
+                        if !self.follow {
+                            require(self.search.missing != 0 || *pages == 0)?;
+                            // Negatives are distinct and outside the closure of positives.
+                            // Even a recorded or deferred original occupies an offer slot.
+                            require(
+                                *slots >= self.search.missing
+                                    || skipped_versions.0.iter().any(|&b| b != 0),
+                            )?;
+                        }
                         let old = self.position.as_ref().ok_or(Abort::Protocol)?;
                         require(if self.follow {
                             position.generation == old.generation && position.number > old.number
@@ -316,7 +348,7 @@ mod tests {
                     crate::transport::Socket::upgrade(b, &limits, true),
                 )
                 .await;
-                assert!(matches!(peer, Err(crate::transport::Error::Subprotocol)));
+                assert!(peer.err().unwrap().to_string().contains("deve.sync.v1"));
                 assert!(local.is_err());
             });
     }

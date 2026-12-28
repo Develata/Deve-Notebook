@@ -17,6 +17,32 @@ use super::reference_crate::Ledger as Reference;
 pub const NO_TIME: &dyn Fn() -> Option<u64> = &|| None;
 static NEXT_DIR: AtomicUsize = AtomicUsize::new(0);
 
+// Recompute from the plain ledger on each offer, independent of the
+// store's delta accounting and its resident revocation index.
+pub fn peer_offer(
+    reference: &mut Reference,
+    frame: &[u8],
+    cap: deve_ledger::store::Pending,
+) -> Option<Response> {
+    let mut trial = reference.clone();
+    let outcome = trial.deliver(frame);
+    if matches!(outcome,Response::New(s) if s!=State::Admitted) {
+        let mut rows = 0;
+        let mut bytes = 0;
+        for (id, state) in trial.ops() {
+            if state != State::Admitted {
+                rows += 1;
+                bytes += trial.kept_body(&id).unwrap().len() as u64 + 68;
+            }
+        }
+        if rows > cap.rows || bytes > cap.bytes {
+            return None;
+        }
+    }
+    *reference = trial;
+    Some(outcome)
+}
+
 pub struct Directory(pub PathBuf);
 
 impl Directory {
@@ -158,6 +184,63 @@ impl<const REPLICA_BUDGET: u64> Pair<REPLICA_BUDGET> {
         assert_eq!(got, expected);
         self.check_step(before);
         got
+    }
+
+    pub fn peer(
+        &mut self,
+        frames: &[&[u8]],
+        cap: deve_ledger::store::Pending,
+        limit: usize,
+    ) -> usize {
+        use deve_ledger::store::{DeliverySliceLimits, PeerFrame};
+        self.ensure_store();
+        let before = self.commit_input();
+        let inputs = frames
+            .iter()
+            .map(|wire| PeerFrame {
+                wire,
+                received: None,
+            })
+            .collect::<Vec<_>>();
+        let result = self
+            .store
+            .as_mut()
+            .unwrap()
+            .deliver_peer_slice(
+                &inputs,
+                cap,
+                DeliverySliceLimits {
+                    frames: limit,
+                    ..Default::default()
+                },
+                NO_TIME,
+            )
+            .unwrap();
+        assert!((1..=limit.min(frames.len())).contains(&result.consumed));
+        assert_eq!(result.slots.len(), result.consumed);
+        for (&frame, slot) in frames.iter().zip(result.slots) {
+            assert_eq!(slot, peer_offer(&mut self.reference, frame, cap));
+            if slot.is_some()
+                && let Ok(parsed) = deve_ledger::parse_frame(frame)
+                && let Ok(decoded) = deve_ledger::decode_body_with_rules1_grammar(parsed.body)
+            {
+                self.branches.insert(decoded.op.branch);
+            }
+        }
+        let ids = &self.admissions()[before.0..];
+        assert_eq!(result.commit.is_some(), !ids.is_empty());
+        assert_eq!(
+            result
+                .commit
+                .iter()
+                .flat_map(|c| c.admissions.iter().map(|a| a.id))
+                .collect::<Vec<_>>(),
+            ids.iter().map(|(_, id)| *id).collect::<Vec<_>>()
+        );
+        self.compare_derived();
+        self.check_step(before);
+        self.compare_derived();
+        result.consumed
     }
 
     pub fn set_capacity_limit(&mut self, first_illegal: usize) {
@@ -415,6 +498,13 @@ pub fn compare_ledger(
         }
     }
     assert_eq!(store.table_rows("pending_frames").unwrap(), pending);
+    assert_eq!(
+        persistent.pending_usage().unwrap(),
+        deve_ledger::store::Pending {
+            rows: pending.len() as u64,
+            bytes: pending.iter().map(|(_, v)| v.len() as u64 - 1).sum()
+        }
+    );
     for doc in docs {
         assert_eq!(persistent.is_held(&doc).unwrap(), reference.is_held(&doc));
         assert_eq!(store.text(&doc).unwrap(), reference.text(&doc));

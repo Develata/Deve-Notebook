@@ -127,6 +127,8 @@ fn delivery_commit_error_latches_the_store() {
         limits: options.limits,
         budget: options.delivery,
         retained_delivery_bytes: 0,
+        pool: Default::default(),
+        rights: None,
         entropy: options.entropy,
         tree: MoveTree::default(),
         held: BTreeSet::new(),
