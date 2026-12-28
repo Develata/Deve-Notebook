@@ -269,6 +269,10 @@ The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startu
 
 **Order.** Each connection has its own queue and keeps its order. The thread takes one job at a time from each connection in turn, and sends a connection its next answer only when the last one has left. There are no priorities.
 
+**Phase 5-4 on the sync branch.** A [connected attempt](sync.md#host-ownership-5-4) submits at most the next visit per lane. All attempts share one place. After draining arrivals the writer remembers which runnable connections precede that place. A connection that becomes blocked leaves this set. A newly runnable front can take its ordinary turn without erasing another front's place. The writer chooses a ready attempt cyclically, alternates its ready lanes and does one bounded read or one intake slice. After each visit it drains arrivals again before rebuilding the set. Thus one continuously ready front sees at most one visit, including a visit in progress. With q earlier jobs on that connection the bound is q+1. This counts visits only.
+
+Peer intake uses the ordinary post-commit path and publishes the tip and session before returning the consumed prefix. A pending-only commit cannot advance the tip. A cancelled attempt loses its reply. An uncertain commit still stops the host. The engine never waits on a socket or comparison worker.
+
 **A queued write is settled,** even if its client is gone. Queued reads of a closed connection are dropped.
 
 **Large requests** wait in the queue as bytes and are decoded just before they are settled (`host/settle.rs`). So only one is expanded at a time.

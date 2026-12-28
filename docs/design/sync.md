@@ -11,6 +11,16 @@
 | Comparison | Both halves share one frozen cut and one follower scratch account. Jobs own their inputs until reply or cancellation. Keep offers through End and advance follow only after its checked reply. |
 | Ledger | Pending counts and committed originals. A withheld slot leaves a gap even for a waiting root revocation. Authority and product load approval remain prerequisites for product intake. |
 
+5-4 runs over an already connected test socket. Only testkit tests can supply a binding. Product authentication, proof places, same-key arbitration, dialling and status presentation await 5-5. The host log records a failed scratch preparation and local work continues. On a host without an enabled peer service only an existing runtime scratch directory needs a sweep. The store lock precedes that sweep.
+
+At 512 million bytes use §7's six followers, two incoming W grants and 4 MiB shared scratch. Reserve the serial writer's maximum input and result vectors first. Use a trial 384 MiB disk allowance for six equal 64 MiB shares, enough for multiple spill passes on small histories. Check a separate 256 million byte free-space floor before growth to leave room for local commits. These are refusal thresholds, with no claim about peak use. Scale follower count (round down), scratch and total spill linearly with the configured byte allowance clamped to 128–4096 million. Keep two page grants, fixed message bounds and the same free-space floor. No borrowing between disk shares. A small plan or rights list through 64 KiB uses private space. Above that, rights wait for both grants at once.
+
+A single on-demand thread takes up to two queued comparison steps per follower in aggregate. The engine's [one place](core.md#the-hosts-one-engine-thread) serves page selection, intake and state reads. Drop page ownership before sending the receipt. A queued or running job retains its own references until discarded or finished. On cancellation skip undispatched work and discard stale replies.
+
+Ping every 10 s. Treat 30 s of transport silence as loss even at a quiet tip or in the FIFO. Incoming bytes cannot renew the codec's partial-message deadline or the driver's required-message and assembly deadlines. Report waiting at Queued. Give writer completion no required-reply deadline. On a gap continue following and request a new attempt after both units and outstanding credit clear. The caller retains only a retry delay doubling from 1 s through 64 s. A fresh attempt compares from scratch. Report scan separately from the last clean coverage, even when a later unit is clean.
+
+Use the ledger's peer-only pending caps. A root revocation refused for lack of room remains missing and forces Incomplete. Before enabling product intake, 5-5 must decide how authority treats a withheld waiting revocation. Refuse access on uncertainty until it can be recorded and checked, including before relying on a grant in step 3. Load approval is still required.
+
 [Phase 5 §7](../work/5-sync.md) defines the exchange. [Vectors](../../experiments/sync-model/wire.jsonl)
 fix the JSON spellings. Run `python3 -B experiments/sync-model/wire.py` to reproduce them.
 One text push names the method as in §7. Data parameters include the binding, source lane,
@@ -132,7 +142,7 @@ rows while the document remains resident.
 The move tree stays resident. In `refused_moves_need_no_tree_reload`,
 50 withheld moves and a valid move in the following slice read zero log rows.
 
-At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot, a case for 5-4 to address when setting intake limits.
+At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot. The host reports a gap and requests fresh comparison as above.
 
 ## Comparison workers (5-3)
 
