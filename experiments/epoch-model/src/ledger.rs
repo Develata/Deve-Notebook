@@ -1,6 +1,7 @@
 //! Draft 2. A book is a corpus of intrinsic candidates, never the set
 //! displayed at a replica. Only signed edges can contribute to validation.
 pub mod kept;
+pub mod rounds;
 use crate::{Kind::*, replay::Hot, *};
 
 type Letters = Vec<(Char, char, u8)>;
@@ -37,6 +38,7 @@ pub struct Book {
     pub log: Vec<Op>,
     records: BTreeMap<Id, Record>,
     rights: Set,
+    servers: Set,
     order: Vec<u8>,
 }
 
@@ -274,7 +276,24 @@ impl Book {
         g
     }
 
+    pub fn server(&mut self, key: u8) -> Id {
+        let g = self.grant(key, false, 0);
+        self.servers |= bit(g);
+        g
+    }
+
+    // Admission of grants is timeless. Only the transport has a clock.
+    pub fn live(&self, v: Set, key: u8, ended: Set) -> bool {
+        ids(v & !self.hot.revoked(v) & !ended)
+            .any(|i| matches!(self.log[i].kind, Grant(k, _) if k == key))
+    }
+
     pub fn add(&mut self, op: Op) -> Result<Id, Refusal> {
+        if op.grant.is_some_and(|g| self.servers & bit(g) != 0)
+            && !matches!(op.kind, Undo(a,_) if a == op.author)
+        {
+            return Err(Refusal::Authority);
+        }
         if matches!(op.kind, Seal { .. } | Barrier | Receipt | Adopt(_)) {
             return Err(Refusal::Authority);
         }

@@ -275,3 +275,107 @@ fn old_restore_and_a_promise_with_an_omitted_head_lose_the_same_edit() {
     b.end(0, promised, a, xy).unwrap();
     assert_eq!(b.display(b.all(), 2).unwrap().late, z);
 }
+
+#[test]
+fn expired_is_local_and_revoking_one_generation_is_not_enough() {
+    let (mut b, _, xy) = setup(1);
+    let old = b.server(2);
+    let other = b.server(2);
+    let tries = Op::new(Ins(0, "xx"), xy)
+        .v2()
+        .by(2, 1)
+        .with(bit(old))
+        .under(old);
+    assert_eq!(b.add(tries), Err(Authority));
+    let a = b.ask(0, b.all(), xy).unwrap();
+    votes(&mut b, a, &[0]);
+    let w = b.all();
+    assert!(b.live(w, 2, bit(old)));
+    let ended = bit(old) | bit(other);
+    assert!(!b.live(w, 2, ended));
+    assert_eq!(b.end(0, w, a, xy), Err(MissingVotes));
+    // An already collected signature works even if a lease ends later.
+    let p = bit(b.sign(old, w, Promise(a)).unwrap());
+    assert!(b.end(0, w | p, a, xy).is_ok());
+    let r = bit(b.add(Op::new(Revoke(old), bit(old)).v2()).unwrap());
+    assert_eq!(
+        b.sign(old, w | r, Promise(a)),
+        Err(Body(Error::Unauthorized))
+    );
+    assert_eq!(b.end(0, w | r, a, xy), Err(MissingVotes));
+    let both = r | bit(b.add(Op::new(Revoke(other), bit(other)).v2()).unwrap());
+    assert!(b.end(0, w | both, a, xy).is_ok());
+}
+
+#[test]
+fn a_shared_host_must_count_each_key_and_guard_each_display() {
+    let (mut b, x, xy) = setup(2);
+    let agent = b.grant(3, false, 0);
+    let a = b.ask(0, b.all(), xy).unwrap();
+    votes(&mut b, a, &[0, 1]);
+    assert_eq!(b.end(0, b.all(), a, xy), Err(MissingVotes));
+    let z = bit(b.add(fork(x)).unwrap());
+    // Publishing the unpromised key's view on the shared display
+    // bypasses the first key's guard. Intersect them or keep views apart.
+    let guarded = b.display(b.all(), 2).unwrap().admitted;
+    let free = b.display(b.all(), 3).unwrap().admitted;
+    assert_eq!((guarded & z, free & z), (0, z));
+    votes(&mut b, a, &[agent]);
+    assert_eq!(b.end(0, b.all(), a, xy), Err(Start));
+    b.end(0, b.all(), a, x).unwrap();
+    assert_eq!(b.display(b.all(), 2).unwrap().admitted & z, z);
+}
+
+#[test]
+fn remote_settlement_can_itself_wait_on_a_promised_host() {
+    let (mut b, x, xy) = setup(2);
+    let host = b.grant(3, false, 0);
+    let a = b.ask(0, b.all(), xy).unwrap();
+    votes(&mut b, a, &[0, host]);
+    let at_host = b.all();
+    let q = bit(b.add(fork(x)).unwrap()); // durable at key 2 alone
+    assert_eq!(b.display(b.all(), 2).unwrap().admitted & q, q);
+    assert_eq!(b.display(b.all(), 3).unwrap().waiting & q, q);
+    assert_eq!(b.end(0, at_host, a, xy), Err(MissingVotes));
+    // Waiting for host admission before promising prevents a final cut.
+    // If the remote lies about settlement, the displayed ID disappears.
+    let lies = bit(b.sign(1, at_host, Promise(a)).unwrap());
+    let bad = bit(b.end(0, at_host | lies, a, xy).unwrap());
+    assert_eq!(b.display(b.all(), 2).unwrap().late, q);
+    let cancel = bit(b.end(0, at_host, a, 0).unwrap());
+    assert_eq!(b.display(at_host | q | cancel, 3).unwrap().waiting, 0);
+    assert_eq!(b.outcome(at_host | q | cancel).open, 0);
+    assert_ne!(bad, cancel);
+}
+
+#[test]
+fn regrant_transport_retries_the_original_or_returns_it_unsent() {
+    let (mut b, x, xy) = setup(2);
+    let a = b.ask(0, b.all(), xy).unwrap();
+    votes(&mut b, a, &[0]);
+    b.add(Op::new(Revoke(1), 2).v2()).unwrap();
+    b.end(0, b.all(), a, xy).unwrap();
+    let host = b.all();
+    let portable = bit(b.add(fork(xy)).unwrap());
+    let stale = bit(b.add(fork(x)).unwrap());
+    let mut outbox = portable | stale;
+    let mut receipts = 0;
+    let renewal = bit(b.grant(2, false, 0));
+    for v in [host, host | renewal, host | renewal] {
+        if !b.live(v, 2, 0) {
+            assert_eq!((outbox, receipts), (portable | stale, 0));
+            continue;
+        }
+        // D163 checks the original signer even through a different relay.
+        let d = b.display(v | outbox | receipts, 1).unwrap();
+        assert_eq!(d.late, stale);
+        let applied = d.admitted & outbox;
+        if receipts == 0 {
+            receipts |= applied; // lose the first ACK
+        } else {
+            assert_eq!(applied & !receipts, 0);
+            outbox &= !receipts;
+        }
+    }
+    assert_eq!((receipts, outbox), (portable, stale));
+}
