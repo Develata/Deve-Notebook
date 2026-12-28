@@ -1,4 +1,5 @@
 //! Finite histories. IDs are topological slots. Network order is independent.
+pub mod delivery;
 pub mod judge;
 pub mod replay;
 
