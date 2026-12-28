@@ -49,18 +49,13 @@ fn host_memory_allowance() {
     ] {
         let mut cmd = f.command(args);
         cmd.env("DEVE_MEMORY", "512MB");
-        let host = ready_command(&f, cmd);
+        let mut host = ready_command(&f, cmd);
         let log = f.log();
         assert!(
             log.contains(&format!("memory bytes={memory} source={source} ")),
             "{log}"
         );
         assert!(log.contains(&format!(" connections={slots} ")), "{log}");
-        // A client joining an existing host never applies its own allowance.
-        let mut join = f.command(&["repo", "status"]);
-        join.env("DEVE_MEMORY", "128MB");
-        let output = Running::spawn(join).output(Instant::now() + WAIT);
-        assert!(output.status.success(), "{output:?}");
         async_test(async {
             let mut held = Vec::new();
             for _ in 0..slots {
@@ -70,8 +65,19 @@ fn host_memory_allowance() {
             let mut reply = String::new();
             extra.read_to_string(&mut reply).await.unwrap();
             assert!(reply.starts_with("HTTP/1.1 503 "), "{reply}");
+            // Retiring a reservation is asynchronous. Let the real launcher
+            // retry 503 while the other clients stay. Its own 128 MB setting
+            // would allow only three connections on a new host.
+            drop(held.pop().unwrap());
+            let mut join = f.command(&["repo", "status"]);
+            join.env("DEVE_MEMORY", "128MB");
+            let output = Running::spawn(join).output(Instant::now() + WAIT);
+            assert!(output.status.success(), "{output:?}");
         });
-        stop(&f, host, libc::SIGTERM, false);
+        signal(host.child().id() as i32, libc::SIGTERM);
+        let out = host.output(Instant::now() + WAIT);
+        assert!(out.status.success(), "{out:?}");
+        f.closed();
     }
 }
 
