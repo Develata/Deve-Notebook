@@ -2,9 +2,10 @@ use epoch_model::search::manual::*;
 
 #[test]
 fn prefix_and_suffix() {
-    let c = small();
-    println!("small {c:?}");
-    assert!(c.leaves > 0);
+    let (c, versions) = small();
+    println!("small {c:?}, {versions} retained views");
+    assert_eq!((c.prefixes, c.deliveries, c.leaves), (8196, 24296, 7084));
+    assert_eq!(versions, 32662);
 }
 
 #[test]

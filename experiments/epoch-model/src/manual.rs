@@ -54,6 +54,7 @@ fn start(h: &Hot, c: Set) -> Hot {
     }
     for (i, view) in h.observe(h.all, 0).anchors {
         if let Anchor(f, None) = h.rows[&i].op.kind
+            && c & h.close(f) != 0
             && c & !h.close(f) != 0
         {
             image.saved.insert(i, view);
@@ -67,14 +68,18 @@ fn start(h: &Hot, c: Set) -> Hot {
 /// to store. The fence protocol supplying W is a separate experiment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Decision {
-    pub image: Hot,
+    image: Hot,
     id: Id,
-    record: Op,
+    pub(crate) record: Op,
     epoch: Epoch,
     previous: Option<Id>,
 }
 
 impl Decision {
+    pub fn image(&self) -> &Hot {
+        &self.image
+    }
+
     pub fn issue(r: &Replica, id: Id, c: Set) -> Option<Self> {
         let h = r.hot.as_ref()?;
         if r.rule != Rule::Manual

@@ -27,26 +27,26 @@ fn reload_without_originals_or_hidden_cells() {
     p.push(Op::new(Grant(1, false), 1)); // auth can depend on C
     p.push(Op::new(Move(None, ROOT, "doc"), 0).with(16).under(4));
     let first = p.cut(5);
-    assert_eq!(first.image.order.len(), 2);
-    assert_eq!(first.image.order[1].id, (0, 2));
-    assert!(first.image.rows[&2].targets.is_empty());
+    assert_eq!(first.image().order.len(), 2);
+    assert_eq!(first.image().order[1].id, (0, 2));
+    assert!(first.image().rows[&2].targets.is_empty());
     assert_eq!(p.trace.h().view(13).string(), "acλ");
     let frames = &p.trace.replica.local;
-    assert!(first.join(7, &first.image, frames).is_none());
-    let mut corrupt = first.image.clone();
+    assert!(first.join(7, first.image(), frames).is_none());
+    let mut corrupt = first.image().clone();
     corrupt.order[0].value = Some('z');
     assert_eq!(corrupt.view(5).string(), "zλ");
     assert!(first.join(6, &corrupt, frames).is_none());
-    corrupt = first.image.clone();
+    corrupt = first.image().clone();
     corrupt.rows.get_mut(&0).unwrap().op.author = 1;
     assert_eq!(corrupt.view(5).string(), "aλ");
     assert!(first.join(6, &corrupt, frames).is_none());
     let mut missing = frames.clone();
     missing.remove(&3);
-    assert!(first.join(6, &first.image, &missing).is_none());
+    assert!(first.join(6, first.image(), &missing).is_none());
     let mut bad = frames.clone();
     bad.get_mut(&4).unwrap().sig = 0;
-    assert!(first.join(6, &first.image, &bad).is_none());
+    assert!(first.join(6, first.image(), &bad).is_none());
     let alias = p.push(Op::new(Anchor(1, Some(1)), 64));
     assert_eq!(
         p.offer(Op::new(Anchor(1, None), 64).v2()),
@@ -68,7 +68,7 @@ fn reload_without_originals_or_hidden_cells() {
     assert_eq!(obs.anchors[&alias].string(), "abλ");
     assert_eq!(obs.main.tree[&5].1, "doc");
     assert!(!first.install(&mut p.trace.replica, true));
-    assert_eq!(second.image.view(second.image.all).string(), "acλ!");
+    assert_eq!(second.image().view(second.image().all).string(), "acλ!");
 }
 
 #[test]
@@ -209,4 +209,132 @@ fn bytes_do_not_round_up() {
         Op::new(Grant(1, true), 1),
     ]);
     assert_eq!(latest(&proposal, 0, 1), None);
+}
+
+#[test]
+fn delayed_parent_and_decision_arrive_in_either_order() {
+    // A peer can have an entire signed suffix parked when the current
+    // decision is installed. Rebuilding the start must wake it exactly once.
+    for early in [false, true] {
+        let mut p = Pair::default();
+        p.push(Op::new(Ins(0, "a"), 0));
+        let child = Op::new(Ins(1, "b"), 1).with(2).v2();
+        if early {
+            p.cut_with(1, &[child]);
+            assert_eq!(p.deliver(2), Duplicate(Applied));
+        } else {
+            p.cut(1);
+            p.push(child);
+        }
+        assert_eq!(p.trace.replica.read().unwrap().main.string(), "ab");
+    }
+}
+
+#[test]
+fn missing_suffix_and_old_range_have_distinct_answers() {
+    let mut p = Pair::default();
+    p.push(Op::new(Ins(0, "λ"), 0).by(2, 1));
+    p.push(Op::new(Del(0, 1), 1));
+    let start = p.cut(3);
+    let old = Op::new(Undo(1, 1), 2);
+    // If W had included this control, a critical-only cut would lose λ.
+    let mut broken = start.image().clone();
+    broken.add(2, old).unwrap();
+    let raw = history(&[p.trace.log[0], p.trace.log[1], old]);
+    assert_eq!(broken.view(7).string(), "");
+    assert_eq!(raw.view(7).text, [((0, 0), 'λ', 2)]);
+    assert_ne!(broken.view(7), raw.view(7));
+    assert_eq!(crossing(&raw, 3), 4);
+    let invalid = Op::new(Del(1, 1), 1);
+    let mut v1 = history(&p.trace.log[..2]);
+    assert_eq!(v1.add(3, invalid), Err(Error::Range));
+    assert_eq!(p.offer(invalid), New(Pending));
+    assert_eq!(p.offer(old), New(Pending));
+    assert_eq!(p.offer(old.with(4).v2()), New(Rejected(Error::EmptyUndo)));
+    // A grant can reach the decision. Control filtering must follow it.
+    p.push(Op::new(Grant(1, false), 4).v2());
+    assert_eq!(
+        p.offer(old.with(64).v2().under(6)),
+        New(Rejected(Error::EmptyUndo))
+    );
+    assert_eq!(
+        p.offer(old.with(64).under(6)),
+        New(Rejected(Error::Version))
+    );
+    assert_eq!(p.offer(Op::new(Ins(0, "n"), 2).with(64).v2()), New(Applied));
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "n");
+}
+
+#[test]
+fn old_tree_and_hidden_proposal_remain_owned() {
+    // History 3. No floor on moves. Even an old parent reached across
+    // a cut can win or lose only by the original move ordering.
+    let mut p = Pair::default();
+    p.push(Op::new(Move(None, ROOT, "new"), 0));
+    p.push(Op::new(Move(Some(0), ROOT, "two"), 1));
+    p.push(Op::new(Move(Some(0), ROOT, "sealed"), 2));
+    p.push(Op::new(Ins(0, "ab"), 0));
+    p.push(Op::new(Ins(0, "X"), 8));
+    p.cut(24);
+    p.push(Op::new(Move(Some(0), ROOT, "low"), 1).with(32).v2());
+    assert_eq!(p.offer(Op::new(Del(1, 1), 8).with(32).v2()), New(Pending));
+    assert_eq!(p.trace.replica.read().unwrap().main.tree[&0].1, "sealed");
+    // History 8. The next cut cannot subsume a proposal, even behind
+    // an authorization edge, while a reuse can still expose its source.
+    p.push(Op::new(Ins(0, "p"), 16).by(2, 1).proposal().with(32).v2());
+    p.push(Op::new(Grant(1, true), 256).v2());
+    p.push(Op::new(Ins(0, "q"), 16).with(32).v2());
+    assert!(Decision::issue(&p.full, 11, 24 | bit(10)).is_none());
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "qXab");
+    p.push(Op::new(Adopt(8), 512));
+    assert_eq!(
+        p.trace.replica.read().unwrap().main.text[0],
+        ((8, 0), 'p', 2)
+    );
+}
+
+#[test]
+fn ordinary_input_cannot_install_a_cut() {
+    let mut p = Pair::default();
+    p.push(Op::new(Ins(0, "x"), 0));
+    let fake = Op::new(Seal { cut: 1, horizon: 1 }, 1);
+    assert_eq!(p.offer(fake), New(Rejected(Error::Unauthorized)));
+    assert_eq!(p.offer(fake.by(0, 0)), New(Rejected(Error::Unauthorized)));
+    p.trace.replica.fork = 6;
+    assert!(Decision::issue(&p.trace.replica, 3, 1).is_none());
+    assert!(p.trace.replica.fetch(0).is_some());
+}
+
+#[test]
+fn parallel_deletes_and_frozen_effects() {
+    let mut p = Pair::default();
+    p.push(Op::new(Ins(0, "a"), 0));
+    p.push(Op::new(Del(0, 1), 1).by(1, 2));
+    p.push(Op::new(Del(0, 1), 1).by(2, 2));
+    assert_eq!(latest(p.trace.h(), 0, 3), Some(1));
+    p.cut(1);
+    p.push(Op::new(Undo(2, 2), 6).with(8).v2());
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "");
+    p.push(Op::new(Undo(1, 2), 16).v2());
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "a");
+    p.cut(7 | 16 | 32);
+    let obs = p.trace.replica.read().unwrap();
+    assert_eq!(obs.main.undone[&1], 32);
+    assert_eq!(obs.main.undone[&2], 16);
+    let both = Op::new(Revert(48), 32).with(64).v2();
+    assert_eq!(p.offer(both), New(Rejected(Error::InvalidRevert)));
+}
+
+#[test]
+fn count_one_paper_layout() {
+    // Group admitted MAIN rows by document. Signer, author, grant and
+    // both exact edge lists remain. Charge scalar origins separately.
+    let header = 32 + 2 + 1 + 3 * 32 + 16 + 2 * 4;
+    let edges = 2 * 32;
+    let old = 41 + 1 + 4 + 141 + 32 + 32 + edges + 8 + 64;
+    let kept = header + edges;
+    let one = 32 + 4 + 1;
+    assert_eq!((old + 1, kept, kept + one), (388, 219, 256));
+    // No saving guarantee even before anchors or requests.
+    assert!(kept + 5 * one > old + 5);
 }

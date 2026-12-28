@@ -22,6 +22,22 @@ impl Default for Pair {
 impl Pair {
     pub fn compare(&mut self) {
         self.trace.compare();
+        if let Some(m) = self.full.epoch.last {
+            // A bad admission common to the two arms can agree with
+            // itself. Inspect original edges as well as the resulting view.
+            let log = &self.trace.log;
+            let c = self.full.epoch.horizon;
+            let w = judge::ancestors(log, log[m].deps(), false);
+            assert_eq!(w, self.full.epoch.cut);
+            for i in ids(self.full.valid() & !c) {
+                if log[i].dag == Dag::Text {
+                    assert_eq!(c & !judge::ancestors(log, log[i].parents, true), 0);
+                    if w & bit(i) == 0 {
+                        assert_ne!(judge::ancestors(log, log[i].deps(), false) & bit(m), 0);
+                    }
+                }
+            }
+        }
         assert_eq!(self.full.states, self.trace.replica.states);
         assert_eq!(self.full.read(), self.trace.replica.read());
         let cut = self.full.epoch.horizon;
@@ -56,16 +72,27 @@ impl Pair {
     }
 
     pub fn cut(&mut self, c: Set) -> Decision {
+        self.cut_with(c, &[])
+    }
+
+    pub fn cut_with(&mut self, c: Set, early: &[Op]) -> Decision {
         let id = self.trace.log.len();
         let d = Decision::issue(&self.full, id, c).unwrap();
+        self.trace.log.push(d.record);
+        for op in early {
+            assert_eq!(self.offer(*op), Reply::New(State::Parked));
+        }
         let r = &mut self.trace.replica;
         assert!(d.install(r, true));
         assert!(d.install(&mut self.full, false));
-        self.trace.log.push(r.local[&id].op);
-        let mut fresh = d.join(id, &d.image, &r.local).unwrap();
-        // A joining peer does not inherit local request or waiting tables.
-        assert_eq!(fresh.hot, r.hot);
+        let mut fresh = d.join(id, d.image(), &r.local).unwrap();
+        // Installing can release parked children of the decision. Give
+        // the new member those same admissions before comparing.
         assert_eq!(fresh.read().unwrap().waiting, 0);
+        for i in ids(r.valid() & !fresh.valid()) {
+            assert_eq!(fresh.receive(i, r.local[&i]), Reply::New(State::Applied));
+        }
+        assert_eq!(fresh.hot, r.hot);
         self.compare();
         d
     }
@@ -111,7 +138,8 @@ fn extensions(p: &Pair) -> Vec<Op> {
     ops
 }
 
-pub fn small() -> Counts {
+pub fn small() -> (Counts, usize) {
+    let mut versions = 0;
     let mut count = Counts::default();
     for (kind, parent) in [
         (Ins(0, "x"), 0),
@@ -155,6 +183,8 @@ pub fn small() -> Counts {
                     count.edge();
                     assert_eq!(next.trace.replica.states, reverse.trace.replica.states);
                     assert_eq!(next.trace.replica.hot, reverse.trace.replica.hot);
+                    versions += judge::retained_versions(&next.trace.log, next.trace.h(), c);
+                    assert!(versions <= 200_000);
                     if result == Reply::New(State::Applied) {
                         next.cut(text(&next));
                         count.leaves += 1;
@@ -163,7 +193,7 @@ pub fn small() -> Counts {
             }
         }
     }
-    count
+    (count, versions)
 }
 
 pub fn deliveries(n: usize) -> Counts {

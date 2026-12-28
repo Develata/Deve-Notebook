@@ -142,7 +142,7 @@ impl Review {
         }
         // Even a lost ACK can be reconciled for a pruned ID. Missing,
         // parked and ambiguous requests cannot be promoted by this path.
-        let result = match self.pair.full.states.get(&source)? {
+        let result = match self.pair.trace.replica.states.get(&source)? {
             Applied => Some(source),
             Pending => replacement.map(|o| self.pair.push(o)),
             _ => return None,
