@@ -73,3 +73,31 @@ The receiving driver reserves `Assembly` at Direct or Want for a nonempty select
 Stage each validated Part before credit. Verify all original IDs via `finish` and pass the charged
 `Frames` to the writer. Emit receipts only on durable results. The lane checks the transcript,
 including sticky gaps. It cannot infer ledger answers, membership or the truth of an offered timestamp.
+
+## What a refusal reads
+
+The ledger test `refusals_reload` counts log rows read during one slice of
+50 distinct edits following 200 admitted edits on one document. The pool
+either has room or accepts no pending growth. With room the store keeps
+the rejection or hold. At the cap all 50 slots return `None`.
+
+| Starting replica | Edit | Full before | Full after | Room before and after |
+|---|---|---:|---:|---:|
+| Cold | Out of range | 10,000 | 200 | 200 |
+| Resident | Out of range | 0 | 0 | 0 |
+| Cold | Over capacity | 10,000 | 200 | 200 |
+| Resident | Over capacity | 10,000 | 0 | 0 |
+
+The slice keeps a cold load in the ordinary working set until it ends.
+Only a kept use earns publication. A resident hit on a withheld edit returns
+at its old position. The next slice pays for a cold document again.
+The kernel can leave spare capacity after a rejected walk, and a store
+limit can refuse an edit after the kernel applied it. At the cap we judge
+on one temporary copy at a time and adopt it only on admission. This costs
+a replica copy per text judgment there, preserves the original charge on
+refusal and avoids decoding and replaying history. Include that copy and
+the working set in peak memory estimates. The resident byte budget still
+applies at publication. These counts measure log work only.
+
+The move tree stays resident. In `refused_moves_need_no_tree_reload`,
+50 withheld moves and a valid move in the following slice read zero log rows.

@@ -40,12 +40,11 @@ impl Hot {
     /// Undo a take without treating a withheld frame as a cache hit.
     pub(super) fn restore(&mut self, doc: DocId, position: u128, text: Text) {
         let charge = text.charge();
-        // A cold replay can choose different allocation sizes.
-        if charge <= self.budget - self.bytes {
-            self.bytes += charge;
-            self.by_doc.insert(doc, position);
-            self.by_use.insert(position, (doc, charge, Box::new(text)));
-        }
+        // The exact allocation just taken, with no intervening publication.
+        debug_assert!(charge <= self.budget - self.bytes);
+        self.bytes += charge;
+        self.by_doc.insert(doc, position);
+        self.by_use.insert(position, (doc, charge, Box::new(text)));
     }
 
     pub(super) fn take(&mut self, doc: DocId) -> Option<Text> {
@@ -96,7 +95,8 @@ impl Hot {
 #[derive(Default)]
 pub(super) struct WorkingText {
     pub(super) text: Option<Text>,
-    pub(super) last_use: usize,
+    // None until a frame that is kept uses this replica.
+    pub(super) last_use: Option<usize>,
     pub(super) applied: bool,
 }
 
@@ -108,10 +108,8 @@ impl ReturnedText {
         let mut entries: Vec<_> = docs
             .into_iter()
             .filter_map(|(doc, entry)| {
-                (keep_applied || !entry.applied)
-                    .then_some(entry.text)
-                    .flatten()
-                    .map(|text| (entry.last_use, doc, text))
+                let last = entry.last_use?;
+                (keep_applied || !entry.applied).then_some((last, doc, entry.text?))
             })
             .collect();
         entries.sort_unstable_by_key(|(last_use, _, _)| *last_use);

@@ -232,20 +232,8 @@ impl<'a, 'db> Engine<'a, 'db> {
         }
         let received = clock();
         let full = caps.is_some_and(|cap| !self.settings.pool.usage.fits(wire.len(), cap));
-        let uses = self.text_uses;
-        let prior = match op.target {
-            Target::Doc(doc) if full => Some((
-                doc,
-                self.docs.get(&doc).map(|w| w.last_use),
-                self.hot.position(doc),
-            )),
-            _ => None,
-        };
-        let (state, level) = self.judge(id, &op, grant)?;
+        let (state, level) = self.judge(id, &op, grant, full)?;
         if full && state != State::Admitted {
-            if let Some((doc, last, position)) = prior.filter(|_| self.text_uses != uses) {
-                self.undo_lookup(doc, last, position)?;
-            }
             return Ok(None);
         }
         self.changed = true;
@@ -276,34 +264,6 @@ impl<'a, 'db> Engine<'a, 'db> {
         Ok(Some(Response::New(state)))
     }
 
-    // A capacity refusal can discard a mutated text. Restore only a
-    // pre-existing replica, including earlier admissions of this slice.
-    fn undo_lookup(
-        &mut self,
-        doc: DocId,
-        last: Option<usize>,
-        position: Option<u128>,
-    ) -> Result<()> {
-        let Some(mut working) = self.docs.remove(&doc) else {
-            return Ok(());
-        };
-        if last.is_none() && position.is_none() {
-            return Ok(());
-        }
-        let text = match working.text.take() {
-            Some(t) => t,
-            None => load_text(&self.rows, self.settings.versions, doc)?,
-        };
-        if let Some(last) = last {
-            working.last_use = last;
-            working.text = Some(text);
-            self.docs.insert(doc, working);
-        } else if let Some(position) = position {
-            self.hot.restore(doc, position, text);
-        }
-        Ok(())
-    }
-
     fn install_hold(&mut self, op: &Op, state: State) -> Result<()> {
         // DependsOnHeld can cross documents and does not exhaust this one.
         if let (Target::Doc(doc), State::Held(Hold::CapacityExceeded)) = (op.target, state)
@@ -324,6 +284,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         id: OpId,
         op: &Op,
         grant: Option<&GrantCache>,
+        full: bool,
     ) -> Result<(State, Option<Level>)> {
         #[cfg(feature = "testkit")]
         let _phase = Point::JudgmentBegin.enter();
@@ -394,8 +355,12 @@ impl<'a, 'db> Engine<'a, 'db> {
                     return Ok((State::Held(Hold::CapacityExceeded), None));
                 }
                 let working = self.docs.entry(doc).or_default();
+                let mut position = None;
                 if working.text.is_none() {
                     let cached = if self.settings.stop.active().is_ok() {
+                        if full {
+                            position = self.hot.position(doc);
+                        }
                         self.hot.take(doc)
                     } else {
                         None
@@ -414,14 +379,15 @@ impl<'a, 'db> Engine<'a, 'db> {
                         text
                     });
                 }
-                self.text_uses += 1;
-                working.last_use = self.text_uses;
                 let text = working.text.as_mut().expect("loaded text");
                 let event = text_event(id, op)?;
                 let past = IndexedReplayPast::new(&self.rows, op);
                 #[cfg(feature = "store-metrics")]
                 let mut changes = observed.then(Vec::new);
-                let applied = text.apply_checked(
+                // A rejected walk can grow spare capacity, changing later
+                // evictions. Keep the original allocations until admission.
+                let mut trial = full.then(|| text.clone());
+                let applied = trial.as_mut().unwrap_or(text).apply_checked(
                     &event,
                     self.settings.limits,
                     past,
@@ -430,8 +396,24 @@ impl<'a, 'db> Engine<'a, 'db> {
                     #[cfg(feature = "store-metrics")]
                     changes.as_mut(),
                 )?;
+                if full && applied.is_err() {
+                    // A hit goes straight back to its old position. A miss
+                    // stays in this slice, with no new publication or use.
+                    if let Some(position) = position {
+                        self.hot
+                            .restore(doc, position, working.text.take().expect("hit"));
+                    }
+                } else {
+                    if let Some(trial) = trial {
+                        *text = trial;
+                    }
+                    self.text_uses += 1;
+                    working.last_use = Some(self.text_uses);
+                }
                 if matches!(applied, Err(ReplayError::CapacityExceeded(_))) {
-                    working.text = None;
+                    if !full {
+                        working.text = None;
+                    }
                     return Ok((State::Held(Hold::CapacityExceeded), None));
                 }
                 if applied.is_ok() {
@@ -548,7 +530,7 @@ impl<'a, 'db> Engine<'a, 'db> {
                 return Err(StoreError::StoreCorrupt("pending OpId"));
             }
             let op = &decoded.op;
-            let (state, level) = self.judge(id, op, grant)?;
+            let (state, level) = self.judge(id, op, grant, false)?;
             self.install_hold(op, state)?;
             if state == record.state {
                 continue;
@@ -712,6 +694,7 @@ pub(super) fn project_admission(
     Ok(())
 }
 
+#[derive(Clone)]
 pub(super) struct Text {
     pub(super) replica: EgWalkerText,
     totals: Limits,
