@@ -154,12 +154,18 @@ impl Opening {
         }
     }
 
+    pub(super) fn warn(&mut self) {
+        self.warning_shown = false;
+        self.panel.damage(PanelId::Status);
+    }
     pub(super) fn confirming(&self) -> bool {
         self.leave_by.is_none()
             && self.closing.is_none()
             && self.editor.as_ref().is_some_and(|e| {
                 (self.warned.is_some() && self.warned == outstanding(e))
-                    || (e.closed().is_some() && self.lost.is_some() && !self.lost_on_close)
+                    || (self.lost.is_some()
+                        && !self.lost_on_close
+                        && (!self.warning_shown || e.closed().is_some()))
             })
     }
 
@@ -169,7 +175,7 @@ impl Opening {
             self.lost = Some(reason);
             let leaving = self.leave_by.take().is_some();
             self.lost_on_close = e.closed().is_some() && !leaving;
-            self.warning_shown = false;
+            self.warn();
             if leaving {
                 self.effect = Some(Effect::Stay);
             }
@@ -177,7 +183,12 @@ impl Opening {
         let gate = self.gate();
         self.panel.writable = gate.is_ok();
         let e = self.editor.as_ref().unwrap();
-        let message = if self.confirming() || self.lost_on_close {
+        let message = if let Some(reason) = &self.lost
+            && !self.warning_shown
+            && e.closed().is_none()
+        {
+            status::lost(self.lang, reason)
+        } else if self.confirming() || self.lost_on_close {
             match gate {
                 Err(reason) => status::ended(self.lang, &reason),
                 Ok(()) => msg::status::unconfirmed(self.lang).into(),

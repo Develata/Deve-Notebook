@@ -1,6 +1,8 @@
 //! One window, a tree and document tabs. The application owns time and presentation.
 #![forbid(unsafe_code)]
 mod commands;
+#[cfg(test)]
+mod history_tests;
 pub use commands::Command;
 use commands::send;
 mod catalogue;
@@ -905,8 +907,7 @@ impl Opening {
             || pending.is_some() && (self.warned != pending || !self.warning_shown)
         {
             self.warned = pending;
-            self.warning_shown = false;
-            self.panel.damage(PanelId::Status);
+            self.warn();
             self.say();
             self.effect = Some(Effect::Stay);
             return;
