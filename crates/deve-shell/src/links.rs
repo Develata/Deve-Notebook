@@ -231,11 +231,24 @@ impl Shell {
     pub(super) fn jump(&mut self, offset: usize) {
         let o = &mut self.active;
         o.panel.in_right = false;
-        if o.panel.mode != Mode::Preview
-            && let Some(e) = &mut o.editor
-            && let Ok(p) = e.view().pos_of(deve_editor::Byte(offset))
-        {
-            e.select(o.now, deve_editor::Selection::caret(p));
+        let Some(mut place) = o
+            .editor
+            .as_ref()
+            .and_then(|e| e.view().pos_of(deve_editor::Byte(offset)).ok())
+            .map(deve_editor::Selection::caret)
+        else {
+            return;
+        };
+        let step = o.end_input();
+        let Some(e) = &mut o.editor else { return };
+        if let Some(step) = step {
+            place = place.carried(&step, e.view());
+        }
+        let Ok(deve_editor::Byte(offset)) = e.view().byte_of(place.head) else {
+            return;
+        };
+        if o.panel.mode != Mode::Preview {
+            e.select(o.now, place);
             o.flush();
         }
         o.refresh(
@@ -343,4 +356,96 @@ fn destinations() {
     let heads: Vec<_> = doc.outline().collect();
     assert_eq!(heading(&heads, "a-中-1"), Some(heads[1].range.start));
     assert_eq!(heading(&heads, "none"), None);
+}
+#[cfg(test)]
+mod jumps {
+    use super::*;
+    use crate::fixture::*;
+    use deve_editor::{Pos as P, Selection};
+    fn link_at(s: &mut Shell, nth: usize) -> (f32, f32) {
+        let r = s.panels()[0].frame.unwrap();
+        let mut seen: Vec<std::ops::Range<usize>> = vec![];
+        for dy in (0..500).step_by(4) {
+            for dx in (0..600).step_by(3) {
+                let (x, y) = (r.x + dx as f32, r.y + dy as f32);
+                if let Some(h) = s.hit_link(x, y)
+                    && !seen.contains(&h.range)
+                {
+                    if seen.len() == nth {
+                        return (x, y);
+                    }
+                    seen.push(h.range)
+                }
+            }
+        }
+        panic!("no link")
+    }
+    const TEXT: &str = "start of text\n\n[go](#part)\n\n[other](n03)\n\n# Part\n\nend";
+
+    /// Where does a composed word land after a jump inside of the document?
+    #[test]
+    fn composition_and_jump() {
+        for way in ["fragment", "pinned", "hovered", "plain click"] {
+            window(|s| {
+                load(s, TEXT);
+                let e = s.active.editor.as_mut().unwrap();
+                e.select(0, Selection::caret(P(5)));
+                s.active.refresh(Scroll::Keep, false);
+                if way == "pinned" {
+                    s.handle(0, Event::Invoke(MenuAction::Pin));
+                }
+                let id = s.target();
+                s.input(1, id, Call::Key);
+                assert_eq!(
+                    s.input(1, id, Call::Mark("zhong".into(), 5..5, None)),
+                    Answer::Done
+                );
+                assert!(s.marked_text());
+                match way {
+                    "fragment" => {
+                        let (x, y) = link_at(s, 0);
+                        s.handle(2, Event::Hover(x, y, true));
+                        present(s, PanelId::Status);
+                        s.handle(2, Event::LinkDown(x, y, false));
+                        s.handle(2, Event::LinkUp(x, y, true));
+                    }
+                    "plain click" => {
+                        let (x, y) = link_at(s, 0);
+                        s.handle(2, Event::Press(x, y, 1, false));
+                        s.handle(2, Event::Release);
+                    }
+                    _ => {
+                        if way == "hovered" {
+                            s.handle(2, Event::Hover(276., 100., false));
+                            poll(s, 400);
+                            assert!(!s.outline.focus);
+                        }
+                        let w = s
+                            .active
+                            .panel
+                            .widgets
+                            .iter()
+                            .find(|w| w.action == Action::Heading(0))
+                            .unwrap()
+                            .rect;
+                        s.handle(500, Event::Press(w.x + 20., w.y + 5., 1, false));
+                        s.handle(500, Event::Release);
+                    }
+                }
+                assert!(!s.marked_text(), "{way}");
+                assert!(s.take_discard().is_some());
+                let e = s.active.editor.as_ref().unwrap();
+                assert_eq!(
+                    e.view().to_string(),
+                    TEXT.replacen("start", "startzhong", 1)
+                );
+                if way != "plain click" {
+                    assert!(
+                        e.view().to_string()[e.selection().head.0 as usize..].starts_with("# Part"),
+                        "{way}"
+                    );
+                }
+            })
+        }
+    }
 }

@@ -62,3 +62,31 @@ pub fn window(test: impl FnOnce(&mut Shell)) {
 pub fn poll(s: &mut Shell, t: u64) -> Option<Effect> {
     s.poll(t, &mut Context::from_waker(std::task::Waker::noop()))
 }
+pub fn load(s: &mut Shell, text: &str) {
+    let mut e = Editor::open(start(text), 0).unwrap();
+    e.take(0, HostEvent::Access(deve_editor::Access::ReadWrite));
+    s.active.input.limit = 1000;
+    s.active.editor = Some(e);
+    s.active.document = Some(
+        s.client
+            .as_ref()
+            .unwrap()
+            .open(
+                Address {
+                    doc: s.doc,
+                    branch: s.branch,
+                },
+                true,
+            )
+            .unwrap(),
+    );
+    s.active.refresh(Scroll::Keep, false);
+    s.sync_ui();
+}
+pub fn present(s: &mut Shell, layer: PanelId) {
+    let p = s.panels()[layer as usize];
+    let r = p.frame.unwrap();
+    let mut pixels = vec![0; r.width as usize * r.height as usize * 4];
+    s.draw(layer, &mut pixels, r.width as u32).unwrap();
+    s.presented(p);
+}
