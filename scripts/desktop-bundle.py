@@ -85,7 +85,33 @@ def notices(dest, crates):
     (dest / "Crates.txt").write_text("\n".join(index) + "\n")
 
 
-def assemble(app):
+def assemble(app, builder=None):
+    app.parent.mkdir(parents=True, exist_ok=True)
+    if app.exists() or app.is_symlink():
+        raise FileExistsError(app)
+    with tempfile.TemporaryDirectory(dir=app.parent) as directory:
+        staged = Path(directory) / app.name
+        (builder or build_and_check)(staged)
+        if app.exists() or app.is_symlink():
+            raise FileExistsError(app)
+        staged.rename(app)
+
+
+def check_interruption(app):
+    def interrupt(staged):
+        (staged / "Contents").mkdir(parents=True)
+        raise InterruptedError
+
+    try:
+        assemble(app, interrupt)
+    except InterruptedError:
+        if any(app.parent.iterdir()):
+            raise ValueError("Interrupted assembly left a partial application")
+    else:
+        raise ValueError("Interrupted assembly returned success")
+
+
+def build_and_check(app):
     if app.exists() or app.is_symlink():
         raise FileExistsError(app)
     crates, binaries = build()
@@ -134,6 +160,7 @@ def main():
         (ROOT / "target").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT / "target") as staging:
             app = Path(staging) / (NAME + ".app")
+            check_interruption(app)
             assemble(app)
             info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
             if (info["CFBundleIdentifier"] != "org.deve.notebook" or
