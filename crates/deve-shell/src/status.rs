@@ -9,7 +9,7 @@ pub fn printable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control()
-            || matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            || matches!(c,'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')
         {
             out.extend(c.escape_unicode());
         } else {
@@ -121,4 +121,11 @@ fn trash_before_and_after_the_client_learns_of_it() {
 #[test]
 fn names_cannot_steer_a_label() {
     assert_eq!(printable("a\u{202e}\n\t"), r"a\u{202e}\u{a}\u{9}");
+}
+#[test]
+fn invisible_separators_are_spelled() {
+    assert_eq!(
+        printable("a\u{200b}\u{2028}\u{2029}b"),
+        r"a\u{200b}\u{2028}\u{2029}b"
+    );
 }

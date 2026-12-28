@@ -1975,7 +1975,7 @@ fn stale_presentation_cannot_cancel_removing_the_preview() {
 // The CLI's output module is private. Compile just its pure conversion
 // functions so the test exercises both implementations without exporting CLI internals.
 #[test]
-fn every_scalar_agrees_with_terminal_except_line_and_tab() {
+fn every_scalar_agrees_with_terminal_except_desktop_invisibles() {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -2011,6 +2011,16 @@ fn every_scalar_agrees_with_terminal_except_line_and_tab() {
         .unwrap()
         .replace('\n', r"\u{a}")
         .replace('\t', r"\u{9}");
+    let mut expected = expected;
+    // Desktop single-line controls and link hints also spell zero-width
+    // characters and Unicode line and paragraph separators.
+    for c in ('\u{200b}'..='\u{200d}')
+        .chain('\u{2028}'..='\u{2029}')
+        .chain('\u{2060}'..='\u{206f}')
+        .chain(['\u{feff}'])
+    {
+        expected = expected.replace(c, &c.escape_unicode().to_string());
+    }
     let all: String = (char::MIN..=char::MAX).collect();
     assert!(deve_shell::printable(&all) == expected);
 }

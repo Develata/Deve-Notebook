@@ -15,8 +15,11 @@ struct Key {
     parent: Id,
     folder: bool,
     name: Rc<str>,
-    index: usize,
+    // A sparse rank lets a one-row update shift the contiguous IDs
+    // without rewriting any of their keys. Only ranks locate an ID.
+    rank: u64,
     duplicate: bool,
+    shared: bool,
 }
 // Even a cyclic collation consumes one input per output. No search relies on it.
 fn arrange(ids: &mut [Id], scratch: &mut [Id], less: &impl Fn(Id, Id) -> bool) {
@@ -42,7 +45,8 @@ fn arrange(ids: &mut [Id], scratch: &mut [Id], less: &impl Fn(Id, Id) -> bool) {
 pub(super) struct Sidebar {
     compare: Compare,
     links: BTreeMap<Id, Vec<Id>>,
-    dirty: BTreeSet<Id>,
+    // Some(n) means that the first n links are still in display order.
+    dirty: BTreeMap<Id, Option<usize>>,
     cache: Option<(Option<Id>, usize, Vec<Widget>)>,
     pub version: u64,
     rows: BTreeMap<Id, Key>,
@@ -75,15 +79,19 @@ impl Sidebar {
         }
     }
     pub(super) fn insert(&mut self, n: &Node<'_>) {
+        let ids = self.links.entry(n.parent).or_default();
+        self.dirty.entry(n.parent).or_insert(Some(ids.len()));
         let key = Key {
             parent: n.parent,
             folder: n.kind == NodeKind::Dir,
             name: Rc::from(n.name.as_ref()),
             duplicate: false,
-            index: self.links.get(&n.parent).map_or(0, Vec::len),
+            shared: false,
+            rank: ids
+                .last()
+                .map_or(0, |id| self.rows[id].rank.saturating_add(1)),
         };
-        self.links.entry(n.parent).or_default().push(n.id);
-        self.dirty.insert(n.parent);
+        ids.push(n.id);
         self.rows.insert(n.id, key);
     }
     pub fn arrange(&mut self) {
@@ -92,13 +100,11 @@ impl Sidebar {
         }
         self.version = self.version.wrapping_add(1);
         self.cache = None;
-        for parent in std::mem::take(&mut self.dirty) {
+        for (parent, sorted) in std::mem::take(&mut self.dirty) {
             let Some(ids) = self.links.get_mut(&parent) else {
                 continue;
             };
-            ids.sort_unstable();
-            let len = ids.len();
-            arrange(ids, &mut vec![Id::ROOT; len], &|i, j| {
+            let less = |i, j| {
                 let (a, b) = (&self.rows[&i], &self.rows[&j]);
                 b.folder
                     .cmp(&a.folder)
@@ -106,22 +112,76 @@ impl Sidebar {
                     .then_with(|| a.name.cmp(&b.name))
                     .then(i.cmp(&j))
                     .is_lt()
-            });
-            let mut seen = BTreeSet::new();
+            };
+            let len = ids.len();
+            if sorted == Some(len) {
+                continue;
+            }
+            if len > 1 && sorted == Some(len - 1) {
+                let id = ids[len - 1];
+                let prefix = &ids[..len - 1];
+                let at = prefix.partition_point(|&other| less(other, id));
+                let prev = at.checked_sub(1).map(|i| &self.rows[&prefix[i]]);
+                let next = prefix.get(at).map(|i| &self.rows[i]);
+                let left = prev.map_or(0, |k| k.rank);
+                let right = next.map_or(u64::MAX, |k| k.rank);
+                // Re-space a crowded gap or recompute duplicate hints
+                // across both kinds of node in the bulk path.
+                let key = &self.rows[&id];
+                let kinds = prefix.partition_point(|i| self.rows[i].folder);
+                let other = if key.folder {
+                    &prefix[kinds..]
+                } else {
+                    &prefix[..kinds]
+                };
+                let same_name = other
+                    .binary_search_by(|i| {
+                        let name = &self.rows[i].name;
+                        (self.compare)(name, &key.name).then_with(|| name.cmp(&key.name))
+                    })
+                    .is_ok();
+                if right - left > 1
+                    && !same_name
+                    && ![prev, next]
+                        .into_iter()
+                        .flatten()
+                        .any(|k| k.name == self.rows[&id].name)
+                {
+                    self.rows.get_mut(&id).unwrap().rank = left.midpoint(right);
+                    ids[at..].rotate_right(1);
+                    continue;
+                }
+            }
+            ids.sort_unstable();
+            arrange(ids, &mut vec![Id::ROOT; len], &less);
+            let stride = u64::MAX / (len as u64 + 1);
+            let mut seen = BTreeMap::new();
             for (index, id) in ids.iter().enumerate() {
                 let k = self.rows.get_mut(id).unwrap();
-                k.index = index;
-                k.duplicate = !seen.insert(k.name.clone());
+                k.rank = (index as u64 + 1) * stride;
+                let prior = seen.insert(k.name.clone(), *id);
+                k.duplicate = prior.is_some();
+                k.shared = k.duplicate;
+                if let Some(prior) = prior {
+                    self.rows.get_mut(&prior).unwrap().shared = true;
+                }
             }
         }
     }
     fn replace(&mut self, id: Id, node: Option<&Node<'_>>) {
-        if let Some(old) = self.rows.remove(&id) {
+        if let Some(key) = self.rows.get(&id) {
+            let at = self.index(key);
+            let old = self.rows.remove(&id).unwrap();
             let set = self.links.get_mut(&old.parent).unwrap();
-            self.dirty.insert(old.parent);
-            set.swap_remove(old.index);
-            if let Some(id) = set.get(old.index) {
-                self.rows.get_mut(id).unwrap().index = old.index;
+            if !self.dirty.contains_key(&old.parent) && !old.shared {
+                set.remove(at);
+                self.dirty.insert(old.parent, Some(set.len()));
+            } else {
+                self.dirty.insert(old.parent, None);
+                set.swap_remove(at);
+                if let Some(moved) = set.get(at) {
+                    self.rows.get_mut(moved).unwrap().rank = old.rank;
+                }
             }
             if set.is_empty() {
                 self.links.remove(&old.parent);
@@ -143,7 +203,7 @@ impl Sidebar {
         } else {
             self.rows.clear();
             self.links.clear();
-            self.dirty.insert(Id::ROOT);
+            self.dirty.insert(Id::ROOT, None);
             for n in t.nodes() {
                 self.insert(n)
             }
@@ -243,10 +303,13 @@ impl Sidebar {
         parts.reverse();
         parts.join(" › ")
     }
+    fn index(&self, key: &Key) -> usize {
+        self.links[&key.parent].partition_point(|id| self.rows[id].rank < key.rank)
+    }
     fn after_branch(&self, mut id: Id) -> Option<Id> {
         for _ in 0..self.rows.len() {
             let k = self.rows.get(&id)?;
-            if let Some(next) = self.links.get(&k.parent)?.get(k.index + 1) {
+            if let Some(next) = self.links.get(&k.parent)?.get(self.index(k) + 1) {
                 return Some(*next);
             }
             id = k.parent;
@@ -263,8 +326,8 @@ impl Sidebar {
             return self.after_branch(id);
         }
         let k = self.rows.get(&id)?;
-        let Some(prev) = k
-            .index
+        let Some(prev) = self
+            .index(k)
             .checked_sub(1)
             .and_then(|i| self.links[&k.parent].get(i))
         else {
@@ -460,6 +523,21 @@ mod tests {
         }
     }
     #[test]
+    fn duplicate_hints_cross_the_folder_boundary() {
+        let mut side = Sidebar::new(str::cmp);
+        let folder = node(1, Id::ROOT, NodeKind::Dir, "D");
+        let doc = node(2, Id::ROOT, NodeKind::Doc, "D");
+        side.insert(&folder);
+        side.insert(&node(3, Id::ROOT, NodeKind::Dir, "E"));
+        side.arrange();
+        side.insert(&doc);
+        side.arrange();
+        assert!(side.rows[&doc.id].duplicate);
+        side.replace(folder.id, None);
+        side.arrange();
+        assert!(!side.rows[&doc.id].duplicate);
+    }
+    #[test]
     fn repeated_frames_reuse_rows() {
         let mut side = Sidebar::new(str::cmp);
         side.insert(&node(1, Id::ROOT, NodeKind::Doc, "test"));
@@ -503,4 +581,50 @@ mod tests {
             Action::Row(node(1001, dir.id, NodeKind::Doc, "same").id)
         );
     }
+}
+#[test]
+fn one_name_costs_one_search() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    fn count(a: &str, b: &str) -> std::cmp::Ordering {
+        N.fetch_add(1, Relaxed);
+        a.cmp(b)
+    }
+    let mut side = Sidebar::new(count);
+    for i in 0..10_000u32 {
+        let mut id = [0; 32];
+        id[..4].copy_from_slice(&(i.wrapping_mul(2654435761)).to_be_bytes());
+        id[31] = 1;
+        side.insert(&Node {
+            id: Id(id),
+            parent: Id::ROOT,
+            kind: NodeKind::Doc,
+            name: format!("Page {i:05}").into(),
+        });
+    }
+    side.arrange();
+    N.store(0, Relaxed);
+    let mut id = [9; 32];
+    id[0] = 77;
+    side.insert(&Node {
+        id: Id(id),
+        parent: Id::ROOT,
+        kind: NodeKind::Doc,
+        name: "Page 04000b".into(),
+    });
+    side.arrange();
+    assert!(N.swap(0, Relaxed) <= 16);
+    let moved = Node {
+        id: Id(id),
+        parent: Id::ROOT,
+        kind: NodeKind::Doc,
+        name: "Page 09998b".into(),
+    };
+    side.replace(moved.id, Some(&moved));
+    side.arrange();
+    assert!(N.load(Relaxed) <= 16);
+    assert_eq!(
+        side.rows[&side.step(moved.id, true).unwrap()].name.as_ref(),
+        "Page 09999"
+    );
 }
