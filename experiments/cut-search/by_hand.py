@@ -146,6 +146,23 @@ def new_key(off):  # a grant by a member that has promised
     pass_on(w, b, a, d)
     return w, a
 
+def after_cut(off):  # a grant that knows nothing of a cut which its host has taken
+    w, a, b, c, x, y = common(off)
+    q = pick(w, b, x | y)
+    pass_on(w, b, a, c)
+    assert answer(w, a, 0, q) and answer(w, c, 2, q)
+    pass_on(w, a, b); pass_on(w, c, b)
+    assert decide(w, b, 1, q)
+    pass_on(w, b, a, c)
+    g = grant(w, a, 4)
+    d = Device(w, [4])
+    d.S = 1 << g | w.ops[g].L | x | w.ops[text_id(x)].L
+    renew(w, d)
+    base = d.view()[0] & w.T if not off else x  # what it has of the text
+    assert text(w, d, base); check(w, d)
+    pass_on(w, b, a, d)
+    return w, a
+
 def late_cut(off):  # the asker is removed with all promises in hand
     w, a, b, c, x, y = common(off)
     q = pick(w, b, x | y)
@@ -170,7 +187,7 @@ def late_cut(off):  # the asker is removed with all promises in hand
 
 if __name__ == "__main__":
     for play, rule in ((base, "sign-base"), (duty, "duty"), (strict, "strict"), (removed, "removed"), (later, "revoked-in-ask"),
-                       (new_key, "grant-names"), (late_cut, "removed")):
+                       (new_key, "grant-names"), (after_cut, "grant-names"), (late_cut, "removed")):
         play([])  # raises if anything is wrong
         try:
             play([rule])

@@ -1,6 +1,6 @@
 # Phase 5b: a person deletes a document's old history
 
-- **Status:** draft 4, 2026-12-29, by Claude. Draft 2 failed in the model. Draft 3 was reviewed by Gemini, with four blockers, which are worked in here. There is a proof and a random search without a failure ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Not signed, nothing is built.
+- **Status:** draft 4, 2026-12-29, by Claude. Draft 2 failed in the model. Gemini reviewed draft 3 with four blockers, and looked again at their repair with two more. All six are worked in here, the last two without a third look. There is a proof and a random search without a failure ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Not signed, nothing is built.
 - **From** D162, the [study](../research/2026-12-28-epoch-model/manual-cut.md) by Codex and its review by Claude (no blocker; its eight points are worked in here).
 - **It replaces** the epoch protocol of [epochs-v2.md](epochs-v2.md) for the first release: no archive, no receipts, no seal over the repository.
 - **It needs a new rules version** (D31), the same one as adoption or one of its own.
@@ -38,12 +38,12 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 | `Answer` | any key with a grant. It needs no further right, so a server that may add nothing can sign it | the ask | The ask is in V |
 | `Cut` | the key that asked | the ask, and "no" or a digest of all that stays ([§7](#7-what-is-deleted-and-what-stays)) | V holds the ask and no `Cut` for it. If it is not "no", **every grant in V is answered in V,** with the two exceptions below |
 
-- **A grant g is answered** when its key signed an `Answer` in whose past g was not revoked. For the key that asked, the `Cut` itself is the answer.
+- **A grant g is answered** when its key signed an `Answer` in whose past g was not revoked. For the key that asked, the `Cut` itself is the answer, in the same way.
 - **Not needed** are a grant that was revoked in the past of the *ask*, and a grant that has the ask in its own past.
 - **Every grant,** also one for proposals only: its key can write text of d too. A host signs for each agent key that it holds.
 - **"No" only ends its own ask.** Nothing else that is said here of a cut holds for it.
 - **The start of a cut** is C = S(X, V). It is not written in the cut. Everybody computes it, and nobody has to be believed. If a device comes to another digest, one of the two stores is damaged: it deletes nothing and says so.
-- **Each names everything it has.** `Ask`, `Answer` and `Cut` depend on the heads of all that the signer has taken of d and of the repository's own history. The host refuses with "too many forks" if they do not fit. So V holds everything that anybody who answered had, and nobody sends lists.
+- **Each names everything it has.** `Ask`, `Answer` and `Cut` depend on the heads of all that the signer has taken of d and of the repository's own history, and on each op of another document that names an op of d. The host refuses with "too many forks" if they do not fit. So V holds everything that anybody who answered had, and nobody sends lists.
 - **Validity reads no clock.** A key whose grants have ended, and that nobody revoked, has to answer too, or the owner revokes it.
 - **After a removal** the old ask can no longer be completed, since the removed grant was needed for it. The device on which the owner removes a grant asks anew at once, for each open ask that needs it.
 
@@ -52,10 +52,10 @@ All three are ordinary signed ops of the repository, so sync carries them and no
 Several asks can be open at once, and everybody may answer all of them. Their starts contain each other. In a version V **one** cut counts, and only its start:
 
 1. Take the cuts in V that are not "no" and have all their answers.
-2. A cut c′ *leaves out* a cut c if c, or an `Ask`, `Answer` or `Cut` in its past, is not in L(c′) and its grant is revoked in the past of the ask of c′. A cut *stands* if every cut that leaves it out is itself left out by one that stands. What this does not decide, does not stand.
-3. Of those that stand the one with the largest start counts, and of equal ones the smaller ID.
+2. A cut c′ *leaves out* another cut c if c, or an `Ask`, `Answer` or `Cut` in its past, is not in L(c′) and its grant is revoked in the past of the ask of c′. A cut *stands* if every cut that leaves it out is itself left out by one that stands. What this does not decide, does not stand.
+3. Of those that stand the one whose start has the most ops counts, and of equal ones the smaller ID.
 
-This is a function of the ops alone, and never of an earlier judgement. Members that keep the rules never see one cut leave out another that they have taken ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Point 2 is there so that all come to the same result when somebody does not. A device that has deleted a start need not compute a smaller one, which does not count anyway: X lies in what it has deleted, or no safe set of what is left goes beyond it.
+This is a function of the ops alone, and never of an earlier judgement. Members that keep the rules never see one cut leave out another that they have taken ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Point 2 is there so that all come to the same result when somebody does not. A device that has deleted a start D need not compute a smaller one, which does not count anyway. For a larger one it needs only what is left: outside of D, what an undo reaches is the same for every start inside D that its signer knew.
 
 ## 4. The rules for a device
 
@@ -63,14 +63,14 @@ A device is *bound* by an ask from its answer on, or from its first day if its g
 
 1. **What it signs while it is bound:** no text op without all of X in its base. No undo or redo whose *full* reach touches X, also where X was deleted before. No other op that names an op of X, other than a head of X. Such a request waits.
 2. **What it takes while it is bound:** everything, as today, with one exception. An op whose grant is revoked in the past of the ask waits, stored, unless it covers X and its full reach does not touch X, or it is in the past of an op by somebody who is not removed. For this it is enough that the other op is stored, even if it waits itself. An `Ask`, `Answer` or `Cut` under such a grant waits in the same way.
-3. **When the cut c counts, for an op o ∉ L(c):**
+3. **When the cut c counts, for an op o ∉ L(c).** If several cuts with this same start stand, for an op that is not in the past of all of them:
    - A text op is taken if C ⊆ R(o), and c ∈ L(o) or its full reach does not touch C. If c ∈ L(o), its reach leaves out C by definition, and a `Revert` that names an op of C is invalid.
    - An op of any kind that names an op of C directly, other than a head of C, is not taken.
    - Everything else is taken.
    - An `Ask`, `Answer` or `Cut` is not taken if its grant is revoked in the past of the ask of *any* cut that stands and does not have it in its past.
    - What is not taken is **late,** and so is all that depends on it.
-4. **An undo that is signed after a cut names the cut that counts** in its dependencies. A host that redoes several undos leaves out those of C and says so.
-5. **A grant names what its host has taken,** the open asks with it. So a new device keeps rule 1 from its first day. The owner's key signs in a program beside the host. The host takes such a grant only if it names every ask by which the host is bound. Else the program signs it anew.
+4. **After a cut c,** an undo *and a redo* name the cut that counts in their dependencies. And nothing that a device signs names an op of C, other than a head of C. A host that redoes several undos leaves out those of C and says so.
+5. **A grant names what its host has taken,** the open asks with it. So a new device keeps rule 1 from its first day. The owner's key signs in a program beside the host. The program gives it to this host and to nobody else. The host takes it only if it has in its past every open ask that the host has taken, and the cut that counts, for each document, and if it keeps rules 1 and 4 in what it names. Else the host drops it, and the program signs a new one.
 
 Rule 3 uses only o, its past and the ops of the ledger. So all who have the same ops judge alike when no ask is open, in every order of arrival. **Nothing that a member showed is taken back** if the members keep these rules: what they sign is in V, or it covers C.
 
@@ -143,11 +143,10 @@ The [note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md) has the hist
 
 **Owed before code:**
 
-- a second look by the other model family at what the four blockers changed,
-- whether a text op of another document can name an op of d. If it can, the answers have to name those heads too,
+- how a host finds the ops of other documents that name an op of d,
 - how many heads an answer names in a large repository, against the limit of an op's size,
 - the way of a waiting op through a server: sync has to offer what it only stores ([rule 2](#4-the-rules-for-a-device)),
 - a grant that the owner signed on a device that they removed afterwards: the new key does not know the ask, and nobody waits for it,
 - a crash in the middle of the deletion,
-- what a device does that has carried out a cut which then no longer stands (§8), if no other member has the history any more,
+- what a device does if a program that breaks the rules makes it need what it has deleted (§8), and no other member has it any more,
 - the facts of §7 with names, tree and repair, as tests against the full history.
