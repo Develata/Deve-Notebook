@@ -41,6 +41,14 @@ struct Hit {
     button: Button,
     confirm: bool,
 }
+// Bind the question to every line, including those outside the viewport.
+// Hit shares the underlying Row with its other lines.
+#[derive(PartialEq)]
+struct Layout {
+    lines: Vec<(String, Option<Hit>)>,
+    first: usize,
+    bounds: [f32; 5],
+}
 #[derive(Default)]
 pub(super) struct Drawer {
     pub open: bool,
@@ -49,6 +57,7 @@ pub(super) struct Drawer {
     more: bool,
     pub focus: Option<usize>,
     question: Option<Hit>,
+    layout: Option<Layout>,
     expanded: Option<std::rc::Rc<Row>>,
     current: Vec<Hit>,
     shown: Vec<Hit>,
@@ -373,7 +382,7 @@ impl Shell {
                 (m::retry(l).into(), Some(hit(Button::Retry, false))),
                 (m::copy_all(l).into(), Some(hit(Button::CopyAll, false))),
             ];
-            if asked {
+            if asked || self.kept.expanded.as_ref() == Some(&row) {
                 for word in &row.words {
                     for t in [&word.gone, &word.come] {
                         for line in t.split('\n').filter(|s| !s.is_empty()) {
@@ -427,6 +436,25 @@ impl Shell {
             }));
             (x + 9., 44., 302.)
         };
+        if d.question.is_some() {
+            let layout = Layout {
+                lines: lines.clone(),
+                first: d.first,
+                bounds: [x, top, width, p.height(), p.dimensions().2],
+            };
+            if let Some(previous) = &d.layout {
+                if previous != &layout {
+                    // Rebuild without a confirmation before publishing any hits.
+                    d.question = None;
+                    d.focus = None;
+                    return self.kept_widgets(list);
+                }
+            } else {
+                d.layout = Some(layout);
+            }
+        } else {
+            d.layout = None;
+        }
         let mut hits = vec![];
         let mut add = |name: String, hit: Option<Hit>, rect: [f32; 4], heading: bool| {
             let action = if let Some(hit) = hit {
@@ -765,6 +793,7 @@ impl Shell {
     fn kept_press(&mut self, i: usize) {
         let d = &mut self.kept;
         let question = d.question.take();
+        d.layout = None;
         d.changed = false;
         let Some(hit) = d.shown.get(i).cloned() else {
             d.changed = true;
@@ -821,7 +850,10 @@ impl Shell {
                     hit.clone(),
                     row.words[0].come.clone(),
                 ),
-                Button::Give if !hit.confirm => d.question = Some(hit),
+                Button::Give if !hit.confirm => {
+                    d.expanded = hit.row.clone();
+                    d.question = Some(hit)
+                }
                 Button::Give
                     if question
                         == Some(Hit {
@@ -1199,6 +1231,61 @@ fn recovery_leaves_status_bar_clickable() {
         assert!(!s.kept_event(&press(r.y + r.height)));
         assert!(s.kept_event(&press(r.y + r.height - 1.)));
     })
+}
+
+#[test]
+fn question_requires_same_list_and_placement() {
+    for change in 0..5 {
+        fixture::window(|s| {
+            s.active
+                .input
+                .refused
+                .extend(["first".into(), "second".into(), "third".into()]);
+            s.drawer(true);
+            press(s, Button::Discard, 0);
+            show(s);
+            let copy = s
+                .active
+                .panel
+                .widgets
+                .iter()
+                .filter(|w| w.name == m::copy(EN))
+                .nth(1)
+                .unwrap()
+                .rect;
+            match change {
+                0 => {
+                    let e = s.active.editor.as_mut().unwrap();
+                    e.insert(0, "draft").unwrap();
+                    e.give_up(0);
+                }
+                1 => s.active.input.refused.swap(1, 2),
+                2 => s.active.input.refused.push_back("last".into()),
+                3 => s.kept.first = 1,
+                _ => s.handle(0, Event::Resize(900., 600., 1.)),
+            }
+            show(s);
+            s.handle(0, Event::Press(copy.x + 10., copy.y + 10., 1, false));
+            assert!(s.active.refused().any(|w| w == "first"), "{change}");
+            assert!(!s.kept.shown.iter().any(|h| h.confirm), "{change}");
+        })
+    }
+}
+#[test]
+fn confirmation_needs_a_new_frame() {
+    for disk in [false, true] {
+        fixture::window(|s| {
+            s.active.retry = disk;
+            s.active.input.refused.push_back("first".into());
+            s.drawer(true);
+            press(s, if disk { Button::Give } else { Button::Discard }, 0);
+            let i = s.kept.current.iter().position(|h| h.confirm).unwrap();
+            s.kept_press(i);
+            assert!(!s.active.stopped);
+            assert_eq!(s.active.count_kept(), 1);
+            assert!(s.kept.question.is_none());
+        })
+    }
 }
 #[test]
 fn recovery_second_discard() {
