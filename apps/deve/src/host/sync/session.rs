@@ -57,7 +57,7 @@ impl Progress {
 #[derive(Default)]
 pub(super) struct Retry(Cell<u32>);
 impl Retry {
-    fn next(&self) -> std::time::Duration {
+    pub(super) fn next(&self) -> std::time::Duration {
         let n = self.0.get();
         self.0.set((n + 1).min(6));
         std::time::Duration::from_secs(1 << n)

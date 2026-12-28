@@ -69,6 +69,7 @@ pub(super) struct Port {
     deadlines: RefCell<std::collections::VecDeque<Instant>>,
     parked: RefCell<Option<watch::Receiver<u64>>>,
     gap: Cell<bool>,
+    completed: Cell<bool>,
 }
 impl Port {
     pub fn new(binding: Digest, source: EndPoint, repo: RepoId) -> Self {
@@ -88,6 +89,7 @@ impl Port {
             deadlines: Default::default(),
             parked: Default::default(),
             gap: Cell::new(false),
+            completed: Cell::new(false),
         }
     }
     pub fn attach(&self, cut: &Arc<Frozen>, pool: &Scratch) {
@@ -190,16 +192,17 @@ impl Port {
         }
         Ok(())
     }
-    fn accept(&self, p: Push) -> Result<()> {
-        if matches!(
-            p,
-            Push::Data {
-                body: Body::Deferred { .. },
-                ..
+    fn observe_unit(&self, push: &Push) {
+        if let Push::Data { body, .. } = push {
+            match body {
+                Body::Deferred { .. } => self.gap.set(true),
+                Body::Done { .. } => self.completed.set(true),
+                _ => {}
             }
-        ) {
-            self.gap.set(true)
         }
+    }
+    fn accept(&self, p: Push) -> Result<()> {
+        self.observe_unit(&p);
         match p {
             Push::Data { m, body, .. } => {
                 self.input.replace(Some((m, body)));
@@ -244,15 +247,7 @@ impl Port {
                 return Ok(None);
             }
             if self.checked.replace(false) || lane.send(by, &push)? {
-                if matches!(
-                    push,
-                    Push::Data {
-                        body: Body::Deferred { .. },
-                        ..
-                    }
-                ) {
-                    self.gap.set(true)
-                }
+                self.observe_unit(&push);
                 self.deadlines
                     .borrow_mut()
                     .push_back(Instant::now() + Duration::from_secs(30));
@@ -338,6 +333,9 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             return Poll::Ready(done.map(|_| Exit::Local));
         }
         let gap = ports.iter().any(|p| p.gap.get());
+        if !gap && ports.iter().all(|p| p.completed.get()) {
+            session.retry.0.set(0);
+        }
         let due = gap
             && retry
                 .get_or_insert_with(|| Box::pin(tokio::time::sleep(session.retry.next())))

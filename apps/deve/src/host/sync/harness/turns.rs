@@ -348,3 +348,33 @@ fn ready_or_queue() {
         })
     }
 }
+
+#[test]
+fn clean_pair_resets_backoff() {
+    run(async {
+        let a = Host::new(&["g1"]);
+        let b = Host::new(&["g1"]);
+        for delay in [1, 2, 4, 8, 16, 32, 64, 64] {
+            assert_eq!(a.retry.next(), Duration::from_secs(delay));
+        }
+        let (x, _) = a.session(EndPoint::Dialler, 1);
+        let follower = x.follower.clone();
+        let (y, _) = b.session(EndPoint::Acceptor, 1);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        for _ in 0..200_000 {
+            if follower.idle() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(follower.idle());
+        assert_eq!(a.retry.next(), Duration::from_secs(1));
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        a.close();
+        b.close();
+    })
+}
