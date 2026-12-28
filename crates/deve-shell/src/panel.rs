@@ -10,12 +10,18 @@ use deve_render::{
 };
 
 pub(super) const WIDGET: u64 = 1 << 62;
-// A delayed accessibility press must not authorize a replacement at the
-// same slot. Reserve 24 bits for visible controls and 37 for the picture.
-const SLOT_MASK: u64 = (1 << 24) - 1;
-fn control_id(kind: u64, generation: u64, index: usize) -> NodeId {
-    assert!(index as u64 <= SLOT_MASK);
-    NodeId(kind | ((generation << 24) & (images::IMAGE - 1)) | index as u64)
+// Each allocation is permanent for this process. The high bits classify
+// action targets, never truncate an epoch or encode a list offset.
+fn fresh(kind: u64) -> NodeId {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(3);
+    NodeId(
+        kind | NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < images::IMAGE - 1).then_some(n + 1)
+            })
+            .expect("accessibility IDs exhausted"),
+    )
 }
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
@@ -190,6 +196,9 @@ pub(super) struct Panel {
     pub layers: [LayerInfo; 10],
     pub sidebar: bool,
     pub outside: bool,
+    pub area: NodeId,
+    widget_ids: Vec<NodeId>,
+    runs: Vec<(usize, usize, NodeId)>,
     pub widgets: Vec<super::Widget>,
     pub selection: Option<Selection>,
     pub pointer_down: bool,
@@ -299,6 +308,9 @@ impl Panel {
             line: None,
             sidebar: false,
             outside: false,
+            area: fresh(0),
+            widget_ids: vec![],
+            runs: vec![],
             widgets: vec![],
             layers: [
                 PanelId::Body,
@@ -812,9 +824,11 @@ impl Panel {
             .min()
     }
 
-    pub fn tree(&self, doc: Option<&Document>) -> TreeUpdate {
+    pub fn tree(&mut self, doc: Option<&Document>) -> TreeUpdate {
         let mut window = Node::new(Role::Window);
-        window.set_children(vec![NodeId(1), NodeId(2)]);
+        let mut run_count = 0;
+        let left = self.left();
+        window.set_children(vec![self.area, NodeId(2)]);
         let mut area = Node::new(Role::MultilineTextInput);
         area.set_label(super::msg::status::document(self.lang));
         if !self.writable {
@@ -857,12 +871,21 @@ impl Panel {
                     let r = line.rect;
                     let px = |v: f32| f64::from(v * self.scale);
                     run.set_bounds(accesskit::Rect::new(
-                        px(self.left() + r.x),
+                        px(left + r.x),
                         px(TOP + r.y),
-                        px(self.left() + r.x + r.width),
+                        px(left + r.x + r.width),
                         px(TOP + r.y + r.height),
                     ));
-                    let id = NodeId(nodes.len() as u64 + 1);
+                    if self
+                        .runs
+                        .get(run_count)
+                        .is_none_or(|&(start, at, _)| (start, at) != (line.range.start, offset))
+                    {
+                        self.runs.truncate(run_count);
+                        self.runs.push((line.range.start, offset, fresh(0)));
+                    }
+                    let id = self.runs[run_count].2;
+                    run_count += 1;
                     if let (Some(selection), Some(p)) = (self.selection, &passage) {
                         for (end, pos) in ends.iter_mut().zip([selection.anchor, selection.head]) {
                             if line.range.contains(&pos.offset) || pos.offset == line.range.end {
@@ -920,12 +943,13 @@ impl Panel {
                 area.add_action(accesskit::Action::SetValue);
             }
         }
-        nodes.push((NodeId(1), area));
+        self.runs.truncate(run_count);
+        nodes.push((self.area, area));
         let mut tree = TreeUpdate {
             nodes,
             tree: Some(TreeInfo::new(NodeId(0))),
             tree_id: TreeId::ROOT,
-            focus: NodeId(1),
+            focus: self.area,
         };
         self.controls(&mut tree);
         self.image_nodes(&mut tree);

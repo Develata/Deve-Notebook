@@ -194,7 +194,7 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. Retry keeps the window appearance. | 6b-7 |
 | `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. | 6b-8 |
 | `desktop_drop` | F1 | A folder dropped on the window opens as a repository, and anything else is refused before the drop. | 6b-8 |
-| `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer. | 6b-8 |
+| `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer. A stale action cannot target a replacement. | 6b-8 |
 | `desktop_vm_window` (`external`) | F1 | In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front. | 6b-8 |
 | `desktop_latency` (`external`) | F4 | p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages. | 6a-gate |
 

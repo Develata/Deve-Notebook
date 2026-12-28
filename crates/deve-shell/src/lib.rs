@@ -764,8 +764,9 @@ impl Shell {
                 self.handle(now, Event::Command(Command::SelectAll));
                 self.handle(now, Event::Insert(text.into()));
             }
-            (A::SetValue, 1, Some(D::Value(text)))
-                if self.active.gate().is_ok()
+            (A::SetValue, target, Some(D::Value(text)))
+                if target == self.active.panel.area.0
+                    && self.active.gate().is_ok()
                     && self.accessible_document()
                     && !text.is_empty()
                     && self
@@ -773,7 +774,7 @@ impl Shell {
                         .accessibility()
                         .nodes
                         .iter()
-                        .any(|(id, n)| id.0 == 1 && n.supports_action(A::SetValue)) =>
+                        .any(|(id, n)| id.0 == target && n.supports_action(A::SetValue)) =>
             {
                 self.handle(now, Event::Command(Command::SelectAll));
                 self.handle(now, Event::Insert(text.into()));

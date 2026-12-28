@@ -57,6 +57,7 @@ pub(super) enum Action {
 }
 #[derive(Clone, PartialEq)]
 pub(super) struct Widget {
+    pub owner: Option<TargetId>,
     pub action: Action,
     pub role: Role,
     pub name: String,
@@ -81,6 +82,7 @@ impl Widget {
         [x, y, width, height]: [f32; 4],
     ) -> Self {
         Self {
+            owner: None,
             action,
             role,
             name: name.into(),
@@ -175,6 +177,11 @@ impl Shell {
         self.picker_widgets(&mut list);
         self.page_widgets(&mut list);
         self.kept_widgets(&mut list);
+        for w in &mut list {
+            if matches!(w.action, Action::Field) {
+                w.owner = Some(self.target())
+            }
+        }
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen
         } else {

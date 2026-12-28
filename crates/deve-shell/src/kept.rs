@@ -59,6 +59,7 @@ pub(super) struct Drawer {
     question: Option<Hit>,
     layout: Option<Layout>,
     expanded: Option<std::rc::Rc<Row>>,
+    identity: Option<TargetId>,
     current: Vec<Hit>,
     shown: Vec<Hit>,
     changed: bool,
@@ -607,7 +608,14 @@ impl Shell {
         }
         if d.current != hits {
             p.damage(PanelId::Recovery);
-            d.current = hits
+            d.current = hits;
+            d.identity = Some(TargetId::new());
+        }
+        for w in list
+            .iter_mut()
+            .filter(|w| matches!(w.action, Action::Line(_)))
+        {
+            w.owner = d.identity;
         }
     }
     fn offline_lines(&mut self, lines: &mut Vec<(String, Option<Hit>)>) {
@@ -1180,6 +1188,83 @@ fn ax_palette_owns_covered_rows() {
         assert_ne!(s.side.visible, visible);
     })
 }
+
+#[test]
+fn ax_identity_is_never_a_slot() {
+    fixture::window(|s| {
+        let p = &mut s.active.panel;
+        for make in [Action::Row, Action::Tab, Action::Close] {
+            let widget =
+                |n| Widget::new(make(Id([n; 32])), Role::Button, "same", [0., 0., 100., 30.]);
+            p.widgets(vec![widget(1)], true, String::new());
+            let tree = p.tree(None);
+            let old = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("same"))
+                .unwrap()
+                .0;
+            p.widgets(vec![widget(2)], true, String::new());
+            assert!(p.widget(old.0).is_none());
+            p.widgets(vec![widget(1)], true, String::new());
+            assert!(p.widget(old.0).is_none());
+        }
+        s.active
+            .input
+            .refused
+            .push_back(format!("{}a", "x".repeat(200)));
+        s.drawer(true);
+        show(s);
+        let copy = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.label().is_some_and(|l| l.starts_with("Copy ·")))
+                .unwrap()
+                .0
+        };
+        let old = copy(s);
+        s.active.input.refused[0].push('b');
+        show(s);
+        assert_ne!(copy(s), old);
+    });
+}
+#[test]
+fn ax_value_belongs_to_one_opening() {
+    fixture::window(|s| {
+        fixture::load(s, "first");
+        let area = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.role() == Role::MultilineTextInput)
+                .unwrap()
+                .0
+        };
+        let old = area(s);
+        s.active = Opening::new(None, s.active.panel.resources.clone(), EN);
+        s.doc = Id([3; 32]);
+        fixture::load(s, "second");
+        let current = area(s);
+        let set = |target_node| accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node,
+            data: Some(accesskit::ActionData::Value("changed".into())),
+        };
+        s.accessible_action(1, set(old));
+        assert_eq!(
+            s.active.editor.as_ref().unwrap().view().to_string(),
+            "second"
+        );
+        assert_ne!(current, old);
+        s.accessible_action(2, set(current));
+        assert_eq!(
+            s.active.editor.as_ref().unwrap().view().to_string(),
+            "changed"
+        );
+    })
+}
 #[test]
 fn ax_copy_names_its_text() {
     fixture::window(|s| {
@@ -1213,10 +1298,11 @@ fn ax_copy_names_its_text() {
 fn ax_value_respects_preview() {
     fixture::window(|s| {
         fixture::load(s, "original");
+        let target_node = s.active.panel.area;
         let change = || accesskit::ActionRequest {
             action: accesskit::Action::SetValue,
             target_tree: accesskit::TreeId::ROOT,
-            target_node: accesskit::NodeId(1),
+            target_node,
             data: Some(accesskit::ActionData::Value("changed".into())),
         };
         s.handle(0, Event::Mode(Mode::Preview));

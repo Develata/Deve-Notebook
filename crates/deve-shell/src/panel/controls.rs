@@ -29,7 +29,19 @@ impl Panel {
             self.path = path;
             self.layers[2].mark()
         }
-        if self.widgets != list {
+        if self.widgets != list || self.widget_ids.len() != list.len() {
+            self.widget_ids.truncate(list.len());
+            for (i, w) in list.iter().enumerate() {
+                if i == self.widget_ids.len() {
+                    self.widget_ids.push(fresh(WIDGET));
+                } else if self.widgets[i].action != w.action
+                    || self.widgets[i].name != w.name
+                    || self.widgets[i].hint != w.hint
+                    || self.widgets[i].owner != w.owner
+                {
+                    self.widget_ids[i] = fresh(WIDGET);
+                }
+            }
             for id in [
                 PanelId::Sidebar,
                 PanelId::Tabs,
@@ -51,15 +63,11 @@ impl Panel {
             self.widgets = list;
         }
     }
-    fn widget_id(&self, index: usize, w: &Widget) -> NodeId {
-        let generation = self.layers[w.layer() as usize].generation;
-        control_id(WIDGET, generation, index)
-    }
     pub(crate) fn widget(&self, id: u64) -> Option<&Widget> {
-        let index = (id & SLOT_MASK) as usize;
-        self.widgets
-            .get(index)
-            .filter(|w| self.widget_id(index, w).0 == id)
+        self.widget_ids
+            .iter()
+            .position(|n| n.0 == id)
+            .map(|i| &self.widgets[i])
     }
     pub(super) fn controls(&self, tree: &mut TreeUpdate) {
         let px = |v: f32| f64::from(v * self.scale);
@@ -99,7 +107,7 @@ impl Panel {
             if !w.hint.is_empty() {
                 n.set_description(w.hint.as_str());
             }
-            let id = self.widget_id(index, w);
+            let id = self.widget_ids[index];
             if w.focus {
                 tree.focus = id
             }

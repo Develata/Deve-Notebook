@@ -84,6 +84,7 @@ impl ImageRequest {
 
 #[derive(Clone, PartialEq)]
 struct Button {
+    node: NodeId,
     id: ExternalId,
     url: String,
     rect: Rect,
@@ -259,6 +260,7 @@ impl Images {
             }
             if enabled {
                 buttons.push(Button {
+                    node: fresh(IMAGE),
                     id: item.id,
                     url,
                     layer: pane,
@@ -295,7 +297,7 @@ impl Panel {
             .cloned()
     }
     pub(super) fn image_nodes(&self, tree: &mut TreeUpdate) {
-        for (i, b) in self.images.buttons.iter().flatten().enumerate() {
+        for b in self.images.buttons.iter().flatten() {
             if self.layers[b.layer].generation != b.generation {
                 continue;
             }
@@ -314,7 +316,7 @@ impl Panel {
                 px(r.x + r.width),
                 px(r.y + r.height),
             ));
-            let id = control_id(IMAGE, b.generation, i);
+            let id = b.node;
             tree.nodes[0].1.push_child(id);
             tree.nodes.push((id, n));
         }
@@ -328,9 +330,8 @@ impl Shell {
     }
     pub(crate) fn image_click(&mut self, id: u64) {
         let p = &self.active.panel;
-        let index = (id & SLOT_MASK) as usize;
-        if let Some(b) = p.images.buttons.iter().flatten().nth(index)
-            && control_id(IMAGE, b.generation, index).0 == id
+
+        if let Some(b) = p.images.buttons.iter().flatten().find(|b| b.node.0 == id)
             && !p.layers[b.layer].dirty
             && p.layers[b.layer].generation == b.generation
             && p.layers[b.layer].frame.is_some()
