@@ -4,7 +4,10 @@
 - **Step 1, 2026-12-28:** [bounded protocol study](../research/2026-12-28-epoch-model/README.md)
   and [executable results](../../experiments/epoch-model/RESULTS.md) ready for independent review.
   C2 is a recommendation. Owner choices, the spec and both spike 3 runs remain open.
-- **Before step 2:** [does the first release need epochs?](../research/2026-12-28-epoch-model/without-epochs.md) recommends no. Open with the owner.
+- **Before step 2 (D162, owner, 2026-12-29):** reclaiming is in the first release, as a command that a person gives: delete what a document's history holds before version x.
+  Agents get the same command, a reminder comes past a large limit, and a setting that is off by default reclaims half.
+  [The proposal to leave it out](../research/2026-12-28-epoch-model/without-epochs.md) was not taken, and C1 and C2 are not built as written.
+  A model of the simpler design comes next. The goal and the method below are older and are rewritten with its spec.
 - **Decision:** D31 (owner, 2026-11-22). Op v1 freezes without the epoch protocol. Rules v2 introduces it and is a gate before the first release.
 - **Docs it updates:**
   - this file;
