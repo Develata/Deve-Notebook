@@ -8,6 +8,96 @@ use std::{
     process::{Command, Stdio},
 };
 const CHILD: &str = "DEVE_TURN_KILL";
+#[test]
+fn folder_save_while_following() {
+    use deve_core::folder::{Clock, Directory};
+    use deve_model::{BranchId, NodeId, Target};
+    struct Fixture;
+    impl deve_core::DeviceSigner for Fixture {
+        fn public_key(&self) -> deve_model::SignerKey {
+            support::key("D1")
+        }
+        fn sign_op_body(&self, body: &[u8]) -> Result<[u8; 64], deve_core::DeviceSignError> {
+            Ok(deve_ledger::sign_op(&support::seed("D1"), body))
+        }
+    }
+    run(async {
+        let a = Host::new(&["g1"]);
+        let b = Host::new(&["g1"]);
+        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (y, mut right) = b.session(EndPoint::Acceptor, 1);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        observation(&mut left, true, 1).await;
+        observation(&mut right, true, 1).await;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().canonicalize().unwrap();
+        let queue = &a.worker.queue;
+        let submit = queue.failure_sender();
+        let mut writer = queue
+            .visit(&Default::default(), false, move |engine| {
+                engine.test_set_signer(Box::new(Fixture));
+                engine.test_bind_folder(&path, false).unwrap();
+                Ok(engine
+                    .connect_folder(move |job| {
+                        submit
+                            .send(crate::host::engine::Job::Projection(job))
+                            .is_ok()
+                    })
+                    .unwrap())
+            })
+            .await
+            .unwrap();
+        let store = a.dir.path().join("store");
+        tokio::task::spawn_blocking(move || {
+            let disk = Directory::current(&mut writer, Default::default()).unwrap();
+            let mut active = disk.start(&mut writer, |_| {}).unwrap();
+            for (i, text) in ["first", "edited by folder"].into_iter().enumerate() {
+                std::fs::write(root.path().join("change.md"), text).unwrap();
+                for step in 0..6 {
+                    active.request(true);
+                    active
+                        .scan(
+                            &mut writer,
+                            &store,
+                            Clock {
+                                now: (i as u64 * 6 + step + 1) * 61000,
+                                wall: Some(42),
+                            },
+                            false,
+                        )
+                        .unwrap();
+                }
+            }
+            drop(active);
+            Directory::detach(&mut writer).unwrap();
+        })
+        .await
+        .unwrap();
+        let n = *a.worker.tip.borrow();
+        assert!(n > 1);
+        observation(&mut right, false, n).await;
+        let read = |h: &Host| {
+            h.reader
+                .at_cut(|v| {
+                    let tree = v.heads(Target::Tree, BranchId::MAIN)?;
+                    let id = tree.iter().next().unwrap();
+                    let doc = NodeId(id.0);
+                    let heads = v.heads(Target::Doc(doc), BranchId::MAIN)?;
+                    Ok(v.text_view(doc, &heads, BranchId::MAIN)?.unwrap().0.text())
+                })
+                .unwrap()
+        };
+        assert_eq!(read(&a), "edited by folder");
+        assert_eq!(read(&b), read(&a));
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        a.close();
+        b.close();
+    })
+}
 fn link(io: StdStream) -> Link {
     io.set_nonblocking(true).unwrap();
     let gate = Gate::default();

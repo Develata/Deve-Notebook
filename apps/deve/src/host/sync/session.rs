@@ -56,6 +56,8 @@ impl Retry {
         std::time::Duration::from_secs(1 << n)
     }
 }
+type Report = Box<dyn Fn(bool, &Progress)>;
+
 pub(super) struct Session {
     pub comparison: super::comparison::Comparison,
     pub retry: std::rc::Rc<Retry>,
@@ -69,11 +71,11 @@ pub(super) struct Session {
     pub reader: Reader,
     pub follower: Arc<Follower>,
     pub pool: Scratch,
-    pub memory: deve_core::sync::MemoryShare,
+    pub writer: Arc<deve_core::sync::Reservation>,
     pub permit: Reservation,
     pub caps: Pending,
     pub slots: usize,
-    pub report: Box<dyn Fn(bool, &Progress)>,
+    pub report: Report,
 }
 
 impl Drop for Session {
@@ -546,20 +548,14 @@ impl Session {
             let caps = self.caps;
             for _ in 0..slots.len() {
                 let guard = ticket.clone();
-                let budget = self.memory.clone();
+                let charge = self.writer.clone();
                 let result = self
                     .queue
                     .visit(&self.follower.attempt, true, move |engine| {
                         let _guard = guard;
-                        let count = frames.iter().count() - page_state.consumed;
-                        let Ok(_charge) = budget.reserve(
-                            count
-                                * (std::mem::size_of::<PeerFrame>()
-                                    + std::mem::size_of::<Option<deve_ledger::Response>>()),
-                        ) else {
-                            return Ok((Err(Abort::Limit), page_state, frames));
-                        };
-                        let mut input = Vec::with_capacity(count);
+                        let _charge = charge;
+                        let mut input =
+                            Vec::with_capacity(frames.iter().count() - page_state.consumed);
                         input.extend(frames.iter().skip(page_state.consumed).map(|(s, wire)| {
                             PeerFrame {
                                 wire,

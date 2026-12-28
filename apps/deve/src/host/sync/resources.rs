@@ -19,6 +19,7 @@ pub(in crate::host) struct Resources {
     reader: Reader,
     followers: usize,
     memory: MemoryShare,
+    writer: std::sync::Arc<deve_core::sync::Reservation>,
     disk: usize,
     places: Places,
     comparison: OnceCell<Comparison>,
@@ -56,11 +57,19 @@ impl Resources {
             .map_or(512_000_000, |m| m.bytes.clamp(128_000_000, 4_096_000_000));
         let scale = |n: u64| (n * allowance / 512_000_000) as usize;
         let followers = scale(6);
+        // The writer is serial. Reserve its largest input vector and
+        // outcomes before scratch runs can fill the entire allowance.
+        let memory = MemoryShare::new(scale(4 << 20));
+        let allowance = ITEMS
+            * (std::mem::size_of::<deve_ledger::store::PeerFrame>()
+                + std::mem::size_of::<Option<deve_ledger::Response>>());
+        let writer = std::sync::Arc::new(memory.reserve(allowance).ok()?);
         Some(Self {
             files,
             reader: store.reader(),
             followers,
-            memory: MemoryShare::new(scale(4 << 20)),
+            memory,
+            writer,
             disk: scale(384 << 20) / followers,
             places: Places::new(followers),
             comparison: OnceCell::new(),
@@ -93,7 +102,7 @@ impl Resources {
             reader: self.reader.clone(),
             follower,
             pool: self.memory.follower(self.disk, self.files.clone()),
-            memory: self.memory.clone(),
+            writer: self.writer.clone(),
             permit: self.admission.reserve().ok_or(Abort::Busy)?,
             caps: Pending::PEER_LIMITS,
             slots: ITEMS,

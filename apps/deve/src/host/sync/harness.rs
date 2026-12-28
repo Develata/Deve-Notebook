@@ -422,6 +422,7 @@ fn two_cuts_and_reconnect() {
             let (x, mut left) = a.session(EndPoint::Dialler, n);
             let (y, mut right) = b.session(EndPoint::Acceptor, n);
             let pool = x.pool.clone();
+            let baseline = pool.usage().0;
             let [tx, rx] = Link::pair();
             let first = start(x, tx, false);
             let second = start(y, rx, true);
@@ -450,7 +451,7 @@ fn two_cuts_and_reconnect() {
             first.abort();
             assert!(first.await.is_err());
             assert!(second.await.unwrap().is_err());
-            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
+            assert_eq!((pool.usage().0, pool.usage().1), (baseline, 0));
             assert!(deve_core::sync::Frozen::capture(&a.reader, &pool).is_err());
         }
         let w = support::World::build();
@@ -621,8 +622,9 @@ impl Host {
     }
 }
 
+type GateState = (usize, bool, Option<Waker>);
 #[derive(Clone, Default)]
-struct Gate(Rc<RefCell<(usize, bool, Option<Waker>)>>);
+struct Gate(Rc<RefCell<GateState>>);
 impl Gate {
     fn set(&self, bytes: usize, cut: bool) {
         let wake = self.0.replace((bytes, cut, None)).2;
