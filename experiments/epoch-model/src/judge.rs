@@ -17,7 +17,7 @@ fn branch(log: &[Op], s: Set, b: bool) -> Set {
     }
     let mut v = 0;
     for i in ids(s) {
-        if !log[i].proposal {
+        if log[i].dag == Dag::Repo || !log[i].proposal {
             v |= bit(i)
         }
         if let Adopt(p) = log[i].kind {
@@ -210,4 +210,28 @@ pub fn observe(log: &[Op], valid: Set, eligible: Set, waiting: Set) -> Obs {
         late: valid & !eligible,
         waiting,
     }
+}
+
+// Characterize the complement by witnesses anywhere in the inclusive
+// past. This does not consult the hot classifier or its cached closures.
+pub fn eligible(log: &[Op], s: Set, f: Set, rule: epoch::Rule) -> Set {
+    if rule == epoch::Rule::Unsealed {
+        return s;
+    }
+    let bad = select(s & !f, |i| {
+        let o = log[i];
+        if f & !ancestors(log, o.deps(), false) != 0 {
+            return true;
+        }
+        if rule == epoch::Rule::Ledger {
+            return false;
+        }
+        if let Anchor(v, None) = o.kind {
+            return f & !ancestors(log, v, false) != 0;
+        }
+        o.dag != Dag::Repo
+            && ids(branch(log, f, o.proposal) & !ancestors(log, o.parents, true))
+                .any(|j| log[j].dag == o.dag)
+    });
+    select(s, |i| ancestors(log, bit(i), false) & bad == 0)
 }

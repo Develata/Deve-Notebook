@@ -35,6 +35,10 @@ impl Trace {
     }
     pub fn compare(&mut self) {
         let valid = self.replica.valid();
+        assert_eq!(
+            self.main(),
+            judge::eligible(&self.log, valid, self.replica.epoch.cut, self.replica.rule)
+        );
         let want = judge::observe(
             &self.log,
             valid,
@@ -47,6 +51,9 @@ impl Trace {
     pub fn components(&mut self, f: Set) -> Set {
         let heads = self.h().heads(f);
         let mut evidence = bit(self.push(Op::new(Anchor(heads, None), heads).v2()));
+        if self.replica.rule == Rule::Ledger {
+            return evidence;
+        }
         for w in ids(self.h().members(f)) {
             evidence |= bit(self.push(Op::new(Barrier, heads).by(w as u8, 0)));
         }
@@ -58,10 +65,16 @@ impl Trace {
         let cut = self.main();
         let horizon = self.replica.epoch.cut;
         let evidence = self.components(cut);
-        self.push(Op::new(Seal { cut, horizon }, evidence).by(0, 0))
+        let mut m = Op::new(Seal { cut, horizon }, evidence).by(0, 0);
+        if self.replica.rule == Rule::Ledger {
+            m.votes = self.h().members(cut)
+        }
+        self.push(m)
     }
     pub fn reclaim(&mut self) {
         self.compare();
+        self.replica.online = true;
+        self.replica.archive = self.replica.inventory();
         assert!(self.replica.compact(0));
         self.replica.online = false;
         self.compare();

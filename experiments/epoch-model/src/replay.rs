@@ -40,7 +40,10 @@ impl Hot {
             _ => a,
         });
         select(s, |i| {
-            proposal || !self.rows[&i].op.proposal || adopted & bit(i) != 0
+            self.rows[&i].op.dag == Dag::Repo
+                || proposal
+                || !self.rows[&i].op.proposal
+                || adopted & bit(i) != 0
         })
     }
     pub fn in_dag(&self, s: Set, d: Dag) -> Set {

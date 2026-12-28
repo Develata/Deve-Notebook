@@ -219,3 +219,28 @@ impl Replica {
         self.classify();
     }
 }
+
+// Deliberately weak meaning of forget, outside equivalence. A tombstone
+// records loss of this archive's original. Existing remote copies survive.
+#[derive(Default)]
+pub struct Forget {
+    pub owner: bool,
+    pub same_repo: bool,
+    pub authorized: Set,
+    pub gone: Set,
+}
+impl Forget {
+    pub fn release(&mut self, a: &mut Archive, s: Set, pinned: Set) -> bool {
+        if !self.owner
+            || !self.same_repo
+            || s == 0
+            || s & (!self.authorized | pinned) != 0
+            || ids(s).any(|i| !a.frames.contains_key(&i) || a.side.contains_key(&i))
+        {
+            return false;
+        }
+        self.gone |= s;
+        a.frames.retain(|&i, _| s & bit(i) == 0);
+        true
+    }
+}

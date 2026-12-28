@@ -69,6 +69,8 @@ pub struct Op {
     pub proposal: bool,
     pub version: u8,
     pub grant: Option<Id>,
+    // Detached signatures, already checked against this exact proposal.
+    pub votes: Set,
 }
 impl Op {
     pub fn new(kind: Kind, base: Set) -> Self {
@@ -97,6 +99,7 @@ impl Op {
             proposal: false,
             version,
             grant: None,
+            votes: 0,
         }
     }
     pub fn by(mut self, a: u8, k: u8) -> Self {

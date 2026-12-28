@@ -1,4 +1,4 @@
-//! C1. Seal evidence is checked against the proposed cut on each peer.
+//! C1 and C2. Seal evidence is checked against the proposed cut on each peer.
 //! Preconditions are modeled after copy, dependency and version checks.
 use crate::{
     delivery::{Replica, State},
@@ -12,6 +12,7 @@ pub enum Rule {
     #[default]
     Unsealed,
     Dual,
+    Ledger,
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Epoch {
@@ -24,6 +25,10 @@ pub struct Epoch {
 pub enum Fault {
     None,
     NoReplay,
+    NoLedger,
+    NoVotes,
+    NoOwner,
+    NoAnchor,
     NoClosure,
     WrongHeads,
     SkipEvidence,
@@ -42,16 +47,20 @@ pub fn eligible(h: &Hot, f: Set, rule: Rule, fault: Fault) -> Set {
     for i in ids(h.all & !f) {
         let r = &h.rows[&i];
         let o = r.op;
-        if f & !r.ledger != 0 || (fault != Fault::NoClosure && o.deps() & !ok != 0) {
+        if (fault != Fault::NoLedger && f & !r.ledger != 0)
+            || (fault != Fault::NoClosure && o.deps() & !ok != 0)
+        {
             continue;
         }
-        if o.dag != Dag::Repo
+        if rule == Rule::Dual
+            && o.dag != Dag::Repo
             && fault != Fault::NoReplay
             && h.in_dag(h.project(f, o.proposal), o.dag) & !r.replay != 0
         {
             continue;
         }
-        if let Anchor(heads, None) = o.kind
+        if rule == Rule::Dual
+            && let Anchor(heads, None) = o.kind
             && f & !h.close(heads) != 0
         {
             continue;
@@ -68,7 +77,7 @@ impl Epoch {
             return Err(Error::Structure);
         };
         let deps = o.deps();
-        if o.author != 0 || rule == Rule::Unsealed {
+        if (fault != Fault::NoOwner && o.author != 0) || rule == Rule::Unsealed {
             return Err(Error::Unauthorized);
         }
         if cut & !h.rows[&i].ledger != 0
@@ -105,7 +114,17 @@ impl Epoch {
                 _ => (),
             }
         }
-        if !anchor || !receipt || votes != h.members(cut) {
+        if rule == Rule::Ledger {
+            votes = o.votes;
+            // A single anchor in the DAG. Everything else is detached.
+            if deps.count_ones() != 1 || h.rows[&ids(deps).next().unwrap()].ledger != cut {
+                return Err(Error::Structure);
+            }
+        }
+        if (!anchor && fault != Fault::NoAnchor)
+            || (rule == Rule::Dual && !receipt)
+            || (fault != Fault::NoVotes && votes != h.members(cut))
+        {
             return Err(Error::Structure);
         }
         Ok(Self {
@@ -138,7 +157,7 @@ impl Replica {
         let cut = self.epoch.cut;
         // A branch can hide an undo or carry an old one into MAIN.
         // Give up the scalar optimization in its presence.
-        if h.rows.values().any(|r| r.op.proposal) {
+        if self.rule == Rule::Ledger || h.rows.values().any(|r| r.op.proposal) {
             return h;
         }
         let live = self.with(|s| s == State::Applied);
