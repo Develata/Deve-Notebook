@@ -55,6 +55,9 @@ struct Slot {
     changing: Option<Pending>,
     waiting: Option<Code>,
     presented: bool,
+    // A known RequestConflict has only local record work left, even
+    // on another connection with a different key.
+    conflict: bool,
     unreadable: Option<PathBuf>,
     // The row is always the last durable one, even if the name on
     // disk has already changed. A late answer may need the new bytes.
@@ -105,6 +108,10 @@ impl Slot {
         self.error.is_some() || self.unreadable.is_some()
     }
 
+    fn runnable(&self) -> bool {
+        !self.conflict && !self.blocked() && self.changing.is_none()
+    }
+
     fn on_disk(&self) -> TreeEntry {
         let mut row = self.row.clone();
         if let Some(Applied::Change(state)) = &self.applied {
@@ -125,8 +132,7 @@ impl Slot {
     fn needs_final(&self, generation: u64) -> bool {
         self.row.state == TreeState::Abandoned
             && self.generation != Some(generation)
-            && self.changing.is_none()
-            && !self.blocked()
+            && self.runnable()
     }
 
     fn prompt(&mut self, now: Instant) {
@@ -224,6 +230,7 @@ impl Book {
             changing: None,
             waiting,
             presented: false,
+            conflict: false,
             unreadable: None,
             error: None,
             applied: None,
@@ -432,11 +439,7 @@ impl Commands {
         let port = port.upgrade();
         for &(_, id) in active.iter() {
             let s = slots.get_mut(&id).unwrap();
-            if s.row.author == author
-                && s.row.state == TreeState::Open
-                && !s.blocked()
-                && s.changing.is_none()
-            {
+            if s.row.author == author && s.row.state == TreeState::Open && s.runnable() {
                 let code = Code::from("AuthorNotBound");
                 s.waiting = Some(code.clone());
                 if let Some(p) = &port {
@@ -485,10 +488,7 @@ impl Commands {
         let book = self.state.lock().unwrap();
         book.active.iter().any(|(_, id)| {
             let s = &book.slots[id];
-            s.row.state == TreeState::Open
-                && !s.blocked()
-                && s.changing.is_none()
-                && book.unbound.contains(&s.row.author)
+            s.row.state == TreeState::Open && s.runnable() && book.unbound.contains(&s.row.author)
         })
     }
 
@@ -519,7 +519,7 @@ impl Commands {
             .chain(book.active.iter().map(|(_, id)| id))
         {
             let slot = &book.slots[id];
-            if slot.blocked() || slot.changing.is_some() {
+            if !slot.runnable() {
                 continue;
             }
             let Some(route) = slot
@@ -564,8 +564,7 @@ impl Commands {
             || book.finals_hold_until.is_some_and(|at| at > Instant::now())
             || book.active.iter().any(|(_, id)| {
                 let s = &book.slots[id];
-                !s.blocked()
-                    && s.changing.is_none()
+                s.runnable()
                     && s.row.state == TreeState::Open
                     && s.generation != Some(book.generation)
                     && s.question
@@ -601,6 +600,12 @@ impl Commands {
         self.waiting(row.id, code);
     }
 
+    pub fn conflict(&self, id: RequestId) {
+        if let Some(slot) = self.state.lock().unwrap().slots.get_mut(&id) {
+            slot.conflict = true;
+        }
+    }
+
     pub fn answered(&self, id: RequestId) {
         let mut book = self.state.lock().unwrap();
         let generation = book.generation;
@@ -618,7 +623,7 @@ impl Commands {
         let book = self.state.lock().unwrap();
         book.slots
             .get(&row.id)
-            .is_some_and(|s| !s.blocked() && s.changing.is_none() && s.row.state == row.state)
+            .is_some_and(|s| s.runnable() && s.row.state == row.state)
     }
 
     pub fn finish(&self, id: RequestId, state: TreeState) {

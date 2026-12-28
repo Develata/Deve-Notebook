@@ -105,42 +105,35 @@ These are one case for the client: it holds bytes without a receipt and does not
 
 ## The tree
 
-[D152, desktop contract](6b.md#commands-of-the-tree) extends the original 6a scope.
-One `Client::tree(branch)` at a time uses the document connection. Its `Tree` belongs
-to the shell. `try_next`, `poll_next` (latest waker) and `next` work from opening.
-A `Snapshot` makes the tree available, a `Changed` installs one commit. `Access`
-keeps only the latest state. `Closed` ends the stream. The shell can learn about
-commands even while the first snapshot waits. `close` waits for local work already
-handed over, never for the host. Dropping the handle neither cancels commands nor
-confirms that any result was shown.
+[D152](6b.md#commands-of-the-tree) adds one `Client::tree(branch)` at a time
+on the document connection. The shell's `Tree` offers `try_next`, `poll_next`
+(latest waker) and `next` from opening. `Snapshot` installs a tree, `Changed`
+one commit, `Access` the latest state and `Closed` ends the stream. Commands
+can surface before the first snapshot. `close` waits for local work already
+handed over, never for the host. Drop leaves commands and unacknowledged ends intact.
 
-The handle indexes nodes by ID and children by parent and ID, trash included.
-`ROOT` and `TRASH` are implicit. Names can repeat. The shell orders the children.
-A move changes just that node and its old and new links. Take the whole event
-before exposing any of it, even if a parent comes last. A reset or invalid cursor
-leaves the old tree in place through the last part and heads of its replacement.
-Resume from the last complete event queued. Only taking a version changes the
-base used by `submit`, even on commits with no changes to this scope.
+Index by node ID and by parent and ID, trash included. `ROOT` and `TRASH`
+are implicit. Names can repeat. The shell orders children. Move only the node
+and its two links. Apply the whole event even if a parent comes last. On reset
+or invalid cursor keep the old tree through the replacement's last part and
+heads. Resume from the last complete event queued. Taking a version advances
+the base for `submit` even when this scope did not change.
 
-`submit` returns a fresh request ID immediately. Each action gets a fresh intent.
-It captures the taken heads, author, key and arguments. Missing IDs, invalid wire
-fields, a second action on one open target, no author, a pause, an oversized
-request or a full queue are local errors. No file is made. A create has no
-target until its receipt. No guessed ID or dependent action. The host decides
-conflicts, rights, placement and cycles at the recorded base, per S2 §2.5.
-A `Given` event means the file is durable. A local failure is reported separately
-from a host refusal. `abandon` asks to stop waiting. Its event frees the row and
-warns that the command may still take effect. An end carries the command and
-either the node ID, the refusal code, an unknown outcome or D156's qualified
-negative. Only `shown(id)` after presentation acknowledges an end.
+`submit` immediately returns a fresh request ID, capturing heads, fresh intent, author, key and arguments.
+Missing IDs, invalid fields, an already pending target, no author, a pause, oversize or a full queue
+fail locally without a file. A create supplies no target for dependent actions until its receipt.
+The host checks conflicts, rights, placement and cycles at the recorded base (S2 §2.5).
+`Given` means durable. Distinguish local failure from host refusal. After `abandon`, wait for
+its event to free the row. The command may still take effect. Ends carry the
+command and node ID, refusal code, unknown or D156's qualified negative.
+Only `shown(id)` after presentation acknowledges an end.
 
 ### One file per tree command
 
-The [locked directory](#files) holds `<repo hex>-<request ID hex>.tree`. One worker
-per repository owns its files, in creation order across branches. After publication only summaries need wait in memory. `Files::commands(repo)` reads one file at a time without a host.
-It gives the identity, branch, action with its arguments and state, and lists
-unreadable paths. Check the name, fields, version, exact length, request digest
-and checksum. Leave an unreadable or future file alone. The CLI uses other files.
+The [locked directory](#files) holds `<repo hex>-<request ID hex>.tree`. One worker per repository
+owns all branches in creation order. `Files::commands(repo)` reads one file at a time offline,
+listing identity, branch, action, arguments, state and unreadable paths. Check name, fields,
+version, exact length, digest and checksum. Leave unreadable and newer files intact. The CLI uses other files.
 
 | Field in order | Encoding, big endian |
 |---|---|
@@ -154,10 +147,9 @@ and checksum. Leave an unreadable or future file alone. The CLI uses other files
 
 ### Transitions
 
-Only a matching repository, instance and key permit a call for a command. The protocol checks
-repository, key, request ID and digest on both direct and status receipts.
-A create needs one op and its ID in the detail. The other four return the
-target ID, even on “already achieved”. A receipt never edits the visible tree.
+Only the same repository, instance and key permit a call. Check repository, key, request ID and
+digest on direct and status receipts. A create needs one op and its ID in the detail. The other four
+return the target ID even on “already achieved”. A receipt never edits the visible tree.
 
 | State | Event | What follows |
 |---|---|---|
@@ -180,46 +172,37 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | End | Shown | Remove and sync the directory, except for unknown. Rejected records still require explicit disposal |
 | Unknown | Shown | Retain bytes as shown unknown under S2 §1.7(2). No repeat notice or resend even if the old key returns |
 
-Until a new state is durable, do not announce it. A failure after rename
-or unlink reports `ClientPublicationUncertain`. The visible file may have
-changed. A refused first publication never runs in this process. Inspect the
-files before repeating the action. Further submissions try the disk normally.
-Retry a failed abandon or display acknowledgement explicitly. Only a durable
-abandon survives a restart reliably. In this process a failed change blocks
-resends even after reconnection. A known end retries locally with growing
-pauses while the application runs, even after closing the tree. A close fence
-reports outstanding changes and an unreported failed first publication.
-If loading a known request encounters an I/O error, report Waiting with its
-ID and ClientIo, release its byte allowance and retry with growing pauses.
-An invalid or unsupported file stays in place. Report failure with the
-known ID and the unreadable path. Do not retry a send from such bytes.
-An interrupted status or missing page never counts as an unknown answer. Neither
-does a status already in flight at abandonment. Finish a matching late receipt.
-If an upload was cut short, discard the connection before another upload.
-D51's conflict record retains the bytes. Only D156 permits retiring an
-unanswered, abandoned request on the strength of an unknown status.
+Announce a change only after it is durable. After rename or unlink a failed
+barrier reports `ClientPublicationUncertain`. Check the files before repeating
+a failed first publication. It cannot run in this process. New submissions
+try the disk again. Retry abandon and shown explicitly. A failed change
+blocks resends for this process. Only a durable abandon survives a restart
+reliably. Known ends retry locally with growing pauses even with no handle.
+A close fence reports outstanding changes and an unreported first publication
+failure unless a later publication succeeded. A passing read error gives
+`Waiting` with the ID and `ClientIo`, releases the byte allowance and retries
+with growing pauses. Invalid or newer bytes stay put, with failure by ID and
+an unreadable path. Never send from them.
 
-All other events leave the file alone. At a new connection include earlier
-publications still in progress. Before opening or resuming the tree, check
-the namespace and ask status for every open or abandoned command from
-before this hello. A passing status error holds back the tree for its first
-pause only. The question continues beside the streams with growing pauses.
-It never authorizes a send. Ask the other questions even while one is waiting.
-A first send, resend or local publication of a result does not hold back the
-tree, including a fresh snapshot after a reset. Preserve the order of sends.
-Keep pending commands observable so the user can give one up.
-Edits and commands share the reservation, status, upload and rejected record
-paths. One socket turn is still one call. A matched late refusal still gets
-its record turns after the last stream closes. Waiting for an author releases
-the current tree bytes and need not keep an idle connection alive. At shutdown
-finish local publications and leave unresolved files for the next opening.
-There is no shutdown timeout on document backup workers. In
-`src/shell.rs`, `Document::close` waits for the last write and the worker,
-and `Hub::drained` waits for all window permits. The tree follows the same
-rule. In `src/connection.rs` the driver waits for `Commands::stop`, whose
-join in `src/tree/worker.rs` has no timer. Blocked filesystem I/O can
-therefore delay shutdown. The 10-second deadline in
-`src/connection/exchange.rs` applies only to a rejected record.
+At hello include earlier publications in progress. Check the namespace and
+ask status for every eligible open or abandoned command before opening or
+resuming the tree. A passing status error holds the tree for just one pause.
+The question continues beside the streams. No error authorizes a send. Other questions precede even
+the disk read for a refusal. Keep their receipt summaries (at most 64 KiB
+inline detail each). Only the current request needs its bytes loaded.
+First sends and resends keep their order beside the streams, even after a
+reset. Keep pending commands visible for abandon. An interrupted question,
+a missing page or a status in flight at abandonment never supplies D156's
+qualified negative. Finish matched late receipts even after the last stream
+closes. D51's conflict still needs its local record with the request bytes if the key changes.
+A cut upload requires a new connection. Edits and commands share the byte
+allowance, status, upload and record paths. Each turn makes at most one call.
+An author wait frees the current bytes and need not keep the socket open.
+
+Finish local work and keep unresolved files at shutdown. In `src/shell.rs`, `Document::close`
+waits for the last write and worker, and `Hub::drained` for all window permits. Likewise
+`src/connection.rs` awaits `Commands::stop` in `src/tree/worker.rs`. Neither wait has a timer.
+Blocked I/O may delay shutdown. Only rejected records have a 10-second limit in `src/connection/exchange.rs`.
 
 ### Crash points
 
@@ -233,13 +216,10 @@ therefore delay shutdown. The 10-second deadline in
 | Durable abandonment | Only the final status question remains |
 | Durable end before showing or during removal | Tell the same end again if present. Only an acknowledged end can be absent |
 
-At most 64 open (including held) or publishing commands per repository. Abandoned and ended
-commands take no such place. Unseen results and abandoned files can accumulate.
-Each new hello collects outstanding final questions once. A turn checks
-only the first unasked or earliest delayed final question alongside the
-open commands. A deferred or answered question leaves this queue.
-Only the current send consumes the shared allowance. Snapshot, queue, retry and
-stream limits apply as above.
+At most 64 commands per repository may be publishing, open or held. Unseen results and
+abandoned files can accumulate. Each hello collects final questions once. Each turn checks
+just the first unasked or earliest delayed final alongside open commands. Deferred and answered
+questions leave the queue. The snapshot, queue, retry and stream limits above apply.
 
 ## Files
 

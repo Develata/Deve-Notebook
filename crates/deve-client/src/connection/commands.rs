@@ -14,7 +14,7 @@ use crate::{
 };
 use deve_editor::Code;
 use deve_model::{NodeId, wire::*};
-use std::io;
+use std::{collections::VecDeque, io};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     sync::oneshot,
@@ -24,6 +24,9 @@ use tokio::{
 #[derive(Default)]
 pub(super) struct TreeWork {
     active: Option<Current>,
+    // A status reply may require a local record. Keep the reply until
+    // the other questions have had their turn, before loading any bytes.
+    records: VecDeque<Current>,
     next_question: Option<Instant>,
 }
 
@@ -55,7 +58,7 @@ impl TreeWork {
     // A late refusal can outlive both its stream and the open row.
     // Give it the turns needed for its record before becoming idle.
     pub fn recording(&self) -> bool {
-        self.active.as_ref().is_some_and(Current::recording)
+        !self.records.is_empty() || self.active.as_ref().is_some_and(Current::recording)
     }
 
     pub fn until(&self) -> Option<Instant> {
@@ -73,7 +76,7 @@ impl TreeWork {
             commands.prompt_questions();
         }
         self.next_question = None;
-        if let Some(w) = &mut self.active {
+        for w in self.active.iter_mut().chain(self.records.front_mut()) {
             w.retry = None;
         }
         Ok(())
@@ -82,14 +85,12 @@ impl TreeWork {
     pub fn lost(&mut self, hub: &Hub) {
         // A known conflict needs a local record even if the next hello
         // finds a different host. It will never need a host call.
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|w| matches!(w.phase, Phase::Record(Next::RecordConflict)))
-        {
-            return;
+        self.records.retain(Current::conflict);
+        if self.active.as_ref().is_some_and(Current::conflict) {
+            self.records.push_front(self.active.take().unwrap());
+        } else {
+            self.release(hub);
         }
-        self.release(hub);
     }
 
     fn release(&mut self, hub: &Hub) {
@@ -111,6 +112,11 @@ impl TreeWork {
         self.next_question = None;
         if self.active.is_none() {
             match commands.first(socket.peer.key, &hub.store) {
+                Due::Idle | Due::Ready(_, Route::Send) | Due::Paused(_)
+                    if !self.records.is_empty() && !commands.checking() =>
+                {
+                    self.active = self.records.pop_front();
+                }
                 Due::Idle | Due::Loading => return Ok(false),
                 Due::Paused(at) => {
                     self.next_question = Some(at);
@@ -150,6 +156,13 @@ impl TreeWork {
         };
         match step {
             Step::Waiting => return Ok(false),
+            Step::Again if w.recording() && w.work.is_none() && w.retry.is_none() => {
+                // Only a matched status can get here. A refusal that
+                // has started reading or writing keeps the single lane.
+                debug_assert!(w.loading.is_none());
+                self.records.push_back(self.active.take().unwrap());
+                return Ok(true);
+            }
             Step::Again => return Ok(true),
             Step::Publish(state) => commands.finish(id, state),
             Step::Retire => {}
@@ -168,6 +181,10 @@ impl TreeWork {
 }
 
 impl Current {
+    fn conflict(&self) -> bool {
+        matches!(self.phase, Phase::Record(Next::RecordConflict))
+    }
+
     fn recording(&self) -> bool {
         matches!(self.phase, Phase::Record(_) | Phase::Detail(..))
     }
@@ -320,11 +337,12 @@ impl Current {
         };
         Ok(match next {
             Next::Committed(r) => Step::Publish(TreeState::Done(committed(&self.row, &r)?)),
-            Next::Record(_) | Next::RecordConflict => {
+            Next::Record(_) => {
                 self.phase = Phase::Record(next);
                 Step::Again
             }
-            Next::Hold(ErrorCode::RequestConflict) => {
+            Next::RecordConflict | Next::Hold(ErrorCode::RequestConflict) => {
+                commands.conflict(id);
                 self.phase = Phase::Record(Next::RecordConflict);
                 Step::Again
             }
@@ -498,5 +516,32 @@ fn clicking_a_status_never_skips_the_question() {
                     Due::Ready(_, Route::Status)
                 ));
             });
+    });
+}
+
+#[test]
+fn a_queued_conflict_needs_no_more_status_even_after_two_losses() {
+    crate::tree::with_given(|hub, row| {
+        let commands = hub.commands.get().unwrap();
+        commands.conflict(row.id);
+        let mut tree = TreeWork::default();
+        let id = row.id;
+        let key = row.key;
+        tree.records.push_back(Current {
+            row,
+            phase: Phase::Record(Next::RecordConflict),
+            loading: None,
+            work: None,
+            delay: Pause::default(),
+            retry: None,
+        });
+        for _ in 0..2 {
+            tree.lost(hub);
+            commands.connected();
+            assert!(tree.recording());
+            assert_eq!(tree.records.front().unwrap().row.id, id);
+            assert!(!commands.checking());
+            assert!(matches!(commands.first(key, &hub.store), Due::Idle));
+        }
     });
 }
