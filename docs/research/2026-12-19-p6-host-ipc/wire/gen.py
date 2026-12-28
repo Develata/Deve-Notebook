@@ -823,7 +823,7 @@ def receipts():
     leased = p5.grant_payload(KEY["K"], [("P", "person", "P")], True, "any", 31, 1800000000, None, "leased")
     lease_id = sha(p5.TAG_OP_ID + p5.op_body(REPO, b"\0", MAIN_ID, KEY["R"], ROOT_ACTOR, None,
                                             p5.intent(3001), [OID["g1"]], [], leased))
-    by_command = {"UnknownBase", "AliasChanged", "InvalidRevert", "EmptyUndo"}
+    by_command = {"UnknownBase", "AliasChanged", "InvalidRevert", "EmptyUndo", "TooManyChanges"}
     tag = None
     for line in rust[rust.index("codes! {"):rust.index("unrecorded {", rust.index("codes! {"))].split("\n"):
         m = re.match(r"\s*(0x\w{4}) => \{", line)

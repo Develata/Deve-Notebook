@@ -171,7 +171,7 @@ EQUALS = ["surrogate pair", "member order", "whitespace", "equivalent escapes", 
 BEFORE_SIGNING = {
     "UnknownBase", "NodeNotInBase", "TargetTrashed", "TargetUnplaced", "NotTrashedInBase", "DescendantsChanged",
     "NameExists", "WouldCreateCycle", "BaseNotRepresentable", "AliasChanged", "BaseConflict", "NodeChanged",
-    "NodeNotPlaced", "NotADirectoryTarget", "SigningRefused", "AliasNotAuthorized"}
+    "NodeNotPlaced", "NotADirectoryTarget", "SigningRefused", "AliasNotAuthorized", "TooManyChanges"}
 # B5's names that a command also answers before it signs.
 EITHER = {"EmptyUndo", "InvalidRevert", "OutOfRange"}
 
