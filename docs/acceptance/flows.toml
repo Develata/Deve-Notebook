@@ -8694,7 +8694,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_tree_resend" }]
 
 [[flows]]
 id = "desktop_tabs"
-outcome = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others."
+outcome = "With never more than four subscriptions, a tab that gave up its place loses no text and comes back with its mode, place and selection, also after changes by others. Quitting brings each opening with an unseen undo or redo warning to the front for its own presentation."
 surface = "desktop"
 due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"

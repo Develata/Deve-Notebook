@@ -278,13 +278,20 @@ impl Shell {
             self.tabs.first = self.tabs.first.clamp((i + 1).saturating_sub(count), i);
         }
     }
+    fn openings(&mut self) -> impl Iterator<Item = &mut Opening> {
+        std::iter::once(&mut self.active).chain(self.tabs.background.iter_mut().map(|(_, o)| o))
+    }
     pub(super) fn quit(&mut self, now: u64) {
         self.tabs.quitting = true;
         self.tabs.pending = None;
         self.tabs.replacing = false;
-        for o in
-            std::iter::once(&mut self.active).chain(self.tabs.background.iter_mut().map(|(_, o)| o))
-        {
+        // Several waits can expire together. Only the front opening got
+        // a frame. Ask about the next one before retiring any of them.
+        if let Some(o) = self.openings().find(|o| o.confirming() && !o.warning_shown) {
+            o.effect = Some(Effect::Stay);
+            return;
+        }
+        for o in self.openings() {
             if !o.leaving() {
                 o.handle(now, Event::Close)
             }
@@ -306,7 +313,7 @@ impl Shell {
             match o.poll(now, cx) {
                 Some(Effect::Stay) => {
                     self.tabs.asleep.remove(id);
-                    refused = Some(*id);
+                    refused.get_or_insert(*id);
                 }
                 Some(Effect::Quit) => {
                     if !self.tabs.asleep.contains_key(id) {

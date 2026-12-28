@@ -123,6 +123,84 @@ fn records(f: &Fixture) -> usize {
         .len()
 }
 #[test]
+fn quit_needs_each_tabs_own_frame() {
+    use common::relay::{Fate, behind, method};
+    run(async {
+        for count in 2..=3 {
+            let mut f = Fixture::initialized();
+            let (front, _) = behind(&mut f, |text| {
+                if method(text) == "undo.intent" {
+                    Fate::Hold
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut p, _) = host.client().await;
+            let mut docs = Vec::new();
+            for (i, title) in TITLES[..count].iter().enumerate() {
+                let base: Vec<_> = docs.last().copied().into_iter().collect();
+                docs.push(
+                    make(
+                        &f,
+                        &mut p,
+                        1 + i as u16,
+                        NodeKind::Doc,
+                        NodeId::ROOT,
+                        title,
+                        &base,
+                    )
+                    .await,
+                );
+            }
+            let (app, task) = connected(&front);
+            let mut s = Shell::new(app, at(docs[0]), vec![]).unwrap();
+            widget(&mut s, Role::TreeItem, TITLES[count - 1]).await;
+            for (i, title) in TITLES[..count].iter().enumerate() {
+                open_row(&mut s, i);
+                active_tab(&mut s, title).await;
+                s.handle(0, Event::Insert((*title).into()));
+                s.handle(0, Event::Front(false));
+                until(&mut s, |_, m| m == "Saved").await;
+            }
+            for i in 0..count {
+                open_row(&mut s, i);
+                assert!(s.enabled(Undo));
+                s.handle(0, Event::Command(Undo));
+            }
+            let mut now = 0;
+            let mut seen = Vec::new();
+            let front_tab = s.target();
+            for _ in 0..count {
+                s.handle(now, Event::Close);
+                now += 1000;
+                assert_eq!(decision(&mut s, now).await, Effect::Stay);
+                assert_eq!(s.subscriptions(), count + 1);
+                assert!(read(&mut s).1.contains("Close again"));
+                let tab = s.target();
+                if seen.is_empty() {
+                    assert_eq!(tab, front_tab);
+                }
+                assert!(!seen.contains(&tab));
+                seen.push(tab);
+                display(&mut s);
+            }
+            // A fresh command in the last opening invalidates just its own answer.
+            assert!(s.enabled(Redo));
+            s.handle(now, Event::Command(Redo));
+            s.handle(now, Event::Close);
+            now += 1000;
+            assert_eq!(decision(&mut s, now).await, Effect::Stay);
+            assert_eq!(s.target(), *seen.last().unwrap());
+            assert!(read(&mut s).1.contains("Close again"));
+            display(&mut s);
+            s.handle(now, Event::Close);
+            assert_eq!(decision(&mut s, now + 1000).await, Effect::Quit);
+            task.await.unwrap();
+        }
+    });
+}
+#[test]
 fn refused_end_requires_frame_and_dismissal() {
     run(async {
         let f = Fixture::initialized();
