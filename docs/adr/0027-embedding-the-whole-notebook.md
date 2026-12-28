@@ -1,6 +1,6 @@
 # 0027. Another application can embed the whole notebook
 
-- Status: Proposed (2026-12-20). The direction is the owner's; the text is not signed. "Proposed on top" is Claude's, changed after an independent study by Codex ([joint record](../research/2026-12-20-embedding/joint-record.md)). Nothing in it has been tested. "The embedded runtime" was added on 2026-12-24: its direction is the owner's, its design is Claude's, and that study did not see it. Codex reviewed it twice the same day; both rounds left blockers, and it was changed after each ([record](../research/2026-12-24-adr-0027-review.md)). The last change has not been reviewed. The runtime is reviewed again when it is built (O3).
+- Status: Proposed. The owner set the direction. The text is unsigned and untested. The embedded runtime was outside the original study. Its latest changes await review when built (O3).
 - Date: 2026-12-20
 - Would amend: ADR 0026 (what an outside host may link, and its "Not authorized")
 
@@ -39,7 +39,7 @@ The first candidate is MitosLoop's Whiteboard. What it needs on its side is its 
 - **F. The host's runtime is a library,** so that it can run inside an application where no host process may exist. The concerns of a process are the caller's to choose: spawning, signals, the idle exit, the umask, exit codes. What is still missing is in "The embedded runtime". The memory of both together has not been measured.
 - **G. Authors.** Today a host binds one author for its key. The person and the agent as two authors on one device need Phase 4's agent credentials.
 
-## The embedded runtime (proposed 2026-12-24, rewritten the same day after Codex's review)
+## The embedded runtime (proposed)
 
 **What exists.** `host::run` is a library call. Once it serves, the engine and the store live on one thread. A store error that redb reports ends the host as an error of that call, not as an exit of the process. Only the `deve` binary installs the hook that aborts on a panic. The protocol runs over any asynchronous byte stream (`deve_protocol::server::serve`), and a caller can stop the host through a channel (`Stop::Channel`). On 2026-12-24 `cargo check` accepted the library for `aarch64-apple-ios`; it was not linked or run there. No client of Deve runs the host in its own process yet: the desktop client of Phase 6 is planned to.
 

@@ -1,32 +1,9 @@
 # 0024. Remote client mode for native apps
 
 - Status: Accepted (owner, 2026-11-25, at r8; decision D38)
-- Date: 2026-11-20. Revisions:
-  - r2 (2026-11-21): after the first GPT-6.2 review; owner decisions on read trust and the outbox (D26).
-  - r3 (2026-11-21): after the second review.
-  - r4 (2026-11-22): after the third review, with D30 applied.
-  - **r5 (2026-11-24): re-scoped to rules v1, after the r4 review** ([record](../research/2026-11-22-adr0024-r4-codex-review.md)). "Changes in r5" is at the end.
-  - **r6 (2026-11-24): after the r5 review** ([record](../research/2026-11-24-adr0024-r5-codex-review.md)). "Changes in r6" is at the end.
-  - **r7 (2026-11-24): after the r6 delta review** (same record, appended). "Changes in r7" is at the end.
-  - **r8 (2026-11-24): after the r7 check** (same record, appended). "Changes in r8" is at the end.
-  - **Wording erratum (D56, 2026-12-16):** in decision 3's reconciliation, "committed after" reads "committed, not in the snapshot's closure" (owner item 12 (a) of `docs/work/2-p5.md`). The decision is unchanged.
-  - **Amended 2026-12-17 (D58):** iOS and iPadOS join remote mode. The changes: decision 1 (remote mode only on iOS at first, since iOS allows no resident host process; decision 8 does not apply there), decision 2's shared client crate, decision 4's device key (left open), the storage line of decision 6, and the gates (the two-mode rows are scoped to platforms with both modes).
-  - **Amended 2026-12-24 (D111):** iOS and iPadOS have both modes from the first version; full mode runs the engine inside the app's process. The changes: decision 1; decision 8 and the rows for platforms with both modes now apply there.
-  - **Amended 2026-12-29 (D163):** the outbox of a revoked device is taken only after a new grant, as in sync (D153 (4)). The change: decision 4, "The outbox is kept".
-  - **Amended 2026-12-29 ([ADR 0028](0028-deleting-old-history.md), D167):** a host can have deleted a document's old history, under rules v1 too. Where this text says that nothing is reclaimed, read it with that.
-- **Scope of r5.** This ADR decides remote mode **under rules v1**: the Op v1 format signed off as `docs/work/1b-b5.md` r9 (D35). Two parts moved out:
-  - **Rules v2 (D31; [epochs-v2.md](../work/epochs-v2.md)).** Barriers, the lower bound, seals, late ops and rejoin. Under rules v1 nothing is reclaimed, so no op is ever late and nothing needs a rejoin. The r4 review's blockers 1–3 moved there.
-  - **The adoption rules version (D33; [adoption.md](../work/adoption.md)).** `AdoptionReceipt` and partial adoption. The r4 review's blocker 7 moved there.
-- **Owner decisions for r5 (D37, 2026-11-24).**
-  - r5 completes the rules v1 part and goes for acceptance.
-  - **Exit bar:** a review finding blocks only if it breaks one of these guarantees:
-    - **device signing and attribution:** the device signs its own ops, with the right author;
-    - **the enrolment grant:** its content, and what its approval checked;
-    - **revocation:** what it does;
-    - **no loss:** nothing that reached the outbox is lost;
-    - **one effect per request.**
-
-    Wire bytes, UI and platform detail belong to the Phase 5–8 work items.
+- Date: 2026-11-20
+- Scope: remote mode under [rules v1](0025-op-v1.md). Wire bytes, UI and platform details belong to Phases 5–8. [Adoption](../work/adoption.md) needs a later rules version (D33).
+- Guarantees (D37): device signing with the right author, enrolment grant contents and approval checks, revocation, no loss after an entry reaches the outbox, and one effect per request.
 
 ## Context
 
@@ -78,7 +55,7 @@ Alternatives considered:
    - **Resume.** The client resumes from the last event it has applied. It fetches a new snapshot when its state does not match or the cursor is invalid. A cursor never holds back reclamation.
    - **Reconciliation.** A client without a ledger cannot walk a closure. For each outbox entry and a given snapshot and branch, the host therefore answers one of:
      - **included:** the snapshot already contains it;
-     - **committed after:** it is committed, but not in the snapshot's closure (wording erratum, D56: a set relation, not a time order; S2's errata after D52, owner item 12 (a));
+     - **committed, outside the snapshot's closure:** membership in the closure decides this, regardless of time order (D56);
      - **unknown.**
 
      The answer is given **per op**, for the snapshot's branch. The editor overlays exactly the ops of the entry that the answer does not show as included, and that are visible on the viewed branch by B5 §B.3. A `MAIN` op is visible on a proposal; a proposal op is not visible on `MAIN`. The resend decision follows the answer for the whole entry.
@@ -153,12 +130,12 @@ Alternatives considered:
    - **Membership** (D30: membership and lease are fields of grants).
      - A remote device may write while one of its grants authorizes the op, under B5 §B.4's steps.
      - When the lease lapses, the owner revokes the grant with reason `LeaseExpired`.
-     - Under rules v1 nothing is reclaimed, so a device that stays disconnected holds nothing back. Barriers, lower bounds and rejoin are rules v2 ([epochs-v2.md](../work/epochs-v2.md)).
+     - A host may delete old history locally ([ADR 0028](0028-deleting-old-history.md), D167). The [5b draft](../work/5b-cut.md) describes when a remote device can report its version and when an entry needs history the host no longer has.
    - **Revocation** is a ledger op that names one grant.
      - **Revoking a device** means revoking every grant whose `grantee` is its key. One key can hold several grants (for example B5's `g4` and `g5`). The device-management screen revokes them all and says so.
      - The server ends the revoked device's sessions and subscriptions. An honest client that learns of the revocation signs nothing further, and an open composition stays as unsent text.
      - **The outbox is kept.**
-       - **The entries wait on the device until the owner gives its key a new grant (D163).** The service that settles an entry takes it only while the key that signed its ops holds a grant that is not revoked, whoever brings the entry. It answers without a receipt, so the entry stays in the outbox and can be settled later. Until then those edits are on that device only, and the device says so.
+       - **The entries wait on the device until the owner gives its key a new grant (D163).** The service that settles an entry takes it only while the key that signed its ops holds a grant that is not revoked, whoever brings the entry. Without that grant it refuses without a receipt, so the entry stays in the outbox and can be settled later. Until then those edits are on that device only, and the device says so.
        - With a new grant the device delivers them as they are: each frozen request with the delivery proof stored beside it, under the original deduplication records. A device that has learned of its revocation signs nothing new, not even a proof.
        - The same applies to entries under an old key that are forwarded through an authorized channel: the stored proof, signed by the old key when the entry was written, binds the original request ID and digest.
        - Each op is judged by B5's stages. It is rejected when the revocation is in its ledger past, and accepted when it is concurrent.
@@ -232,7 +209,7 @@ Alternatives considered:
      - The same request ID with different content returns a stable error.
      - The guarantee covers restores from a backup that includes the transaction.
      - **`unknown`:** the host has no record, for example a request committed after the restore point. The device may resend the original bytes.
-     - **`forgotten`:** an honest rules v1 host never returns it. Rules v1 keeps every original (D31), and the per-repository `forget` comes with rules v2 (roadmap Phase 5b). A device that receives it keeps the entry. Its meaning is defined when `forget` is enabled.
+     - **`forgotten`:** an honest rules v1 host never returns it. A device that receives it keeps the entry. Local deletion is scoped to one device (ADR 0028).
    - **Limits.**
      - The outbox has a byte limit with a reserve for one composition commit.
      - It does not make remote mode offline-editable.
@@ -307,7 +284,7 @@ Alternatives considered:
   - **Composition at disconnect.**
   - **Protocol:** A4 parity; refusals.
   - **Subscriptions:** no gaps or repeats; reconciliation answers; snapshot size limit.
-  - **Revocation:** concurrent accepted, causal-past rejected, the material shown; revoking a device revokes all its grants.
+  - **Revocation:** all grants of the device are revoked. Delivery waits for a new grant to the signing key (D163). Then test concurrent acceptance, causal-past rejection and display of recoverable material.
   - **Enrolment:**
     - read-only session; grant replayable from the ledger;
     - the approval table's negative cases: another account, a challenge from another session or already consumed, a fingerprint mismatch, a grant that differs from the request, a widening, and re-approval after revocation.
@@ -324,94 +301,18 @@ Alternatives considered:
   - **Acknowledgements.** A compromised server can acknowledge a write and then drop it, and no snapshot can restore it, because the device has deleted its copy. The durability of acknowledged writes rests on the server under D26, and verifiable snapshots do not change that.
   - **Stolen keys.** Under rules v1, a stolen device key can sign ops on old parents that stay acceptable for ever (decision 4). Rules v2 bounds this before the first release.
 
-## Changes in r8 (from the r7 check)
-
-| r7 check finding | r8 |
-|---|---|
-| Blocker: one key enrolled through two origins could have two settlers, so the same key and request ID could take effect twice (guarantee 5) | The issuance record fixes `(RepoId, device key) → settling origin` at the first remote enrolment. A later enrolment of the key through another origin is refused, and moving to another service needs a new key. A host settles only proofs that name its own origin (decisions 4, 6). |
-| The two guarantees' limits stated where they apply (and, after the r8 check, the restore condition added to the "same record" sentences) | "At most one grant is released per digest" (signing may be retried); a resend returns the original receipt as long as the settling service's state includes the original transaction |
-
-## Changes in r7 (from the r6 delta review)
-
-| r6 delta finding | r7 |
-|---|---|
-| Blocker: any host could settle a request, so two hosts could give opposite terminal receipts (one effect per request) | Only the service named by the delivery proof settles a device's requests, with one durable deduplication record; other hosts only forward; the entry stays while that service is unreachable (decisions 4, 6) |
-| The arrival-order claim was too strong | Precedence picks one row given the settling host's current state; across requests, the order can matter |
-| Two crash points of issuance were one | Crash after the recorded decision: re-send. Crash before it: the grant is never released. Restore from a backup older than a released grant: pause |
-| The URL snapshot | The raw-string rule is fixed; the pinned snapshot is a Phase 5 deliverable |
-
-## Changes in r6 (from the r5 review, `docs/research/2026-11-24-adr0024-r5-codex-review.md`)
-
-| r5 finding | r6 |
-|---|---|
-| Blocker: the device's receipt matching was lost | A terminal receipt acts only on the entry matching `RepoId`, device key, request ID and request digest; equal IDs under different keys are different requests (decision 6) |
-| Blocker: a revoked device would have to sign a delivery proof | The proof is signed when the entry is written and stored with it; after a revocation the device only forwards frozen requests with their stored proofs; old-key forwarding uses the same stored proof (decisions 4, 6) |
-| Blocker: one grant per digest rested on partial views | One durable, serialized issuance record per repository, kept with the root key; the decision is recorded before a grant leaves; approval pauses when the record is uncertain (decision 4) |
-| Transitive holds | Any B5 `held` outcome (`CapacityExceeded` or `DependsOnHeld`) gives `rejected` with that reason |
-| Dependencies on rejected entries | Only for dependencies still unmet; an admitted `OpId` always satisfies a dependency; the ops of a rejected or waiting entry never enter the ledger |
-| Overlay after a rejection; proposal views | Only `committed` keeps an overlay until the view catches up; visibility follows B5 §B.3 (decision 3) |
-| `forgotten` in v1 | An honest v1 host never returns it, and the device keeps the entry |
-| The pinned URL snapshot | The raw `server` string in the request is compared, never re-parsed, against the canonical origin derived once. That rule is fixed; naming the pinned snapshot is a Phase 5 protocol deliverable |
-| Delivery proof scope; the adoption assertion in the resend gate | The proof's bindings and its reuse across hosts are stated; adoption removed from the v1 gate |
-| The r4 change log on the Android spike | Marked as pending device records |
-
-## Changes in r5 (from the r4 review, `docs/research/2026-11-22-adr0024-r4-codex-review.md`)
-
-| r4 finding | r5 |
-|---|---|
-| B1 Rejoin without an archive | Rules v2 (D31): nothing is reclaimed under v1, so there is no rejoin; recorded in `epochs-v2.md` |
-| B2 Committed writes missing from the barrier check | Rules v2 (D31) |
-| B3 Barrier publishing and recovery | Rules v2 (D31) |
-| B4 The terminal receipt against the last recoverable material | The receipts table, built on B5's outcomes; the rejected record is written durably before the entry is deleted; there is no `held for rejoin` in v1 (decision 6) |
-| B5 The stolen-key promise exceeded the seals' guarantee | v1's unbounded window stated without reference to seals; revoking a device means all its grants; v2's bound handed to `epochs-v2.md` (decision 4) |
-| B6 No field checks at the approving end | The approval table: check × performer × reliance; re-approval rules; what the root-key holder takes on the server's word (decision 4) |
-| B7 `AdoptionReceipt` attribution | Adoption left Op v1 (D33); handed to `adoption.md` |
-| S1 Retry subject and states | The deduplication key is the entry's device key; the current state on repeat; `unknown` and `forgotten` defined (decision 6) |
-| S2 Display of compound commands | Per-op reconciliation, per branch; the overlay outlives the receipt until the view includes it (decision 3) |
-| S3 Session and delivery proof domains | Signing domains (decision 4) |
-| S4 Freeze checklist gaps | The tree target is in B5; archive receipts and old-anchor references are rules v2 |
-| S5 Composition and switch race | A composition is bound to its document and base; no new input after a switch starts; per-window loss (decisions 6, 8) |
-| S6 Snapshots and acknowledgement durability | The risks state the two separately |
-| N1 Wording | The owner-key paragraph is conditional; history is in the revision notes |
-| V1, V2 (Android) | Still gates (`remote-mode-gates.md`) |
-
-## Changes in r4 (from the r3 review, `docs/research/2026-11-22-adr0024-r3-codex-review.md`)
-
-| r3 finding | Fix |
-|---|---|
-| B1 Delivery after revocation | The honest-client scope stated; the stolen-key limit, bounded by the next seal, accepted as a product limit (decision 4) |
-| B2 Rejoin without archive | Late ops are held by the server, which builds the proposal; the device never needs a baseline (decision 4); no exception to ADR 0019 |
-| B3 Barrier bound across restart | Durable bound in the outbox control metadata, serialized signing, read-only below the bound (decision 4) |
-| B4 What the root signs | Enrolment request outside the DAG; grant payload contents and request digest; canonical examples in B5 (decision 4) |
-| B5 Adoption approval facts | `AdoptionReceipt` signed by the device as approver, carried in the command's entry (decision 6; D30) |
-| B6 Per-op verdicts versus whole commands | Atomic commands; terminal and non-terminal receipts (decision 6) |
-| S1 Time bases | Session expiry is serving only; device-key challenge on session renewal; account and device separated (decisions 4, 9) |
-| S2 Backup restore and acknowledgements | Guarantee scoped to backups that include the transaction; "forgotten" result (decision 6) |
-| S3 Material for rejected and old-key entries | Recoverable material kept until disposal; old-key entries forwarded, never re-signed (decisions 4, 6) |
-| S4 Write failures | The unsent state (decision 6) |
-| S5 Included versus committed | Three reconciliation answers (decision 3) |
-| S6 Snapshot reassembly | Size limit, one at a time, atomic visibility (decision 3) |
-| S7 Switch cut-off | The handover point (decision 8) |
-| S8 Snapshot commitment | Later rules version; not in Op v1 (decision 5) |
-| V1 Android Ed25519 | Feature version 200 noted; to be verified by the device spike (decision 4; gates), with records still pending |
-| V2 Backup scope | Side files in the gate (`remote-mode-gates.md`) |
-| V3 D26 narrowing | Confirmed by the owner (D30) |
-| N1 Executable detail in the ADR | Moved to `docs/work/remote-mode-gates.md` |
-
 ## References
 
-- docs/architecture.md §4 (two dependency sets, signer and author, deterministic validity), §5 (process model), §6 (write path, compaction and rejoin), §7 (identity), §9 (platforms), O2, O8
-- docs/roadmap.md Phases 1b (spike 3), 2 (A1, A4), 5, 5b, 6, 7, 8
+- docs/architecture.md §4 (two dependency sets, signer and author, deterministic validity), §5 (process model), §6 (write path and local deletion), §7 (identity), §9 (platforms), O2, O8
+- docs/roadmap.md Phases 1b (format), 2 (A1, A4), 5, 5b, 6, 7, 8
 - docs/work/1b-b5.md r9 (Op v1: grants, revocation, the enrolment request, the validation outcomes), docs/research/2026-11-24-b5-vectors/ (G-1)
-- docs/work/epochs-v2.md (rules v2: barriers, seals, rejoin), docs/work/adoption.md (adoption)
-- docs/work/1b-compaction.md and docs/work/1b-compaction-tables.md (superseded; input to rules v2)
+- docs/work/5b-cut.md (local deletion), docs/work/adoption.md (adoption)
 - docs/work/remote-mode-gates.md (gate scripts)
 - docs/research/2026-11-crdt/report.md §4.4 step 6 (rejoin paths)
 - docs/adr/0019-peer-symmetric-sync-and-sealed-compaction.md
 - docs/adr/0020-self-drawn-native-clients.md
 - docs/adr/0023-localization-and-platform-conventions.md (stable codes over CLI, MCP and WS)
 - docs/research/2026-11-18-decision-log.md (D25, D26, D30, D31, D33, D34, D35, D37, O8)
-- docs/research/2026-11-21-adr0024-codex-review.md, 2026-11-21-adr0024-r2-codex-review.md, 2026-11-22-adr0024-r3-codex-review.md
 - docs/research/2026-11-ui-reference/inventory.md (D8, D11, D12, D16)
 - AOSP Keystore release notes for Android 13: https://source.android.com/docs/security/features/keystore
 - Android PackageManager `FEATURE_HARDWARE_KEYSTORE`: https://developer.android.com/reference/android/content/pm/PackageManager#FEATURE_HARDWARE_KEYSTORE
