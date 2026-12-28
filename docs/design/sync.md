@@ -101,3 +101,5 @@ applies at publication. These counts measure log work only.
 
 The move tree stays resident. In `refused_moves_need_no_tree_reload`,
 50 withheld moves and a valid move in the following slice read zero log rows.
+
+At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot, a case for 5-4 to address when setting intake limits.
