@@ -203,3 +203,21 @@ fn latest_waker_and_one_terminal_event() {
 }
 
 pub(super) mod admission;
+
+#[test]
+fn a_full_tree_yields_until_the_shell_takes_a_frame() {
+    use crate::shell::Queued;
+    check(|t| {
+        let count = (8 << 20) / snapshot(t, 1, vec![]).bytes();
+        assert!((1..=8192).contains(&count));
+        for n in 1..=count + 1 {
+            assert!(!t.port.full());
+            t.port.push(snapshot(t, n as u64, vec![]));
+        }
+        assert!(t.port.full());
+        assert_eq!(t.try_next(), Some(TreeEvent::Snapshot));
+        assert!(!t.port.full());
+        t.port.push(snapshot(t, (count + 2) as u64, vec![]));
+        assert!(t.port.full());
+    });
+}

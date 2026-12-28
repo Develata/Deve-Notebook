@@ -245,3 +245,54 @@ fn publication_and_acknowledgement_follow_the_directory_barriers() {
 }
 
 mod model;
+
+#[test]
+fn state_bytes_are_fixed() {
+    use TreeState::*;
+    let (mut row, request) = sample(1, REPO, create(NodeKind::Doc));
+    // v1 state tags, node and length-prefixed UTF-8 codes, independent
+    // of the encoder. The checksum covers this suffix too.
+    let node = NodeId([b'n'; 32]);
+    let states: [(TreeState, &[u8]); 8] = [
+        (Open, b"\x00"),
+        (Abandoned, b"\x01"),
+        (Done(node), b"\x02nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"),
+        (
+            Refused("NameExists".into()),
+            b"\x03\0\0\0\0\0\0\0\x0aNameExists",
+        ),
+        (Unknown, b"\x04"),
+        (NotCarriedOut, b"\x05"),
+        (ShownUnknown, b"\x06"),
+        (
+            Held("DigestMismatch".into()),
+            b"\x07\0\0\0\0\0\0\0\x0eDigestMismatch",
+        ),
+    ];
+    let prefix = 2 + 8 + 32 + 8 + 2 + 32 + 16 + 32 + 8 + request.len();
+    for (state, bytes) in states {
+        row.state = state;
+        let mut actual = vec![];
+        encode(&mut actual, &row, &request).unwrap();
+        let mut body = actual[..prefix].to_vec();
+        body.extend_from_slice(bytes);
+        let fixed = seal(body);
+        assert_eq!(actual, fixed);
+        assert_eq!(decode(&fixed).unwrap().0, row);
+    }
+}
+
+#[test]
+fn inventory_requires_a_directory_barrier() {
+    use crate::files::tests::SYNCS;
+    let dir = Scratch::new();
+    let files = Files::open(&dir.0).unwrap();
+    let owner = files.claim_commands(REPO).unwrap();
+    let (row, request) = sample(1, REPO, create(NodeKind::Dir));
+    owner.give(&row, &request).unwrap();
+    SYNCS.take();
+    assert_eq!(owner.list().unwrap().entries, [row]);
+    let log = SYNCS.take();
+    assert_eq!(log.len(), 1);
+    assert!(log[0].is_dir());
+}
