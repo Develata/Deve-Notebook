@@ -129,6 +129,7 @@ fn review_delete_requires_choice() {
         focus_row(&mut s, "page.md");
         key(&mut s, K::Delete);
         widget(&mut s, Role::Button, "Put Back").await;
+        assert!(!s.enabled(Paste));
         let chosen = |s: &mut Shell| {
             s.accessibility()
                 .nodes
@@ -229,7 +230,7 @@ fn review_hidden_tree_needs_real_present() {
         new(&mut s, false, "folder");
         widget(&mut s, Role::TreeItem, "folder").await;
         key(&mut s, K::Sidebar);
-        widget(&mut s,Role::Label,"Done").await;
+        widget(&mut s, Role::Label, "Done").await;
         display(&mut s);
         close(&mut s, task).await;
         drop(s);
@@ -281,6 +282,66 @@ fn review_restore_is_explicit() {
             "Choose another folder for “inner”."
         ));
         close(&mut o, t2).await;
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn review_present_only_tree() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        new(&mut s, false, "folder");
+        widget(&mut s, Role::TreeItem, "folder").await;
+        key(&mut s, K::Sidebar);
+        widget(&mut s, Role::Label, "Done").await;
+        key(&mut s, K::Sidebar);
+        let p = s.panels()[PanelId::Status as usize];
+        let r = p.frame.unwrap();
+        let mut b = vec![0; r.width as usize * r.height as usize * 4];
+        s.draw(p.id, &mut b, r.width as u32).unwrap();
+        s.presented(p);
+        close(&mut s, task).await;
+        drop(s);
+        assert_eq!(records(&f), 1);
+    })
+}
+#[test]
+fn review_steering() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut p, "body").await;
+        make(
+            &f,
+            &mut p,
+            3,
+            NodeKind::Doc,
+            NodeId::ROOT,
+            "z\u{202e}a",
+            &[last],
+        )
+        .await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        let safe = deve_shell::printable("z\u{202e}a");
+        assert!(has(&mut s, Role::TreeItem, &safe));
+        focus_row(&mut s, &safe);
+        key(&mut s, K::Delete);
+        widget(&mut s, Role::Button, "Put Back").await;
+        assert!(
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Label
+                    && n.label().is_some_and(|l| l.contains(&safe)))
+        );
         close(&mut s, task).await;
     })
 }

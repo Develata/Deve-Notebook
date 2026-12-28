@@ -2,6 +2,8 @@ use super::*;
 use place::Place;
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod checks;
 const LIVE: usize = 3;
 #[derive(Default)]
 pub(super) struct Tabs {

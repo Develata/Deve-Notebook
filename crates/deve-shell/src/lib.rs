@@ -10,6 +10,8 @@ mod ime;
 mod probe;
 pub use field::{Answer, Call, Control, TargetId};
 mod actions;
+#[cfg(test)]
+mod fixture;
 mod panel;
 mod place;
 mod pointer;

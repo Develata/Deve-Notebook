@@ -912,8 +912,14 @@ impl Shell {
                 list.push(w);
             }
         }
-        let message = a.bar(&self.active, self.tree.as_ref()).or_else(||{
-            (!self.side.visible && !a.ready.is_empty() && !self.active.confirming() && !self.active.retry && !self.active.lost_on_close && self.active.input.refused.is_empty()).then(||(m::done(l).to_owned(),Action::Label,""))
+        let message = a.bar(&self.active, self.tree.as_ref()).or_else(|| {
+            (!self.side.visible
+                && !a.ready.is_empty()
+                && !self.active.confirming()
+                && !self.active.retry
+                && !self.active.lost_on_close
+                && self.active.input.refused.is_empty())
+            .then(|| (m::done(l).to_owned(), Action::Label, ""))
         });
         status_widgets(list, &self.active.panel, self.side.visible, message);
     }
@@ -1042,5 +1048,7 @@ fn status_widgets(
     }
 }
 
+#[cfg(test)]
+mod checks;
 #[cfg(test)]
 mod pictures;
