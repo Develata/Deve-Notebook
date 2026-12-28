@@ -60,6 +60,11 @@ pub(super) enum Action {
 #[derive(Clone, PartialEq)]
 pub(super) enum Subject {
     Target(TargetId),
+    Notice(TargetId, bool, Option<Id>),
+    Restore(Id, Id),
+    Destination(Id),
+    Created(Id),
+    Message(String),
     Result(TargetId, picker::Choice),
     Recent(std::path::PathBuf, [u8; 32]),
     Recovery(kept::Hit, usize),
@@ -191,15 +196,28 @@ impl Shell {
         }
         self.refresh_link();
         self.tree_widgets(&mut list);
+        let survives = |action| {
+            let old = self
+                .active
+                .panel
+                .widgets
+                .iter()
+                .find(|w| w.status && w.action == action);
+            list.iter()
+                .any(|w| w.action == action && old.is_none_or(|old| w.same_control(old)))
+        };
+        // A release must not accept a replacement, even if the replacement
+        // has already been presented and carries the very same caption.
+        self.held = self.held.filter(|&action| survives(action));
         // A transient button (e.g. Dismiss) can disappear while focused.
         // Restore the origin only if it still exists in this window.
         if let Some(action) = self.focus
-            && !list.iter().any(|w| w.action == action)
+            && !survives(action)
         {
             let prior = self
                 .previous_focus
                 .take()
-                .filter(|a| list.iter().any(|w| w.action == *a));
+                .filter(|a| *a != action && survives(*a));
             self.focus_control(prior);
         }
         for w in &mut list {

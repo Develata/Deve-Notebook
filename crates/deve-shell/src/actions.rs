@@ -48,6 +48,7 @@ pub(super) fn description(cmd: &Cmd, l: Lang, side: &sidebar::Sidebar) -> (&'sta
     }
 }
 struct Notice {
+    identity: TargetId,
     restore: Option<Id>,
     id: Option<RequestId>,
     loss: Option<RequestId>,
@@ -200,6 +201,7 @@ impl Actions {
     }
     fn notice(&mut self, id: Option<RequestId>, text: String) {
         self.notices.push_back(Notice {
+            identity: TargetId::new(),
             restore: None,
             id,
             loss: None,
@@ -210,6 +212,7 @@ impl Actions {
     }
     fn loss(&mut self, id: RequestId, text: String) {
         self.notices.push_back(Notice {
+            identity: TargetId::new(),
             restore: None,
             id: None,
             loss: Some(id),
@@ -988,7 +991,26 @@ impl Shell {
             message.or_else(|| self.connection_message())
         };
         let message = message.or_else(|| self.kept_message());
+        let subject = message.as_ref().and_then(|(text, action, _)| match action {
+            Action::Restore => a.trash.map(|(node, dst)| Subject::Restore(node, dst)),
+            Action::Root => a.destination.map(Subject::Destination),
+            Action::Created(id) => Some(Subject::Created(*id)),
+            Action::Dismiss => a
+                .notices
+                .front()
+                .map(|n| Subject::Notice(n.identity, n.asking, n.restore)),
+            Action::Clear => Some(Subject::Message(text.clone())),
+            _ => None,
+        });
+        let start = list.len();
         status_widgets(list, &self.active.panel, self.side.visible, message);
+        if let Some(subject) = subject {
+            for w in &mut list[start..] {
+                if w.action != Action::Label {
+                    w.identify(subject.clone());
+                }
+            }
+        }
     }
     fn drag_tree(&mut self, node: Id, x: f32, y: f32) {
         if self.actions.busy(node) {

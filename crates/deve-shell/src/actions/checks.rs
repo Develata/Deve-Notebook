@@ -95,6 +95,82 @@ fn current_tree() {
     });
 }
 #[test]
+fn offer_ids_follow_the_subject() {
+    window(|s| {
+        let ids = |s: &mut Shell| {
+            s.sync_ui();
+            present(s, PanelId::Status);
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .filter_map(|(id, n)| {
+                    matches!(n.label(), Some("Put Back" | "Dismiss")).then_some(id)
+                })
+                .collect::<Vec<_>>()
+        };
+        s.actions.trash = Some((Id([3; 32]), Id::ROOT));
+        let first = ids(s);
+        assert_eq!(first.len(), 2);
+        assert_eq!(first, ids(s));
+        s.actions.trash = Some((Id([4; 32]), Id::ROOT));
+        let second = ids(s);
+        assert!(second.iter().all(|id| !first.contains(id)));
+        for id in first {
+            s.accessible_action(
+                1,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_node: id,
+                    target_tree: accesskit::TreeId::ROOT,
+                    data: None,
+                },
+            );
+        }
+        assert_eq!(s.actions.trash, Some((Id([4; 32]), Id::ROOT)));
+        assert!(s.actions.pending.is_empty());
+    });
+}
+#[test]
+fn dismiss_does_not_follow_the_next_notice() {
+    for replace in [false, true] {
+        window(|s| {
+            let show = |s: &mut Shell| {
+                s.sync_ui();
+                present(s, PanelId::Status);
+                s.accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.label() == Some("Dismiss"))
+                    .unwrap()
+                    .0
+            };
+            s.actions.notice(None, "same".into());
+            s.actions.notice(None, "same".into());
+            let old = show(s);
+            let r = s.active.panel.widget(old.0).unwrap().rect;
+            s.handle(0, Event::Press(r.x + 5., r.y + 5., 1, false));
+            if replace {
+                s.actions.dismiss();
+            }
+            let next = show(s);
+            s.handle(1, Event::Release);
+            assert_eq!(s.actions.notices.len(), 1);
+            assert_eq!(old != next, replace);
+            show(s);
+            s.accessible_action(
+                2,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_node: old,
+                    target_tree: accesskit::TreeId::ROOT,
+                    data: None,
+                },
+            );
+            assert_eq!(s.actions.notices.len(), 1);
+        })
+    }
+}
+#[test]
 fn receipts() {
     window(|s| {
         let id = [3; 16];
