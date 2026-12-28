@@ -167,6 +167,7 @@ pub(super) struct Panel {
     pub mode: ModeChoice,
     pub headings: Vec<Heading>,
     pub current: Option<usize>,
+    pub drawer: bool,
     pub pinned: bool,
     pub marks: Vec<usize>,
     mark_height: usize,
@@ -277,6 +278,7 @@ impl Panel {
             mode: ModeChoice::Live,
             headings: vec![],
             current: None,
+            drawer: false,
             pinned: false,
             marks: vec![],
             mark_height: 0,
@@ -557,7 +559,13 @@ impl Panel {
     }
     fn viewport(&self) -> Size {
         Size::new(
-            (self.size.width() - self.left())
+            (self.size.width()
+                - self.left()
+                - if self.drawer && self.width() >= 900. {
+                    320.
+                } else {
+                    0.
+                })
                 / if self.mode == ModeChoice::Split {
                     2.
                 } else {

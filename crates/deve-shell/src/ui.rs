@@ -34,6 +34,8 @@ pub(super) enum Action {
     Label,
     Page(usize),
     Retry,
+    Kept,
+    Line(usize),
     Result(usize),
     Heading(usize),
     Pin,
@@ -163,6 +165,7 @@ impl Shell {
         self.outline_widgets(&mut list);
         self.picker_widgets(&mut list);
         self.page_widgets(&mut list);
+        self.kept_widgets(&mut list);
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen
         } else {
@@ -217,6 +220,7 @@ impl Shell {
             Action::Tab(id) => self.open_tab(id, true),
             Action::Close(id) => self.close_tab(id),
             Action::Cancel => self.cancel(),
+            Action::Kept => self.drawer(true),
             Action::Retry => self.try_now(true),
             Action::Sidebar => {
                 self.side.visible = !self.side.visible;

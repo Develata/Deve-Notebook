@@ -948,6 +948,7 @@ impl Shell {
         } else {
             message.or_else(|| self.connection_message())
         };
+        let message = message.or_else(|| self.kept_message());
         status_widgets(list, &self.active.panel, self.side.visible, message);
     }
     fn drag_tree(&mut self, node: Id, x: f32, y: f32) {

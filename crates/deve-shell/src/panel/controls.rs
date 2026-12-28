@@ -9,7 +9,8 @@ impl Panel {
         self.sidebar_width() + if self.column() { 236. } else { 0. }
     }
     pub(crate) fn column(&self) -> bool {
-        self.pinned
+        !self.drawer
+            && self.pinned
             && !self.headings.is_empty()
             && self.width() >= 900.
             && self.width() - self.sidebar_width() - 236. >= 400.

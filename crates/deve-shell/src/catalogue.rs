@@ -11,6 +11,8 @@ pub enum MenuAction {
     Quit,
     /// Show the start page.
     Repository,
+    /// Inspect texts outside the document.
+    Kept,
     /// Leave this repository.
     WindowClose,
     /// Search names, or start with the command prefix.
@@ -266,33 +268,7 @@ pub const MENU: &[MenuItem] = &[
         "⌘A",
         "Ctrl+A"
     ),
-    item!(
-        edit,
-        "composition.put",
-        msg::composition::put,
-        Edit(Command::PutRefused),
-        Text,
-        "",
-        ""
-    ),
-    item!(
-        edit,
-        "composition.copy",
-        msg::composition::copy,
-        Edit(Command::CopyRefused),
-        Text,
-        "",
-        ""
-    ),
-    item!(
-        edit,
-        "composition.discard",
-        msg::composition::remove,
-        Edit(Command::DiscardRefused),
-        Text,
-        "",
-        ""
-    ),
+    item!(edit, "kept.open", msg::desktop::kept, Kept, Window, "", ""),
     item!(
         view,
         "outline.open",
@@ -436,7 +412,7 @@ impl Shell {
         if self.tabs.quitting.is_some() {
             return Err(msg::status::closing(l).into());
         }
-        if matches!(a, Quit | Repository | WindowClose) {
+        if matches!(a, Quit | Repository | WindowClose | Kept) {
             return Ok(());
         }
         if self.page.start && a != Close {
@@ -557,6 +533,7 @@ impl Shell {
             Outline => self.show_outline(true),
             Pin => self.pin_outline(),
             Palette(commands) => self.open_picker(commands),
+            Kept => self.drawer(true),
             Repository => self.page.request = Some(DesktopAction::Start),
             WindowClose => self.page.request = Some(DesktopAction::Close),
             Quit => self.quit(now),

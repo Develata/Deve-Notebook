@@ -24,6 +24,7 @@ mod panel;
 mod picker;
 mod place;
 pub use place::{Tab, Workspace};
+mod kept;
 mod page;
 mod pointer;
 mod sidebar;
@@ -154,6 +155,7 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
+    kept: kept::Drawer,
     page: page::Page,
     client: Option<Client>,
     active: Opening,
@@ -292,6 +294,7 @@ impl Fonts {
         let branch = deve_model::BranchId::MAIN;
         let document = None;
         Shell {
+            kept: Default::default(),
             page: Default::default(),
             client: None,
             tree: None,
@@ -314,6 +317,10 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if self.kept_event(&event) {
+            self.sync_ui();
+            return;
+        }
         if self.page_event(&event) {
             self.sync_ui();
             return;
@@ -423,6 +430,7 @@ impl Shell {
             .or_else(|| self.links.external.take().map(Effect::Open))
             .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
         self.follow_fragment();
+        self.offer_kept();
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
@@ -590,6 +598,9 @@ impl Shell {
     /// Acknowledge exactly the placement drawn or removed by the platform.
     pub fn presented(&mut self, picture: LayerInfo) {
         if self.active.panel.accepted(picture) {
+            if picture.id == PanelId::Recovery {
+                self.kept.present()
+            }
             self.acknowledge(picture.id)
         }
         self.active.presented(picture)
