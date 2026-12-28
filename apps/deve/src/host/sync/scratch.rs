@@ -174,41 +174,22 @@ use deve_core::sync::{Frozen, IdSet, Scratch};
 use deve_model::{OpId, wire::sync::Abort};
 use std::sync::{Arc, Weak};
 
-/// Distinctness for one Lane. The driver releases the shared set on
-/// Boundary and End. Holding a witness never pins a retired cut.
+/// One Lane's comparison, then its current plan. Does not pin the cut.
 pub struct Witness {
     cut: Weak<Frozen>,
-    ids: Arc<std::sync::Mutex<IdSet>>,
-}
-
-/// Kept by the driver while Lane owns the witness.
-pub struct Release {
     pool: Scratch,
-    ids: Weak<std::sync::Mutex<IdSet>>,
-}
-
-impl Release {
-    /// Call immediately after accepting Boundary or End.
-    pub fn clear(&self) {
-        if let Some(ids) = self.ids.upgrade() {
-            *ids.lock().unwrap() = IdSet::new(&self.pool);
-        }
-    }
+    plan: Option<u64>,
+    ids: std::sync::Mutex<IdSet>,
 }
 impl Witness {
-    /// Both halves of the driver share the same byte allowances.
-    pub fn new(cut: &Arc<Frozen>, pool: &Scratch) -> (Self, Release) {
-        let ids = Arc::new(std::sync::Mutex::new(IdSet::new(pool)));
-        (
-            Self {
-                cut: Arc::downgrade(cut),
-                ids: ids.clone(),
-            },
-            Release {
-                pool: pool.clone(),
-                ids: Arc::downgrade(&ids),
-            },
-        )
+    /// Share the follower's allowance with its comparison workers.
+    pub fn new(cut: &Arc<Frozen>, pool: &Scratch) -> Self {
+        Self {
+            cut: Arc::downgrade(cut),
+            pool: pool.clone(),
+            plan: None,
+            ids: std::sync::Mutex::new(IdSet::new(pool)),
+        }
     }
 }
 
@@ -229,11 +210,13 @@ impl deve_protocol::sync::Scratch for Witness {
             .infer(g, d, &mut self.ids.lock().unwrap())
             .map_err(abort)
     }
-    fn insert(&mut self, _plan: Option<u64>, id: OpId) -> Result<(), Abort> {
-        self.ids
-            .lock()
-            .unwrap()
-            .insert(id)
+    fn insert(&mut self, plan: Option<u64>, id: OpId) -> Result<(), Abort> {
+        let ids = self.ids.get_mut().unwrap();
+        if self.plan != plan {
+            *ids = IdSet::new(&self.pool);
+            self.plan = plan;
+        }
+        ids.insert(id)
             .map_err(abort)?
             .then_some(())
             .ok_or(Abort::Protocol)

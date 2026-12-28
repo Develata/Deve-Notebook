@@ -156,8 +156,7 @@ file from interruption before the marker. Keep unreadable and foreign entries.
 The directory serializes free-space checks at file and block growth with the
 host's floor (supplied in 5-4). Use one MemoryShare per host including writer
 reservations, one Scratch per follower with independent disk and cancellation
-for both directions and their Witness sets. The
-driver calls Release::clear after each accepted Boundary and End. A run charges
+for both directions and their Witness sets. Each witness replaces its set on the first ID of a new plan and releases the final set on drop. A run charges
 72 bytes per allocated memory slot, including the old allocation during growth.
 Files charge 104 bytes per record plus a 32-byte marker, rounded up to 4 KiB
 per file. A SHA-256 check binds each record to its random file ID and offset.

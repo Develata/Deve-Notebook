@@ -31,7 +31,7 @@ fn store() -> (tempfile::TempDir, Store) {
 }
 
 struct Link {
-    ends: [(Lane<Witness>, Release); 2],
+    ends: [Lane<Witness>; 2],
     sent: [u64; 2],
 }
 impl Link {
@@ -48,22 +48,16 @@ impl Link {
         let by = [Dialler, Acceptor];
         let parsed = Push::parse(&p.to_json()).unwrap();
         assert_eq!(p, parsed);
-        assert!(self.ends[i].0.send(&by[i], &p).unwrap());
-        self.ends[1 - i].0.receive(&by[i], &parsed).unwrap();
-        let credit = self.ends[1 - i].0.credit(&by[1 - i]).unwrap();
-        assert!(self.ends[1 - i].0.send(&by[1 - i], &credit).unwrap());
+        assert!(self.ends[i].send(&by[i], &p).unwrap());
+        self.ends[1 - i].receive(&by[i], &parsed).unwrap();
+        let credit = self.ends[1 - i].credit(&by[1 - i]).unwrap();
+        assert!(self.ends[1 - i].send(&by[1 - i], &credit).unwrap());
         self.ends[i]
-            .0
             .receive(&by[1 - i], &Push::parse(&credit.to_json()).unwrap())
             .unwrap();
         let Push::Data { body, .. } = parsed else {
             unreachable!()
         };
-        if matches!(body, Body::Boundary { .. } | Body::End { .. }) {
-            for (_, release) in &self.ends {
-                release.clear()
-            }
-        }
         body
     }
     fn reply(&mut self, b: Body) -> Body {
@@ -106,8 +100,8 @@ fn encoded_lane_and_reconnect() {
         let mut wire = Link {
             sent: [0; 2],
             ends: [(&x, &pools[0]), (&y, &pools[1])].map(|(cut, p)| {
-                let (w, r) = Witness::new(cut, p);
-                (Lane::new([8; 32], Dialler, repo, w), r)
+                let w = Witness::new(cut, p);
+                Lane::new([8; 32], Dialler, repo, w)
             }),
         };
         let mut v = Bytes(vec![0; 8192]);
@@ -191,7 +185,7 @@ fn encoded_lane_and_reconnect() {
             states: Bytes(vec![u8::from(slots != 0)]),
             head_gap: Some(gap),
         });
-        assert!(wire.ends.iter().all(|(l, _)| l.between_units()));
+        assert!(wire.ends.iter().all(|l| l.between_units()));
     }
     assert_eq!(a.ops().unwrap(), b.ops().unwrap());
 }
@@ -310,4 +304,20 @@ fn directory_spills() {
 #[ignore = "release only, exceeds both old comparison ceilings"]
 fn beyond_both_ceilings() {
     many_documents(35_001, 4 << 20)
+}
+
+#[test]
+fn witness_resets_only_at_a_new_plan() {
+    use deve_protocol::sync::Scratch as _;
+    let (_dir, s) = store();
+    let pool = deve_core::sync::MemoryShare::new(72)
+        .follower(1 << 20, Files::sweep(&_dir.path().join("runs")).unwrap());
+    let cut = Arc::new(Frozen::capture(&s.reader(), &pool).unwrap());
+    let mut w = Witness::new(&cut, &pool);
+    let id = OpId([3; 32]);
+    for scope in [None, Some(0), Some(2)] {
+        w.insert(scope, id).unwrap();
+        assert_eq!(w.insert(scope, id), Err(Abort::Protocol));
+    }
+    assert_eq!(pool.usage().1, 0);
 }
