@@ -144,3 +144,86 @@ impl ReadCut<'_> {
         }
     }
 }
+
+impl ReadCut<'_> {
+    // S1 §4. A member contributes its own position even when the trie
+    // contains a stale entry for that chain. Never use a dangling reach row.
+    fn sync_row(&self, id: OpId) -> Result<(u64, u64, Option<u64>)> {
+        charge_rows(2);
+        if !self.rows.is_admitted(&id)? {
+            return Err(StoreError::StoreCorrupt("missing admitted sync member"));
+        }
+        let value = self.rows.required(Tab::ReachLOp, &id.0)?;
+        let mut r = bytes::Reader::versioned(value.value())?;
+        let row = (r.u64()?, r.u64()?, r.option(bytes::Reader::u64)?);
+        r.option(bytes::Reader::u64)?;
+        r.finish()?;
+        Ok(row)
+    }
+
+    /// Local inclusive L coordinate, valid only on this open instance.
+    pub fn sync_coordinate(&self, id: OpId) -> Result<(u64, u64)> {
+        let (chain, pos, _) = self.sync_row(id)?;
+        Ok((chain, pos))
+    }
+
+    /// Stream one full L prefix map into disposable scratch. The first
+    /// callback deduplicates shared subtries within this union only.
+    /// A callback returning None interrupts the visit (returns false).
+    pub fn visit_sync_prefixes(
+        &self,
+        id: OpId,
+        mut fresh: impl FnMut(u64) -> Option<bool>,
+        mut emit: impl FnMut(u64, u64) -> Option<()>,
+    ) -> Result<bool> {
+        let (chain, pos, root) = self.sync_row(id)?;
+        if emit(chain, pos).is_none() {
+            return Ok(false);
+        }
+        let Some(root) = root else { return Ok(true) };
+        let bad = || StoreError::StoreCorrupt("sync L prefix");
+        // The branch bit strictly decreases. At most 64 siblings wait.
+        let mut stack = Vec::with_capacity(65);
+        stack.push((root, 64));
+        while let Some((node, above)) = stack.pop() {
+            match fresh(node) {
+                None => return Ok(false),
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            charge_rows(1);
+            let value = self.rows.required(Tab::ReachLNode, &node.to_be_bytes())?;
+            let mut r = bytes::Reader::versioned(value.value())?;
+            match r.u8()? {
+                1 => {
+                    let pair = (r.u64()?, r.u64()?);
+                    r.finish()?;
+                    if emit(pair.0, pair.1).is_none() {
+                        return Ok(false);
+                    }
+                }
+                2 => {
+                    let prefix = r.u64()?;
+                    let bit = r.u8()?;
+                    let left = r.u64()?;
+                    let right = r.u64()?;
+                    let size = r.u64()?;
+                    r.finish()?;
+                    if bit >= above
+                        || prefix & (u64::MAX >> (63 - bit)) != 0
+                        || left >= node
+                        || right >= node
+                        || left == right
+                        || size < 2
+                    {
+                        return Err(bad());
+                    }
+                    stack.push((right, bit));
+                    stack.push((left, bit));
+                }
+                _ => return Err(bad()),
+            }
+        }
+        Ok(true)
+    }
+}

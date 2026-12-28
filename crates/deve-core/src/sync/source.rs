@@ -26,6 +26,7 @@ pub(super) fn vertex(b: Block) -> OpId {
 }
 
 struct Walk {
+    positives: Positives,
     seen: IdSet,
     changed: IdSet,
     skipped: IdSet,
@@ -37,6 +38,7 @@ struct Walk {
 impl Walk {
     fn new(s: &Scratch) -> Self {
         Self {
+            positives: Positives::new(s),
             seen: IdSet::new(s),
             changed: IdSet::new(s),
             skipped: IdSet::new(s),
@@ -197,7 +199,7 @@ impl Source {
                 if *heads == 0 {
                     return Err(Error::Invalid);
                 }
-                common.push(named(id))?;
+                common.push(b)?;
             } else {
                 if prev != Some(k) {
                     targets += 1;
@@ -244,7 +246,7 @@ impl Source {
                         if self.empty {
                             return Err(Error::Invalid);
                         }
-                        self.common.push(named(id))?;
+                        walk.positives.push(&self.cut, k, id)?;
                     } else if !self.empty {
                         self.negative.add(named(id))?;
                         if let Some(k) = k {
@@ -266,7 +268,8 @@ impl Source {
             }
             if self.listed.len == 0 {
                 let probes = walk.probes as u64;
-                self.walk = None;
+                let positives = self.walk.take().unwrap().positives;
+                self.common = positives.finish(std::mem::replace(&mut self.common, s.run()))?;
                 return Ok(Body::Boundary {
                     rounds: self.round,
                     probes,

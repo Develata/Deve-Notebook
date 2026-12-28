@@ -5,7 +5,7 @@ use super::{Error, Result};
 use deve_model::OpId;
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering::Relaxed},
+    atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
 };
 
 /// Fixed-width sortable sync metadata. No original payloads.
@@ -33,6 +33,7 @@ struct Pool {
     ram: AtomicUsize,
     used: AtomicUsize,
     peak: AtomicUsize,
+    cancelled: AtomicBool,
 }
 
 /// Shared across both directions and protocol witnesses of one follower.
@@ -40,6 +41,19 @@ struct Pool {
 pub struct Scratch(Arc<Pool>);
 
 impl Scratch {
+    /// Interrupt local work on both halves of this follower.
+    pub fn cancel(&self) {
+        self.0.cancelled.store(true, Relaxed);
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        if self.0.cancelled.load(Relaxed) {
+            Err(Error::Reset)
+        } else {
+            Ok(())
+        }
+    }
+
     pub(super) fn walk_limit(&self) -> usize {
         self.0.memory / 512
     }
@@ -52,6 +66,7 @@ impl Scratch {
             ram: 0.into(),
             used: 0.into(),
             peak: 0.into(),
+            cancelled: false.into(),
         }))
     }
 
@@ -116,6 +131,7 @@ impl Run {
     }
 
     pub fn push(&mut self, block: Block) -> Result<()> {
+        self.pool.check()?;
         let next = self.len.checked_add(1).ok_or(Error::Limit)?;
         if self.file.is_none() && self.len == self.ram.capacity() {
             let capacity = next.checked_next_power_of_two().ok_or(Error::Limit)?;
@@ -131,6 +147,7 @@ impl Run {
                 self.reserve_disk(next)?;
                 self.file = Some(self.pool.0.spill.open()?);
                 for b in &self.ram {
+                    self.pool.check()?;
                     self.file.as_mut().unwrap().append(b)?;
                 }
                 self.free_ram();
@@ -159,6 +176,7 @@ impl Run {
     }
 
     pub fn get(&self, i: usize) -> Result<Block> {
+        self.pool.check()?;
         if i >= self.len {
             return Err(Error::Invalid);
         }
@@ -184,7 +202,13 @@ impl Run {
         Ok(lo)
     }
 
-    fn merge(self, other: Self) -> Result<Self> {
+    pub(super) fn merge(self, other: Self) -> Result<Self> {
+        if self.len == 0 {
+            return Ok(other);
+        }
+        if other.len == 0 {
+            return Ok(self);
+        }
         let mut out = self.pool.run();
         let mut left = (0..self.len).map(|i| self.get(i));
         let mut right = (0..other.len).map(|i| other.get(i));

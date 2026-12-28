@@ -40,7 +40,10 @@ fn frozen_positive_stops_only_below_it() {
     assert!(tx.finished());
     assert!(matches!(hint, Body::Hint { .. }));
     assert!(!rx.head_gap().unwrap());
-    let d = x.walk(&tx.common, 100).unwrap().unwrap();
+    let d = x
+        .walk(&tx.cut.difference(&tx.common).unwrap(), 100)
+        .unwrap()
+        .unwrap();
     assert_eq!(d.len, 2);
     assert_eq!(source::vertex(d.get(0).unwrap()), w.id("t0"));
 }
@@ -93,8 +96,11 @@ fn ordered_scan_matches_walk_and_live_want() {
     let x = freeze(&a, &pool);
     let (tx, _, _) = compare(x.clone(), freeze(&b, &pool), 2);
     put(&mut a, &w, &["g7", "tm"]);
-    let scan = x.scan(&tx.common).unwrap();
-    let walk = x.walk(&tx.common, 100).unwrap().unwrap();
+    let scan = x.scan(&tx.cut.difference(&tx.common).unwrap()).unwrap();
+    let walk = x
+        .walk(&tx.cut.difference(&tx.common).unwrap(), 100)
+        .unwrap()
+        .unwrap();
     assert_eq!(scan.len, 5);
     assert_eq!(scan.len, walk.len);
     for i in 0..scan.len {
@@ -182,10 +188,13 @@ fn seeded_reference_both_directions() {
             let (tx, hint, rx) = compare(freeze(src, &pool), freeze(dst, &pool), width);
             let mut ids = Vec::new();
             for i in 0..tx.common.len {
-                ids.push(scratch::id_at(tx.common.get(i).unwrap()))
+                ids.push(frozen::name(tx.common.get(i).unwrap()))
             }
             assert_eq!(ids.into_iter().collect::<Frontier>(), reference.common);
-            let scan = tx.cut.scan(&tx.common).unwrap();
+            let scan = tx
+                .cut
+                .scan(&tx.cut.difference(&tx.common).unwrap())
+                .unwrap();
             assert_eq!(scan.len, reference.residual.len());
             for (i, &(h, id)) in reference.residual.iter().enumerate() {
                 assert_eq!(scan.get(i).unwrap(), source::ordered(h, id));

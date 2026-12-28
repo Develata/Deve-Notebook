@@ -21,6 +21,8 @@ pub use frozen::Frozen;
 pub use receiver::Receiver;
 pub use source::Source;
 #[cfg(test)]
+mod coverage;
+#[cfg(test)]
 mod halves;
 mod scratch;
 pub use scratch::{Block, IdSet, Scratch, Spill, Tape};

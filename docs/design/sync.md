@@ -156,8 +156,19 @@ at most O(log² n) checked blocks. These counters exclude fixed handles, allocat
 overhead, the separate message and bitmap buffers, one decoded op with its
 dependencies, and the ledger frontier pool. They do not bound process RSS.
 
-A membership test uses chunks of 128 heads from the target or all of K.
-A miss may visit each member. Scan reads at most 256 history rows per snapshot.
+Frozen admission probes chunks of 128 own-target heads (§2). For §3 merge
+inferred, listed and probe positives in target and ID order. One linear pass
+eliminates identical local heads. B5 §B.3 and ledger views::check_structure
+constrain parents alone. An auth_dep can even reach another document, so
+discarding foreign K entries would change the residual. For remaining heads
+project K once onto S1 §7 chains. Each chain stays in one DAG. Include each
+member's own position and every reachable trie leaf, visiting shared nodes once.
+The first sorted coordinate at or above (chain, position) must match that chain.
+This costs two ledger reads per K member plus distinct trie nodes, then two
+per candidate membership, independent of K width. Large cross-DAG histories
+can have more trie nodes than heads. Binary scratch merges cost extra local
+I/O. Scratch::cancel interrupts run reads and growth in both directions.
+Scan reads at most 256 history rows per snapshot.
 Follow reads at most 256 admission headers per snapshot and revalidates the
 whole row fingerprint on every slice. A concurrent eviction invalidates the
 attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows

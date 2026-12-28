@@ -65,7 +65,6 @@ impl Run {
         v: &store::ReadCut<'_>,
         range: std::ops::Range<usize>,
         id: OpId,
-        heads: bool,
     ) -> Result<bool> {
         // Union of inclusive closures. Even a single huge target need
         // never materialize its entire Frontier.
@@ -74,7 +73,7 @@ impl Run {
             let mut chunk = Vec::with_capacity(128);
             for i in start..range.end.min(start + 128) {
                 let b = self.get(i)?;
-                chunk.push(if heads { name(b) } else { id_at(b) });
+                chunk.push(name(b));
             }
             let frontier = chunk.into_iter().collect();
             let mut q = v.frontier_l(&frontier);
@@ -210,8 +209,7 @@ impl Frozen {
             let Some(h) = v.header(id)? else {
                 return Ok(false);
             };
-            self.heads
-                .below(&v, self.heads.range(key(h.target))?, id, true)
+            self.heads.below(&v, self.heads.range(key(h.target))?, id)
         })
     }
 
@@ -236,12 +234,12 @@ impl Frozen {
 // The hint walk and small source differences both stop at C. A rejected
 // enqueue never produces a shorter result: the caller must start over.
 impl Frozen {
-    pub(super) fn walk(&self, common: &Run, limit: usize) -> Result<Option<Run>> {
+    pub(super) fn walk(&self, diff: &Difference, limit: usize) -> Result<Option<Run>> {
         let mut visited = IdSet::new(&self.pool);
         let mut todo = self.pool.run();
         let mut order = IdSet::new(&self.pool);
         let mut add = |id, todo: &mut Run| -> Result<bool> {
-            if !common.covers(&self.reader, id)? && visited.insert(id)? {
+            if visited.insert(id)? && !snapshot(&self.reader, |v| diff.prefixes.covers(&v, id))? {
                 if todo.len == limit {
                     return Ok(false);
                 }
@@ -249,8 +247,8 @@ impl Frozen {
             }
             Ok(true)
         };
-        for i in 0..self.heads.len {
-            if !add(name(self.heads.get(i)?), &mut todo)? {
+        for i in 0..diff.candidates.len {
+            if !add(name(diff.candidates.get(i)?), &mut todo)? {
                 return Ok(None);
             }
         }
@@ -272,11 +270,111 @@ impl Frozen {
         Ok(Some(order.sorted()?))
     }
 }
+// Equal groups and positive directory answers are already two sorted
+// streams. Only probe replies need sorting. Preserve full target + ID.
+pub(super) struct Positives {
+    listed: Run,
+    probes: IdSet,
+}
+impl Positives {
+    pub(super) fn new(pool: &Scratch) -> Self {
+        Self {
+            listed: pool.run(),
+            probes: IdSet::new(pool),
+        }
+    }
+    pub(super) fn push(&mut self, cut: &Frozen, k: Option<Key>, id: OpId) -> Result<()> {
+        if let Some(k) = k {
+            self.listed.push(head(k, id))
+        } else {
+            let t = cut.reader.at_cut(|v| Ok(required(v.header(id)?)?.target))?;
+            self.probes.add(head(key(t), id))
+        }
+    }
+    pub(super) fn finish(self, inferred: Run) -> Result<Run> {
+        inferred.merge(self.listed)?.merge(self.probes.sorted()?)
+    }
+}
+
+pub(super) struct Difference {
+    pub(super) candidates: Run,
+    pub(super) prefixes: Run,
+}
+
+fn coordinate(chain: u64, pos: u64) -> Block {
+    let mut b = [0; 72];
+    b[..8].copy_from_slice(&chain.to_be_bytes());
+    b[8..16].copy_from_slice(&pos.to_be_bytes());
+    b
+}
+
+impl Frozen {
+    pub(super) fn difference(&self, k: &Run) -> Result<Difference> {
+        self.pool.check()?;
+        let mut candidates = self.pool.run();
+        let mut common = (0..k.len).map(|i| k.get(i));
+        let mut next = common.next().transpose()?;
+        for i in 0..self.heads.len {
+            let b = self.heads.get(i)?;
+            while next.is_some_and(|c| c < b) {
+                next = common.next().transpose()?;
+            }
+            if next != Some(b) {
+                candidates.push(b)?;
+            }
+        }
+        // B5 §B.3 restricts parents only. Even another document can
+        // cover a candidate through auth_deps. Project the full union
+        // onto S1 chains (each stays within one DAG), once per side.
+        let mut prefixes = IdSet::new(&self.pool);
+        if candidates.len != 0 {
+            let mut seen = IdSet::new(&self.pool);
+            for i in 0..k.len {
+                let id = name(k.get(i)?);
+                snapshot(&self.reader, |v| {
+                    let mut nodes = Ok(());
+                    let mut rows = Ok(());
+                    let complete = v.visit_sync_prefixes(
+                        id,
+                        |node| {
+                            let mut b = [0; 32];
+                            b[..8].copy_from_slice(&node.to_be_bytes());
+                            match seen.insert(OpId(b)) {
+                                Ok(first) => Some(first),
+                                Err(e) => {
+                                    nodes = Err(e);
+                                    None
+                                }
+                            }
+                        },
+                        |chain, pos| {
+                            rows = prefixes.add(coordinate(chain, pos));
+                            rows.is_ok().then_some(())
+                        },
+                    )?;
+                    nodes?;
+                    rows?;
+                    if !complete {
+                        return Err(Error::Reset);
+                    }
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(Difference {
+            candidates,
+            prefixes: prefixes.sorted()?,
+        })
+    }
+}
+
 impl Run {
-    pub(super) fn covers(&self, reader: &Reader, id: OpId) -> Result<bool> {
+    pub(super) fn covers(&self, v: &store::ReadCut<'_>, id: OpId) -> Result<bool> {
         if self.len == 0 {
             return Ok(false);
         }
-        snapshot(reader, |v| self.below(&v, 0..self.len, id, false))
+        let (chain, pos) = v.sync_coordinate(id)?;
+        let i = self.lower(&coordinate(chain, pos))?;
+        Ok(i < self.len && self.get(i)?[..8] == chain.to_be_bytes())
     }
 }

@@ -35,6 +35,7 @@ pub(super) fn mask(n: usize, mut set: impl FnMut(usize) -> Result<bool>) -> Resu
 pub struct Receiver {
     cut: Arc<Frozen>,
     common: Run,
+    positives: Option<Positives>,
     heads: Run,
     seen: IdSet,
     diff: Option<Bytes>,
@@ -70,7 +71,7 @@ impl Receiver {
                 let b = cut.heads.get(i)?;
                 if !bit(m, b[1] as usize) {
                     seen.add(named(name(b)))?;
-                    common.push(named(name(b)))?;
+                    common.push(b)?;
                     directory.push(b)?;
                 }
             }
@@ -78,6 +79,7 @@ impl Receiver {
         let left = heads.checked_sub(common.len as u64).ok_or(Error::Invalid)?;
         Ok((
             Self {
+                positives: Some(Positives::new(&cut.pool)),
                 cut,
                 common,
                 heads: directory,
@@ -176,7 +178,10 @@ impl Receiver {
             }
             let yes = self.cut.contains(id)?;
             if yes {
-                self.common.push(named(id))?
+                self.positives
+                    .as_mut()
+                    .ok_or(Error::Invalid)?
+                    .push(&self.cut, k, id)?
             } else {
                 self.negative = true;
                 self.missing = true
@@ -222,7 +227,11 @@ impl Receiver {
         }
         self.ended = true;
         self.seen = IdSet::new(&self.cut.pool);
-        let common = std::mem::replace(&mut self.common, self.cut.pool.run());
+        let common = self
+            .positives
+            .take()
+            .ok_or(Error::Invalid)?
+            .finish(std::mem::replace(&mut self.common, self.cut.pool.run()))?;
         let summary = if self.missing {
             self.cut.hint(&common)?
         } else {
@@ -252,7 +261,7 @@ impl Frozen {
         if self.pending.len > cap {
             return Ok(Summary::Exact);
         }
-        let Some(outside) = self.walk(common, cap - self.pending.len)? else {
+        let Some(outside) = self.walk(&self.difference(common)?, cap - self.pending.len)? else {
             return Ok(Summary::Exact);
         };
         let mut salt = [0; 16];

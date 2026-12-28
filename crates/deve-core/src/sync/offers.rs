@@ -19,20 +19,23 @@ use deve_model::{
 impl Frozen {
     // Bound the number of pages independently of concurrent low-height
     // appends. On exhaustion refuse to publish an incomplete scan.
-    pub(super) fn scan(&self, k: &Run) -> Result<Run> {
+    pub(super) fn scan(&self, diff: &super::frozen::Difference) -> Result<Run> {
         let mut out = IdSet::new(&self.pool);
         let rows = self.reader.at_cut(|v| v.history_rows())?;
         let mut start = 0;
-        for _ in 0..self.heads.len {
-            if start == self.heads.len {
+        let candidates = &diff.candidates;
+        for _ in 0..candidates.len {
+            if start == candidates.len {
                 break;
             }
-            let key = target(self.heads.get(start)?);
+            let key = target(candidates.get(start)?);
             let range = self.heads.range(key)?;
-            start = range.end;
+            let slice = candidates.range(key)?;
+            start = slice.end;
             let mut skip = true;
-            for i in range.clone() {
-                if !k.covers(&self.reader, name(self.heads.get(i)?))? {
+            for i in slice {
+                let id = name(candidates.get(i)?);
+                if !snapshot(&self.reader, |v| diff.prefixes.covers(&v, id))? {
                     skip = false;
                     break;
                 }
@@ -57,8 +60,8 @@ impl Frozen {
                         let keep = visiting(
                             &mut status,
                             (|| {
-                                if self.heads.below(&v, range.clone(), id, true)?
-                                    && !k.below(&v, 0..k.len, id, false)?
+                                if self.heads.below(&v, range.clone(), id)?
+                                    && !diff.prefixes.covers(&v, id)?
                                 {
                                     out.add(ordered(h, id))?;
                                 }
@@ -130,9 +133,10 @@ impl Source {
             };
         }
         let limit = c.pool.walk_limit();
-        let order = match c.walk(&self.common, limit)? {
+        let diff = c.difference(&self.common)?;
+        let order = match c.walk(&diff, limit)? {
             Some(order) => order,
-            None => c.scan(&self.common)?,
+            None => c.scan(&diff)?,
         };
         let mut marks = IdSet::new(&c.pool);
         for i in 0..order.len {
