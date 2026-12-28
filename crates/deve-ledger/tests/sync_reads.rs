@@ -45,6 +45,73 @@ fn position_counts_only_the_lookups_reached() {
 }
 
 #[test]
+fn reverse_pages_reoffer_only_holes() {
+    use deve_ledger::store::{DeliverySliceLimits, PeerFrame, Pending};
+    let w = World::build();
+    let clock = &|| Some(42);
+    let dirs = [group_f::Directory::new(), group_f::Directory::new()];
+    let [mut source, mut dest] = dirs.each_ref().map(|d| {
+        Store::create(&d.0, &descriptor(), repo("R1"), Options::default(), clock).unwrap()
+    });
+    let ops = ["g1", "c0", "m1", "t0", "tX", "tm"].map(|name| w.get(name));
+    let frames = ops.map(frame);
+    source
+        .deliver_batch(&frames.each_ref().map(Vec::as_slice), clock)
+        .unwrap();
+    let mut left = source
+        .reader()
+        .at_cut(|cut| {
+            ops.iter()
+                .rev()
+                .map(|op| {
+                    assert_eq!(cut.record_state(op.id)?, Some(State::Admitted));
+                    Ok((
+                        cut.original(op.id, <[u8]>::to_vec)?.unwrap(),
+                        cut.received(op.id)?,
+                    ))
+                })
+                .collect::<deve_ledger::store::Result<Vec<_>>>()
+        })
+        .unwrap();
+    for _ in 0..ops.len() {
+        let mut holes = Vec::new();
+        for page in left.chunks(2) {
+            let batch = page
+                .iter()
+                .map(|(wire, received)| PeerFrame {
+                    wire,
+                    received: *received,
+                })
+                .collect::<Vec<_>>();
+            let slice = dest
+                .deliver_peer_slice(
+                    &batch,
+                    Pending::default(),
+                    DeliverySliceLimits {
+                        time: std::time::Duration::MAX,
+                        ..Default::default()
+                    },
+                    &|| None,
+                )
+                .unwrap();
+            assert_eq!(slice.consumed, page.len());
+            for (slot, original) in slice.slots.iter().zip(page) {
+                if slot.is_none() {
+                    holes.push(original.clone());
+                }
+            }
+        }
+        assert!(holes.len() < left.len());
+        left = holes;
+        if left.is_empty() {
+            break;
+        }
+    }
+    assert!(left.is_empty());
+    assert_eq!(dest.snapshot().unwrap(), source.snapshot().unwrap());
+}
+
+#[test]
 fn raw_rows_and_prefix_match_scan() {
     let w = World::build();
     for seed in 0..5 {
@@ -82,9 +149,36 @@ fn raw_rows_and_prefix_match_scan() {
             ops.push(signed(op, "D1"));
         }
         let frames = ops.iter().map(frame).collect::<Vec<_>>();
-        store
-            .deliver_batch(&frames.iter().map(Vec::as_slice).collect::<Vec<_>>(), clock)
+        use deve_ledger::store::{DeliverySliceLimits, PeerFrame, Pending};
+        let report = store
+            .deliver_peer_slice(
+                &frames
+                    .iter()
+                    .map(|wire| PeerFrame {
+                        wire,
+                        received: Some(1),
+                    })
+                    .collect::<Vec<_>>(),
+                Pending {
+                    rows: 24,
+                    bytes: 32 << 10,
+                },
+                DeliverySliceLimits {
+                    time: std::time::Duration::MAX,
+                    ..Default::default()
+                },
+                clock,
+            )
             .unwrap();
+        assert_eq!(report.consumed, frames.len());
+        let pending_scan = store.table_rows("pending_frames").unwrap();
+        assert_eq!(
+            store.pending_usage().unwrap(),
+            Pending {
+                rows: pending_scan.len() as u64,
+                bytes: pending_scan.iter().map(|(_, v)| v.len() as u64 - 1).sum()
+            }
+        );
         let rows = store.ops().unwrap();
         assert!(rows.iter().any(|r| matches!(r.1, State::Held(_))));
         assert!(rows.iter().any(|r| matches!(r.1, State::Rejected(_))));

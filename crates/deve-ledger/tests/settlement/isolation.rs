@@ -142,6 +142,13 @@ fn late_range_failure_rolls_back_text_and_woken_ops_on_the_same_handle() {
         1,
         Some(bad.id),
     );
+    assert_eq!(
+        check.store().pending_usage().unwrap(),
+        deve_ledger::store::Pending {
+            rows: 1,
+            bytes: p_frame.len() as u64
+        }
+    );
     assert_eq!(ledger_tables(check.store()), old);
     assert_eq!(check.store().state(&p.id).unwrap(), Some(State::Parked));
     assert_eq!(check.store().text(&node(&world, "c0")).unwrap(), None);

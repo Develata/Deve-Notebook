@@ -119,6 +119,10 @@ fn check_case(name: &str, sites: &[&str], inside_commit: bool, absent: &[&str]) 
         );
         selected.extend(backend);
     }
+    if name == "peer" {
+        // Cover even pre-commit I/O and text installation in this mixed slice.
+        selected = at_step;
+    }
     let p = Candidate::new(&scenario, vec![]);
     let pt = (!trace.progress.committed.is_empty())
         .then(|| Candidate::new(&scenario, trace.progress.committed.clone()));
@@ -460,6 +464,21 @@ fn crash_open_zero_and_held_lock() {
 #[test]
 fn crash_folder_ops_and_local_rows() {
     check_case("folder", COMMIT, true, &[]);
+}
+
+#[test]
+fn crash_peer() {
+    check_case(
+        "peer",
+        &[
+            "apply.after",
+            "fixpoint.after",
+            "commit.before",
+            "commit.after",
+        ],
+        true,
+        &[],
+    );
 }
 
 #[test]

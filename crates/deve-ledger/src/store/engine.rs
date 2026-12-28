@@ -9,7 +9,7 @@ use super::hot::{Hot, ReturnedText, WorkingText};
 use super::lifecycle::Versions;
 use super::probes::{Context, GrantCache, decode_kept, dependencies, kept_body};
 use super::replay::IndexedReplayPast;
-use super::{Clock, DeliveryBudget, Limits, Result, StoreError};
+use super::{Clock, DeliveryBudget, Limits, PeerFrame, Pending, Result, StoreError};
 use crate::crypto::AcceptedKeys;
 use crate::decode::AdmittedRow;
 use crate::rules::{self, kernel_rejection};
@@ -26,6 +26,26 @@ use deve_model::{
 };
 use redb::{ReadableTable, WriteTransaction};
 use std::collections::{BTreeSet, HashMap};
+
+pub(super) fn bounded<F, T>(
+    frames: &[F],
+    frame_cut: usize,
+    byte_cut: usize,
+    mut expired: impl FnMut() -> bool,
+    size: impl Fn(&F) -> usize,
+    mut deliver: impl FnMut(&F) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut bytes = 0usize;
+    let mut responses = Vec::new();
+    for (i, frame) in frames.iter().take(frame_cut.max(1)).enumerate() {
+        bytes = bytes.saturating_add(size(frame));
+        if i != 0 && (bytes > byte_cut || expired()) {
+            break;
+        }
+        responses.push(deliver(frame)?);
+    }
+    Ok(responses)
+}
 
 pub(super) struct Engine<'a, 'db> {
     pub(super) rows: WriteRows<'db>,
@@ -49,6 +69,7 @@ pub(super) struct TrialEffects {
 }
 
 pub(super) struct Settings<'a> {
+    pub(super) pool: &'a mut super::pool::Pool,
     pub(super) versions: &'a Versions,
     pub(super) repo: RepoId,
     pub(super) root: SignerKey,
@@ -107,33 +128,23 @@ impl<'a, 'db> Engine<'a, 'db> {
         byte_cut: usize,
         expired: impl FnMut() -> bool,
     ) -> Result<Vec<Response>> {
-        self.deliver_bounded(
+        bounded(
             frames,
-            clock,
             super::BATCH_FRAMES,
             byte_cut.min(super::BATCH_BYTES),
             expired,
+            |frame| frame.len(),
+            |frame| self.deliver(frame, clock),
         )
     }
 
-    pub(super) fn deliver_bounded(
-        &mut self,
-        frames: &[&[u8]],
-        clock: Clock<'_>,
-        frame_cut: usize,
-        byte_cut: usize,
-        mut expired: impl FnMut() -> bool,
-    ) -> Result<Vec<Response>> {
-        let mut bytes = 0usize;
-        let mut responses = Vec::new();
-        for (i, frame) in frames.iter().take(frame_cut.max(1)).enumerate() {
-            bytes = bytes.saturating_add(frame.len());
-            if i != 0 && (bytes > byte_cut || expired()) {
-                break;
-            }
-            responses.push(self.deliver(frame, clock)?);
-        }
-        Ok(responses)
+    pub(super) fn peer(&mut self, input: PeerFrame<'_>, caps: Pending) -> Result<Option<Response>> {
+        let frame = match parse_frame(input.wire) {
+            Ok(f) => f,
+            Err(e) => return Ok(Some(Response::CopyRefused(e))),
+        };
+        self.intake(input.wire, frame, &|| input.received, None, Some(caps))
+            .map(|(_, answer)| answer)
     }
 
     #[cfg(feature = "store-metrics")]
@@ -161,15 +172,27 @@ impl<'a, 'db> Engine<'a, 'db> {
         clock: Clock<'_>,
         grant: Option<&GrantCache>,
     ) -> Result<(Option<OpId>, Response)> {
+        let (id, answer) = self.intake(wire, frame, clock, grant, None)?;
+        Ok((id, answer.expect("local intake has no cap")))
+    }
+
+    fn intake(
+        &mut self,
+        wire: &[u8],
+        frame: Frame<'_>,
+        clock: Clock<'_>,
+        grant: Option<&GrantCache>,
+        caps: Option<Pending>,
+    ) -> Result<(Option<OpId>, Option<Response>)> {
         let Decoded { id, op } = match self.settings.versions.incoming(frame.body) {
             Ok(decoded) => decoded,
-            Err(e) if e.is_copy_refused() => return Ok((None, Response::CopyRefused(e))),
-            Err(e) => return Ok((None, Response::Rejected(e))),
+            Err(e) if e.is_copy_refused() => return Ok((None, Some(Response::CopyRefused(e)))),
+            Err(e) => return Ok((None, Some(Response::Rejected(e)))),
         };
         if let Err(e) = check_binding(&op, &self.settings.repo, &self.settings.root) {
-            return Ok((Some(id), Response::Rejected(e)));
+            return Ok((Some(id), Some(Response::Rejected(e))));
         }
-        let answer = self.deliver_bound(wire, frame, id, op, clock, grant)?;
+        let answer = self.deliver_bound(wire, frame, Decoded { id, op }, clock, grant, caps)?;
         Ok((Some(id), answer))
     }
 
@@ -177,11 +200,11 @@ impl<'a, 'db> Engine<'a, 'db> {
         &mut self,
         wire: &[u8],
         frame: Frame<'_>,
-        id: OpId,
-        op: Op,
+        Decoded { id, op }: Decoded,
         clock: Clock<'_>,
         grant: Option<&GrantCache>,
-    ) -> Result<Response> {
+        caps: Option<Pending>,
+    ) -> Result<Option<Response>> {
         if let Some(record) = self.rows.record(&id)? {
             let value = self.rows.frame(&id, &record)?;
             let kept = parse_frame(bytes::payload(value.value())?)
@@ -189,12 +212,12 @@ impl<'a, 'db> Engine<'a, 'db> {
             if kept.signature != frame.signature
                 && let Err(e) = verify_op(frame.body, &op.signer, frame.signature)
             {
-                return Ok(Response::CopyRefused(e));
+                return Ok(Some(Response::CopyRefused(e)));
             }
-            return Ok(Response::Duplicate(record.state));
+            return Ok(Some(Response::Duplicate(record.state)));
         }
         if let Err(e) = verify_op(frame.body, &op.signer, frame.signature) {
-            return Ok(Response::CopyRefused(e));
+            return Ok(Some(Response::CopyRefused(e)));
         }
         #[cfg(feature = "store-metrics")]
         if op.branch != deve_model::BranchId::MAIN
@@ -207,19 +230,40 @@ impl<'a, 'db> Engine<'a, 'db> {
         {
             return Err(StoreError::ObservationBranch(doc));
         }
+        let received = clock();
+        let full = caps.is_some_and(|cap| !self.settings.pool.usage.fits(wire.len(), cap));
+        let uses = self.text_uses;
+        let prior = match op.target {
+            Target::Doc(doc) if full => Some((
+                doc,
+                self.docs.get(&doc).map(|w| w.last_use),
+                self.hot.position(doc),
+            )),
+            _ => None,
+        };
+        let (state, level) = self.judge(id, &op, grant)?;
+        if full && state != State::Admitted {
+            if let Some((doc, last, position)) = prior.filter(|_| self.text_uses != uses) {
+                self.undo_lookup(doc, last, position)?;
+            }
+            return Ok(None);
+        }
         self.changed = true;
+        self.settings
+            .pool
+            .transition(id, &op, self.settings.root, false, state)?;
+        self.install_hold(&op, state)?;
         let mut record = OpRecord {
             header: disk::header(&op),
-            state: State::Parked,
+            state,
             seq: None,
-            received: clock(),
+            received,
         };
         let stored_frame = bytes::value(wire);
-        let (state, level) = self.judge(id, &op, grant)?;
-        record.state = state;
         if state == State::Admitted {
             self.admit(id, &op, &mut record, level, &stored_frame)?;
         } else {
+            self.settings.pool.add(wire.len())?;
             self.rows.put(Tab::Pending, &id.0, &stored_frame)?;
             if state.is_pending() {
                 register(&mut self.rows, id, &op)?;
@@ -229,7 +273,50 @@ impl<'a, 'db> Engine<'a, 'db> {
         let mut queue = BTreeSet::new();
         self.wake(id, state, &mut queue)?;
         self.settle(queue, grant)?;
-        Ok(Response::New(state))
+        Ok(Some(Response::New(state)))
+    }
+
+    // A capacity refusal can discard a mutated text. Restore only a
+    // pre-existing replica, including earlier admissions of this slice.
+    fn undo_lookup(
+        &mut self,
+        doc: DocId,
+        last: Option<usize>,
+        position: Option<u128>,
+    ) -> Result<()> {
+        let Some(mut working) = self.docs.remove(&doc) else {
+            return Ok(());
+        };
+        if last.is_none() && position.is_none() {
+            return Ok(());
+        }
+        let text = match working.text.take() {
+            Some(t) => t,
+            None => load_text(&self.rows, self.settings.versions, doc)?,
+        };
+        if let Some(last) = last {
+            working.last_use = last;
+            working.text = Some(text);
+            self.docs.insert(doc, working);
+        } else if let Some(position) = position {
+            self.hot.restore(doc, position, text);
+        }
+        Ok(())
+    }
+
+    fn install_hold(&mut self, op: &Op, state: State) -> Result<()> {
+        // DependsOnHeld can cross documents and does not exhaust this one.
+        if let (Target::Doc(doc), State::Held(Hold::CapacityExceeded)) = (op.target, state)
+            && self.held.insert(doc)
+        {
+            let mut row = self.rows.docs(doc)?;
+            row.held = true;
+            row.put(&mut self.rows, doc)?;
+            if let Some(trial) = &mut self.trial {
+                trial.new_holds.push(doc);
+            }
+        }
+        Ok(())
     }
 
     fn judge(
@@ -345,13 +432,6 @@ impl<'a, 'db> Engine<'a, 'db> {
                 )?;
                 if matches!(applied, Err(ReplayError::CapacityExceeded(_))) {
                     working.text = None;
-                    let mut row = self.rows.docs(doc)?;
-                    row.held = true;
-                    row.put(&mut self.rows, doc)?;
-                    self.held.insert(doc);
-                    if let Some(trial) = &mut self.trial {
-                        trial.new_holds.push(doc);
-                    }
                     return Ok((State::Held(Hold::CapacityExceeded), None));
                 }
                 if applied.is_ok() {
@@ -469,9 +549,13 @@ impl<'a, 'db> Engine<'a, 'db> {
             }
             let op = &decoded.op;
             let (state, level) = self.judge(id, op, grant)?;
+            self.install_hold(op, state)?;
             if state == record.state {
                 continue;
             }
+            self.settings
+                .pool
+                .transition(id, op, self.settings.root, true, state)?;
             record.state = state;
             if !state.is_pending() {
                 for dep in dependencies(op) {
@@ -480,6 +564,7 @@ impl<'a, 'db> Engine<'a, 'db> {
             }
             if state == State::Admitted {
                 self.admit(id, op, &mut record, level, &frame)?;
+                self.settings.pool.remove(bytes::payload(&frame)?.len())?;
                 self.rows.remove(Tab::Pending, &id.0)?;
             }
             self.rows.put(Tab::Ops, &id.0, &record.encode())?;
@@ -519,6 +604,9 @@ impl<'a, 'db> Engine<'a, 'db> {
         clock: Clock<'_>,
         retained_bytes: u64,
     ) -> Result<(Option<u64>, ReturnedText, Option<CommitInfo>)> {
+        self.settings
+            .pool
+            .complete(&self.rows, self.settings.versions, self.settings.root)?;
         let committed = self
             .changed
             .then(|| {
@@ -539,6 +627,9 @@ impl<'a, 'db> Engine<'a, 'db> {
         clock: Clock<'_>,
         retained_bytes: u64,
     ) -> Result<(u64, ReturnedText, Option<CommitInfo>)> {
+        self.settings
+            .pool
+            .complete(&self.rows, self.settings.versions, self.settings.root)?;
         let (retained, info) =
             self.commit
                 .write_with_info(&mut self.rows, clock, retained_bytes)?;

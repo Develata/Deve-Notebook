@@ -1,6 +1,9 @@
 """Print independent post-Open spelling vectors and compare the model limits."""
 import base64
 import json
+import hashlib
+import struct
+from transcripts import digest, mask
 
 from turns import MESSAGE, PAGE, PART, max_payload, base64_size
 from live import Window
@@ -49,7 +52,7 @@ if __name__ == "__main__":
     course()
     pos = dict(generation=blob(16), number="3", prefix="02" * 32)
     key = "03" * 32
-    emit("Hello", repo=key, versions=blob(8192), message=MESSAGE, part=PART, window=PAGE, items=256)
+    emit("Hello", repo=key, versions=mask([i in (1, 9, 65535) for i in range(65536)]), message=MESSAGE, part=PART, window=PAGE, items=256)
     emit("Cut", position=pos, heads="1")
     emit("Diff", reply="1", mask=blob(32))
     emit("Dir", targets="1", heads="1")
@@ -58,8 +61,11 @@ if __name__ == "__main__":
     emit("Have", reply="1", mask="AQ==")
     emit("Boundary", rounds="1", probes="1")
     emit("Hint", reply="1", summary="exact")
-    emit("Hint", reply="1", summary=dict(bloom=dict(salt=blob(16), count="1",
-         bitmap="fwA=", exceptions=dict(list=[key]))))
+    salt = bytes(range(16))
+    words = struct.unpack(">8I", hashlib.sha256(salt + bytes.fromhex(key)).digest())
+    positions = [w % 16 for w in words[:7]]
+    emit("Hint", reply="1", summary=dict(bloom=dict(salt=base64.b64encode(salt).decode(), count="1",
+         bitmap=mask([i in positions for i in range(16)]), exceptions=dict(list=[key]))))
     emit("Plan", position=pos, pages="1", slots="1", bytes="70", skipped_versions=blob(8192))
     emit("Queued", reply="1", index="0")
     emit("Ready", reply="1", index="0")
@@ -75,3 +81,7 @@ if __name__ == "__main__":
     emit("Credit", through="1")
     emit("Stop")
     emit("Abort", code="Protocol")
+    heads = [i.to_bytes(32, "big") for i in range(257)]
+    target = b"\2" + bytes.fromhex(key)
+    emit("Cut", position=pos, heads="257",
+         digests=[digest(i, [(target, heads)] if i == 3 else []) for i in range(256)])

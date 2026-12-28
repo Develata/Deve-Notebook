@@ -33,6 +33,21 @@ impl Hot {
         *self = Self::new(self.budget);
     }
 
+    pub(super) fn position(&self, doc: DocId) -> Option<u128> {
+        self.by_doc.get(&doc).copied()
+    }
+
+    /// Undo a take without treating a withheld frame as a cache hit.
+    pub(super) fn restore(&mut self, doc: DocId, position: u128, text: Text) {
+        let charge = text.charge();
+        // A cold replay can choose different allocation sizes.
+        if charge <= self.budget - self.bytes {
+            self.bytes += charge;
+            self.by_doc.insert(doc, position);
+            self.by_use.insert(position, (doc, charge, Box::new(text)));
+        }
+    }
+
     pub(super) fn take(&mut self, doc: DocId) -> Option<Text> {
         let use_id = self.by_doc.remove(&doc)?;
         let (_, charge, text) = self.by_use.remove(&use_id).expect("resident replica");

@@ -60,6 +60,7 @@ impl Store {
         let tree: Result<_> = (|| {
             let txn = self.db.begin_read()?;
             let rows = ReadRows::read(&txn)?;
+            self.pool = super::pool::Pool::scan(&rows, &self.versions, self.root_key)?;
             let load = || load_tree(&rows, &self.versions, Target::Tree);
             #[cfg(feature = "testkit")]
             let load = || self.observations.load(load);

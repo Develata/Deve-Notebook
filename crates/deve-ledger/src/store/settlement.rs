@@ -187,7 +187,9 @@ impl Store {
         let savepoint = txn.ephemeral_savepoint()?;
         #[cfg(feature = "testkit")]
         super::crash::barrier(Point::SavepointAfter);
+        let mut pool = self.pool.clone();
         let settings = Settings {
+            pool: &mut pool,
             versions: &self.versions,
             repo: self.repo,
             root: self.root_key,
@@ -260,6 +262,7 @@ impl Store {
         } else {
             let effects = engine.trial.take().expect("settlement trial");
             let replicas = engine.discard_trial();
+            pool = self.pool.clone();
             let mut rows = self.restore_trial(&mut txn, &savepoint, effects)?;
             let record = signed_record(digest, outcome, clock);
             let encoded = codec::encode(&record)?;
@@ -288,6 +291,7 @@ impl Store {
         #[cfg(feature = "testkit")]
         self.settlement_fault
             .check(super::SettlementFault::AfterCommit)?;
+        self.publish_pool(pool);
         self.retained_delivery_bytes = retained;
         if self.active().is_ok() {
             self.hot.publish(replicas);

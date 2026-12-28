@@ -1,4 +1,6 @@
 //! Two independent transcripts per lane over actual WebSocket upgrades.
+#[path = "sync_wire/replay.rs"]
+mod replay;
 use deve_model::{
     OpId, RepoId,
     json::Encode,
@@ -16,6 +18,81 @@ use futures_util::future::join;
 use proptest::prelude::*;
 use std::{collections::BTreeSet, future::poll_fn};
 use tokio::io::{AsyncRead, AsyncWrite};
+
+#[test]
+fn ping_then_start() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (a, b) = tokio::io::duplex(4096);
+            let [mut x, mut y] = sockets(a, b).await;
+            x.ping().unwrap();
+            poll_fn(|cx| x.poll_flush(cx)).await.unwrap();
+            poll_fn(|cx| {
+                assert!(y.poll_read(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            let ms = HostLimits::default().write_ms;
+            tokio::time::advance(std::time::Duration::from_millis(1)).await;
+            y.start(&Push::Stop(BIND)).unwrap();
+            tokio::time::advance(std::time::Duration::from_millis(u64::from(ms) - 1)).await;
+            assert!(matches!(
+                poll_fn(|cx| y.poll_flush(cx)).await,
+                Err(deve_protocol::transport::Error::Timeout("write"))
+            ));
+        });
+}
+#[test]
+fn lost_link() {
+    run(async {
+        let (a, b) = tokio::io::duplex(4096);
+        let [x, mut y] = sockets(a, b).await;
+        drop(x);
+        assert!(matches!(
+            poll_fn(|cx| y.poll_read(cx)).await,
+            Err(deve_protocol::sync::ReadError::Transport(_))
+        ));
+    });
+}
+
+#[test]
+fn missing_answers_need_offers() {
+    let mut v = course(Dialler, 70, false, true, true, 0);
+    // A deferred original counts too.
+    complete(&v).unwrap();
+    if let Have { mask } = data(&mut v[6]) {
+        mask.0[0] = 0;
+    }
+    assert!(matches!(walk(&v[..10]), Err(Abort::Protocol)));
+    if let Plan {
+        skipped_versions, ..
+    } = data(&mut v[9])
+    {
+        skipped_versions.0[0] = 4;
+    }
+    complete(&v).unwrap();
+    if let Have { mask } = data(&mut v[6]) {
+        mask.0[0] = 1;
+    }
+    if let Plan {
+        pages,
+        slots,
+        bytes,
+        skipped_versions,
+        ..
+    } = data(&mut v[9])
+    {
+        *pages = 0;
+        *slots = 0;
+        *bytes = 0;
+        skipped_versions.0[0] = 0;
+    }
+    assert!(matches!(walk(&v[..10]), Err(Abort::Protocol)));
+}
 
 const BIND: Digest = [8; 32];
 const REPO: RepoId = RepoId([9; 32]);
@@ -422,9 +499,79 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     assert_eq!(admission.available_payload(), initial);
 }
 
+// Both writes start before either flush. A peer which serializes reading
+// behind its flush will exhaust both socket buffers on the full parts.
+#[cfg(unix)]
+async fn duplex_window() {
+    use std::task::Poll;
+    use tokio::net::UnixStream;
+
+    async fn both(s: &mut Socket<UnixStream>) -> Push {
+        let mut got = None;
+        poll_fn(|cx| {
+            if got.is_none()
+                && let Poll::Ready(p) = s.poll_read(cx)
+            {
+                got = Some(p.unwrap());
+            }
+            std::task::ready!(s.poll_flush(cx)).unwrap();
+            got.take().map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
+    }
+    let (a, b) = UnixStream::pair().unwrap();
+    let [mut a, mut b] = sockets(a, b).await;
+    let mut left = [lane(Dialler), lane(Acceptor)];
+    let mut right = [lane(Dialler), lane(Acceptor)];
+    let admission = Admission::new(HostLimits::default()).unwrap();
+    let permit = admission.reserve().unwrap();
+    let mut stage = [None, None];
+    for ((by, x), (_, y)) in course(Dialler, WINDOW, true, true, false, 0)
+        .into_iter()
+        .zip(course(Acceptor, WINDOW, true, true, false, 0))
+    {
+        let (i, j) = if by == Dialler { (0, 1) } else { (1, 0) };
+        let (p, q) = if i == 0 { (x, y) } else { (y, x) };
+        assert!(left[i].send(&Dialler, &p).unwrap());
+        assert!(right[j].send(&Acceptor, &q).unwrap());
+        a.start(&p).unwrap();
+        b.start(&q).unwrap();
+        let (q, p) = join(both(&mut a), both(&mut b)).await;
+        for (l, by, p, k) in [
+            (&mut left[j], Acceptor, q, j),
+            (&mut right[i], Dialler, p, i),
+        ] {
+            l.receive(&by, &p).unwrap();
+            if let Push::Data { body, .. } = p {
+                match body {
+                    Page { .. } => stage[k] = Some(Assembly::new(l, &permit, 0).unwrap()),
+                    Part { .. } => stage[k].as_mut().unwrap().stage(&body, 1).unwrap(),
+                    _ => (),
+                }
+            }
+        }
+        let p = left[j].credit(&Dialler).unwrap();
+        let q = right[i].credit(&Acceptor).unwrap();
+        left[j].send(&Dialler, &p).unwrap();
+        right[i].send(&Acceptor, &q).unwrap();
+        a.start(&p).unwrap();
+        b.start(&q).unwrap();
+        let (q, p) = join(both(&mut a), both(&mut b)).await;
+        left[i].receive(&Acceptor, &q).unwrap();
+        right[j].receive(&Dialler, &p).unwrap();
+    }
+    assert!(left.iter().chain(&right).all(Lane::between_units));
+    for buf in stage {
+        buf.unwrap()
+            .finish(|frame| Ok(OpId([frame[0]; 32])))
+            .unwrap();
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn sync_credit() {
+    run(duplex_window());
     replies_and_credit();
     run(async {
         let (a, b) = tokio::net::UnixStream::pair().unwrap();
@@ -444,6 +591,7 @@ fn sync_credit() {
 #[cfg(unix)]
 #[test]
 fn sync_wire() {
+    replay::replay();
     single_faults();
     run(async {
         use tokio::net::UnixStream;
@@ -568,12 +716,52 @@ fn plan_threshold_applies_to_every_page() {
     for i in [10, 14] {
         let mut bad = v.clone();
         bad.remove(i);
+        renumber(&mut bad);
         assert_eq!(complete(&bad), Err(Abort::Protocol));
     }
     if let Page { slots, .. } = data(&mut v[15]) {
         slots[0].id = OpId([0; 32]);
     }
     assert_eq!(complete(&v), Err(Abort::Protocol));
+}
+
+fn renumber(v: &mut [Action]) {
+    let mut n = [0, 0];
+    let mut refs = std::collections::BTreeMap::new();
+    for (by, p) in v {
+        let Push::Data { m, reply, lane, .. } = p else {
+            unreachable!()
+        };
+        let i = usize::from(by != lane);
+        n[i] += 1;
+        if i == 0 {
+            refs.insert(*m, n[i]);
+        }
+        if let Some(r) = reply {
+            *r = refs.get(r).copied().unwrap_or(1);
+        }
+        *m = n[i];
+    }
+}
+
+#[test]
+fn remote_overrun() {
+    let v = course(Dialler, WINDOW, true, true, false, 0);
+    let mut l = lane(Dialler);
+    for (by, p) in v {
+        if matches!(
+            &p,
+            Push::Data {
+                body: Part { index: 23, .. },
+                ..
+            }
+        ) {
+            assert_eq!(l.receive(&by, &p), Err(Abort::Protocol));
+            return;
+        }
+        l.receive(&by, &p).unwrap();
+    }
+    panic!("no full window");
 }
 
 fn single_faults() {
@@ -590,13 +778,24 @@ fn single_faults() {
             assert_eq!(complete(&bad), Err(Abort::Protocol));
         }
         let mut bad = ok.clone();
+        let optional = matches!(data(&mut bad[i]), Queued { .. });
         bad.remove(i);
-        assert_eq!(complete(&bad), Err(Abort::Protocol));
+        renumber(&mut bad);
+        assert_eq!(
+            complete(&bad),
+            if optional {
+                Ok(())
+            } else {
+                Err(Abort::Protocol)
+            }
+        );
         let mut bad = ok.clone();
         bad.insert(i, ok[i].clone());
+        renumber(&mut bad);
         assert_eq!(complete(&bad), Err(Abort::Protocol));
         let mut bad = ok.clone();
         bad.swap(i, (i + 1) % ok.len());
+        renumber(&mut bad);
         assert_eq!(complete(&bad), Err(Abort::Protocol));
         let mut bad = ok.clone();
         if let Push::Data { body, .. } = &mut bad[i].1 {
@@ -639,13 +838,14 @@ proptest! {
         let i=index%v.len();
         let len=v.len();
         match mutation{
-            0=>{v.remove(i);}
+            0=>{let optional=matches!(data(&mut v[i]),Queued{..});v.remove(i);if optional{renumber(&mut v);prop_assert_eq!(complete(&v),Ok(()));return Ok(());}}
             1=>v.insert(i,v[i].clone()),
             2=>v.swap(i,(i+1)%len),
             _=>if let Push::Data{binding,lane,m,reply,..}=&mut v[i].1{
                 match mutation{3=>*m+=1,4=>binding[0]^=1,5=>*lane=other(lane),_=>*reply=Some(u64::MAX)}
             }
         }
+        if mutation<3 {renumber(&mut v);}
         prop_assert_eq!(complete(&v),Err(Abort::Protocol));
     }
 }
@@ -815,6 +1015,11 @@ fn charge_copy_and_fixed_clock() {
     let first = data(&mut v[14]).clone();
     let last = data(&mut v[15]).clone();
     assert_eq!(new().stage(&last, 11), Err(Abort::Protocol));
+    let mut wrong = first.clone();
+    if let Part { page, .. } = &mut wrong {
+        *page += 1;
+    }
+    assert_eq!(new().stage(&wrong, 11), Err(Abort::Protocol));
     a.stage(&first, 60009).unwrap();
     assert_eq!(a.stage(&last, 60010), Err(Abort::Timeout));
     assert!(matches!(a.finish(|_| unreachable!()), Err(Abort::Protocol)));

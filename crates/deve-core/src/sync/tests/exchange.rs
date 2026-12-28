@@ -6,6 +6,56 @@ use crate::support::seed;
 use deve_ledger::{Rejection, State, encode, op_id, sign_op};
 use deve_model::{IntentId, Op, Payload};
 
+#[test]
+fn parked_rights_precede_reply() {
+    use deve_ledger::store::{PeerFrame, Pending};
+    struct UnusedSigner;
+    impl crate::DeviceSigner for UnusedSigner {
+        fn public_key(&self) -> deve_model::SignerKey {
+            unreachable!()
+        }
+        fn sign_op_body(&self, _: &[u8]) -> std::result::Result<[u8; 64], crate::DeviceSignError> {
+            unreachable!()
+        }
+    }
+    let (dir, store) = create(Default::default());
+    let mut engine = crate::Engine::new(
+        store,
+        dir.path(),
+        0,
+        Box::new(UnusedSigner),
+        Box::new(|| None),
+    )
+    .unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    engine.watch_rights(move || tx.try_send(()).unwrap());
+    let w = World::build();
+    for (name, admission) in [("rv1", false), ("g1", true)] {
+        let op = w.get(name);
+        let wire = deve_ledger::encode_frame(&op.body, &op.signature);
+        let report = engine
+            .deliver_peer_slice(
+                &[PeerFrame {
+                    wire: &wire,
+                    received: None,
+                }],
+                Pending::PEER_LIMITS,
+                Default::default(),
+            )
+            .unwrap();
+        assert_eq!(report.commit.is_some(), admission);
+        rx.try_recv().unwrap();
+        assert_eq!(
+            engine
+                .waiting_revocations(w.id("g1"))
+                .unwrap()
+                .unwrap()
+                .is_empty(),
+            admission
+        );
+    }
+}
+
 fn wire(op: &Op) -> (OpId, Vec<u8>) {
     let body = encode(op);
     (
@@ -14,8 +64,44 @@ fn wire(op: &Op) -> (OpId, Vec<u8>) {
     )
 }
 
+// Drive a bounded writer prefix until the in-process page is recorded.
+// These closed exchanges must never claim a withheld slot.
+fn receive(store: &mut Store, batch: &[&[u8]], time: Option<u64>) -> store::Result<Vec<Response>> {
+    let frames = batch
+        .iter()
+        .map(|wire| store::PeerFrame {
+            wire,
+            received: time,
+        })
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for _ in 0..frames.len() {
+        if out.len() == frames.len() {
+            break;
+        }
+        let slice = store.deliver_peer_slice(
+            &frames[out.len()..],
+            store::Pending {
+                rows: 4,
+                bytes: 32 << 10,
+            },
+            Default::default(),
+            &|| Some(2),
+        )?;
+        assert!(slice.consumed > 0);
+        out.extend(
+            slice
+                .slots
+                .into_iter()
+                .map(|r| r.expect("unexpected deferral")),
+        );
+    }
+    assert_eq!(out.len(), frames.len());
+    Ok(out)
+}
+
 fn send(plan: Plan<'_>, receiver: &mut Store) -> Done {
-    plan.exchange(|batch| receiver.deliver_batch(batch, &|| Some(2)), |_| true)
+    plan.exchange(|batch| receive(receiver, batch, Some(2)), |_| true)
         .unwrap()
         .unwrap()
 }
@@ -70,7 +156,7 @@ fn interrupt_every_page_and_reopen_either_end() {
         let plan = first.plan(&sink).unwrap();
         assert_eq!(plan.pages().len(), 6);
         assert!(
-            plan.exchange(|batch| b.deliver_batch(batch, &|| Some(2)), |i| i != stop)
+            plan.exchange(|batch| receive(&mut b, batch, Some(2)), |i| i != stop)
                 .unwrap()
                 .is_none()
         );
@@ -93,7 +179,7 @@ fn interrupt_every_page_and_reopen_either_end() {
                     .exchange(
                         |batch| {
                             sent.set(true);
-                            dest.deliver_batch(batch, &|| Some(3))
+                            receive(dest, batch, Some(3))
                         },
                         |_| !sent.get(),
                     )
@@ -290,7 +376,7 @@ fn sync_large_originals() {
     assert_eq!(plan.totals().0, ids.len());
     assert!(plan.totals().1 > 16 << 20);
     assert!(
-        plan.exchange(|batch| b.deliver_batch(batch, &|| None), |i| i < 31)
+        plan.exchange(|batch| receive(&mut b, batch, None), |i| i < 31)
             .unwrap()
             .is_none()
     );

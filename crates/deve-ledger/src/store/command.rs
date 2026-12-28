@@ -156,7 +156,9 @@ impl Store {
         let savepoint = txn.ephemeral_savepoint()?;
         #[cfg(feature = "testkit")]
         super::crash::barrier(Point::SavepointAfter);
+        let mut pool = self.pool.clone();
         let settings = Settings {
+            pool: &mut pool,
             versions: &self.versions,
             repo: self.repo,
             root: self.root_key,
@@ -230,6 +232,7 @@ impl Store {
             other => {
                 let effects = engine.trial.take().expect("command trial");
                 let replicas = engine.discard_trial();
+                pool = self.pool.clone();
                 let restored = self.restore_trial(&mut txn, &savepoint, effects);
                 // A storage error is the cause that stops the host: the store
                 // is cleaned up as far as it can be, and a failure of that
@@ -268,6 +271,7 @@ impl Store {
         #[cfg(feature = "testkit")]
         self.settlement_fault
             .check(super::SettlementFault::AfterCommit)?;
+        self.publish_pool(pool);
         self.retained_delivery_bytes = retained;
         self.active()?;
         self.publish_command_replicas(replicas);

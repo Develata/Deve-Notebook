@@ -257,6 +257,16 @@ fn control(scenario: &Scenario, prefix: &[Content]) -> (Directory, Store, Model,
                 active = *new;
                 raised = true;
             }
+            (Work::Peer(frames, cap), Input::Frames(0, end)) => {
+                assert_eq!(*end, frames.len());
+                let mut reference = model.ledger.clone();
+                let kept: Vec<_> = refs(frames)
+                    .into_iter()
+                    .filter(|f| crate::persistent::peer_offer(&mut reference, f, *cap).is_some())
+                    .collect();
+                assert!(!kept.is_empty());
+                batch(&mut model, &mut store, &kept, *time);
+            }
             (Work::Batch(frames) | Work::Queued(frames), Input::Frames(start, end)) => {
                 assert!(
                     *end > *start && *end <= frames.len(),
