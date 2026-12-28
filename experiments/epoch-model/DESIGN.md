@@ -261,3 +261,58 @@ ordering and recovery. Compare concrete paper layouts to the same
 S1 baseline as C2. Use the existing table counts only. Test rare values,
 deduplication retention and residual page slack against any claimed floor.
 No migration or signed rule change is part of this experiment.
+
+## Manual deletion · hypotheses before implementation (D162)
+
+Try a single signed **decision**, with a durable fence before it. Test the
+proposed announce / wait / delete sequence against an offline author and
+a relay. The order of signing and learning alone need not imply stability.
+Use a fresh, non-equivocating owner and an explicit roster that also covers
+the hosts of remote writers and any relay whose accepted work we promise
+to keep. Assume honest durable acknowledgements. Ask separately what an
+explicitly excluded generation can recover. Retain its requests, the old
+base and result until settlement or explicit resolution, with one durable
+decision per source. No claims about retrieving an unavailable device.
+
+For each finite admitted history W at agreement, fix one MAIN document.
+Let T be its text events. Test nonempty C ⊆ T, closed under text parents,
+strictly extending the old start, with C ⊆ R(o) for **every** o in T ∖ C.
+Try the greatest such subset of the requested version. Test separately
+that no existing control in T ∖ C reaches a primary in C, even through a
+Revert or when ineffective. A pre-decision undo of a delete is the first
+attack. Refuse unresolved retention roots. Test refusal with a proposal
+and preserve registered anchor views even when a cut passes their versions.
+Do not trade away the frozen pair audit, mixed-target authorization, grant
+dependencies across DAGs or the first-class identity of characters.
+
+Model a decision as a horizon C with authenticated, closed inventory W,
+including the predecessor, and a commitment to the replacement. For new
+text require knowledge of this decision and replay coverage of C. Guard
+new names of old versions. Keep off-base input and its descendants out of
+current reads, including on retry. Distinguish unverified recovery work
+from a validated late operation. Test against full history under the same
+rules and exhibit any departure from unrestricted v1 admission. Reconcile
+the union again and retire an unissued attempt if a vote reveals a fork
+or a crossing control. Compare serial decisions and racing requests over
+comparable and incomparable views. Try shortening the protocol by omitting
+each of criticality, notice, collection, authentication and freezing.
+
+Try replacing the old insertion tree by a chain of visible triples, retaining
+only validation, identity and audit facts plus pinned views for C. Rebuild
+the existing suffix from scratch. For every successful cut, every finite
+continuation and every delivery prefix compare the resulting Obs with the
+independent full judge, and replies with a full copy. Compare generated
+actions including positions and victims. Check whether unseen old structure
+can still order concurrent edits in the same gap. Try two replacements,
+a new device, a stale restore, a bad start, lost settlement and disabled
+checks. Count retained facts separately from free pages or file shrinkage.
+
+Use separate bounded products for two and three devices, two decisions,
+fences, transfer, installation, deletion and restart at every durable state,
+and for small text DAGs, delivery orders and seeded actions. No inference
+from the products to their composition. Per exploration cap states at two
+million, edges at twenty million, slots at 128 and model data at 512 MiB
+by fixed dimensions. Bound queues explicitly or use depth-first traversal.
+Use the timeouts and single-threaded settings above. Report dimensions,
+counts, old cases, mutations, residual debt and owner choices with results.
+No product, format or signed decision changes.
