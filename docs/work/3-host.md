@@ -1,6 +1,6 @@
 # Phase 3 spec: the folder in the host, its commands, and iOS
 
-- **Status:** written on 2026-12-24, revised on 2026-12-25 after three reviews. The owner approved its questions (D125). The plan is [3.md](3.md). Nothing of it is built.
+- **Status:** [Phase 3](3.md) spec (D125, D129, D132, D151). See [build steps and evidence](3-build.md).
 - **No number here has been measured.** They are measured once, at acceptance (D68).
 
 ## Who does what

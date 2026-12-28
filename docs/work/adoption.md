@@ -1,7 +1,7 @@
 # Adoption receipts: a rules version after v1
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
-- **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. Whether that is the same version as the epoch protocol of [epochs-v2.md](epochs-v2.md) is open.
+- **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
 - **Status:** steps 1 and 2 of the method are done. The owner approved the design as the basis for the spec (D96, 2026-12-22). Next is step 3.
 - **Docs it updates:**
   - this file;
@@ -31,7 +31,7 @@ All six designs of the study pass this, so D96 adds five scenarios, on the same 
 
 ## Method
 
-Two designs went through B5 and each produced new classes of blocker. Like the epoch protocol, adoption therefore starts from a model, not prose:
+Validate the design with a model before specifying its bytes.
 
 1. **A model with replay.** *Done:* [`experiments/adoption-model`](../../experiments/adoption-model/), with its own judge, since `ReferenceText` cannot express a declined part. On v1 histories the judge is checked against `ReferenceText` and `MoveTree`. The [study](../research/2026-12-22-adoption-model/README.md) compares six designs.
    - It is built on `ReferenceText` and `MoveTree`, which provide the undo semantics.
@@ -47,7 +47,7 @@ The design is `C1r` of the study, with the choices of D96. The study states the 
 - **The format:** the tag of `Decline`, the bytes of both kinds, the rules version, the `ADOPT` bit, the order of `OpId`s in a set, error codes and stages.
 - **`reviewed`:** what else it may hold besides heads of `MAIN` that the signer saw.
 - **Witnesses:** which receipt an op names if several adopted its parent, and whether it must list one that it reaches through another parent.
-- **The undo horizon:** whether a `Decline` of an op below it is invalid or does nothing. For [epochs-v2.md](epochs-v2.md): whether the horizon may pass a proposal that still has pending or declined pieces.
+- **The undo horizon:** whether a `Decline` of an op below it is invalid or does nothing. An open question from the earlier epoch design is whether the horizon may pass a proposal that still has pending or declined pieces.
 - **What is no admission rule** but the engine's or a client's duty:
   - the order of the ops in *merge in full*, *adopt* and *undo the agent*;
   - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4), with the signed fact that says whether an op's signer held `ADOPT`: the model has no grants;
@@ -70,7 +70,7 @@ The design is `C1r` of the study, with the choices of D96. The study states the 
 - **Concurrent receipts.** Two receipts that each decline the other's choice leave both choices hidden.
 - **Tree declines.** A compensating move can override a concurrent move by a person.
 - **Receipt size.** A large closed set does not fit in one 1 MiB op.
-- **The undo horizon.** Declines that pass a rules v2 horizon can no longer be undone by a full merge.
+- **The undo horizon.** In the earlier epoch design, declines that pass the horizon can no longer be undone by a full merge.
 - **A person's edit at a paragraph start** moves relative to a paragraph that a later merge restores.
 
 ## Constraints already fixed by Op v1 (`1b-b5.md`)

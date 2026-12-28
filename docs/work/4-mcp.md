@@ -1,7 +1,6 @@
 # Phase 4, work item MCP: agents read and write through `deve mcp`
 
-- **Status:** accepted by the owner on 2026-12-27 (D150), with the proposed answers to all five [questions](#questions-for-the-owner). Revised before that after a Codex review. The code goes on a branch of its own from the candidate (read at 8d4cadee0; D149).
-- **Needs:** P7 part 6 (`deve grant`, `deve revoke`), not yet in the candidate.
+- **Status:** accepted (D150). See [decisions](#decisions-d150) and [execution evidence](4.md#mcp-evidence). Uses P7 part 6 (`deve grant`, `deve revoke`).
 - **Goal:** Claude Code, Codex and other MCP clients read and write notes through a repository's host, and every write names its agent.
 
 ## Tools
@@ -142,18 +141,18 @@ Negative controls: random request IDs (the second row fails), `n` never advanced
 - `2-p6.md`: the client's recovery keeps the bytes only while the call runs; D69's sentence that a session bound to another key has no author.
 - `2-p6-wire.md`: `session.bind` (`author` for an agent's key).
 
-## Questions for the owner
+## Decisions (D150)
 
 1. **Do agents write to `main` in this version?**
-   *Proposed:* yes. *Cost:* departs from L2 and ADR 0018: agent text lands unreviewed, and tree changes show in no history. *Alternative:* ship MCP only after the adoption rules version.
+   *Decision:* yes. *Cost:* departs from L2 and ADR 0018: agent text lands unreviewed, and tree changes show in no history. *Alternative:* ship MCP only after the adoption rules version.
 2. **May the host hold agent keys and sign with them?**
-   *Proposed:* yes. *Cost:* the errata above, and changes in the engine, the protocol client and what `session.bind` answers. *Alternative:* grant the host key the agent authors, with a new wire call to pick one and a default-author rule that skips agents.
+   *Decision:* yes. *Cost:* the errata above, and changes in the engine, the protocol client and what `session.bind` answers. *Alternative:* grant the host key the agent authors, with a new wire call to pick one and a default-author rule that skips agents.
 3. **Is attribution enough, without a boundary against a local process?**
-   *Proposed:* yes for this version. *Cost:* an agent with a shell can write as you without any key. *Alternative:* isolate agents and give them Phase 5's HTTP MCP, waiting for Phase 5.
+   *Decision:* yes for this version. *Cost:* an agent with a shell can write as you without any key. *Alternative:* isolate agents and give them Phase 5's HTTP MCP, waiting for Phase 5.
 4. **May the adapter derive request IDs and keep no journal?**
-   *Proposed:* yes, as D126 (5) lets the editor keep a request in memory only. *Cost:* errata to S2 §1.7; repeating on an old version returns the old receipt; after a key rotation, actor change or upgrade a repeat can write twice. *Alternative:* the CLI's journal, one per agent: the signed rules stay, but each write costs fsyncs, and a repeat after a settled, lost answer is a new request.
+   *Decision:* yes, as D126 (5) lets the editor keep a request in memory only. *Cost:* errata to S2 §1.7; repeating on an old version returns the old receipt; after a key rotation, actor change or upgrade a repeat can write twice. *Alternative:* the CLI's journal, one per agent: the signed rules stay, but each write costs fsyncs, and a repeat after a settled, lost answer is a new request.
 5. **Our own protocol code, or `rmcp`?**
-   *Proposed:* our own, `rmcp` in tests only. *Cost:* we follow spec revisions by hand, and `rmcp`'s crates still enter `Cargo.lock`. *Alternative:* `rmcp`, with its crates and its release pace.
+   *Decision:* our own, `rmcp` in tests only. *Cost:* we follow spec revisions by hand, and `rmcp`'s crates still enter `Cargo.lock`. *Alternative:* `rmcp`, with its crates and its release pace.
 
 ## What the build settled
 
