@@ -544,13 +544,22 @@ impl Panel {
     pub fn damage(&mut self, id: PanelId) {
         self.layers[id as usize].mark()
     }
+    // A generation identifies the drawing, not how much of it the host
+    // managed to present. A clipped receipt cannot authorize a question.
+    fn matches_picture(&self, picture: LayerInfo) -> bool {
+        let current = self.layers[picture.id as usize];
+        picture.generation == current.generation && picture.frame == current.frame
+    }
     pub fn accepted(&self, picture: LayerInfo) -> bool {
         let current = self.layers[picture.id as usize];
-        current.drawn && picture.generation == current.generation
+        current.drawn && self.matches_picture(picture)
     }
     pub fn presented(&mut self, picture: LayerInfo) {
+        if !self.matches_picture(picture) {
+            return;
+        }
         let layer = &mut self.layers[picture.id as usize];
-        if picture.generation == layer.generation && (layer.drawn || layer.frame.is_none()) {
+        if layer.drawn || layer.frame.is_none() {
             layer.dirty = false;
             layer.drawn = false;
         }

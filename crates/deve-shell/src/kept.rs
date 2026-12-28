@@ -25,6 +25,7 @@ enum Button {
     Put,
     Discard,
     Close,
+    Page(bool),
     Retry,
     CopyAll,
     Give,
@@ -75,6 +76,8 @@ pub(super) struct Drawer {
     offered: Option<TargetId>,
     first: usize,
     more: bool,
+    previous: usize,
+    next: usize,
     pub focus: Option<usize>,
     resting: bool,
     contents: Vec<Hit>,
@@ -127,6 +130,17 @@ impl Drawer {
     }
     pub(super) fn asking(&self) -> bool {
         self.question.is_some()
+    }
+    pub(super) fn can_page(&self, down: bool) -> bool {
+        self.open && if down { self.more } else { self.first > 0 }
+    }
+    pub(super) fn page(&mut self, down: bool) {
+        if self.can_page(down) {
+            self.first = if down { self.next } else { self.previous };
+            // Even two pages of identical lines require a fresh focus.
+            self.select(Some(0));
+            self.resting = true;
+        }
     }
     pub fn present(&mut self) {
         self.shown.clone_from(&self.current)
@@ -554,12 +568,14 @@ impl Shell {
                 let action = if let Some(hit) = hit {
                     hits.push(hit);
                     Action::Line(hits.len() - 1)
+                } else if heading {
+                    Action::Drawer
                 } else {
                     Action::Label
                 };
                 let mut w = Widget::new(
                     action,
-                    if action == Action::Label {
+                    if matches!(action, Action::Label | Action::Drawer) {
                         Role::Label
                     } else {
                         Role::Button
@@ -586,7 +602,7 @@ impl Shell {
         add(
             if d.changed { m::changed(l) } else { m::kept(l) }.into(),
             None,
-            [x + 26., top, width - 26., 26.],
+            [x + 26., top, width - 98., 26.],
             true,
             0,
         );
@@ -601,7 +617,11 @@ impl Shell {
             true,
             0,
         );
-        let mut y = top + 32.;
+        let start = top + 32.;
+        let bottom = p.height() - if self.page.start { 4. } else { 32. };
+        let mut y = start;
+        d.previous = 0;
+        d.next = d.first;
         // Scroll whole lines, keeping the actions in one indivisible row.
         let mut lines = lines.into_iter().peekable();
         let mut index = 0;
@@ -626,9 +646,6 @@ impl Shell {
                 .as_ref()
                 .is_some_and(|h| h.button == Button::Expand);
             part = if text { part + 1 } else { 0 };
-            if index <= d.first {
-                continue;
-            }
             let h = if text {
                 22.
             } else if items[0].1.is_some() {
@@ -636,8 +653,31 @@ impl Shell {
             } else {
                 21.
             };
-            if y + h > p.height() - if self.page.start { 4. } else { 32. } {
-                d.more = true;
+            let gap = if group {
+                12.
+            } else if text && lines.peek().is_some_and(|(_, h)| actions(h)) {
+                5.
+            } else if text {
+                0.
+            } else {
+                3.
+            };
+            if index <= d.first {
+                // Replay page breaks through the skipped prefix. A short
+                // last page still returns to the start of the previous one.
+                if y + h > bottom {
+                    d.previous = index - 1;
+                    y = start;
+                }
+                y += h + gap;
+                if index == d.first {
+                    y = start;
+                }
+                continue;
+            }
+            if y + h > bottom {
+                d.next = index - 1;
+                d.more = d.next > d.first;
                 break;
             }
             let confirming = items.iter().any(|(_, h)| {
@@ -674,15 +714,23 @@ impl Shell {
                 add(name, hit, [left, y, len, h], false, part);
                 left += len + 6.;
             }
-            y += h + if group {
-                12.
-            } else if text && lines.peek().is_some_and(|(_, h)| actions(h)) {
-                5.
-            } else if text {
-                0.
-            } else {
-                3.
-            };
+            y += h + gap;
+        }
+        // Native adapters that only expose Press can page with these too.
+        for (down, glyph, offset) in [(false, "↑", 72.), (true, "↓", 36.)] {
+            if d.can_page(down) {
+                add(
+                    glyph.into(),
+                    Some(Hit {
+                        row: None,
+                        button: Button::Page(down),
+                        confirm: false,
+                    }),
+                    [x + width - offset, top, 34., 26.],
+                    true,
+                    0,
+                );
+            }
         }
         if index <= d.first && d.first > 0 {
             d.first = 0;
@@ -871,6 +919,13 @@ impl Shell {
         }
         lines.extend(extra)
     }
+    pub(super) fn page_title(&self, i: usize) -> Option<&'static str> {
+        match self.kept.current.get(i)?.button {
+            Button::Page(true) => Some(m::next_page(self.language())),
+            Button::Page(false) => Some(m::previous_page(self.language())),
+            _ => None,
+        }
+    }
     pub(super) fn subject(&self, i: usize) -> Option<String> {
         let hit = self.kept.current.get(i)?;
         if hit.button == Button::Close {
@@ -924,6 +979,10 @@ impl Shell {
         }
         {
             match hit.button.clone() {
+                Button::Page(down) => {
+                    d.page(down);
+                    return;
+                }
                 Button::Read(repo, address) => {
                     self.offline.requested = Some(Scan::Read(repo, address));
                     return;
@@ -1635,6 +1694,124 @@ fn ax_old_discard_cannot_confirm() {
         click(s, confirmation);
         assert_eq!(s.active.count_kept(), 0);
     })
+}
+#[test]
+fn ax_page_to_the_last_line() {
+    use accesskit::Action as A;
+    for buttons in [false, true] {
+        fixture::window(|s| {
+            fixture::load(s, "abc");
+            let body = (0..60)
+                .map(|i| format!("line{i:02}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            s.active.input.refused.push_back(body);
+            s.drawer(true);
+            let send = |s: &mut Shell, label: &str, action| {
+                let tree = s.accessibility();
+                let (id, _) = tree
+                    .nodes
+                    .iter()
+                    .find(|(_, n)| {
+                        n.label().is_some_and(|l| l.starts_with(label)) && n.supports_action(action)
+                    })
+                    .unwrap_or_else(|| panic!("missing {label} {action:?}"));
+                s.accessible_action(
+                    0,
+                    accesskit::ActionRequest {
+                        action,
+                        target_tree: accesskit::TreeId::ROOT,
+                        target_node: *id,
+                        data: None,
+                    },
+                );
+            };
+            show(s);
+            send(s, "Discard", A::Click);
+            let mut read = std::collections::BTreeSet::new();
+            for page in 0..12 {
+                show(s);
+                for (_, n) in s.accessibility().nodes {
+                    if let Some(l) = n.label().filter(|l| l.starts_with("line")) {
+                        read.insert(l.to_owned());
+                    }
+                }
+                if !s.kept.more {
+                    break;
+                }
+                let before = s.kept.first;
+                if buttons {
+                    send(s, "Next page", A::Click);
+                } else {
+                    send(
+                        s,
+                        if page == 0 { "line00" } else { "Kept texts" },
+                        A::ScrollDown,
+                    );
+                }
+                assert!(s.kept.first > before + 1);
+                assert!(!s.kept.asking());
+            }
+            assert_eq!(read.len(), 60);
+            let end = s.kept.first;
+            if buttons {
+                send(s, "Previous page", A::Click);
+            } else {
+                send(s, "line59", A::ScrollUp);
+            }
+            assert!(s.kept.first < end - 1);
+            show(s);
+            send(s, "Kept texts", A::ScrollDown);
+            show(s);
+            send(s, "Discard", A::Click);
+            show(s);
+            send(s, "Discard for good", A::Click);
+            assert_eq!(s.active.count_kept(), 0);
+            assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
+        })
+    }
+}
+#[test]
+fn ax_partial_question_cannot_discard() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active.input.refused.push_back("keep".into());
+        s.drawer(true);
+        press(s, Button::Discard, 0);
+        let mut layer = s.panels()[PanelId::Recovery as usize];
+        let r = layer.frame.unwrap();
+        let mut pixels = vec![0; r.width as usize * r.height as usize * 4];
+        s.draw(layer.id, &mut pixels, r.width as u32).unwrap();
+        let (id, node) = s
+            .accessibility()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.label().is_some_and(|l| l.starts_with("Discard for good")))
+            .unwrap();
+        layer.frame.as_mut().unwrap().height = node.bounds().unwrap().y1 as f32 - r.y - 1.;
+        s.presented(layer);
+        s.accessible_action(
+            1,
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            },
+        );
+        assert_eq!(s.active.count_kept(), 1);
+        show(s);
+        s.accessible_action(
+            2,
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: id,
+                data: None,
+            },
+        );
+        assert_eq!(s.active.count_kept(), 0);
+    });
 }
 #[test]
 fn recovery_leaves_status_bar_clickable() {

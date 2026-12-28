@@ -680,13 +680,13 @@ impl Shell {
             return action == Action::Field;
         }
         if self.kept.asking() || self.active.retry {
-            return matches!(action, Action::Line(_));
+            return matches!(action, Action::Line(_) | Action::Drawer);
         }
         if self.actions.asking() || self.active.confirming() {
             return matches!(action, Action::Dismiss | Action::Cancel);
         }
         if self.page.start {
-            return matches!(action, Action::Line(_) | Action::Page(_));
+            return matches!(action, Action::Line(_) | Action::Drawer | Action::Page(_));
         }
         true
     }
@@ -699,7 +699,7 @@ impl Shell {
     }
     fn accessible_press(&mut self, action: Action) {
         match action {
-            Action::Label | Action::Field => return,
+            Action::Label | Action::Field | Action::Drawer => return,
             Action::Line(i) if self.inert_text(i) => return,
             Action::Line(i) => {
                 self.kept.select(Some(i));
@@ -734,6 +734,21 @@ impl Shell {
                 {
                     node.clear_actions();
                 }
+                if let Action::Line(i) = w.action
+                    && let Some(title) = self.page_title(i)
+                {
+                    node.set_label(title);
+                }
+                if matches!(w.action, Action::Line(_) | Action::Drawer) {
+                    for (down, action) in [
+                        (false, accesskit::Action::ScrollUp),
+                        (true, accesskit::Action::ScrollDown),
+                    ] {
+                        if self.kept.can_page(down) {
+                            node.add_action(action);
+                        }
+                    }
+                }
                 if w.disabled || !self.reachable(w.action) {
                     node.set_disabled();
                     node.clear_actions();
@@ -764,7 +779,7 @@ impl Shell {
                     self.image_click(id)
                 }
             }
-            (A::Click, id, _) if id >= panel::WIDGET => {
+            (action @ (A::Click | A::ScrollUp | A::ScrollDown), id, _) if id >= panel::WIDGET => {
                 let p = &self.active.panel;
                 let Some(w) = p.widget(id) else {
                     return;
@@ -772,7 +787,12 @@ impl Shell {
                 if w.disabled || !self.reachable(w.action) || p.layers[w.layer() as usize].dirty {
                     return;
                 }
-                self.accessible_press(w.action);
+                if action == A::Click {
+                    self.accessible_press(w.action);
+                } else if matches!(w.action, Action::Line(_) | Action::Drawer) {
+                    self.kept.page(action == A::ScrollDown);
+                    self.sync_ui();
+                }
             }
             (A::SetValue, id, Some(D::Value(text)))
                 if id >= panel::WIDGET
