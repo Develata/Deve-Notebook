@@ -204,7 +204,7 @@ fn kill_writer_at_commit() {
     })
 }
 
-async fn transfer(a: &Host, b: &Host, nonce: u8) {
+pub(super) async fn transfer(a: &Host, b: &Host, nonce: u8) {
     let (mut x, mut left) = a.session(EndPoint::Dialler, nonce);
     let (mut y, mut right) = b.session(EndPoint::Acceptor, nonce);
     x.slots = 1 + usize::from(nonce % 4);

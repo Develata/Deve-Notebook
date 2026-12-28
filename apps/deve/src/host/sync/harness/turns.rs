@@ -378,3 +378,76 @@ fn clean_pair_resets_backoff() {
         b.close();
     })
 }
+
+#[test]
+fn reset_after_eviction() {
+    use deve_model::{BranchId, NodeId, Target};
+    run(async {
+        let a = Host::new(&["g1", "c0"]);
+        let b = Host::with_delivery(
+            &["g1", "c0"],
+            None,
+            None,
+            None,
+            deve_ledger::store::DeliveryBudget {
+                total_bytes: 0,
+                ..Default::default()
+            },
+        );
+        let w = support::World::build();
+        let mut ids = Vec::new();
+        for n in 100..108 {
+            let x = insertion(&w, n, n.to_string());
+            ids.push(x.id);
+            a.append(frame(&x)).await;
+        }
+        let missing = || {
+            b.reader
+                .at_cut(|v| {
+                    let mut count = 0;
+                    for &id in &ids {
+                        if v.record_state(id)? != Some(deve_ledger::State::Admitted) {
+                            count += 1;
+                        }
+                    }
+                    Ok(count)
+                })
+                .unwrap()
+        };
+        let mut before = missing();
+        assert_eq!(before, ids.len());
+        let mut resets = 0;
+        for nonce in 1..=ids.len() {
+            let (x, _) = a.session(EndPoint::Dialler, nonce as u8);
+            let (y, _) = b.session(EndPoint::Acceptor, nonce as u8);
+            let [tx, rx] = Link::pair();
+            let first = start(x, tx, false);
+            let second = start(y, rx, true);
+            assert_eq!(second.await.unwrap(), Err(Abort::Reset));
+            assert_eq!(first.await.unwrap(), Err(Abort::Reset));
+            resets += 1;
+            let after = missing();
+            assert!(after < before);
+            before = after;
+            if after == 0 {
+                break;
+            }
+        }
+        assert!(resets > 1);
+        assert_eq!(before, 0);
+        super::faults::transfer(&a, &b, 42).await;
+        let doc = NodeId(w.id("c0").0);
+        let state = |h: &Host| {
+            h.reader
+                .at_cut(|v| {
+                    let heads = v.heads(Target::Doc(doc), BranchId::MAIN)?;
+                    let text = v.text_view(doc, &heads, BranchId::MAIN)?.unwrap().0.text();
+                    Ok((heads, text))
+                })
+                .unwrap()
+        };
+        assert_eq!(state(&a), state(&b));
+        a.close();
+        b.close();
+    })
+}

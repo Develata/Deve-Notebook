@@ -579,6 +579,15 @@ impl Host {
         root: Option<std::path::PathBuf>,
         scope: Option<crate::host::EngineScope>,
     ) -> Self {
+        Self::with_delivery(names, limit, root, scope, Default::default())
+    }
+    fn with_delivery(
+        names: &[&str],
+        limit: Option<u64>,
+        root: Option<std::path::PathBuf>,
+        scope: Option<crate::host::EngineScope>,
+        delivery: deve_ledger::store::DeliveryBudget,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = root.as_deref().unwrap_or(dir.path());
         let path = root.join("store");
@@ -599,6 +608,7 @@ impl Host {
                 },
                 repo,
                 deve_ledger::store::Options {
+                    delivery,
                     limits: limit
                         .map(deve_ledger::store::Limits::uniform)
                         .unwrap_or_default(),
