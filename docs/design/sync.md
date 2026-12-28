@@ -1,4 +1,38 @@
-# Peer messages after Open
+# Peer sync
+
+## Before Hello (5-5a)
+
+The ledger owns original bytes, admission and pending state. The host's
+authority owns the published projection of root records and the clock.
+It alone evaluates membership. A connection holds identities and its binding,
+never a cached permission. Check both keys at each use under the publication
+lock. Publish before stream wakes, even without a tip change. Withdrawal is
+terminal for an attempt. The writer owns dispatched batches and their places
+to completion. Places owns replacement, proof slots and the shared receive FIFO.
+Only the device backend signs. Transport supplies the channel and expected
+listener, never the statement. Local command authority stays with S2.
+
+Both devices sign exactly the following concatenation with pure Ed25519.
+Numbers in backticks are single hex octets. Keys, challenges and RepoId are
+raw 32-byte strings. The NUL ends the ASCII purpose. The channel is last.
+
+~~~text
+deve-notebook.sync-v1\0 || RepoId ||
+01 || dialler key || dialler challenge ||
+02 || listener key || listener challenge ||
+(00 || exporter[32] | 01 || configured HTTPS origin in ASCII)
+~~~
+
+Use fresh independent challenges. SHA-256 over all these bytes is the
+binding. Reject a peer showing our key or the root. Origin canonicalization
+belongs to the transport. These encoding vectors use repeated octets,
+independent of key validity. RepoId, dialler key and challenge, listener key
+and challenge are respectively 32 copies each of 01,02,03,04,05.
+
+| Channel | Total bytes | Binding in hex |
+|---|---:|---|
+| 32 copies of 06 | 217 | f4a2aaf9e3d28f9a702491100e36ddefe204be12fefb024b63cf235c1eb46359 |
+| `https://a.test` | 199 | d9224090d15c479df0a3610ef0cfe47779983301a09b3ea52f09313232488f33 |
 
 ## Host ownership (5-4)
 
