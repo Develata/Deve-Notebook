@@ -195,17 +195,24 @@ fn many_documents(n: usize, share: usize) {
     use deve_model::{IntentId, NodeId, Payload, Target};
     let w = support::World::build();
     let (d, mut a) = store();
-    let (e, b) = store();
+    let (e, mut b) = store();
     a.set_shadow_oracle(false);
+    b.set_shadow_oracle(false);
     let grant = w.get("g1");
     a.deliver(&encode_frame(&grant.body, &grant.signature), &|| None)
         .unwrap();
+    b.deliver(&encode_frame(&grant.body, &grant.signature), &|| None)
+        .unwrap();
+    let changed = n / 3;
+    let depth = if n > 1000 { 9 } else { 2 };
+    let missing = changed * depth;
     let mut parent = None;
-    for start in (0..n).step_by(80) {
+    for start in (0..n).step_by(20) {
         let mut frames = Vec::new();
-        for i in start..(start + 80).min(n) {
+        let mut shared = Vec::new();
+        for i in start..(start + 20).min(n) {
             let mut make = |mut op: deve_model::Op, j: u64| {
-                op.intent = IntentId::from_u64(1000 + i as u64 * 3 + j);
+                op.intent = IntentId::from_u64(1000 + i as u64 * 16 + j);
                 let body = encode(&op);
                 frames.push(encode_frame(&body, &sign_op(&support::seed("D1"), &body)));
                 op_id(&body)
@@ -221,12 +228,27 @@ fn many_documents(n: usize, share: usize) {
             let mut text = w.get("t0").op.clone();
             text.target = Target::Doc(NodeId(doc.0));
             text.auth_deps = [doc].into();
-            let root = make(text, 1);
-            let mut edit = w.get("tX").op.clone();
-            edit.target = Target::Doc(NodeId(doc.0));
-            edit.parents = [root].into();
-            make(edit, 2);
+            let mut root = make(text, 1);
+            for j in 0..depth {
+                let mut edit = w.get("tX").op.clone();
+                edit.target = Target::Doc(NodeId(doc.0));
+                edit.parents = [root].into();
+                root = make(edit, 2 + j as u64);
+            }
+            let base = frames.len() - depth - 2;
+            let end = if i < changed { base + 2 } else { frames.len() };
+            shared.extend(base..end);
         }
+        let kept = shared
+            .iter()
+            .map(|&i: &usize| frames[i].as_slice())
+            .collect::<Vec<_>>();
+        assert!(
+            b.deliver_batch(&kept, &|| None)
+                .unwrap()
+                .iter()
+                .all(|r| *r == Response::New(State::Admitted))
+        );
         let replies = a
             .deliver_batch(
                 &frames.iter().map(Vec::as_slice).collect::<Vec<_>>(),
@@ -247,47 +269,122 @@ fn many_documents(n: usize, share: usize) {
     );
     let x = Arc::new(Frozen::capture(&a.reader(), &pool).unwrap());
     let y = Arc::new(Frozen::capture(&b.reader(), &sink).unwrap());
-    let (mut rx, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
-    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
-    let mut reply = rx.answer(&dir).unwrap();
-    let mut hint = None;
-    for _ in 0..n + 3 {
-        let msg = tx.advance(reply.as_ref()).unwrap();
-        if matches!(
-            msg,
-            Body::Boundary {
-                rounds: 0,
-                probes: 0
-            }
-        ) {
-            hint = Some(rx.boundary(&msg).unwrap());
-            break;
-        }
-        reply = rx.answer(&msg).unwrap();
-    }
+
+    let repo = support::repo("R1");
+    let mut wire = Link {
+        sent: [0; 2],
+        ends: [(&x, &pool), (&y, &sink)]
+            .map(|(cut, p)| Lane::new([8; 32], Dialler, repo, Witness::new(cut, p))),
+    };
     let mut versions = Bytes(vec![0; 8192]);
     versions.0[0] = 2;
+    wire.send(
+        Body::Hello {
+            repo,
+            versions: versions.clone(),
+            message: MESSAGE as u32,
+            part: PART as u32,
+            items: ITEMS as u32,
+            window: WINDOW as u32,
+        },
+        None,
+    );
+    let cut = wire.send(x.cut(), None);
+    let (mut rx, diff) = Receiver::start(y.clone(), &cut).unwrap();
+    let diff = diff.map(|b| wire.reply(b));
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
+    let mut reply = rx.answer(&wire.send(dir, None)).unwrap();
+    let mut hint = None;
+    let total = n * (2 + depth) + 1;
+    for _ in 0..=total {
+        let msg = wire.send(tx.advance(reply.as_ref()).unwrap(), None);
+        if let Body::Boundary { probes, .. } = msg {
+            assert!(probes > 0);
+            hint = Some(wire.reply(rx.boundary(&msg).unwrap()));
+            break;
+        }
+        reply = rx.answer(&msg).unwrap().map(|b| wire.reply(b));
+    }
     let mut plan = tx.plan(&hint.unwrap(), &versions, 256, WINDOW).unwrap();
-    let Body::Plan { pages, slots, .. } = plan.declaration().unwrap() else {
+    let Body::Plan {
+        pages,
+        slots,
+        bytes,
+        position,
+        ..
+    } = wire.send(plan.declaration().unwrap(), None)
+    else {
         unreachable!()
     };
-    assert_eq!(slots as usize, 3 * n + 1);
+    assert!((missing..=total).contains(&(slots as usize)));
     assert!(pool.usage().1 > 0);
+    let grant = wire.sent[0];
     let mut count = 0;
-    for _ in 0..pages {
-        let Body::Page {
-            slots,
-            mode: Mode::Direct,
-            ..
-        } = plan.page().unwrap()
-        else {
+    let mut delivered = 0;
+    assert!(pages <= total as u64);
+    for index in 0..pages {
+        if bytes > PART as u64 {
+            wire.send(Body::Ready { index }, Some(grant));
+        }
+        let page = wire.send(plan.page().unwrap(), None);
+        let number = wire.sent[0];
+        let Body::Page { slots, mode, .. } = &page else {
             unreachable!()
         };
+        let request = (*mode == Mode::Exact).then(|| wire.reply(want(&b.reader(), &page).unwrap()));
+        let mut data = Vec::new();
+        for i in 0..=(WINDOW / PART) as u64 {
+            let Some(part) = plan.part(request.as_ref(), i).unwrap() else {
+                break;
+            };
+            let Body::Part { bytes, .. } = wire.send(part, None) else {
+                unreachable!()
+            };
+            data.extend(bytes.0);
+        }
+        let mut frames = Vec::new();
+        let mut rest = data.as_slice();
+        for (i, slot) in slots.iter().enumerate() {
+            if let Some(Body::Want { mask }) = &request
+                && mask.0[i / 8] & (1 << (i % 8)) == 0
+            {
+                continue;
+            }
+            let (frame, tail) = rest.split_at(slot.length as usize);
+            assert_eq!(
+                op_id(deve_ledger::parse_frame(frame).unwrap().body),
+                slot.id
+            );
+            frames.push(frame);
+            rest = tail;
+        }
+        assert!(rest.is_empty());
+        if !frames.is_empty() {
+            for response in b.deliver_batch(&frames, &|| None).unwrap() {
+                match response {
+                    Response::New(State::Admitted) => delivered += 1,
+                    Response::Duplicate(_) => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
         count += slots.len();
+        wire.send(Body::Recorded { page: index }, Some(number));
     }
-    assert_eq!(count, 3 * n + 1);
-    assert_eq!(plan.page().unwrap(), Body::End { pages, slots });
-    drop((plan, rx, x, y));
+    assert_eq!(count as u64, slots);
+    assert_eq!(delivered, missing);
+    assert_eq!(
+        wire.send(plan.page().unwrap(), None),
+        Body::End { pages, slots }
+    );
+    assert!(!rx.head_gap().unwrap());
+    wire.reply(Body::Done {
+        position,
+        states: Bytes(vec![1]),
+        head_gap: Some(false),
+    });
+    assert!(wire.ends.iter().all(|l| l.between_units()));
+    drop((wire, plan, rx, x, y));
     for p in [pool, sink] {
         let (ram, disk, peak) = p.usage();
         assert_eq!((ram, disk), (0, 0));
