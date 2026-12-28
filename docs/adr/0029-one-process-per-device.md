@@ -1,54 +1,72 @@
 # 0029. One process on a device serves all its repositories
 
-- Status: the decision is accepted (D171, 2026-12-29, the owner's). The design is a draft by Claude, to be compared with Codex's study. The owner lets both change the code and the signed texts boldly for it, with a review by antigravity (D172). Only a danger to data, a hole in the security or a change of the op format goes back to the owner.
+- Status: the decision is accepted (D171, 2026-12-29, the owner's). The design is Claude's, written after a study of the code by Codex and changed by it. Codex and Claude may change code and signed texts for it, and antigravity reviews (D172). A danger to data, a hole in the security or a change of the op format goes back to the owner.
 - Date: 2026-12-29
-- Replaces: "one host process per repository" (D43, Q10 in [`2.md`](../work/2.md)), and the door with one host process behind it for each repository (D169 (1) and (2), never built).
-
-## Context
-
-Phase 2 built one host process per repository. redb gives a store to one opener, so the process that opens it is its host. The command line and the desktop connect to it.
-
-A peer has many repositories and shares some of them (D170). The owner sees a peer as one kernel with many repositories, the same on a server and on a person's computer: a repository that nobody uses should cost nothing, and only the network should run (D169 to D171). With a process for each, every open repository pays for a process, and a server needs one more process in front to share a port.
+- Replaces: "one host process per repository" (D43, Q10 in [`2.md`](../work/2.md)) and D169 (1) and (2), which were never built.
 
 ## Decision
 
-1. **One host process per device** serves all repositories there. A device is one state root with one device key.
-2. **A store is still opened by one process alone,** and each repository keeps its own store, engine and rights. Nothing in the op format, the ledger, merging or the messages between peers changes.
-3. **A repository that nobody uses is closed.** It is opened when a client asks for it or a change arrives for it.
-4. **One program.** A server, a desktop and a command line run the same `deve`. Parts that are not used do not run.
+1. **One host process per device** serves all repositories there, on a server and on a person's computer alike. A device is one directory with one device key, for one user of the system.
+2. **A store is still opened by one process alone,** and each repository keeps its own store, engine, rights and log. The op format, the ledger, merging and the messages between peers do not change.
+3. **A repository that nobody uses is closed.** It is opened when somebody needs it.
+4. **One program.** A server, a desktop and a command line run the same `deve`. What is not used does not run.
 
-## What it costs
+**Why not a process for each,** as Phase 2 built it: it kept a crash to one repository, and redb's lock decided who is host without more code. Now repositories stay connected, share one port, one key and one allowance of memory, and with a process for each all of that needs a further process in front. The owner finds it normal that a crash ends the whole program.
 
-- A crash closes all repositories of the device until the process is started again. What was confirmed is kept, as after a kill today.
-- An error in one store must stop that repository alone. Today it stops the host ([`2-p6.md`](../work/2-p6.md), "Failures").
-- The start, the idle exit, the memory allowance and the log of Phase 2 are written for one store.
+## Design
 
-## Draft of the design
-
-**Three things, each with one owner.**
-
-| Thing | Owns | Does not know |
+| Part | Owns | Does not know |
 |---|---|---|
-| **Process** | Signals, log, panic hook, device key, the allowance of memory, the lock and the one local socket of the device, the listener of 5-5b | Any document or right |
-| **Repository** | Its queue of jobs, its connections, rights and session states, small and always in memory while somebody uses it | Other repositories |
-| **Engine** | The open store, the caches, one thread while it is loaded | Connections |
+| **Process** | Signals, panic hook, device key, the lock and the socket of the device, admission of connections, the budget, the I/O thread, later the TLS listener | Documents, rights |
+| **Instance** (one open repository) | Its store, engine thread, queue, connections, folder, log, authority | Other instances |
 
-1. **A connection names its repository first, then belongs to it.** Local clients say it in `hello` (repository and store; `init` adds the descriptor), peers say it in `DialProof`, as 5-5a already has it. After that no message can reach another repository. So there is one socket per device, no control protocol and no list of repositories to keep right. `hello` is answered when the repository is open or has refused, with the codes that the start pipe carries today. The pipe then speaks of the process alone.
-2. **One process per device by a lock** in the directory of the device key, taken before the socket is published. The socket's name comes from that directory. Two clients that start at once give one winner, and the other one connects to it. redb's lock stays the authority on who has a store.
-3. **Engines are loaded like pages.** At most K engines are loaded at a time. A job for a repository that is not loaded loads it. If K are loaded, the one that has been idle longest is closed first. If all are at work the job waits in its queue, first come first served, and a busy engine gives way between two jobs. An engine that has been idle for a while is closed too. Nothing is refused for this reason, and an idle repository holds its queue and its sessions alone.
-   An engine may be closed only when nothing is owed: no answer, no upload in parts, no frozen cut of a comparison, no publish of a folder that has begun.
-4. **Memory is a sum that holds at every moment.** Of the allowance A a fixed part goes to connections, shared by all. The rest, B, is for caches. With k engines loaded each one's evictable caches may hold B/k, and a change of k is told to each as a job. redb's cache is fixed when a store opens, so it gets the same part for each of the K. K grows with A, and is at least 1.
-5. **A failure has the scope of its owner.** An error of a store ends its repository: its connections close with the code, and the next `hello` opens it again. A panic ends the process, since a thread that unwinds may close a store that is half written (P6). The process notes in the device directory which repository it is opening and removes the note when that one is ready. A note that is still there at the next start names the repository that is not opened by itself, but only when a person asks for it.
+### 1. A connection names its repository, then belongs to it
 
-**To check first:** what it costs to close and open a large store (D119's checksums included), which state of `host/engine.rs` can outlive an engine (sessions are three small fields; versions, waiting judgments and stream positions are to be looked at), and whether point 3 is worth its code in the first step. Without it a repository's engine lives as long as its connections do, which is today's rule for a whole host. Points 1, 2 and 5 do not depend on it.
+- **There is one local socket for the device.** `hello` carries the repository and the path of its store, and from `init` also the public descriptor with which a store may be created. Peers name the repository in `DialProof`, as 5-5a has it. Both ways in have the same shape: *admit, learn the name, attach*. After it nothing on that connection can reach another instance.
+- The process attaches the connection to the instance if it is open, and opens it otherwise. Several who ask for the same one wait for one opening. The key of an instance is the RepoId with the real path of its store, so two restored copies are two instances, and redb's lock decides as today.
+- **`hello` is answered when the instance is open, or with the code of why it is not,** the codes that the start pipe carries today. The deadline of the handshake ends when `hello` has arrived. A client that waits knows that the host lives, since the connection is open. Its own deadline stays.
+- *Not taken:* a control socket beside one socket per store. It keeps `hello` as it is, and costs a second protocol, a second parser and a loop of asking both. Nothing has been released, so the wire may change. *Lost:* a client with another device directory no longer joins the host of a store. It is told who holds it.
 
-A window stays a client of the process. On iOS the same library runs inside the app ([ADR 0027](0027-embedding-the-whole-notebook.md)), with one process anyway.
+### 2. One process, by one lock
+
+- The process locks the open directory of the device key (`flock` on the directory, no file of its own) before it publishes the socket, and holds the lock until it ends. The name of the socket comes from that directory's identity.
+- Two clients that find no socket may both start a process. One gets the lock. The other ends with a code that says so, and its client connects to the winner. The start pipe reports the state of the process alone.
+- A file system without such locks is refused, as for stores.
+
+### 3. When an instance opens and closes
+
+- **It lives while somebody uses it:** a connection, a peer's session, an attached folder, or work whose answer is owed. Afterwards it closes after a short grace. The process ends after ten minutes without an instance and without a connection, if a client started it. A server's does not.
+- **At most K instances are open.** At the limit an instance without users closes at once. If there is none, the one whose only users are idle peers retires them, longest idle first, as the seventh peer does today, and they come back later. Else the newcomer waits for a bounded time and is then told that the device is busy. Local clients and folders are never put out.
+- **Opening, repairing and closing run on the instance's own thread,** never on the I/O thread. A store that needs a long repair holds up nobody else.
+- **A successor never opens before its predecessor has ended completely,** its folder's thread included. If a file system hangs there, that one place stays taken.
+- *Not taken for now:* closing the engine below sessions that go on. A session holds positions, credit and a reader that belong to one opening of the store. It would save memory for peers that are connected and silent. Measured by D119 on a store of 1.14 GB: 32 ms to close, 95 ms to open again.
+
+### 4. Memory is a sum that holds at every moment
+
+- Of the allowance A (D158) one part is for connections, assemblies and proofs, shared by all instances and admitted by the process. The rest, B, is for the instances.
+- **The caches that can shrink** (views, judging replicas) are paid from a budget that is conserved. With k open instances each is due the k-th part. The process asks for a part back, the instance shrinks and then returns it, and only what has been returned is given out. A new instance starts with nothing in these two caches and grows. An empty cache is slow and right. So the sum never exceeds B, without a race and without waiting.
+- **What is fixed when a store opens** (redb's cache, versions, waiting judgments) is the K-th part for each.
+- K grows with A and is at least 1. At 512 MB it is 2 until it is measured.
+- An instance that has done nothing for a while returns its part and empties the two caches.
+
+### 5. A failure has the scope of its owner
+
+- **An error of a store or a commit ends its instance,** in the order that P6 has for the host: first cause kept, no receipt, no event, connections closed with the code. The others go on. The next `hello` opens it again.
+- **A panic ends the process.** A thread that unwinds may close a store that is half written. The jobs of a comparison, which are thrown away anyway, keep their own catch.
+- **A repository that brings the process down at every start must not take the others with it.** Before a store is opened, a small private file beside its configuration counts the attempt, and it goes when the instance is open or has refused with a code. After two attempts that left it behind, only a person's own request opens this repository, and everybody else is told why. Nothing is opened at a start that nobody asked for.
+
+### 6. What one repository can notice of another
+
+Nothing of its content, its name or its errors. Timing and capacity are shared, and that is accepted. A peer proves its key before anything is opened for it, only repositories whose connection is switched on (D170) are opened for peers, and one opening at a time is done for keys that hold no known grant. Peers are told apart by instance and key.
+
+## Costs
+
+- `hello`, the launcher, the identity commands and the desktop's connector change, and with them their tests.
+- A crash disconnects all repositories until the process runs again. What was confirmed is kept.
+- With two instances open on the smallest machine each one's caches are half as large.
 
 ## Order
 
-- Phase 2 is accepted as it was built, with one host per repository.
-- The change is a part of its own on `claude/next`, after 5-5a and before 5-5b, whose listener belongs to the process ([`5.md`](../work/5.md)).
+Phase 2 is accepted as it was built. The change is part 5-5h on `claude/next`, after 5-5a and before 5-5b ([`5.md`](../work/5.md)). The signed texts that speak of one host per repository are rewritten in the same commits as the code. The study lists them by file and section.
 
-## Signed texts that it touches
-
-S1 §1 (one process owns one store), S2 §1.1 (the endpoint), P6 ("Starting a host", "Failures", the limits and the idle exit), architecture §5, D169. They are rewritten in the same change as the code, so that each says what holds now. What held before is in the history.
+A window stays a client of the process. On iOS the same library runs inside the app ([ADR 0027](0027-embedding-the-whole-notebook.md)).
