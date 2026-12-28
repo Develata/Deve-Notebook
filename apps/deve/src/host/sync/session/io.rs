@@ -11,28 +11,56 @@ pub(super) async fn within<T>(secs: u64, work: impl Future<Output = T>) -> Resul
 }
 use deve_model::{OpId, RepoId};
 use deve_protocol::sync::{Lane, ReadError, Scratch as Facts};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, sync::Mutex};
 
 #[derive(Clone, Default)]
-struct Evidence(Rc<RefCell<Option<Witness>>>);
+struct Evidence(Arc<Mutex<Option<Witness>>>);
 impl Facts for Evidence {
     fn inferred(&self, g: u8, d: Digest) -> Result<u64> {
-        self.0.borrow().as_ref().ok_or(Abort::Reset)?.inferred(g, d)
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .ok_or(Abort::Reset)?
+            .inferred(g, d)
     }
     fn insert(&mut self, p: Option<u64>, id: OpId) -> Result<()> {
         self.0
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .as_mut()
             .ok_or(Abort::Reset)?
             .insert(p, id)
     }
 }
 
+// Only these messages consult the spillable witness. Keep the lane out of
+// reach until validation completes, including while a merge is blocked.
+fn uses_facts(p: &Push) -> bool {
+    matches!(
+        p,
+        Push::Data {
+            body: Body::Heads { .. } | Body::Probe { .. } | Body::Page { .. } | Body::Diff { .. },
+            ..
+        }
+    )
+}
+struct Checked {
+    lane: Lane<Evidence>,
+    push: Push,
+    incoming: bool,
+    accepted: bool,
+}
+type Check = tokio::sync::oneshot::Receiver<Result<Checked>>;
+
 pub(super) struct Port {
     binding: Digest,
     source: EndPoint,
     facts: Evidence,
-    lane: RefCell<Lane<Evidence>>,
+    lane: RefCell<Option<Lane<Evidence>>>,
+    check: RefCell<Option<Check>>,
+    checked: Cell<bool>,
+    blocked: Cell<bool>,
     out: RefCell<Option<Push>>,
     input: RefCell<Option<(u64, Body)>>,
     sent: Cell<u64>,
@@ -46,7 +74,10 @@ impl Port {
         Self {
             binding,
             source: source.clone(),
-            lane: RefCell::new(Lane::new(binding, source, repo, facts.clone())),
+            lane: RefCell::new(Some(Lane::new(binding, source, repo, facts.clone()))),
+            check: Default::default(),
+            checked: Cell::new(false),
+            blocked: Cell::new(false),
             facts,
             out: Default::default(),
             input: Default::default(),
@@ -57,24 +88,38 @@ impl Port {
         }
     }
     pub fn attach(&self, cut: &Arc<Frozen>, pool: &Scratch) {
-        self.facts.0.replace(Some(Witness::new(cut, pool)));
+        *self.facts.0.try_lock().unwrap() = Some(Witness::new(cut, pool));
     }
     pub fn park(&self, tip: Option<watch::Receiver<u64>>) {
         self.parked.replace(tip);
     }
     fn quiet(&self, by: &EndPoint) -> bool {
         let lane = self.lane.borrow();
+        let Some(lane) = lane.as_ref() else {
+            return false;
+        };
         lane.between_units()
             && self.sent.get() == self.ack.get()
             && lane.credit(by).is_none()
             && self.input.borrow().is_none()
             && self.out.borrow().is_none()
     }
-    pub fn release(&self, pool: &Scratch) {
-        self.facts.0.replace(Some(Witness::following(pool)));
+    pub async fn release(&self, session: &Session) -> Result<()> {
+        let facts = self.facts.clone();
+        let pool = session.pool.clone();
+        session
+            .compare(move || {
+                *facts.0.lock().unwrap() = Some(Witness::following(&pool));
+                Ok(())
+            })
+            .await
     }
     pub fn assemble(&self, permit: &Reservation) -> Result<Assembly> {
-        Assembly::new(&self.lane.borrow(), permit, 0)
+        Assembly::new(
+            self.lane.borrow().as_ref().ok_or(Abort::Protocol)?,
+            permit,
+            0,
+        )
     }
     pub async fn send(&self, body: Body, reply: Option<u64>) -> Result<()> {
         let m = self.sent.get().checked_add(1).ok_or(Abort::Protocol)?;
@@ -88,7 +133,7 @@ impl Port {
         within(
             30,
             poll_fn(|_| {
-                if self.out.borrow().is_none() {
+                if self.sent.get() == m {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -104,8 +149,45 @@ impl Port {
     pub async fn wait(&self) -> (u64, Body) {
         poll_fn(|_| self.input.take().map_or(Poll::Pending, Poll::Ready)).await
     }
-    fn accept(&self, peer: &EndPoint, p: Push) -> Result<()> {
-        self.lane.borrow_mut().receive(peer, &p)?;
+    fn dispatch(&self, session: &Session, by: &EndPoint, push: Push, incoming: bool) -> Result<()> {
+        let mut lane = self.lane.take().ok_or(Abort::Protocol)?;
+        let by = by.clone();
+        let check = session.comparison.dispatch(&session.follower, move || {
+            let accepted = if incoming {
+                lane.receive(&by, &push)?;
+                true
+            } else {
+                lane.send(&by, &push)?
+            };
+            Ok(Checked {
+                lane,
+                push,
+                incoming,
+                accepted,
+            })
+        })?;
+        self.check.replace(Some(check));
+        Ok(())
+    }
+    fn complete(&self, cx: &mut Context<'_>) -> Result<()> {
+        let mut slot = self.check.borrow_mut();
+        if let Some(rx) = slot.as_mut()
+            && let Poll::Ready(answer) = Pin::new(rx).poll(cx)
+        {
+            *slot = None;
+            let done = answer.map_err(|_| Abort::Reset)??;
+            self.lane.replace(Some(done.lane));
+            if done.incoming {
+                self.accept(done.push)?;
+            } else {
+                self.checked.set(done.accepted);
+                self.blocked.set(!done.accepted);
+                self.out.replace(Some(done.push));
+            }
+        }
+        Ok(())
+    }
+    fn accept(&self, p: Push) -> Result<()> {
         if matches!(
             p,
             Push::Data {
@@ -119,13 +201,27 @@ impl Port {
             Push::Data { m, body, .. } => {
                 self.input.replace(Some((m, body)));
             }
-            Push::Credit { through, .. } => self.ack.set(self.ack.get().max(through)),
+            Push::Credit { through, .. } => {
+                if through > self.ack.get() {
+                    self.blocked.set(false);
+                    self.ack.set(through);
+                }
+            }
             _ => return Err(Abort::Reset),
         }
         Ok(())
     }
-    fn output(&self, by: &EndPoint, credit: bool) -> Result<Option<Push>> {
-        let mut lane = self.lane.borrow_mut();
+    fn output(
+        &self,
+        by: &EndPoint,
+        credit: bool,
+        session: &Session,
+        cx: &mut Context<'_>,
+    ) -> Result<Option<Push>> {
+        let mut slot = self.lane.borrow_mut();
+        let Some(lane) = slot.as_mut() else {
+            return Ok(None);
+        };
         if credit {
             if self.input.borrow().is_none()
                 && let Some(push) = lane.credit(by)
@@ -133,8 +229,16 @@ impl Port {
                 lane.send(by, &push)?;
                 return Ok(Some(push));
             }
-        } else if let Some(push) = self.out.take() {
-            if lane.send(by, &push)? {
+        } else if !self.blocked.get()
+            && let Some(push) = self.out.take()
+        {
+            if !self.checked.get() && uses_facts(&push) {
+                drop(slot);
+                self.dispatch(session, by, push, false)?;
+                cx.waker().wake_by_ref();
+                return Ok(None);
+            }
+            if self.checked.replace(false) || lane.send(by, &push)? {
                 if matches!(
                     push,
                     Push::Data {
@@ -196,6 +300,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> Result<()> {
     let mut work = std::pin::pin!(work);
     let mut first = 0;
+    let mut pending = None;
     let follower = &session.follower;
     let mut retry = None;
     let mut silence = Box::pin(time::sleep(Duration::from_secs(30)));
@@ -213,6 +318,9 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         if follower.attempt.cancelled() {
             return Poll::Ready(Err(Abort::Reset));
         }
+        for port in ports {
+            port.complete(cx)?;
+        }
         if let Poll::Ready(done) = work.as_mut().poll(cx) {
             return Poll::Ready(done);
         }
@@ -223,7 +331,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 .as_mut()
                 .poll(cx)
                 .is_ready();
-        let quiet = ports.iter().all(|p| p.quiet(by));
+        let quiet = pending.is_none() && ports.iter().all(|p| p.quiet(by));
         let parked = ports[0].parked.borrow();
         let flushed = socket.poll_flush(cx);
         follower.observe(
@@ -245,7 +353,7 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             }
             'priority: for credit in [true, false] {
                 for i in [first, 1 - first] {
-                    if let Some(p) = ports[i].output(by, credit)? {
+                    if let Some(p) = ports[i].output(by, credit, session, cx)? {
                         #[cfg(test)]
                         if !(session.handoff)(&p) {
                             return Poll::Ready(Err(Abort::Reset));
@@ -261,18 +369,36 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 }
             }
         }
-        if ports.iter().all(|p| p.input.borrow().is_none())
+        if pending.is_none()
+            && ports.iter().all(|p| p.input.borrow().is_none())
             && let Poll::Ready(input) = socket.poll_read(cx)
         {
             let push = input.map_err(|e| match e {
                 ReadError::Abort(a) => a,
                 _ => Abort::Reset,
             })?;
+            pending = Some(push);
+        }
+        if let Some(push) = pending.take() {
             let i = match &push {
                 Push::Data { lane, .. } | Push::Credit { lane, .. } => usize::from(lane != by),
                 _ => 0,
             };
-            ports[i].accept(peer, push)?;
+            let port = &ports[i];
+            if port.lane.borrow().is_none() || port.checked.get() || port.input.borrow().is_some() {
+                pending = Some(push);
+                return Poll::Pending;
+            }
+            if uses_facts(&push) {
+                port.dispatch(session, peer, push, true)?;
+            } else {
+                port.lane
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .receive(peer, &push)?;
+                port.accept(push)?;
+            }
             cx.waker().wake_by_ref();
         }
         Poll::Pending

@@ -275,8 +275,18 @@ impl Checked {
             .into()
     }
 }
+// A single protocol page can merge many older runs.
+fn block_turn() {
+    thread_local! { static BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let next = (BLOCKS.get() + 1) % 256;
+    BLOCKS.set(next);
+    if next == 0 {
+        std::thread::yield_now();
+    }
+}
 impl Tape for Checked {
     fn append(&mut self, b: &Block) -> Result<(), Error> {
+        block_turn();
         let mut buf = [0; 104];
         buf[..72].copy_from_slice(b);
         buf[72..].copy_from_slice(&self.hash(self.next, b));
@@ -293,6 +303,7 @@ impl Tape for Checked {
         Ok(())
     }
     fn read(&self, i: usize) -> Result<Block, Error> {
+        block_turn();
         if i >= self.next {
             return Err(Error::Reset);
         }

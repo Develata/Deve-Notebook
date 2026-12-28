@@ -71,6 +71,8 @@ pub(super) struct Session {
     pub opening: watch::Receiver<crate::host::engine::Opening>,
     pub reader: Reader,
     pub follower: Arc<Follower>,
+    #[cfg(test)]
+    pub witness_pool: Option<Scratch>,
     pub pool: Scratch,
     pub writer: Arc<deve_core::sync::Reservation>,
     pub permit: Reservation,
@@ -209,7 +211,10 @@ impl Session {
         )
         .await?;
         for port in [tx, rx] {
-            port.attach(&cut, &self.pool)
+            let pool = &self.pool;
+            #[cfg(test)]
+            let pool = self.witness_pool.as_ref().unwrap_or(pool);
+            port.attach(&cut, pool)
         }
         tx.send(cut.cut(), None).await?;
         let (m, peer) = rx.recv().await?;
@@ -365,10 +370,11 @@ impl Session {
                 progress.gap = true
             }
         }
-        port.send(plan.page().map_err(|e| self.failure(e))?, None)
+        let (end, follow) = self
+            .compare(move || Ok((plan.page()?, plan.follow()?)))
             .await?;
-        port.release(&self.pool);
-        let follow = plan.follow().map_err(|e| self.failure(e))?;
+        port.send(end, None).await?;
+        port.release(self).await?;
         let position = match port.recv().await?.1 {
             Body::Done {
                 position,
@@ -483,7 +489,7 @@ impl Session {
             let (end, Body::End { .. }) = port.recv().await? else {
                 return Err(Abort::Protocol);
             };
-            port.release(&self.pool);
+            port.release(self).await?;
             let head_gap = if let Some(r) = initial.take() {
                 Some(self.compare(move || r.head_gap()).await?)
             } else {

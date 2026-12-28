@@ -1,11 +1,17 @@
-//! A bounded reader thread shared by a host's active attempts. Unsent
+//! One FIFO. Keep enough stacks for two independent lanes per follower.
 //! results drop on this thread. Store errors must survive cancellation.
 use super::places::Follower;
 use crate::host::engine::{Job, Queue};
 use deve_core::sync::Error;
 use deve_model::wire::sync::Abort;
 use std::{
-    sync::{Arc, mpsc},
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread,
 };
 use tokio::sync::oneshot;
@@ -13,33 +19,84 @@ use tokio::sync::oneshot;
 type Work = Box<dyn FnOnce() + Send>;
 
 #[derive(Clone)]
-pub(super) struct Comparison(Arc<Thread>);
-struct Thread {
+pub(super) struct Comparison(Rc<Pool>);
+struct Pool {
+    limit: usize,
     tx: Option<mpsc::SyncSender<Work>>,
-    handle: Option<thread::JoinHandle<()>>,
+    rx: Arc<Mutex<mpsc::Receiver<Work>>>,
+    active: Arc<AtomicUsize>,
+    threads: RefCell<Vec<thread::JoinHandle<()>>>,
 }
-impl Drop for Thread {
+impl Drop for Pool {
     fn drop(&mut self) {
         self.tx.take();
-        if let Some(handle) = self.handle.take() {
+        for handle in self.threads.get_mut().drain(..) {
             handle.join().expect("comparison thread");
         }
     }
 }
+struct Active(Arc<AtomicUsize>);
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 impl Comparison {
-    pub fn start(limit: usize) -> std::io::Result<Self> {
-        let (tx, rx) = mpsc::sync_channel::<Work>(2 * limit);
-        let handle = thread::Builder::new()
-            .name("deve-compare".into())
-            .spawn(move || {
-                for job in rx {
-                    job()
-                }
-            })?;
-        Ok(Self(Arc::new(Thread {
+    pub fn start(limit: usize) -> Self {
+        let (tx, rx) = mpsc::sync_channel(2 * limit);
+        Self(Rc::new(Pool {
+            limit: 2 * limit,
             tx: Some(tx),
-            handle: Some(handle),
-        })))
+            rx: Arc::new(Mutex::new(rx)),
+            active: Default::default(),
+            threads: Default::default(),
+        }))
+    }
+    fn submit(&self, work: Work) -> Result<(), Abort> {
+        let pool = &self.0;
+        let count = pool.active.fetch_add(1, Ordering::Acquire);
+        let active = Active(pool.active.clone());
+        let mut threads = pool.threads.borrow_mut();
+        if count >= threads.len() && threads.len() < pool.limit {
+            let rx = pool.rx.clone();
+            threads.push(
+                thread::Builder::new()
+                    .name("deve-compare".into())
+                    .spawn(move || {
+                        loop {
+                            let next = rx.lock().unwrap().recv();
+                            let Ok(job) = next else { break };
+                            job();
+                        }
+                    })
+                    .map_err(|_| Abort::Limit)?,
+            );
+        }
+        pool.tx
+            .as_ref()
+            .unwrap()
+            .try_send(Box::new(move || {
+                let _active = active;
+                work()
+            }))
+            .map_err(|_| Abort::Busy)
+    }
+    pub fn dispatch<T: Send + 'static>(
+        &self,
+        owner: &Arc<Follower>,
+        work: impl FnOnce() -> Result<T, Abort> + Send + 'static,
+    ) -> Result<oneshot::Receiver<Result<T, Abort>>, Abort> {
+        let (tx, rx) = oneshot::channel();
+        let lease = owner.clone();
+        self.submit(Box::new(move || {
+            if !lease.attempt.cancelled() {
+                let result = work();
+                if !lease.attempt.cancelled() {
+                    let _ = tx.send(result);
+                }
+            }
+        }))?;
+        Ok(rx)
     }
     pub async fn run<T: Send + 'static>(
         &self,
@@ -47,45 +104,28 @@ impl Comparison {
         owner: &Arc<Follower>,
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Abort> {
-        let (tx, rx) = oneshot::channel();
-        let lease = owner.clone();
         let fatal = queue.failure_sender();
-        self.0
-            .tx
-            .as_ref()
-            .unwrap()
-            .try_send(Box::new(move || {
-                if lease.attempt.cancelled() {
-                    return;
+        let rx = self.dispatch(owner, move || {
+            work().map_err(|e| match e {
+                Error::Store(e) => {
+                    let _ = fatal.send(Job::StoreFailed(e));
+                    Abort::Store
                 }
-                let result = work().map_err(|e| match e {
-                    Error::Store(e) => {
-                        let _ = fatal.send(Job::StoreFailed(e));
-                        Abort::Store
-                    }
-                    Error::Limit => Abort::Limit,
-                    Error::Invalid => Abort::Protocol,
-                    Error::Reset | Error::Io(_) => Abort::Reset,
-                });
-                if !lease.attempt.cancelled() {
-                    let _ = tx.send(result);
-                }
-            }))
-            .map_err(|_| Abort::Busy)?;
+                Error::Limit => Abort::Limit,
+                Error::Invalid => Abort::Protocol,
+                Error::Reset | Error::Io(_) => Abort::Reset,
+            })
+        })?;
         rx.await.map_err(|_| Abort::Reset)?
     }
 }
 #[test]
 fn one_reader_thread() {
-    let worker = Comparison::start(1).unwrap();
+    let worker = Comparison::start(1);
     let (tx, rx) = mpsc::channel();
     let thread = thread::current().id();
     worker
-        .0
-        .tx
-        .as_ref()
-        .unwrap()
-        .try_send(Box::new(move || tx.send(thread::current().id()).unwrap()))
+        .submit(Box::new(move || tx.send(thread::current().id()).unwrap()))
         .ok()
         .unwrap();
     assert_ne!(

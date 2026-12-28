@@ -11,18 +11,17 @@ use deve_core::sync::MemoryShare;
 use deve_ledger::store::{Pending, Reader, Store};
 use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
 use deve_protocol::server::Admission;
-use std::{cell::OnceCell, io, path::Path, rc::Rc};
+use std::{io, path::Path, rc::Rc};
 
 const FLOOR: u64 = 256_000_000;
 pub(in crate::host) struct Resources {
     files: Files,
     reader: Reader,
-    followers: usize,
     memory: MemoryShare,
     writer: std::sync::Arc<deve_core::sync::Reservation>,
     disk: usize,
     places: Places,
-    comparison: OnceCell<Comparison>,
+    comparison: Comparison,
     admission: Admission,
 }
 impl Resources {
@@ -67,12 +66,11 @@ impl Resources {
         Some(Self {
             files,
             reader: store.reader(),
-            followers,
             memory,
             writer,
             disk: scale(384 << 20) / followers,
             places: Places::new(followers),
-            comparison: OnceCell::new(),
+            comparison: Comparison::start(followers),
             admission: Admission::new(cfg.limits.clone()).ok()?,
         })
     }
@@ -85,15 +83,11 @@ impl Resources {
         report: impl Fn(bool, &Progress) + 'static,
     ) -> Result<Session, Abort> {
         let follower = self.places.enter().ok_or(Abort::Busy)?;
-        if self.comparison.get().is_none() {
-            let worker = Comparison::start(self.followers).map_err(|_| Abort::Limit)?;
-            let _ = self.comparison.set(worker);
-        }
         Ok(Session {
             #[cfg(test)]
             handoff: Box::new(|_| true),
             retry,
-            comparison: self.comparison.get().unwrap().clone(),
+            comparison: self.comparison.clone(),
             binding,
             local,
             queue: worker.queue.clone(),
@@ -101,6 +95,8 @@ impl Resources {
             opening: worker.hello.clone(),
             reader: self.reader.clone(),
             follower,
+            #[cfg(test)]
+            witness_pool: None,
             pool: self.memory.follower(self.disk, self.files.clone()),
             writer: self.writer.clone(),
             permit: self.admission.reserve().ok_or(Abort::Busy)?,
