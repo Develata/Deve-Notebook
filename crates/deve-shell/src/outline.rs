@@ -213,7 +213,11 @@ impl Shell {
         }
         let o = &mut self.outline;
         let p = &mut self.active.panel;
-        let Some(doc) = frame(&mut self.active.editor).filter(|_| !p.headings.is_empty()) else {
+        if p.headings.is_empty() {
+            p.layers[9].place(None);
+            return;
+        }
+        let Some(doc) = frame(&mut self.active.editor) else {
             p.layers[9].place(None);
             return;
         };

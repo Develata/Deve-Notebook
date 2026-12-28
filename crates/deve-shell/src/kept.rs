@@ -37,17 +37,59 @@ enum Button {
     Details(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Hit {
+struct Hit {
     row: Option<std::rc::Rc<Row>>,
     button: Button,
     confirm: bool,
 }
-impl Hit {
+// A source index is relative to the complete list, never the viewport.
+// Keep it separate from the immutable hit used to validate a press. Only a
+// known removal can renumber identical siblings.
+#[derive(Clone, PartialEq)]
+pub(super) struct Part {
+    hit: Hit,
+    line: usize,
+    index: Option<usize>,
+}
+impl Part {
+    fn new(hit: &Hit, line: usize) -> Self {
+        let index = hit.row.as_ref().and_then(|row| match row.source {
+            Source::Input(i) | Source::Earlier(i) => Some(i),
+            _ => None,
+        });
+        Self {
+            hit: hit.clone(),
+            line,
+            index,
+        }
+    }
+    fn removed(&mut self, source: Source) -> bool {
+        let Some(row) = &self.hit.row else {
+            return false;
+        };
+        match (row.source, source, &mut self.index) {
+            (Source::Input(_), Source::Input(i), Some(j))
+            | (Source::Earlier(_), Source::Earlier(i), Some(j)) => {
+                if i == *j {
+                    return true;
+                }
+                if i < *j {
+                    *j -= 1;
+                }
+                false
+            }
+            _ => row.source == source,
+        }
+    }
     pub(super) fn same_subject(&self, other: &Self) -> bool {
-        if self.button != other.button || self.confirm != other.confirm {
+        if self.line != other.line
+            || self.index != other.index
+            || self.hit.button != other.hit.button
+            || self.hit.confirm != other.hit.confirm
+        {
             return false;
         }
-        match (&self.row, &other.row) {
+        match (&self.hit.row, &other.hit.row) {
             (Some(a), Some(b)) => {
                 // Input and earlier indices are lookup positions. Removing a
                 // sibling shifts them. Compare all the words, never a preview.
@@ -358,8 +400,8 @@ impl Opening {
     // slot. Retire its old controls before matching the surviving rows.
     fn retire_row(&mut self, source: Source) {
         for w in &mut self.panel.widgets {
-            if let Some(Subject::Recovery(hit, _)) = w.owner.as_deref()
-                && hit.row.as_ref().is_some_and(|r| r.source == source)
+            if let Some(Subject::Recovery(part)) = w.owner.as_deref_mut()
+                && part.removed(source)
             {
                 w.owner = None;
             }
@@ -584,7 +626,7 @@ impl Shell {
                     rect,
                 );
                 if let Action::Line(i) = action {
-                    w.identify(Subject::Recovery(hits[i].clone(), part));
+                    w.identify(Subject::Recovery(Part::new(&hits[i], part)));
                     let text = hits[i].button == Button::Expand;
                     if text {
                         w.role = Role::Label;
@@ -1442,7 +1484,11 @@ fn ax_palette_owns_covered_rows() {
 #[test]
 fn ax_controls_follow_their_subject() {
     fixture::window(|s| {
-        fixture::load(s, "abc");
+        s.active
+            .editor
+            .as_mut()
+            .unwrap()
+            .take(0, HostEvent::Access(deve_editor::Access::ReadWrite));
         s.active.input.refused.extend(["one".into(), "two".into()]);
         s.drawer(true);
         press(s, Button::Discard, 1);
@@ -1467,9 +1513,10 @@ fn ax_controls_follow_their_subject() {
         });
         show(s);
         assert_eq!(ids(s), before);
-        s.active.input.refused.pop_front();
+        s.active.discard();
         show(s);
         let after = ids(s);
+        assert_eq!(after.len(), 3);
         assert_eq!(&after[..2], &before[..2]);
         assert_ne!(after[2], before[2]);
     })
@@ -1496,6 +1543,34 @@ fn ax_identical_sibling_retains_its_own_copy_button() {
         press(s, Button::Put, 0);
         show(s);
         assert_eq!(copy(s), [ids[1]]);
+    })
+}
+#[test]
+fn ax_equal_texts_keep_distinct_ids_while_scrolling() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active
+            .input
+            .refused
+            .extend((0..20).map(|_| "same".into()));
+        s.drawer(true);
+        let copy = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .filter_map(|(id, n)| n.label()?.starts_with("Copy ·").then_some(id))
+                .collect::<Vec<_>>()
+        };
+        show(s);
+        let old = copy(s);
+        assert!(old.len() > 1);
+        for _ in 0..3 {
+            s.handle(0, Event::Wheel(s.active.panel.width() - 10., 150., 1.));
+            show(s);
+        }
+        let new = copy(s);
+        assert_eq!(old[1], new[0]);
+        assert!(!new.contains(&old[0]));
     })
 }
 #[test]

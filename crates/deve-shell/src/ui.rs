@@ -68,7 +68,7 @@ pub(super) enum Subject {
     Message(String),
     Result(TargetId, picker::Choice),
     Recent(std::path::PathBuf, [u8; 32]),
-    Recovery(kept::Hit, usize),
+    Recovery(kept::Part),
     Heading(deve_render::TextRevision, std::ops::Range<usize>),
 }
 #[derive(Clone, PartialEq)]
@@ -131,7 +131,7 @@ impl Widget {
         }
         match (self.action, other.action) {
             (Line(_), Line(_)) => matches!((self.owner.as_deref(),other.owner.as_deref()),
-                (Some(Subject::Recovery(a,i)),Some(Subject::Recovery(b,j))) if i==j && self.name == other.name && a.same_subject(b)),
+                (Some(Subject::Recovery(a)),Some(Subject::Recovery(b))) if self.name == other.name && a.same_subject(b)),
             (Result(_), Result(_))
             | (Page(_), Page(_))
             | (Heading(_), Heading(_))
