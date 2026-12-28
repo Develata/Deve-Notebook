@@ -17,61 +17,80 @@
 
 | Part | Owns | Does not know |
 |---|---|---|
-| **Process** | Signals, panic hook, device key, the lock and the socket of the device, admission of connections, quiet peers, the budget, the I/O thread, later the TLS listener | Documents, rights |
+| **Process** | Signals, panic hook and its log, device key, the lock and the socket of the device, admission of connections, parked peers, the budget, the I/O thread, later the TLS listener | Documents, rights |
 | **Instance** (one open repository) | Its store, engine thread, queue, connections, folder, log, authority | Other instances |
 
 ### 1. A connection names its repository, then belongs to it
 
 - **There is one local socket for the device.** `hello` carries the repository and the path of its store, and from `init` also the public descriptor with which a store may be created. Peers name the repository in `DialProof`, as 5-5a has it. Both ways in have the same shape: *admit, learn the name, attach*. After it nothing on that connection can reach another instance.
-- The process attaches the connection to the instance if it is open, and opens it otherwise. Several who ask for the same one wait for one opening. The key of an instance is the RepoId with the real path of its store, and redb's lock decides as today. **A peer knows no path.** Its RepoId is looked up in the device's list of repositories whose connection is switched on (D170). At most one store of a RepoId may be on. Of two restored copies the second is refused, with both paths.
-- **`hello` is answered when the instance is open, or with the code of why it is not,** the codes that the start pipe carries today. The deadline of the handshake ends when `hello` has arrived. A client that waits knows that the host lives, since the connection is open. Its own deadline stays.
-- **Waiting takes no place from others.** A connection takes one of the twelve places when it is attached. Before that it holds a small waiting place, and one instance may fill only a part of those. So a long repair of one repository leaves the entry to the others free.
-- *Not taken:* a control socket beside one socket per store. It keeps `hello` as it is, and costs a second protocol, a second parser and a loop of asking both. Nothing has been released and both ends are ours, so `hello` may change. *Lost:* a client with another device directory no longer joins the host of a store ([P7](../work/2-p7.md) allowed it). It is told that another device directory has the store. With this the host's key is always the key of the client's own device directory, and the proof of a second device key falls away.
+- The process attaches the connection to the instance if it is open, and opens it otherwise. Several who ask for the same one wait for one opening, and the opening goes on if they leave. Two descriptors for one new store: the first creates it, the second is compared with it, as with any store that is there.
+- The key of an instance is the RepoId with the real path of its store, and redb's lock decides as today. **A peer knows no path.** Its RepoId is looked up in the device's list of repositories whose connection is switched on (D170). At most one store of a RepoId may be on. Of two restored copies the second is refused, and the person who switches it on is told both paths.
+- **`hello` is answered when the instance is open, or with the code of why it is not,** the codes that the start pipe carries today. Two clocks: the short one of an attempt covers connecting and the upgrade, which show that the host lives. After that only the client's own deadline counts, and it reports *opening* when it runs out.
+- **Waiting takes no place from others.** A connection takes one of the twelve places when it is attached. Before that it holds a small waiting place, and one instance may fill only a part of those.
+- *Not taken:* a control socket beside one socket per store. It keeps `hello` as it is, and costs a second protocol, a second parser and a loop of asking both. Nothing has been released and both ends are ours, so `hello` may change. *Lost, and accepted by the owner (D173):* a client with another device directory no longer joins the host of a store ([P7](../work/2-p7.md) allowed it). It is told that another device directory has the store. A write whose answer it lost stays in its journal and is asked for when its own process can open the store.
 
 ### 2. One process, by one lock
 
 - The process locks the open directory of the device key (`flock` on the directory, no file of its own) before it publishes the socket, and holds the lock until it ends. The name of the socket comes from that directory's identity.
-- Two clients that find no socket may both start a process. One gets the lock. The other ends with a code that says so, and its client connects to the winner. The start pipe reports the state of the process alone.
-- A file system without such locks is refused, as for stores.
+- Two clients that find no socket may both start a process. One gets the lock. The other ends with a code of its own, which is no failure: its client asks again until its deadline. So a client that comes while a process ends waits for the end and starts the next one.
+- **No data depends on this lock.** It keeps a device to one process and one allowance. If somebody replaces the directory under a running process, there can be two for a while, and redb's lock still gives each store to one of them.
+- A file system without such locks is refused, as for stores. If the lock is taken and no socket answers in this runtime directory, the message says so and names both directories.
 
 ### 3. When an instance opens and closes
 
-- **It lives while somebody works with it:** a local connection, a peer's session, an attached folder, or work whose answer is owed. Afterwards it closes after a short grace. The process ends after ten minutes without an instance and without a connection, if a client started it. A server's does not.
-- **A quiet peer is a bell, not a session.** When both directions of a session are at the tip and nothing happens for a while, the two ends agree to let the session go and keep the connection. What stays is the connection, whose it is, and one bit: rung or not. No position, no reader, no credit, no buffer and no right. A commit of the instance rings its bells, and so does a message from the other end. Then a session starts anew on the same connection with the judgment of rights and the comparison of heads.
-  This is right because a session is a function of the two ledgers alone. D142 keeps no memory of a peer, so nothing is lost by forgetting. A closed instance cannot commit, so it cannot miss a ring. A bell that rings between the last look and the agreement counts: each end looks once more after it has agreed.
-  So a server with many repositories and silent devices holds connections and no stores, and D153's six places are for sessions at work.
-- **At most K instances are open.** At the limit one without users closes at once. If there is none, one whose only users are peers at the tip makes them quiet and closes, longest idle first. Else the newcomer waits for a bounded time and is then told that the device is busy. Local clients and folders are never put out.
+- **Whoever needs an instance holds a lease on it:** a local connection, a peer's session that is not parked, a folder from the request to attach until it has let go, a write until its settlement is final. A lease is taken before the work is queued. No lease means nothing is owed, and only then an instance may close. This one count replaces today's registrations and flags.
+- It closes after a short grace without leases. The process ends after ten minutes without an instance and without a connection, if a client started it. A server's does not.
+- **A peer at the tip is parked.** When both directions of a session have confirmed everything, without a gap, and nothing has moved for a while, this end puts the session away alone. The other end is not asked and does not notice. The connection stays, and of the session what the next step needs: the position up to which the other end has confirmed, with its fingerprint, the few counters of the two lanes, the peer's key and when its right ends. Reader, buffers, scratch space, place and lease go.
+  - **It is woken by comparing, not by an event.** The position is compared with the tip of the instance after it was parked, after every commit, after every opening and before every closing. If they differ, or if a message comes from the peer, the session takes a lease and a place again, has the right judged anew, checks its position as after any wait (`5-sync.md` §1) and goes on from there. If the check fails, the connection ends and the two compare afresh, as today.
+  - So it does not matter how a store changed while nobody looked: by a late write, a raised limit, a recovery or a restore. A parked peer cannot stay behind without the difference being seen. An instance that ends by an error ends its parked connections too, so that they compare afresh.
+  - The number of parked connections is bounded by the budget. The oldest one goes first. A session with a gap is not parked. At the limit it ends and comes back later, as today.
+  - So a server with many repositories and silent devices holds connections and no stores, and D153's six places are for sessions at work.
+- **At most K instances are open.** At the limit one without leases closes at once. If there is none, one whose only leases are peers at the tip parks them and closes, the longest idle first. Else the newcomer waits in line for a bounded time, and is then told that the device is busy. A place that comes free goes to the line first. Local clients and folders are never put out.
 - **Opening, repairing and closing run on the instance's own thread,** never on the I/O thread.
-- **A successor never opens before its predecessor has ended completely,** its folder's thread included. If a file system hangs there, that one place stays taken.
-- *Not taken:* closing the engine below sessions that go on. A session holds positions, credit and a reader that belong to one opening of the store, and the bell gives the same saving with no state at all. Measured by D119 on a store of 1.14 GB: 32 ms to close, 95 ms to open again.
+- **A successor never opens before its predecessor has ended completely,** its folder's thread included. If a file system hangs there, this repository stays closed and says why. Its place among the K is free as soon as its store and its caches are gone.
+- *Not taken:* agreeing with the peer to be quiet, which needs a message and a proof that no change falls between, and comparing afresh at each wake, which reads the heads of the whole repository. Closing a store of 1.14 GB took 32 ms and opening it 95 ms (D119).
 
-### 4. Memory is a sum that holds at every moment
+### 4. Memory
 
-- Of the allowance A (D158) one part is for connections, quiet ones included, assemblies and proofs, shared by all instances and admitted by the process. The rest, B, is for the instances.
-- **The caches that can shrink** (views, judging replicas) are paid from a budget that is conserved. With k open instances each is due the k-th part. The process asks for a part back, the instance shrinks and then returns it, and only what has been returned is given out. A new instance starts with nothing in these two caches and grows. An empty cache is slow and right. So the sum never exceeds B, without a race and without waiting.
-- **What is fixed when a store opens** (redb's cache, versions, waiting judgments) is the K-th part for each.
-- K grows with A and is at least 1. At 512 MB it is 2 until it is measured.
-- An instance that has done nothing for a while returns its part and empties the two caches.
+**The rule: all open repositories together keep no more in their caches than one host does today.** Each allowance belongs to what bounds it.
+
+| Allowance | Bounded by | Belongs to |
+|---|---|---|
+| Places, assemblies, decoding, version IDs, waiting judgments, proofs, the work space of sync | Connections and requests, whatever repository they are in | The process, one count for all |
+| Views, judging replicas | Documents in use | The process as one count, held by the instances |
+| redb's cache | Set when a store opens | The instance, the K-th part |
+| The tree of an open repository | Its nodes | The instance, on top |
+
+- **Views and replicas: take before growing, give back after shrinking.** The count is one number for the process, and a cache may grow only by what it has taken from it. So the sum of what is held is at most the allowance at every moment, whatever the order of threads. An instance that finds nothing left first gives up its own oldest entries. If it holds less than its even part, the process asks those above theirs to shrink. Until something comes back it works without keeping, which is slow and right.
+- **K = the allowance over 256 MB, at least 1:** 2 on the smallest machine, 4 with 1 GB, 1 with 128 MB. The part of redb's cache is then 32 MiB each, and redb fills it only as pages are read.
+- What a second open repository costs is its tree and what its threads need. A repository without work for a while gives back its views and replicas.
+- These are counts of what the caches hold. What the allocator returns to the system is read in 5-7.
 
 ### 5. A failure has the scope of its owner
 
 - **An error of a store or a commit ends its instance,** in the order that P6 has for the host: first cause kept, no receipt, no event, connections closed with the code. The others go on. The next `hello` opens it again.
-- **A panic ends the process.** A thread that unwinds may close a store that is half written. The jobs of a comparison, which are thrown away anyway, keep their own catch.
-- **A repository that brings the process down at every start must not take the others with it.** Before a store is opened, a small private file in the device directory counts the attempt, and it goes when the instance is open or has refused with a code. After two attempts that left it behind, only a person's own request opens this repository, and everybody else is told why. Nothing is opened at a start that nobody asked for.
+- **A panic ends the process.** A thread that unwinds may close a store that is half written. The jobs of a comparison, which are thrown away anyway, keep their own catch. Such a job holds no lock of the process and hands its result over by a channel, so that its panic poisons nothing. Panics go to the log of the process, with the name of the instance whose thread it was.
+- **A repository that brings the process down again and again must not take the others with it.** One small file in the device directory names the suspects: every instance that is opening, or open for less than a minute, with a number. An instance leaves the file when it has been open for that minute, has closed, or has refused with a code. A panic reduces the file to the one whose thread it was. A process that starts raises the number of everyone it finds there. From two on, this repository is opened only for a person who asks for it by name again, and everybody else is told why.
+  This file guards comfort, not data, so it needs no fsync. A power cut can shift the number by one, and the next good opening clears it.
+- **Nothing is opened at a start that nobody asked for.**
 
 ### 6. What one repository can notice of another
 
-Nothing of its content, its name or its errors. Timing and capacity are shared, and that is accepted. A peer proves its key before anything is opened for it, only repositories whose connection is switched on (D170) are opened for peers, and one opening at a time is done for keys that hold no known grant. Peers are told apart by instance and key.
+- A client or a peer of one repository learns nothing of another: no content, no name, no error. Timing and capacity are shared, and that is accepted.
+- What a stranger and a former member can learn of the repository they name stays as [Who may sync](../work/5-sync-authority.md) has it.
+- Free space on a disk is counted once for the process, for each file system. Refusing a connection never holds up the next one.
+- **For the listener of 5-5b:** only repositories whose connection is on are opened for peers, after the proof of the key. A key that shows no grant signed by the root of that repository, not even one that has ended, opens nothing: it is judged if the repository is open, and else told to come later. This check needs the RepoId and no store. Attempts that fail wait longer each time, for each key.
 
 ## Costs
 
-- The messages between peers get one agreement to be quiet and one ring ([`5-sync.md`](../work/5-sync.md) §7). After a quiet time the first edit takes a comparison more to arrive.
+- The first edit after a quiet time waits until the repository is open on the other device: about 0.1 s for a store of 1 GB, more when the store must be checked first.
+- On the smallest machine two repositories can be at work at the same moment. A third one waits until one of them has nothing to do.
 - `hello`, the launcher, the identity commands and the desktop's connector change, and with them their tests.
 - A crash disconnects all repositories until the process runs again. What was confirmed is kept.
-- With two instances open on the smallest machine each one's caches are half as large.
+- With two repositories at work on the smallest machine each one has about half the cache.
 
 ## Order
 
-Phase 2 is accepted as it was built. The change is part 5-5h on `claude/next`, after 5-5a and before 5-5b ([`5.md`](../work/5.md)). Quiet peers come last in it. Until then a peer's session keeps its instance open. The signed texts that speak of one host per repository are rewritten in the same commits as the code. The study lists them by file and section.
+Phase 2 is accepted as it was built. The change is part 5-5h on `claude/next`, after 5-5a and before 5-5b ([`5.md`](../work/5.md)). Parking comes last in it. Until then a peer's session keeps its instance open. The signed texts that speak of one host per repository are rewritten in the same commits as the code. The study lists them by file and section.
 
 A window stays a client of the process. On iOS the same library runs inside the app ([ADR 0027](0027-embedding-the-whole-notebook.md)).
