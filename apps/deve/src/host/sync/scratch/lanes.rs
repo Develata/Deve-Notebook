@@ -1,0 +1,316 @@
+use super::*;
+use deve_core::sync::{Receiver, Source, want};
+use deve_ledger::{Descriptor, encode_frame};
+use deve_model::{
+    json::Encode,
+    wire::{
+        Bytes,
+        sync::{Body, EndPoint::*, ITEMS, MESSAGE, Mode, PART, Push, WINDOW},
+    },
+};
+use deve_protocol::sync::Lane;
+#[path = "../../../../../../crates/deve-ledger/tests/common/mod.rs"]
+mod common;
+#[path = "../../../../../../crates/deve-ledger/tests/support/mod.rs"]
+mod support;
+
+fn store() -> (tempfile::TempDir, Store) {
+    let d = tempfile::tempdir().unwrap();
+    let s = Store::create(
+        d.path(),
+        &Descriptor {
+            root_key: support::key("R"),
+            nonce: [0; 16],
+        },
+        support::repo("R1"),
+        Default::default(),
+        &|| Some(42),
+    )
+    .unwrap();
+    (d, s)
+}
+
+struct Link {
+    ends: [(Lane<Witness>, Release); 2],
+    sent: [u64; 2],
+}
+impl Link {
+    fn send(&mut self, body: Body, reply: Option<u64>) -> Body {
+        let i = usize::from(reply.is_some());
+        self.sent[i] += 1;
+        let p = Push::Data {
+            binding: [8; 32],
+            lane: Dialler,
+            m: self.sent[i],
+            reply,
+            body,
+        };
+        let by = [Dialler, Acceptor];
+        let parsed = Push::parse(&p.to_json()).unwrap();
+        assert_eq!(p, parsed);
+        assert!(self.ends[i].0.send(&by[i], &p).unwrap());
+        self.ends[1 - i].0.receive(&by[i], &parsed).unwrap();
+        let credit = self.ends[1 - i].0.credit(&by[1 - i]).unwrap();
+        assert!(self.ends[1 - i].0.send(&by[1 - i], &credit).unwrap());
+        self.ends[i]
+            .0
+            .receive(&by[1 - i], &Push::parse(&credit.to_json()).unwrap())
+            .unwrap();
+        let Push::Data { body, .. } = parsed else {
+            unreachable!()
+        };
+        if matches!(body, Body::Boundary { .. } | Body::End { .. }) {
+            for (_, release) in &self.ends {
+                release.clear()
+            }
+        }
+        body
+    }
+    fn reply(&mut self, b: Body) -> Body {
+        self.send(b, Some(self.sent[0]))
+    }
+}
+
+#[test]
+fn encoded_lane_and_reconnect() {
+    let w = support::World::build();
+    let (da, mut a) = store();
+    let (db, mut b) = store();
+    for (s, names) in [
+        (&mut a, &["g1", "c0", "t0", "tX"][..]),
+        (&mut b, &["g1", "tX"][..]),
+    ] {
+        for n in names {
+            let x = w.get(n);
+            s.deliver(&encode_frame(&x.body, &x.signature), &|| Some(42))
+                .unwrap();
+        }
+    }
+    let pools = [(&a, &da), (&b, &db)].map(|(s, d)| {
+        Scratch::new(
+            72,
+            1 << 24,
+            Files::prepare(s, &d.path().join("runs")).unwrap(),
+        )
+    });
+    for stop in 0..=5 {
+        let [x, y] = [&a, &b].map(|s| {
+            let p = if std::ptr::eq(s, &a) {
+                &pools[0]
+            } else {
+                &pools[1]
+            };
+            assert_eq!(p.usage(), (0, 0, 72.min(p.usage().2)));
+            Arc::new(Frozen::capture(&s.reader(), p, &false.into()).unwrap())
+        });
+        let repo = support::repo("R1");
+        let mut wire = Link {
+            sent: [0; 2],
+            ends: [(&x, &pools[0]), (&y, &pools[1])].map(|(cut, p)| {
+                let (w, r) = Witness::new(cut, p);
+                (Lane::new([8; 32], Dialler, repo, w), r)
+            }),
+        };
+        let mut v = Bytes(vec![0; 8192]);
+        v.0[0] = 2;
+        wire.send(
+            Body::Hello {
+                repo,
+                versions: v.clone(),
+                message: MESSAGE as u32,
+                part: PART as u32,
+                items: ITEMS as u32,
+                window: WINDOW as u32,
+            },
+            None,
+        );
+        let cut = wire.send(x.cut(), None);
+        let (mut rx, diff) = Receiver::start(y.clone(), &cut).unwrap();
+        let diff = diff.map(|b| wire.reply(b));
+        let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 1).unwrap();
+        let mut reply = rx.answer(&wire.send(dir, None)).unwrap();
+        let mut hint = None;
+        for _ in 0..32 {
+            let msg = wire.send(tx.advance(reply.as_ref()).unwrap(), None);
+            if matches!(msg, Body::Boundary { .. }) {
+                hint = Some(wire.reply(rx.boundary(&msg).unwrap()));
+                break;
+            }
+            reply = rx.answer(&msg).unwrap().map(|b| wire.reply(b));
+        }
+        let mut plan = tx.plan(&hint.unwrap(), &v, 1, WINDOW).unwrap();
+        let Body::Plan {
+            position,
+            pages,
+            slots,
+            ..
+        } = wire.send(plan.declaration(), None)
+        else {
+            unreachable!()
+        };
+        if stop == 0 {
+            continue;
+        }
+        for index in 0..pages.min(stop) {
+            let page = wire.send(plan.page().unwrap(), None);
+            let m = wire.sent[0];
+            let selection = matches!(
+                page,
+                Body::Page {
+                    mode: Mode::Exact,
+                    ..
+                }
+            )
+            .then(|| wire.reply(want(&b.reader(), &page).unwrap()));
+            let mut frame = Vec::new();
+            for i in 0..=32 {
+                let Some(part) = plan.part(selection.as_ref(), i).unwrap() else {
+                    break;
+                };
+                let Body::Part { bytes, .. } = wire.send(part, None) else {
+                    unreachable!()
+                };
+                frame.extend(bytes.0);
+            }
+            if !frame.is_empty() {
+                b.deliver(&frame, &|| Some(42)).unwrap();
+            }
+            let Body::Page { slots, .. } = page else {
+                unreachable!()
+            };
+            assert!(b.state(&slots[0].id).unwrap().is_some());
+            wire.send(Body::Recorded { page: index }, Some(m));
+        }
+        if stop < pages {
+            continue;
+        }
+        wire.send(plan.page().unwrap(), None);
+        let gap = rx.head_gap().unwrap();
+        assert!(!gap);
+        wire.reply(Body::Done {
+            position,
+            states: Bytes(vec![u8::from(slots != 0)]),
+            head_gap: Some(gap),
+        });
+        assert!(wire.ends.iter().all(|(l, _)| l.between_units()));
+    }
+    assert_eq!(a.ops().unwrap(), b.ops().unwrap());
+}
+
+fn many_documents(n: usize, share: usize) {
+    use deve_ledger::{Response, State, encode, op_id, sign_op};
+    use deve_model::{IntentId, NodeId, Payload, Target};
+    let w = support::World::build();
+    let (d, mut a) = store();
+    let (e, b) = store();
+    a.set_shadow_oracle(false);
+    let grant = w.get("g1");
+    a.deliver(&encode_frame(&grant.body, &grant.signature), &|| None)
+        .unwrap();
+    let mut parent = None;
+    for start in (0..n).step_by(80) {
+        let mut frames = Vec::new();
+        for i in start..(start + 80).min(n) {
+            let mut make = |mut op: deve_model::Op, j: u64| {
+                op.intent = IntentId::from_u64(1000 + i as u64 * 3 + j);
+                let body = encode(&op);
+                frames.push(encode_frame(&body, &sign_op(&support::seed("D1"), &body)));
+                op_id(&body)
+            };
+            let mut create = w.get("c0").op.clone();
+            create.parents = parent.into_iter().collect();
+            let Payload::Move(m) = &mut create.payload else {
+                unreachable!()
+            };
+            m.name = format!("{i}.md");
+            let doc = make(create, 0);
+            parent = Some(doc);
+            let mut text = w.get("t0").op.clone();
+            text.target = Target::Doc(NodeId(doc.0));
+            text.auth_deps = [doc].into();
+            let root = make(text, 1);
+            let mut edit = w.get("tX").op.clone();
+            edit.target = Target::Doc(NodeId(doc.0));
+            edit.parents = [root].into();
+            make(edit, 2);
+        }
+        let replies = a
+            .deliver_batch(
+                &frames.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                &|| None,
+            )
+            .unwrap();
+        for r in replies {
+            assert_eq!(r, Response::New(State::Admitted))
+        }
+    }
+    let pool = Scratch::new(
+        share,
+        512 << 20,
+        Files::prepare(&a, &d.path().join("runs")).unwrap(),
+    );
+    let sink = Scratch::new(
+        share,
+        512 << 20,
+        Files::prepare(&b, &e.path().join("runs")).unwrap(),
+    );
+    let x = Arc::new(Frozen::capture(&a.reader(), &pool, &false.into()).unwrap());
+    let y = Arc::new(Frozen::capture(&b.reader(), &sink, &false.into()).unwrap());
+    let (mut rx, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
+    let mut reply = rx.answer(&dir).unwrap();
+    let mut hint = None;
+    for _ in 0..n + 3 {
+        let msg = tx.advance(reply.as_ref()).unwrap();
+        if matches!(
+            msg,
+            Body::Boundary {
+                rounds: 0,
+                probes: 0
+            }
+        ) {
+            hint = Some(rx.boundary(&msg).unwrap());
+            break;
+        }
+        reply = rx.answer(&msg).unwrap();
+    }
+    let mut versions = Bytes(vec![0; 8192]);
+    versions.0[0] = 2;
+    let mut plan = tx.plan(&hint.unwrap(), &versions, 256, WINDOW).unwrap();
+    let Body::Plan { pages, slots, .. } = plan.declaration() else {
+        unreachable!()
+    };
+    assert_eq!(slots as usize, 3 * n + 1);
+    assert!(pool.usage().1 > 0);
+    let mut count = 0;
+    for _ in 0..pages {
+        let Body::Page {
+            slots,
+            mode: Mode::Direct,
+            ..
+        } = plan.page().unwrap()
+        else {
+            unreachable!()
+        };
+        count += slots.len();
+    }
+    assert_eq!(count, 3 * n + 1);
+    assert_eq!(plan.page().unwrap(), Body::End { pages, slots });
+    drop((plan, rx, x, y));
+    for p in [pool, sink] {
+        let (ram, disk, peak) = p.usage();
+        assert_eq!((ram, disk), (0, 0));
+        assert!(peak <= share);
+        println!("{n} documents, {count} offers, peak run RAM {peak}");
+    }
+}
+#[test]
+fn directory_spills() {
+    many_documents(260, 4096)
+}
+
+#[test]
+#[ignore = "release only, exceeds both old comparison ceilings"]
+fn beyond_both_ceilings() {
+    many_documents(35_001, 4 << 20)
+}

@@ -12,6 +12,10 @@ mod settle;
 mod signals;
 pub(crate) mod size;
 mod stream;
+/// Disposable comparison storage.
+pub mod sync {
+    pub mod scratch;
+}
 #[cfg(test)]
 #[path = "../../tests/common/grant.rs"]
 mod test_grant;

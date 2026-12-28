@@ -1,0 +1,321 @@
+//! A run grows geometrically in RAM, then moves once to a private tape.
+//! Binary carries keep at most one sorted run per size, even with one
+//! record of memory. A lookup never trusts a partial merge.
+use super::{Error, Result};
+use deve_model::OpId;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
+
+/// Fixed-width sortable sync metadata. No original payloads.
+pub type Block = [u8; 72];
+
+/// Host implementation must bind each checked block to its tape and offset.
+/// A failed operation invalidates the entire job. Drop deletes the tape.
+pub trait Tape: Send + Sync {
+    /// Append exactly one block.
+    fn append(&mut self, block: &Block) -> Result<()>;
+    /// Read one verified block, or fail.
+    fn read(&self, index: usize) -> Result<Block>;
+}
+
+/// Private temporary storage, without ledger or path knowledge in core.
+pub trait Spill: Send + Sync {
+    /// Open an empty disposable tape.
+    fn open(&self) -> Result<Box<dyn Tape>>;
+}
+
+struct Pool {
+    spill: Box<dyn Spill>,
+    memory: usize,
+    disk: usize,
+    ram: AtomicUsize,
+    used: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+/// Shared across both directions and protocol witnesses of one follower.
+#[derive(Clone)]
+pub struct Scratch(Arc<Pool>);
+
+impl Scratch {
+    pub(super) fn walk_limit(&self) -> usize {
+        self.0.memory / 512
+    }
+    /// Byte allowances for run data and temporary files, respectively.
+    pub fn new(memory: usize, disk: usize, spill: impl Spill + 'static) -> Self {
+        Self(Arc::new(Pool {
+            memory,
+            disk,
+            spill: Box::new(spill),
+            ram: 0.into(),
+            used: 0.into(),
+            peak: 0.into(),
+        }))
+    }
+
+    /// Live RAM, live disk, high-water RAM, in bytes.
+    pub fn usage(&self) -> (usize, usize, usize) {
+        (
+            self.0.ram.load(Relaxed),
+            self.0.used.load(Relaxed),
+            self.0.peak.load(Relaxed),
+        )
+    }
+
+    fn claim(&self, disk: bool, amount: usize) -> Result<()> {
+        let pool = &self.0;
+        let (used, limit) = if disk {
+            (&pool.used, pool.disk)
+        } else {
+            (&pool.ram, pool.memory)
+        };
+        let old = used
+            .fetch_update(Relaxed, Relaxed, |n| {
+                n.checked_add(amount).filter(|&x| x <= limit)
+            })
+            .map_err(|_| Error::Limit)?;
+        if !disk {
+            pool.peak.fetch_max(old + amount, Relaxed);
+        }
+        Ok(())
+    }
+    pub(super) fn run(&self) -> Run {
+        Run {
+            ram: Vec::new(),
+            file: None,
+            len: 0,
+            disk: 0,
+            pool: self.clone(),
+        }
+    }
+}
+
+pub(super) struct Run {
+    ram: Vec<Block>,
+    file: Option<Box<dyn Tape>>,
+    pub len: usize,
+    disk: usize,
+    pub(super) pool: Scratch,
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        self.free_ram();
+        drop(self.file.take());
+        self.pool.0.used.fetch_sub(self.disk, Relaxed);
+    }
+}
+
+impl Run {
+    fn free_ram(&mut self) {
+        let n = self.ram.capacity() * size_of::<Block>();
+        self.ram = Vec::new();
+        self.pool.0.ram.fetch_sub(n, Relaxed);
+    }
+
+    pub fn push(&mut self, block: Block) -> Result<()> {
+        let next = self.len.checked_add(1).ok_or(Error::Limit)?;
+        if self.file.is_none() && self.len == self.ram.capacity() {
+            let capacity = next.checked_next_power_of_two().ok_or(Error::Limit)?;
+            let bytes = capacity
+                .checked_mul(size_of::<Block>())
+                .ok_or(Error::Limit)?;
+            if self.pool.claim(false, bytes).is_ok() {
+                let mut copy = Vec::with_capacity(capacity);
+                copy.extend_from_slice(&self.ram);
+                self.free_ram();
+                self.ram = copy;
+            } else {
+                self.reserve_disk(next)?;
+                self.file = Some(self.pool.0.spill.open()?);
+                for b in &self.ram {
+                    self.file.as_mut().unwrap().append(b)?;
+                }
+                self.free_ram();
+            }
+        }
+        if self.file.is_some() {
+            self.reserve_disk(next)?;
+            self.file.as_mut().unwrap().append(&block)?;
+        } else {
+            self.ram.push(block);
+        }
+        self.len = next;
+        Ok(())
+    }
+
+    // One SHA-256 per block. Round up including the file marker.
+    fn reserve_disk(&mut self, n: usize) -> Result<()> {
+        let total = n
+            .checked_mul(size_of::<Block>() + 32)
+            .and_then(|n| n.checked_add(32))
+            .and_then(|n| n.checked_next_multiple_of(4096))
+            .ok_or(Error::Limit)?;
+        self.pool.claim(true, total - self.disk)?;
+        self.disk = total;
+        Ok(())
+    }
+
+    pub fn get(&self, i: usize) -> Result<Block> {
+        if i >= self.len {
+            return Err(Error::Invalid);
+        }
+        match &self.file {
+            Some(f) => f.read(i),
+            None => Ok(self.ram[i]),
+        }
+    }
+
+    pub fn lower(&self, key: &[u8]) -> Result<usize> {
+        let (mut lo, mut hi) = (0, self.len);
+        for _ in 0..usize::BITS {
+            if lo == hi {
+                break;
+            }
+            let mid = lo + (hi - lo) / 2;
+            if &self.get(mid)?[..key.len()] < key {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        Ok(lo)
+    }
+
+    fn merge(self, other: Self) -> Result<Self> {
+        let mut out = self.pool.run();
+        let mut left = (0..self.len).map(|i| self.get(i));
+        let mut right = (0..other.len).map(|i| other.get(i));
+        let mut x = left.next().transpose()?;
+        let mut y = right.next().transpose()?;
+        for _ in 0..self.len.checked_add(other.len).ok_or(Error::Limit)? {
+            match (x, y) {
+                (Some(a), b) if b.is_none_or(|b| a <= b) => {
+                    out.push(a)?;
+                    x = left.next().transpose()?;
+                }
+                (_, Some(b)) => {
+                    out.push(b)?;
+                    y = right.next().transpose()?;
+                }
+                _ => return Err(Error::Invalid),
+            }
+        }
+        Ok(out)
+    }
+}
+
+pub(super) fn named(id: OpId) -> Block {
+    let mut block = [0; 72];
+    block[..32].copy_from_slice(&id.0);
+    block
+}
+pub(super) fn id_at(b: Block) -> OpId {
+    OpId(b[..32].try_into().unwrap())
+}
+
+/// Distinct comparison or plan IDs, also used by Lane.
+pub struct IdSet {
+    pool: Scratch,
+    levels: Vec<Option<Run>>,
+}
+
+impl IdSet {
+    pub(super) fn levels_empty(&self) -> bool {
+        self.levels.is_empty()
+    }
+    /// An empty witness set.
+    pub fn new(pool: &Scratch) -> Self {
+        Self {
+            pool: pool.clone(),
+            levels: Vec::new(),
+        }
+    }
+    /// True on the first appearance.
+    pub fn insert(&mut self, id: OpId) -> Result<bool> {
+        let b = named(id);
+        if self.has(b)? {
+            return Ok(false);
+        }
+        self.add(b)?;
+        Ok(true)
+    }
+    pub(super) fn has(&self, b: Block) -> Result<bool> {
+        for run in self.levels.iter().flatten() {
+            let i = run.lower(&b)?;
+            if i < run.len && run.get(i)? == b {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub(super) fn add(&mut self, b: Block) -> Result<()> {
+        let mut r = self.pool.run();
+        r.push(b)?;
+        for slot in &mut self.levels {
+            match slot.take() {
+                Some(old) => r = old.merge(r)?,
+                None => {
+                    *slot = Some(r);
+                    return Ok(());
+                }
+            }
+        }
+        self.levels.push(Some(r));
+        Ok(())
+    }
+    pub(super) fn sorted(self) -> Result<Run> {
+        let mut out = self.pool.run();
+        for r in self.levels.into_iter().flatten() {
+            out = if out.len == 0 { r } else { out.merge(r)? };
+        }
+        Ok(out)
+    }
+}
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    pub struct Memory;
+    impl Spill for Memory {
+        fn open(&self) -> Result<Box<dyn Tape>> {
+            Ok(Box::new(Vec::<Block>::new()))
+        }
+    }
+    impl Tape for Vec<Block> {
+        fn append(&mut self, b: &Block) -> Result<()> {
+            self.push(*b);
+            Ok(())
+        }
+        fn read(&self, i: usize) -> Result<Block> {
+            Ok(self[i])
+        }
+    }
+    #[test]
+    fn merge_and_cancel() {
+        let s = Scratch::new(72, 1 << 20, Memory);
+        let mut set = IdSet::new(&s);
+        for i in (0..=255).rev() {
+            assert!(set.insert(OpId([i; 32])).unwrap())
+        }
+        assert!(!set.insert(OpId([1; 32])).unwrap());
+        let sorted = set.sorted().unwrap();
+        assert_eq!(sorted.len, 256);
+        for i in 0..256 {
+            assert_eq!(id_at(sorted.get(i).unwrap()), OpId([i as u8; 32]))
+        }
+        drop(sorted);
+        assert_eq!(s.usage(), (0, 0, 72));
+    }
+
+    #[test]
+    fn simultaneous_copies() {
+        let s = Scratch::new(0, 8192, Memory);
+        let mut set = IdSet::new(&s);
+        set.insert(OpId([0; 32])).unwrap();
+        assert!(matches!(set.insert(OpId([1; 32])), Err(Error::Limit)));
+        drop(set);
+        assert_eq!(s.usage(), (0, 0, 0));
+    }
+}

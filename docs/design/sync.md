@@ -122,3 +122,44 @@ The move tree stays resident. In `refused_moves_need_no_tree_reload`,
 50 withheld moves and a valid move in the following slice read zero log rows.
 
 At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot, a case for 5-4 to address when setting intake limits.
+
+## Comparison workers (5-3)
+
+A Frozen cut owns one Reader, its position, target-sorted covers and bounded pending
+sample. Share it between directions. Capture in one cancellable read. Source and
+Receiver consume checked Body values on reader workers. Lane checks the envelope,
+transcript and distinctness using the same scratch service. No worker holds a read
+across a message. Have tests inclusive frozen membership, Want tests live records.
+The source owns the cumulative search counters, FIFO and ordered runs. Both ends
+derive K. At Boundary release the walk, after Hint release receiver K, after
+packing release source K and marks. Retain received heads for the final gap check.
+
+One network step handles at most one page. Local preparation can scan the cover,
+expand a round or sort the entire difference in bounded storage. A small walk
+stops at K's closure. Overflow restarts from target histories and merges by full
+height and ID. A frozen offer run holds only metadata. Read selected originals
+from the same open instance. Following validates whole commits before filtering.
+
+Scratch supplies append-only runs and membership by handle. The host owns private
+temporary files and verifies each block before use. Charge memory and disk before
+growth, including both merge inputs and output, until drop deletes storage.
+Exhaustion, damaged scratch and cancellation discard the attempt. Ledger errors
+return through the reader gate. No scratch survives as a cursor.
+
+Use one Scratch per follower for both directions and their Witness sets. The
+driver calls Release::clear after each accepted Boundary and End. A run charges
+72 bytes per allocated memory slot, including the old allocation during growth.
+Files charge 104 bytes per record plus a 32-byte marker, rounded up to 4 KiB
+per file. A SHA-256 check binds each record to its random file ID and offset.
+Binary merges keep one sorted run per occupied size class. A set lookup needs
+at most O(log² n) checked blocks. These counters exclude fixed handles, allocator
+overhead, the separate message and bitmap buffers, one decoded op with its
+dependencies, and the ledger frontier pool. They do not bound process RSS.
+
+A membership test uses chunks of 128 heads from the target or all of K.
+A miss may visit each member. Scan reads at most 256 history rows per snapshot.
+Follow reads at most 256 admission headers per snapshot and revalidates the
+whole row fingerprint on every slice. A concurrent eviction invalidates the
+attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows
+the ledger frame because S1 keeps no separate length. Only part copies data.
+Keep Follow after End and wait for the checked reply before calling batch.

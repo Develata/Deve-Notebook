@@ -1,0 +1,627 @@
+use super::scratch::tests::Memory;
+use super::tests::{create, put};
+use super::*;
+use crate::support::World;
+use deve_ledger::store::{Options, Store};
+use deve_model::wire::sync::Body;
+
+fn freeze(s: &Store, pool: &Scratch) -> Arc<Frozen> {
+    Arc::new(Frozen::capture(&s.reader(), pool, &false.into()).unwrap())
+}
+
+fn compare(a: Arc<Frozen>, b: Arc<Frozen>, slots: usize) -> (Source, Body, Receiver) {
+    let (mut rx, diff) = Receiver::start(b.clone(), &a.cut()).unwrap();
+    let (mut tx, dir) = Source::start(a, &b.cut(), diff.as_ref(), slots).unwrap();
+    let mut reply = rx.answer(&dir).unwrap();
+    for _ in 0..1024 {
+        let msg = tx.advance(reply.as_ref()).unwrap();
+        if matches!(msg, Body::Boundary { .. }) {
+            let hint = rx.boundary(&msg).unwrap();
+            return (tx, hint, rx);
+        }
+        reply = rx.answer(&msg).unwrap();
+    }
+    panic!("no boundary")
+}
+
+#[test]
+fn frozen_positive_stops_only_below_it() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    put(&mut b, &w, &["g1", "c0"]);
+    let pool = Scratch::new(72, 1 << 24, Memory);
+    let (x, y) = (freeze(&a, &pool), freeze(&b, &pool));
+    put(&mut b, &w, &["t0", "tX"]);
+    assert!(y.contains(w.id("c0")).unwrap());
+    assert!(!y.contains(w.id("t0")).unwrap());
+    let (tx, hint, rx) = compare(x.clone(), y, 1);
+    assert!(tx.finished());
+    assert!(matches!(hint, Body::Hint { .. }));
+    assert!(!rx.head_gap().unwrap());
+    let d = x.walk(&tx.common, 100).unwrap().unwrap();
+    assert_eq!(d.len, 2);
+    assert_eq!(source::vertex(d.get(0).unwrap()), w.id("t0"));
+}
+
+#[test]
+fn capture_stops_on_store_error() {
+    let w = World::build();
+    let (_d, mut a) = create(Default::default());
+    put(&mut a, &w, &["g1"]);
+    let r = a.reader();
+    let s = Scratch::new(72, 1 << 20, Memory);
+    assert!(matches!(
+        Frozen::capture(&r, &s, &true.into()),
+        Err(Error::Reset)
+    ));
+    a.test_remove_log(Target::Repository, 0).unwrap();
+    assert!(matches!(
+        Frozen::capture(&r, &s, &false.into()),
+        Err(Error::Store(StoreError::StoreCorrupt(_)))
+    ));
+    assert!(matches!(
+        r.at_cut(|v| v.delivery_position()),
+        Err(StoreError::StoreStopped)
+    ));
+    assert_eq!(s.usage().0, 0);
+}
+
+use deve_model::wire::{
+    Bytes,
+    sync::{Mode as WireMode, Summary},
+};
+fn versions(reader: &Reader) -> Bytes {
+    let mut v = vec![0; 8192];
+    for &x in reader.supported_versions() {
+        v[x as usize / 8] |= 1 << (x % 8)
+    }
+    Bytes(v)
+}
+
+#[test]
+fn ordered_scan_matches_walk_and_live_want() {
+    let w = World::build();
+    let (_da, mut a) = create(Options {
+        simulated: &[2],
+        ..Default::default()
+    });
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX", "n5"]);
+    let pool = Scratch::new(72, 1 << 24, Memory);
+    let x = freeze(&a, &pool);
+    let (tx, _, _) = compare(x.clone(), freeze(&b, &pool), 2);
+    put(&mut a, &w, &["g7", "tm"]);
+    let scan = x.scan(&tx.common).unwrap();
+    let walk = x.walk(&tx.common, 100).unwrap().unwrap();
+    assert_eq!(scan.len, 5);
+    assert_eq!(scan.len, walk.len);
+    for i in 0..scan.len {
+        assert_eq!(scan.get(i).unwrap(), walk.get(i).unwrap())
+    }
+    let mut plan = tx
+        .plan(
+            &Body::Hint {
+                summary: Summary::Exact,
+            },
+            &versions(&b.reader()),
+            2,
+            2 << 20,
+        )
+        .unwrap();
+    assert_eq!(plan.skipped.0[0], 4);
+    let first = plan.page().unwrap();
+    assert_eq!(
+        want(&b.reader(), &first).unwrap(),
+        Body::Want {
+            mask: Bytes(vec![3])
+        }
+    );
+    put(&mut b, &w, &["g1", "c0"]);
+    let selection = want(&b.reader(), &first).unwrap();
+    assert_eq!(
+        selection,
+        Body::Want {
+            mask: Bytes(vec![0])
+        }
+    );
+    assert!(plan.part(Some(&selection), 0).unwrap().is_none());
+    assert!(matches!(
+        plan.page().unwrap(),
+        Body::Page {
+            mode: WireMode::Exact,
+            index: 1,
+            ..
+        }
+    ));
+    assert!(matches!(
+        plan.page().unwrap(),
+        Body::End { pages: 2, slots: 4 }
+    ));
+}
+
+#[test]
+fn seeded_reference_both_directions() {
+    use deve_model::wire::sync::Exceptions;
+    let w = World::build();
+    let mut seed = 418123u64;
+    let mut draw = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    for n in 0..12 {
+        let (_da, mut a) = create(Options {
+            simulated: &[2],
+            ..Default::default()
+        });
+        let (_db, mut b) = create(Options {
+            limits: store::Limits::uniform(if n % 3 == 0 { 3 } else { 1 << 24 }),
+            ..Default::default()
+        });
+        for s in [&mut a, &mut b] {
+            let mut names = vec!["g1", "c0", "t0", "gB"];
+            for name in [
+                "tX", "m1", "tm", "g2", "g7", "e1", "k1", "AN2", "AN3", "g4", "rw", "ng",
+            ] {
+                if draw() % 3 != 0 {
+                    names.push(name)
+                }
+            }
+            names.sort_by_cached_key(|_| draw());
+            put(s, &w, &names);
+        }
+        put(&mut a, &w, &["n5"]);
+        for (src, dst) in [(&a, &b), (&b, &a)] {
+            let width = 1 + draw() as usize % 4;
+            let share = [72, 4096, 1 << 20][draw() as usize % 3];
+            let pool = Scratch::new(share, 1 << 25, Memory);
+            let left = super::tests::capture(src, width);
+            let right = super::tests::capture(dst, width);
+            let reference = left.compare(&right).unwrap();
+            let (tx, hint, rx) = compare(freeze(src, &pool), freeze(dst, &pool), width);
+            let mut ids = Vec::new();
+            for i in 0..tx.common.len {
+                ids.push(scratch::id_at(tx.common.get(i).unwrap()))
+            }
+            assert_eq!(ids.into_iter().collect::<Frontier>(), reference.common);
+            let scan = tx.cut.scan(&tx.common).unwrap();
+            assert_eq!(scan.len, reference.residual.len());
+            for (i, &(h, id)) in reference.residual.iter().enumerate() {
+                assert_eq!(scan.get(i).unwrap(), source::ordered(h, id));
+            }
+            let bloom = match &hint {
+                Body::Hint {
+                    summary: Summary::Bloom(b),
+                } => Some(b),
+                Body::Hint {
+                    summary: Summary::Exact,
+                } => None,
+                _ => unreachable!(),
+            };
+            let list = bloom.and_then(|b| match &b.exceptions {
+                Exceptions::List(ids) => Some(ids.as_slice()),
+                _ => None,
+            });
+            if bloom.is_some() {
+                assert_eq!(list, right.pending.as_deref())
+            }
+            let oracle = left
+                .ordered(&right, reference, list, |id| {
+                    bloom.map(|b| {
+                        !b.bitmap.0.is_empty()
+                            && receiver::positions(&b.salt.0, id, b.bitmap.0.len())
+                                .all(|i| source::bit(&b.bitmap, i))
+                    })
+                })
+                .unwrap();
+            let mut offers = tx
+                .plan(&hint, &versions(&dst.reader()), width, 2 << 20)
+                .unwrap();
+            assert_eq!(offers.position(), oracle.position());
+            assert_eq!((offers.slots.len, offers.bytes), oracle.totals());
+            assert_eq!(
+                source::bit(&offers.skipped, 2),
+                oracle.skipped().contains(&2)
+            );
+            for page in oracle.pages() {
+                let Body::Page { slots, mode, .. } = offers.page().unwrap() else {
+                    panic!("missing page")
+                };
+                assert_eq!(mode == WireMode::Exact, page.mode == Mode::Exact);
+                assert!(
+                    slots
+                        .iter()
+                        .map(|s| (s.id, s.length as usize))
+                        .eq(page.slots.iter().map(|s| (s.id, s.bytes)))
+                );
+            }
+            assert!(matches!(offers.page().unwrap(), Body::End { .. }));
+            drop((offers, rx, scan));
+            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
+        }
+    }
+}
+
+#[test]
+fn filtered_negative_marks_child() {
+    use deve_model::wire::sync::{Bloom, Exceptions};
+    let w = World::build();
+    let (_da, mut a) = create(Options {
+        simulated: &[2, 3],
+        ..Default::default()
+    });
+    let (_db, mut b) = create(Options {
+        simulated: &[3],
+        ..Default::default()
+    });
+    for s in [&mut a, &mut b] {
+        put(s, &w, &["g1", "c0", "t0"])
+    }
+    put(&mut a, &w, &["n5"]);
+    let mut child = w.get("tX").op.clone();
+    child.rules = 3;
+    child.parents = [w.id("n5")].into();
+    let body = deve_ledger::encode(&child);
+    let id = deve_ledger::op_id(&body);
+    let frame = deve_ledger::encode_frame(
+        &body,
+        &deve_ledger::sign_op(&crate::support::seed("D1"), &body),
+    );
+    a.deliver(&frame, &|| None).unwrap();
+    let pool = Scratch::new(4096, 1 << 20, Memory);
+    let (tx, _, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 4);
+    let salt = Bytes(vec![2; 16]);
+    let mut bitmap = Bytes(vec![0; 100]);
+    for d in [id, w.id("t0"), w.id("c0"), w.id("g1")] {
+        for i in receiver::positions(&salt.0, d, 100) {
+            bitmap.0[i / 8] |= 1 << (i % 8)
+        }
+    }
+    let hint = Body::Hint {
+        summary: Summary::Bloom(Bloom {
+            salt,
+            bitmap,
+            count: 80,
+            exceptions: Exceptions::List(vec![]),
+        }),
+    };
+    let mut plan = tx.plan(&hint, &versions(&b.reader()), 4, 2 << 20).unwrap();
+    let mut found = false;
+    for _ in 0..plan.slots.len {
+        if let Body::Page { slots, mode, .. } = plan.page().unwrap()
+            && slots.iter().any(|s| s.id == id)
+        {
+            assert_eq!(mode, WireMode::Direct);
+            found = true;
+        }
+    }
+    assert!(found)
+}
+
+#[test]
+fn whole_rows_or_retry() {
+    let w = World::build();
+    let (_da, mut a) = create(Options {
+        simulated: &[2],
+        ..Default::default()
+    });
+    let (_db, b) = create(Default::default());
+    let pool = Scratch::new(72, 1 << 24, Memory);
+    let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 2);
+    let v = versions(&b.reader());
+    let start = tx.plan(&hint, &v, 2, 2 << 20).unwrap().follow();
+    assert!(start.batch(&v).unwrap().is_none());
+    put(&mut a, &w, &["g1"]);
+    put(&mut a, &w, &["c0", "t0", "tX"]);
+    put(&mut a, &w, &["n5"]);
+    let first = start.batch(&v).unwrap().unwrap();
+    assert_eq!(first.position().number, 1);
+    assert_eq!(first.slots.len, 1);
+    let mut second = first.follow().batch(&v).unwrap().unwrap();
+    assert_eq!(second.position().number, 2);
+    assert!(matches!(
+        second.declaration(),
+        Body::Plan {
+            pages: 2,
+            slots: 3,
+            ..
+        }
+    ));
+    assert!(matches!(
+        second.page().unwrap(),
+        Body::Page {
+            mode: WireMode::Exact,
+            ..
+        }
+    ));
+    let last = second.follow().batch(&v).unwrap().unwrap();
+    assert_eq!(last.position().number, 3);
+    assert_eq!(last.skipped.0[0], 4);
+    assert_eq!(last.slots.len, 0);
+    let tail = last.follow();
+    assert!(tail.batch(&v).unwrap().is_none());
+    a.close().unwrap();
+    assert!(matches!(
+        tail.batch(&v),
+        Err(Error::Store(StoreError::StoreStopped))
+    ));
+}
+
+#[test]
+fn every_scratch_access_or_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    #[derive(Clone)]
+    struct Fail(Arc<AtomicUsize>, usize);
+    impl Fail {
+        fn step(&self) -> Result<()> {
+            if self.0.fetch_add(1, Relaxed) == self.1 {
+                return Err(std::io::Error::other("injected").into());
+            }
+            Ok(())
+        }
+    }
+    struct Data(Fail, Vec<Block>);
+    impl Spill for Fail {
+        fn open(&self) -> Result<Box<dyn Tape>> {
+            self.step()?;
+            Ok(Box::new(Data(self.clone(), vec![])))
+        }
+    }
+    impl Tape for Data {
+        fn read(&self, i: usize) -> Result<Block> {
+            self.0.step()?;
+            Ok(self.1[i])
+        }
+        fn append(&mut self, b: &Block) -> Result<()> {
+            self.0.step()?;
+            self.1.push(*b);
+            Ok(())
+        }
+    }
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    put(&mut b, &w, &["g1", "c0"]);
+    let run = |pool: &Scratch, stop: usize| -> Result<bool> {
+        let x = Arc::new(Frozen::capture(&a.reader(), pool, &false.into())?);
+        let y = Arc::new(Frozen::capture(&b.reader(), pool, &false.into())?);
+        let (mut rx, diff) = Receiver::start(y.clone(), &x.cut())?;
+        let (mut tx, dir) = Source::start(x, &y.cut(), diff.as_ref(), 1)?;
+        let mut answer = rx.answer(&dir)?;
+        for n in 0..24 {
+            if n == stop {
+                return Ok(false);
+            }
+            let msg = tx.advance(answer.as_ref())?;
+            if matches!(msg, Body::Boundary { .. }) {
+                let hint = rx.boundary(&msg)?;
+                let mut offers = tx.plan(&hint, &versions(&b.reader()), 1, 2 << 20)?;
+                for i in 0..=2 {
+                    if n + 1 + i == stop {
+                        return Ok(false);
+                    }
+                    match offers.page()? {
+                        Body::Page { .. } => assert!(offers.part(None, 0)?.is_some()),
+                        Body::End { slots: 2, .. } => return Ok(true),
+                        _ => panic!("wrong offer"),
+                    }
+                }
+                break;
+            }
+            answer = rx.answer(&msg)?;
+        }
+        panic!("no checked end")
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let good = Scratch::new(0, 1 << 22, Fail(count.clone(), usize::MAX));
+    assert!(run(&good, usize::MAX).unwrap());
+    let steps = count.load(Relaxed);
+    assert!((1..2048).contains(&steps));
+    for fail in 0..steps {
+        let pool = Scratch::new(0, 1 << 22, Fail(Arc::default(), fail));
+        assert!(
+            matches!(run(&pool, usize::MAX), Err(Error::Io(_))),
+            "failure {fail}"
+        );
+        assert_eq!(pool.usage(), (0, 0, 0));
+    }
+    for n in 0..12 {
+        if run(&good, n).unwrap() {
+            break;
+        }
+        assert_eq!(good.usage(), (0, 0, 0));
+    }
+    assert!(run(&good, usize::MAX).unwrap());
+}
+#[test]
+fn invalid_pages_and_directory_are_terminal() {
+    let w = World::build();
+    let (_a, mut a) = create(Default::default());
+    let (_b, b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let s = Scratch::new(4096, 1 << 20, Memory);
+    let x = freeze(&a, &s);
+    let y = freeze(&b, &s);
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), None, 1).unwrap();
+    rx.answer(&dir).unwrap();
+    let mut page = tx.advance(None).unwrap();
+    let Body::Heads { offset, .. } = &mut page else {
+        unreachable!()
+    };
+    *offset = 1;
+    assert!(matches!(rx.answer(&page), Err(Error::Invalid)));
+    assert!(matches!(
+        tx.advance(Some(&Body::Have {
+            mask: Bytes(vec![128])
+        })),
+        Err(Error::Invalid)
+    ));
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    assert!(matches!(
+        rx.answer(&Body::Dir {
+            targets: 0,
+            heads: 0
+        }),
+        Err(Error::Invalid)
+    ));
+    let (mut rx, _) = Receiver::start(y, &x.cut()).unwrap();
+    assert!(matches!(
+        rx.boundary(&Body::Boundary {
+            rounds: 0,
+            probes: 0
+        }),
+        Err(Error::Invalid)
+    ));
+}
+
+#[test]
+fn round_damage_reaches_stop_gate() {
+    let w = World::build();
+    let (_a, mut a) = create(Default::default());
+    let (_b, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    put(&mut b, &w, &["g1", "c0", "t0"]);
+    let s = Scratch::new(72, 1 << 20, Memory);
+    let x = freeze(&a, &s);
+    let y = freeze(&b, &s);
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x, &y.cut(), None, 1).unwrap();
+    let mut reply = rx.answer(&dir).unwrap();
+    for _ in 0..8 {
+        let msg = tx.advance(reply.as_ref()).unwrap();
+        if matches!(msg, Body::Probe { .. }) {
+            b.test_edit_raw_row("ops", &w.id("t0").0, Some(&[0]))
+                .unwrap();
+            assert!(matches!(
+                rx.answer(&msg),
+                Err(Error::Store(StoreError::StoreCorrupt(_)))
+            ));
+            assert!(matches!(
+                y.contains(w.id("g1")),
+                Err(Error::Store(StoreError::StoreStopped))
+            ));
+            return;
+        }
+        reply = rx.answer(&msg).unwrap();
+    }
+    panic!("no probe")
+}
+
+#[test]
+fn one_position_across_delivery_slices() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    let pool = Scratch::new(4096, 1 << 24, Memory);
+    let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 256);
+    let v = versions(&b.reader());
+    let zero = tx.cut.position;
+    let start = tx.plan(&hint, &v, 256, 2 << 20).unwrap().follow();
+    a.set_shadow_oracle(false);
+    let mut frames = Vec::new();
+    for i in 0..257 {
+        let mut op = w.get("AN3").op.clone();
+        op.intent = deve_model::IntentId::from_u64(1000 + i);
+        op.auth_deps = [w.id("g1")].into();
+        let body = deve_ledger::encode(&op);
+        frames.push(deve_ledger::encode_frame(
+            &body,
+            &deve_ledger::sign_op(&crate::support::seed("D1"), &body),
+        ));
+    }
+    // Two parking batches, then one grant wakes all 257 in one commit.
+    for group in frames.chunks(256) {
+        a.deliver_batch(
+            &group.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            &|| None,
+        )
+        .unwrap();
+    }
+    put(&mut a, &w, &["g1"]);
+    let p = start.batch(&v).unwrap().unwrap();
+    assert_eq!(p.position().number, 1);
+    assert!(matches!(
+        p.declaration(),
+        Body::Plan {
+            pages: 2,
+            slots: 258,
+            ..
+        }
+    ));
+    let old = a.reader().delivery_commit(zero).unwrap().unwrap().unwrap();
+    for (i, entry) in old.admissions.iter().enumerate() {
+        assert_eq!(scratch::id_at(p.slots.get(i).unwrap()), entry.id);
+    }
+    assert!(p.follow().batch(&v).unwrap().is_none());
+}
+
+#[test]
+fn wide_fork_counts_and_digests() {
+    let w = World::build();
+    let (_d, mut a) = create(Default::default());
+    a.set_shadow_oracle(false);
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let mut frames = Vec::new();
+    for i in 0..258 {
+        let mut op = w.get("tX").op.clone();
+        op.intent = deve_model::IntentId::from_u64(1100 + i);
+        let body = deve_ledger::encode(&op);
+        frames.push(deve_ledger::encode_frame(
+            &body,
+            &deve_ledger::sign_op(&crate::support::seed("D1"), &body),
+        ));
+    }
+    let pool = Scratch::new(4096, 1 << 24, Memory);
+    for batch in frames[..257].chunks(256) {
+        a.deliver_batch(
+            &batch.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            &|| None,
+        )
+        .unwrap();
+    }
+    let y = freeze(&a, &pool);
+    a.deliver(&frames[257], &|| None).unwrap();
+    let x = freeze(&a, &pool);
+    let last = deve_ledger::op_id(deve_ledger::parse_frame(&frames[257]).unwrap().body);
+    frozen::LOOKUPS.set(0);
+    for _ in 0..2 {
+        assert!(!y.contains(last).unwrap())
+    }
+    let reads = frozen::LOOKUPS.get();
+    println!("two misses over 257 heads: {reads} primary, op and trie reads");
+    assert!(reads > 0);
+    let (_, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
+    assert_eq!(
+        dir,
+        Body::Dir {
+            targets: 1,
+            heads: 258
+        }
+    );
+    assert!(
+        matches!(tx.advance(None).unwrap(),Body::Heads{ids,total:258,offset:0,..} if ids.len()==256)
+    );
+    assert!(matches!(
+        Source::start(
+            x.clone(),
+            &y.cut(),
+            Some(&Body::Diff {
+                mask: Bytes(vec![0; 32])
+            }),
+            256
+        ),
+        Err(Error::Invalid)
+    ));
+    let (tx, hint, _) = compare(x.clone(), x.clone(), 256);
+    assert_eq!(
+        hint,
+        Body::Hint {
+            summary: Summary::Exact
+        }
+    );
+    assert_eq!(tx.common.len, x.heads.len);
+}
