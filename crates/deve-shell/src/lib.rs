@@ -23,6 +23,8 @@ mod outline;
 mod panel;
 mod picker;
 mod place;
+#[cfg(test)]
+mod routing;
 pub use place::{Tab, Workspace};
 mod kept;
 mod offline;

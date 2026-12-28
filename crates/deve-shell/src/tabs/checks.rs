@@ -182,3 +182,19 @@ fn tab_order() {
         assert_eq!(s.tabs.order, [Id([4; 32]), id]);
     });
 }
+#[test]
+fn switch_resets_outline_and_carries_theme() {
+    window(|s| {
+        crate::fixture::load(s, "# A");
+        s.handle(0, Event::Appearance(true, false));
+        s.handle(0, Event::Invoke(MenuAction::Outline));
+        assert!(s.outline.focus);
+        let theme = s.active.panel.theme;
+        let mut next = other(s);
+        next.editor = Some(Editor::open(start("# B"), 0).unwrap());
+        s.switch(Id([3; 32]), next);
+        s.sync_ui();
+        assert!(!s.outline.focus);
+        assert!(s.active.panel.theme == theme);
+    });
+}

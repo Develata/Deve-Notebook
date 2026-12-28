@@ -152,10 +152,61 @@ fn a_refusal_after_the_warning() {
         }
         show(&mut o);
         assert!(o.warning_shown);
+        assert!(
+            !o.confirming(),
+            "a presented refusal no longer covers the tree"
+        );
         o.leave_by = Some(0);
         o.try_close();
         assert_eq!(o.effect.take(), Some(Effect::Stay));
         assert!(!o.warning_shown);
         assert!(o.panel.status.contains("Close again"));
     }
+}
+#[test]
+fn a_close_without_a_frame_does_not_count() {
+    for held in [true, false] {
+        let mut o = two();
+        o.leave_by = Some(0);
+        o.try_close();
+        assert_eq!(o.effect.take(), Some(Effect::Stay));
+        o.leave_by = Some(1);
+        o.now = 1;
+        o.hold_close = held;
+        o.try_close();
+        assert_eq!(o.effect.take(), Some(Effect::Stay));
+    }
+}
+#[test]
+fn quit_stops_before_starting_other_closes() {
+    crate::fixture::window(|s| {
+        crate::fixture::load(s, "abc");
+        let mut hidden = two();
+        hidden.leave_by = Some(0);
+        hidden.try_close();
+        hidden.effect.take();
+        s.tabs.background.push((Id([3; 32]), hidden));
+        s.quit(1);
+        assert!(!s.active.leaving());
+    });
+}
+#[test]
+fn unrelated_status_cannot_accept_a_history_loss() {
+    crate::fixture::window(|s| {
+        s.active = two();
+        s.active.leave_by = Some(0);
+        s.active.try_close();
+        s.active.effect.take();
+        s.sync_ui();
+        let mut w = Widget::new(
+            super::Action::Label,
+            super::Role::Label,
+            "Another notice",
+            [0., 0., 100., 20.],
+        );
+        w.status = true;
+        s.active.panel.widgets.push(w);
+        s.acknowledge(PanelId::Status);
+        assert!(!s.active.warning_shown);
+    });
 }

@@ -448,4 +448,74 @@ mod jumps {
             })
         }
     }
+
+    #[test]
+    fn release_rechecks_link_and_modifier() {
+        window(|s| {
+            for change in [true, false] {
+                let url = "[a](https://a.example/)\n\nx";
+                s.active.editor = Some(Editor::open(start(url), 0).unwrap());
+                s.active.refresh(Scroll::Keep, false);
+                let (x, y) = link_at(s, 0);
+                s.handle(0, Event::Hover(x, y, true));
+                present(s, PanelId::Status);
+                s.handle(0, Event::LinkDown(x, y, false));
+                assert!(s.links.down.is_some());
+                if change {
+                    s.active.editor = Some(
+                        Editor::open(start(&url.replace("a.example", "b.example")), 0).unwrap(),
+                    );
+                    s.active.refresh(Scroll::Keep, false);
+                }
+                s.handle(1, Event::LinkUp(x, y, change));
+                assert!(s.links.external.is_none());
+            }
+            s.handle(2, Event::OpenFailed);
+            assert!(s.actions.local.is_some());
+        });
+    }
+    #[test]
+    fn fragment_needs_its_document_and_editor() {
+        window(|s| {
+            load(s, TEXT);
+            let before = s.active.editor.as_ref().unwrap().selection();
+            s.links.fragment = Some((Id([3; 32]), "part".into()));
+            s.follow_fragment();
+            assert_eq!(s.active.editor.as_ref().unwrap().selection(), before);
+            s.links.fragment = Some((s.doc, "part".into()));
+            let editor = s.active.editor.take();
+            s.follow_fragment();
+            s.active.editor = editor;
+            s.follow_fragment();
+            assert_ne!(s.active.editor.as_ref().unwrap().selection(), before);
+        });
+    }
+    #[test]
+    fn link_controls_and_trash() {
+        window(|s| {
+            load(s, "[a](https://a.example/\u{202e}x)\n\n# h");
+            let (x, y) = link_at(s, 0);
+            s.handle(0, Event::Hover(x, y, true));
+            assert!(s.links.hover.as_ref().unwrap().contains(r"\u{202e}"));
+            s.follow("n03%5c", TargetClass::of("n03%5c"), true);
+            assert_eq!(s.actions.local.as_deref(), Some(m::inert(EN)));
+            let parent = Id([2; 32]);
+            s.side.insert(&deve_model::wire::Node {
+                id: parent,
+                parent: Id::TRASH,
+                kind: NodeKind::Dir,
+                name: "folder".into(),
+            });
+            for id in [1, 3] {
+                s.side.insert(&deve_model::wire::Node {
+                    id: Id([id; 32]),
+                    parent,
+                    kind: NodeKind::Doc,
+                    name: format!("n0{id}").into(),
+                });
+            }
+            s.side.arrange();
+            assert!(s.relative("n03").is_none());
+        });
+    }
 }
