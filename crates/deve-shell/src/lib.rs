@@ -8,6 +8,7 @@ pub use catalogue::{MENU, MenuAction, MenuItem, Scope};
 pub use deve_editor::{Direction, Motion, Unit};
 mod field;
 mod ime;
+mod links;
 #[cfg(feature = "probe")]
 mod probe;
 pub use field::{Answer, Call, Control, TargetId};
@@ -66,6 +67,14 @@ pub enum Event {
     Press(f32, f32, u8, bool),
     /// Modified press in the document list.
     CommandPress(f32, f32),
+    /// Pointer and command modifier.
+    Hover(f32, f32, bool),
+    /// Command down in a pane, with Shift.
+    LinkDown(f32, f32, bool),
+    /// Release point and whether Command is still down.
+    LinkUp(f32, f32, bool),
+    /// The system declined a URL.
+    OpenFailed,
     /// Middle button closes a tab.
     Middle(f32, f32),
     /// Continue in the original pane, including outside the window.
@@ -111,6 +120,8 @@ pub enum Effect {
     Stay,
     /// Unclaimed text key.
     Beep,
+    /// Explicit web or mail gesture.
+    Open(String),
 }
 
 /// Construction failed before any document was opened.
@@ -137,6 +148,7 @@ pub struct Shell {
     tree: Option<deve_client::Tree>,
     side: sidebar::Sidebar,
     focus: Option<Action>,
+    links: links::Links,
     held: Option<Action>,
 }
 
@@ -240,6 +252,7 @@ impl Shell {
             tabs: tabs::Tabs::new(doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
+            links: Default::default(),
             held: None,
             active: Opening::new(
                 document,
@@ -253,6 +266,10 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if self.link_event(&event) {
+            self.sync_ui();
+            return;
+        }
         if let Event::Appearance(dark, high) = event {
             if self.active.panel.recolor(theme::Theme::new(dark, high)) {
                 self.active.refresh(Scroll::Keep, false);
@@ -341,7 +358,9 @@ impl Shell {
         let effect = self
             .poll_tabs(now, cx)
             .or_else(|| self.actions.edit.as_mut()?.effect())
+            .or_else(|| self.links.external.take().map(Effect::Open))
             .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
+        self.follow_fragment();
         // At small widths the sidebar overlays the left part of the bar.
         if effect == Some(Effect::Stay) && self.active.panel.width() < 900. {
             self.side.visible = false;
@@ -750,7 +769,11 @@ impl Opening {
                 self.panel.resize(w, h, s);
                 Scroll::Keep
             }
-            Event::Appearance(..)
+            Event::Hover(..)
+            | Event::LinkDown(..)
+            | Event::LinkUp(..)
+            | Event::OpenFailed
+            | Event::Appearance(..)
             | Event::Invoke(_)
             | Event::Key(_)
             | Event::Middle(..)

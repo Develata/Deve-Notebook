@@ -153,11 +153,15 @@ impl Page {
     }
 }
 
+type SourceLinks = (Stamp, Vec<(std::ops::Range<usize>, TargetClass, String)>);
 pub(super) struct Panel {
     pub resources: super::Shared,
     size: Size,
     scale: f32,
     pub mode: ModeChoice,
+    pub headings: Vec<Heading>,
+    source_links: Option<SourceLinks>,
+    identity: Option<(DocumentId, TextRevision)>,
     pub theme: Theme,
     styles: [Settings; 3],
     right: Option<Page>,
@@ -256,6 +260,9 @@ impl Panel {
             size,
             scale: 1.,
             mode: ModeChoice::Live,
+            headings: vec![],
+            source_links: None,
+            identity: None,
             styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
             right: None,
             line: None,
@@ -295,6 +302,102 @@ impl Panel {
     }
     pub fn dimensions(&self) -> (f32, f32, f32) {
         (self.width(), self.height(), self.scale)
+    }
+    pub(super) fn link<'a>(
+        &'a mut self,
+        doc: &'a Document,
+        x: f32,
+        y: f32,
+    ) -> Option<(bool, Link<'a>)> {
+        for (i, page) in [&self.body, &self.right].into_iter().enumerate() {
+            let Some(r) = self.layers[i].frame else {
+                continue;
+            };
+            if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
+                let layout = page.as_ref()?.layout(doc);
+                let point = Point::new(x - r.x, y - r.y)?;
+                if let Some(link) = layout.hit(point).link {
+                    return Some((i == 1, link));
+                }
+                if i != 0 || !matches!(self.mode, ModeChoice::Source | ModeChoice::Split) {
+                    return None;
+                }
+                // Literal source has no link cells. Ask the same renderer for
+                // targets, then intersect those source ranges with actual ink.
+                let stamp = &page.as_ref()?.report.stamp;
+                if self
+                    .source_links
+                    .as_ref()
+                    .is_none_or(|(old, _)| old != stamp)
+                {
+                    let mut view = View::new(doc);
+                    let at = Pos {
+                        offset: layout.lines().next()?.range.start,
+                        affinity: Affinity::After,
+                    };
+                    let report = update(
+                        &mut view,
+                        doc,
+                        &mut self.resources.borrow_mut(),
+                        &self.styles[2],
+                        self.viewport(),
+                        (
+                            0,
+                            Scroll::To {
+                                at,
+                                align: Align::Start,
+                            },
+                            None,
+                            false,
+                        ),
+                    );
+                    let targets = view
+                        .layout(doc, &report.stamp)
+                        .ok()?
+                        .links()
+                        .map(|l| (l.range, l.class, l.target.to_owned()))
+                        .collect();
+                    self.source_links = Some((stamp.clone(), targets))
+                }
+                let targets = &self.source_links.as_ref()?.1;
+                let mut rects = vec![];
+                for (range, class, target) in targets {
+                    if !range.contains(&layout.hit(point).at.offset)
+                        && layout.hit(point).at.offset != range.end
+                    {
+                        continue;
+                    }
+                    rects.clear();
+                    if layout.rects(range.clone(), &mut rects).is_err() {
+                        continue;
+                    }
+                    if let Some(&rect) = rects.iter().find(|r| {
+                        point.x() >= r.x
+                            && point.x() < r.x + r.width
+                            && point.y() >= r.y
+                            && point.y() < r.y + r.height
+                    }) {
+                        if targets
+                            .iter()
+                            .any(|(other, _, url)| other == range && url != target)
+                        {
+                            return None;
+                        }
+                        return Some((
+                            false,
+                            Link {
+                                range: range.clone(),
+                                class: *class,
+                                target,
+                                rect,
+                            },
+                        ));
+                    }
+                }
+                return None;
+            }
+        }
+        None
     }
     pub fn top(&self, d: &Document) -> Option<usize> {
         Some(self.body.as_ref()?.layout(d).lines().next()?.range.start)
@@ -445,6 +548,11 @@ impl Panel {
             }
             return;
         };
+        let key = (doc.id().clone(), doc.revision());
+        if self.identity.as_ref() != Some(&key) {
+            self.headings = doc.outline().collect();
+            self.identity = Some(key);
+        }
         let size = self.viewport();
         let mode = match self.mode {
             ModeChoice::Live => Mode::Live,

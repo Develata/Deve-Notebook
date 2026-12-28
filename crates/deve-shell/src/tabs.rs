@@ -26,6 +26,9 @@ impl Tabs {
         }
         t
     }
+    pub fn waiting_for(&self, id: Id) -> bool {
+        self.pending == Some(id)
+    }
     pub fn available(&self) -> bool {
         self.quitting.is_none() && self.pending.is_none()
     }

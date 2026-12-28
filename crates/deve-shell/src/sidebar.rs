@@ -211,6 +211,16 @@ impl Sidebar {
         }
         None
     }
+    pub(super) fn parent(&self, id: Id) -> Option<Id> {
+        Some(self.rows.get(&id)?.parent)
+    }
+    pub(super) fn named(&self, parent: Id, name: &str) -> Option<Id> {
+        self.links
+            .get(&parent)?
+            .iter()
+            .copied()
+            .find(|i| self.rows[i].name.as_ref() == name)
+    }
     pub fn path(&self, mut id: Id) -> String {
         let mut parts = vec![];
         for _ in 0..self.rows.len().min(32) {
