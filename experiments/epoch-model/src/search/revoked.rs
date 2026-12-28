@@ -240,3 +240,80 @@ pub fn knowledge(stolen: usize) -> (Counts, usize) {
     println!("Both writers hold all revocations in {informed} pairs");
     (c, escapes)
 }
+
+// Prefix: two revocations, with late imports allowed until step 40.
+// Suffix: both continuing authors sign over Main alone. The compromised
+// pair can still add old-base operations, including on each other's work.
+fn next(t: &Trace, k: usize, rng: &mut Rng) -> Op {
+    if k == 12 || k == 28 {
+        let g = usize::from(k == 28);
+        return Op::new(Revoke(g), bit(g));
+    }
+    let g = rng.draw(4);
+    let s = t.replica.valid();
+    if g < 2 && rng.draw(2) == 0 {
+        let text = t.h().in_dag(s, Dag::Text);
+        let i = ids(text).nth(rng.draw(text.count_ones() as usize)).unwrap();
+        return write(g, Ins(0, "x"), bit(i));
+    }
+    let late = s & !t.main();
+    if g >= 2 && k < 40 && late != 0 && rng.draw(3) == 0 {
+        let i = ids(late).nth(rng.draw(late.count_ones() as usize)).unwrap();
+        return write(g, Anchor(bit(i), None), bit(i));
+    }
+    let (mut op, _) = action(&t.replica, rng);
+    op = op.by(g as u8 + 1, op.intent).under(g);
+    op.auth |= bit(g);
+    op
+}
+
+pub fn shuffled(seeds: usize) -> Counts {
+    assert!((1..=256).contains(&seeds));
+    let mut c = Counts::default();
+    for seed in 1..=seeds {
+        let mut rng = Rng(seed as u64);
+        let mut t = grants(4);
+        t.push(write(0, Ins(0, "ab"), 0));
+        t.push(write(3, Move(None, ROOT, "n"), 0)); // slot 5 for action()
+        let mut budget = 0;
+        for k in 0..80 {
+            let before = t.main();
+            let s = t.replica.valid();
+            if k == 40 {
+                let good = select(s, |i| !matches!(t.log[i].grant, Some(0 | 1)));
+                budget = judge::ancestors(&t.log, good, false);
+                assert_eq!(budget, before);
+            }
+            let op = next(&t, k, &mut rng);
+            if k >= 40 && !matches!(op.grant, Some(0 | 1)) {
+                assert_eq!(op.deps() & !before, 0);
+            }
+            c.edge();
+            t.offer(op);
+            c.visit();
+            check(&mut t);
+            transition(&t, before, s & !before);
+            if k >= 40 {
+                let uses = select(t.main(), |i| matches!(t.log[i].grant, Some(0 | 1)));
+                assert_eq!(uses & !budget, 0, "seed {seed}, step {k}");
+            }
+        }
+        let mut a = Trace::new(Rule::Main);
+        a.log.clone_from(&t.log);
+        let mut order: Vec<_> = (0..a.log.len()).collect();
+        for n in (1..=order.len()).rev() {
+            let i = order.swap_remove(rng.draw(n));
+            let before = a.main();
+            let late = a.replica.valid() & !before;
+            c.edge();
+            a.replica.receive(i, a.log[i].into());
+            c.visit();
+            check(&mut a);
+            transition(&a, before, late);
+        }
+        assert_eq!(a.replica.states, t.replica.states, "seed {seed}");
+        assert_eq!(a.h(), t.h(), "seed {seed}");
+        c.leaves += 1;
+    }
+    c
+}

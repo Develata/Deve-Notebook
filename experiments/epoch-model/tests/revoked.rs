@@ -1,6 +1,12 @@
 use epoch_model::search::revoked::*;
 
 #[test]
+fn shuffled_prefixes() {
+    let c = shuffled(2);
+    assert_eq!((c.leaves, c.deliveries, c.prefixes), (2, 332, 332));
+}
+
+#[test]
 fn exhaust_delivery_subsets() {
     for (stolen, dags) in [(1, 64), (2, 3840)] {
         let c = graphs(stolen);

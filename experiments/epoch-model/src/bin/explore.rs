@@ -6,4 +6,8 @@ fn main() {
             seeded(rule, 128, 80)
         );
     }
+    println!(
+        "Main seeds 1..=128, 80 actions + 86 shuffled deliveries {:?}",
+        revoked::shuffled(128)
+    );
 }
