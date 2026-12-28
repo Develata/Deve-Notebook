@@ -5,6 +5,7 @@ mod follows;
 mod kill;
 mod namespace;
 mod progress;
+mod records;
 mod recovery;
 use super::*;
 use common::{
