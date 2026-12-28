@@ -252,3 +252,8 @@
 "desktop.dismiss" = "关闭提示"
 "desktop.record" = "{action}（{item}）失败。{reason}"
 "desktop.waiting" = "待处理的文件操作"
+"desktop.disk" = "备份失败，文档只读。"
+"desktop.retry" = "重试"
+"desktop.give" = "放弃"
+"desktop.give_final" = "确认放弃"
+"desktop.copy_all" = "复制全文"

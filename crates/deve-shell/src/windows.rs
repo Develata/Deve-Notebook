@@ -57,6 +57,22 @@ fn mixed_window_model() {
                     let mut windows = [&mut *a, &mut *b];
                     let mut words = [String::new(), String::new()];
                     kept::history(windows[seed as usize % 2], seed);
+                    let w = &mut windows[seed as usize % 2];
+                    w.active.retry = true;
+                    w.offer_kept();
+                    w.sync_ui();
+                    assert!(
+                        w.active
+                            .panel
+                            .widgets
+                            .iter()
+                            .any(|x| x.name == msg::desktop::give(EN))
+                    );
+                    let before = w.active.editor.as_ref().unwrap().view().to_string();
+                    w.handle(now, Event::Insert("blocked".into()));
+                    assert_eq!(before, w.active.editor.as_ref().unwrap().view().to_string());
+                    w.active.retry = false;
+                    w.drawer(false);
                     for (i, w) in windows.iter_mut().enumerate() {
                         w.active.editor = Some(Editor::open(fixture::start("abc"), now).unwrap());
                         w.active.refresh(Scroll::Keep, false);

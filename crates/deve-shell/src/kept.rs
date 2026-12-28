@@ -9,6 +9,7 @@ enum Source {
     Earlier(usize),
     Input(usize),
     Offline(usize),
+    Disk,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
@@ -24,6 +25,9 @@ enum Button {
     Put,
     Discard,
     Close,
+    Retry,
+    CopyAll,
+    Give,
     Read(usize),
     Open(Id),
     Dismiss(usize),
@@ -131,6 +135,27 @@ impl Drawer {
     }
 }
 impl Opening {
+    fn at_risk(&self) -> Option<Row> {
+        let e = self
+            .editor
+            .as_ref()
+            .filter(|_| self.retry && !self.leaving())?;
+        let mut backup = e.backup();
+        self.input.include(&mut backup);
+        let mut words = vec![Swap {
+            come: e.view().to_string(),
+            gone: String::new(),
+        }];
+        for entry in backup {
+            words.extend(entry.words)
+        }
+        Some(Row {
+            target: self.input.id,
+            source: Source::Disk,
+            words,
+            marked: true,
+        })
+    }
     fn kept_rows(&self) -> Vec<Row> {
         let mut rows = vec![];
         let target = self.input.id;
@@ -203,7 +228,7 @@ impl Opening {
                     )
                 }
             }
-            (Source::Offline(_), _) => return Err(deve_editor::InputError::NoDraft),
+            (Source::Offline(_) | Source::Disk, _) => return Err(deve_editor::InputError::NoDraft),
             (Source::Earlier(i), true) => {
                 e.put_in(now, i)?;
             }
@@ -236,7 +261,9 @@ impl Shell {
         self.active.refresh(Scroll::Keep, false);
     }
     pub(super) fn offer_kept(&mut self) {
-        if self.kept.offered != Some(self.active.input.id) && self.active.count_kept() > 0 {
+        if self.active.retry && !self.kept.open
+            || self.kept.offered != Some(self.active.input.id) && self.active.count_kept() > 0
+        {
             self.drawer(true)
         }
     }
@@ -265,6 +292,41 @@ impl Shell {
             self.active.gate().is_ok(),
             self.active.can_discard(),
         );
+        if let Some(row) = self.active.at_risk() {
+            let row = std::rc::Rc::new(row);
+            let hit = |button, confirm| Hit {
+                row: Some(row.clone()),
+                button,
+                confirm,
+            };
+            let asked = self.kept.question.as_ref() == Some(&hit(Button::Give, false));
+            let mut disk = vec![
+                (m::disk(l).to_owned(), None),
+                (m::retry(l).into(), Some(hit(Button::Retry, false))),
+                (m::copy_all(l).into(), Some(hit(Button::CopyAll, false))),
+            ];
+            if asked {
+                for word in &row.words {
+                    for t in [&word.gone, &word.come] {
+                        for line in t.split('\n').filter(|s| !s.is_empty()) {
+                            let mut chars = line.chars().peekable();
+                            while chars.peek().is_some() {
+                                disk.push((
+                                    printable(&chars.by_ref().take(16).collect::<String>()),
+                                    None,
+                                ))
+                            }
+                        }
+                    }
+                }
+            }
+            disk.push((
+                (if asked { m::give_final(l) } else { m::give(l) }).into(),
+                Some(hit(Button::Give, asked)),
+            ));
+            disk.append(&mut lines);
+            lines = disk;
+        }
         self.offline_lines(&mut lines);
         let d = &mut self.kept;
         let p = &mut self.active.panel;
@@ -495,6 +557,36 @@ impl Shell {
             self.drawer(false);
             return;
         };
+        if row.source == Source::Disk {
+            if self.active.at_risk().as_ref() != Some(row) {
+                d.changed = true;
+                return;
+            }
+            match hit.button {
+                Button::Retry => self.active.handle(self.active.now, Event::Close),
+                Button::CopyAll => {
+                    self.active.effect = Some(Effect::Write(
+                        Ticket(Default::default()),
+                        row.words[0].come.clone(),
+                    ))
+                }
+                Button::Give if !hit.confirm => d.question = Some(hit),
+                Button::Give
+                    if question
+                        == Some(Hit {
+                            confirm: false,
+                            ..hit.clone()
+                        }) =>
+                {
+                    self.active.document.take();
+                    self.active.stopped = true;
+                    self.active.effect = Some(Effect::Quit);
+                    self.drawer(false);
+                }
+                _ => d.changed = true,
+            }
+            return;
+        }
         if !matches!(row.source, Source::Offline(_)) && !self.active.kept_rows().contains(row) {
             d.changed = true;
             return;
@@ -775,4 +867,29 @@ fn incomplete_and_idle() {
             assert_eq!(s.scan(), None)
         }
     })
+}
+#[test]
+fn give_up_needs_the_current_presented_loss() {
+    fixture::window(|s| {
+        s.active.retry = true;
+        s.offer_kept();
+        press(s, Button::CopyAll, 0);
+        assert!(matches!(s.active.effect.take(),Some(Effect::Write(_,t)) if t=="abc"));
+        press(s, Button::Give, 0);
+        assert!(!s.active.stopped);
+        show(s);
+        let i = s
+            .kept
+            .shown
+            .iter()
+            .position(|h| h.button == Button::Give)
+            .unwrap();
+        s.active.input.refused.push_back("late".into());
+        s.kept_press(i);
+        assert!(!s.active.stopped);
+        press(s, Button::Give, 0);
+        assert!(!s.active.stopped);
+        press(s, Button::Give, 0);
+        assert!(s.active.stopped)
+    });
 }

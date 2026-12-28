@@ -270,6 +270,7 @@ impl Shell {
         let now = self.active.now;
         let front = self.active.front;
         let (w, h, s) = self.active.panel.dimensions();
+        next.panel.drawer = self.kept.open;
         self.active.end_input();
         self.tabs.discard = self.active.take_discard().or(self.tabs.discard);
         self.active.handle(now, Event::Front(false));

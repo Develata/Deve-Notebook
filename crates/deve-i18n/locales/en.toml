@@ -252,3 +252,8 @@
 "desktop.dismiss" = "Dismiss"
 "desktop.record" = "{action} on {item} failed. {reason}"
 "desktop.waiting" = "Pending file operation"
+"desktop.disk" = "Backup failed. Read only."
+"desktop.retry" = "Try again"
+"desktop.give" = "Give up"
+"desktop.give_final" = "Give up for good"
+"desktop.copy_all" = "Copy text"
