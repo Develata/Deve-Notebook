@@ -74,12 +74,24 @@ fn load_work(m: usize, n: usize, cap: Pending, warm: bool, over: bool) -> (u64, 
         time: std::time::Duration::MAX,
         ..Default::default()
     };
-    let (r, hooks) = deve_ledger::store::with_hook_counts(|| {
-        s.deliver_peer_slice(&input, cap, limits, &|| None).unwrap()
-    });
-    assert_eq!(r.consumed, n);
-    let withheld = r.slots.iter().filter(|x| x.is_none()).count();
-    (hooks.crash_row, withheld)
+    s.set_a3_counting(true);
+    let mut measure = || {
+        let (r, hooks) = deve_ledger::store::with_hook_counts(|| {
+            s.deliver_peer_slice(&input, cap, limits, &|| None).unwrap()
+        });
+        assert_eq!(r.consumed, n);
+        assert_eq!(hooks.observations_load, u64::from(!warm));
+        let counters = s.take_a3_counters();
+        assert_eq!(counters.replica_load_frames, hooks.crash_row);
+        let withheld = r.slots.iter().filter(|x| x.is_none()).count();
+        (hooks.crash_row, withheld)
+    };
+    let reading = measure();
+    // A refusal-only slice leaves a cold document cold on the next use.
+    if cap == Pending::default() {
+        assert_eq!(measure(), reading);
+    }
+    reading
 }
 
 #[test]
