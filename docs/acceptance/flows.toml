@@ -8640,9 +8640,9 @@ due = "6b-3"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Replaying a recorded trace of an input method in a field gives the text and the answers of the trace."
 covers = ["desktop_text_client_trace"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_accessibility" }]
 
 [[flows]]
 id = "client_tree_follows"

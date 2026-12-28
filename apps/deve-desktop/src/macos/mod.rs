@@ -1,4 +1,5 @@
 //! AppKit owns the event loop. No callbacks reach the connection thread.
+mod access;
 mod client;
 mod desktop;
 mod inventory;
@@ -142,6 +143,7 @@ pub(super) fn exclude(path: &Path) -> Result<(), ()> {
 }
 
 struct State {
+    ax: access::Access,
     shell: Shell,
     #[cfg(feature = "trace")]
     recorder: trace::Recorder,
@@ -316,9 +318,9 @@ define_class!(
     // SAFETY: AppKit invokes these delegate selectors on the main thread.
     unsafe impl NSWindowDelegate for View {
         #[unsafe(method(windowDidBecomeKey:))]
-        fn became_key(&self,_:&NSNotification){if let Some(d)=self.desktop(){d.front(self)}self.drive(Some(Event::Front(true)));}
+        fn became_key(&self,_:&NSNotification){self.ax_focus(true);if let Some(d)=self.desktop(){d.front(self)}self.drive(Some(Event::Front(true)));}
         #[unsafe(method(windowDidResignKey:))]
-        fn lost_key(&self,_:&NSNotification){self.drive(Some(Event::Front(false)));}
+        fn lost_key(&self,_:&NSNotification){self.ax_focus(false);self.drive(Some(Event::Front(false)));}
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self,_:&NSWindow)->bool{self.request(false);false}
         #[unsafe(method(windowDidMove:))]
@@ -509,6 +511,9 @@ impl View {
                 s.calls += 1;
             }
             let now = (s.clock)();
+            if let Some(request) = s.ax.pending.take() {
+                s.shell.accessible_action(now, request)
+            }
             if let Some(event) = event {
                 s.shell.handle(now, event);
             }
@@ -676,6 +681,11 @@ impl View {
             surface.show(&layer, &mut s.shell, id, s.scale, now, interval);
         }
         s.schedule(self, now);
+        let events = s.ax.update(&mut s.shell);
+        drop(state);
+        if let Some(events) = events {
+            events.raise()
+        }
     }
 }
 

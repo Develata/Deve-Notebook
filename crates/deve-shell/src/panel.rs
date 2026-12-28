@@ -8,6 +8,7 @@ use deve_render::{
     *,
 };
 
+pub(super) const WIDGET: u64 = 1 << 32;
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
 fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
@@ -804,12 +805,30 @@ impl Panel {
             area.set_read_only();
         }
         let mut status = Node::new(Role::Status);
+        status.set_live(accesskit::Live::Polite);
         status.set_label(self.status.as_str());
         status.set_description(self.path.as_str());
         let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
         if let (Some(doc), Some(page)) = (doc, &self.body) {
             let layout = page.layout(doc);
+            let mut ends = [None, None];
+            let mut covered = 0;
+            let mut complete = true;
             for line in layout.lines() {
+                complete &= line.range.start >= covered
+                    && doc
+                        .text()
+                        .get(covered..line.range.start)
+                        .is_some_and(|s| s.chars().all(|c| c == '\n'))
+                    && doc.text().get(line.range.clone()) == Some(line.text);
+                covered = line.range.end;
+                let mut offset = 0;
+                let passage = layout
+                    .passage(Pos {
+                        offset: line.range.start,
+                        affinity: Affinity::After,
+                    })
+                    .ok();
                 let mut append = |text: &str, source: Option<&str>| {
                     let mut run = Node::new(Role::TextRun);
                     run.set_value(text);
@@ -828,6 +847,22 @@ impl Panel {
                         px(TOP + r.y + r.height),
                     ));
                     let id = NodeId(nodes.len() as u64 + 1);
+                    if let (Some(selection), Some(p)) = (self.selection, &passage) {
+                        for (end, pos) in ends.iter_mut().zip([selection.anchor, selection.head]) {
+                            if line.range.contains(&pos.offset) || pos.offset == line.range.end {
+                                let at = layout.passage(pos).map_or(p.at, |q| q.at);
+                                if let Some(i) = at.checked_sub(p.at + offset)
+                                    && let Some(prefix) = text.get(..i)
+                                {
+                                    *end = Some(accesskit::TextPosition {
+                                        node: id,
+                                        character_index: prefix.chars().count(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    offset += text.len();
                     area.push_child(id);
                     nodes.push((id, run));
                 };
@@ -859,6 +894,14 @@ impl Panel {
                 if start == 0 || start < line.text.len() {
                     append(&line.text[start..], None);
                 }
+            }
+            if let [Some(anchor), Some(focus)] = ends {
+                area.set_text_selection(accesskit::TextSelection { anchor, focus });
+            }
+            // SetValue replaces the whole source. Never infer offscreen or
+            // hidden Markdown from the text of a few displayed lines.
+            if self.writable && complete && covered == doc.text().len() {
+                area.add_action(accesskit::Action::SetValue);
             }
         }
         nodes.push((NodeId(1), area));

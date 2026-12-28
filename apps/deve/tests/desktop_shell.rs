@@ -2253,13 +2253,22 @@ fn desktop_drafts_without_layout() {
             shell.inventory(None, std::sync::Arc::new(result));
         }
         let tree = shell.accessibility();
-        for label in ["previous", "Copy", "May be in the document already"] {
+        for label in [
+            "previous",
+            "Copy · Kept texts 1 · previous",
+            "May be in the document already",
+        ] {
             assert!(
                 tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
                 "{label}"
             )
         }
-        assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Discard")));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|s| s.starts_with("Discard")))
+        );
     });
 }
 fn inventory_picture(files: &Files, case: &str) {

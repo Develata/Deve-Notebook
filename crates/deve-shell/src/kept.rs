@@ -696,6 +696,27 @@ impl Shell {
         }
         lines.extend(extra)
     }
+    pub(super) fn subject(&self, i: usize) -> Option<String> {
+        let hit = self.kept.current.get(i)?;
+        if hit.button == Button::Expand {
+            return None;
+        }
+        let row = hit.row.as_ref()?;
+        let index = self.kept.current[..=i]
+            .chunk_by(|a, b| a.row == b.row)
+            .filter(|part| part[0].row.is_some())
+            .count();
+        let text = row
+            .words
+            .iter()
+            .flat_map(|w| [&w.come, &w.gone])
+            .find(|s| !s.is_empty())?;
+        Some(format!(
+            "{} {index} · {}",
+            m::kept(self.language()),
+            printable(&text.chars().take(48).collect::<String>())
+        ))
+    }
     fn kept_press(&mut self, i: usize) {
         let d = &mut self.kept;
         let question = d.question.take();
@@ -1003,6 +1024,59 @@ pub(super) fn history(s: &mut Shell, seed: u32) {
     s.drawer(false);
 }
 
+#[test]
+fn ax_copy_names_its_text() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .extend(["first".into(), "second".into()]);
+        s.drawer(true);
+        show(s);
+        let tree = s.accessibility();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label().is_some_and(|s| s.starts_with("Copy · ")))
+            .nth(1)
+            .unwrap();
+        assert!(node.label().unwrap().contains("second"));
+        s.accessible_action(
+            0,
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            },
+        );
+        assert!(matches!(s.active.effect.take(),Some(Effect::Write(_,text))if text=="second"));
+    });
+}
+#[test]
+fn ax_value_respects_preview() {
+    fixture::window(|s| {
+        fixture::load(s, "original");
+        let change = || accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: accesskit::NodeId(1),
+            data: Some(accesskit::ActionData::Value("changed".into())),
+        };
+        s.handle(0, Event::Mode(Mode::Preview));
+        let before = s.active.editor.as_ref().unwrap().selection();
+        s.accessible_action(0, change());
+        let editor = s.active.editor.as_ref().unwrap();
+        assert_eq!(editor.view().to_string(), "original");
+        assert_eq!(editor.selection(), before);
+        s.handle(0, Event::Mode(Mode::Source));
+        s.accessible_action(0, change());
+        assert_eq!(
+            s.active.editor.as_ref().unwrap().view().to_string(),
+            "changed"
+        );
+    })
+}
 #[test]
 fn double_press_keeps_text() {
     fixture::window(|s| {

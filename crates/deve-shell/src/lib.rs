@@ -638,7 +638,72 @@ impl Shell {
     }
     /// A window, its visible lines and its status.
     pub fn accessibility(&mut self) -> TreeUpdate {
-        self.active.accessibility()
+        let mut tree = self.active.accessibility();
+        for (id, node) in &mut tree.nodes {
+            if let Some(i) = id.0.checked_sub(panel::WIDGET)
+                && let Action::Line(index) = self.active.panel.widgets[i as usize].action
+                && let Some(subject) = self.subject(index)
+            {
+                node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
+            }
+        }
+        tree
+    }
+    /// Only dispatch an action against the same presented controls and text.
+    pub fn accessible_action(&mut self, now: u64, request: accesskit::ActionRequest) {
+        use accesskit::{Action as A, ActionData as D};
+        if request.target_tree != accesskit::TreeId::ROOT {
+            return;
+        }
+        match (request.action, request.target_node.0, request.data) {
+            (A::Click, id, _) if id >= panel::WIDGET => {
+                let p = &self.active.panel;
+                let Some(w) = p.widgets.get((id - panel::WIDGET) as usize) else {
+                    return;
+                };
+                if w.disabled || w.action == Action::Label || p.layers[w.layer() as usize].dirty {
+                    return;
+                }
+                let r = w.rect;
+                self.handle(
+                    now,
+                    Event::Press(r.x + r.width / 2., r.y + r.height / 2., 1, false),
+                );
+                self.handle(now, Event::Release);
+            }
+            (A::SetValue, id, Some(D::Value(text)))
+                if id >= panel::WIDGET
+                    && self
+                        .active
+                        .panel
+                        .widgets
+                        .get((id - panel::WIDGET) as usize)
+                        .is_some_and(|w| w.action == Action::Field && !w.disabled)
+                    && (self.actions.edit.is_some() || self.picker.is_some()) =>
+            {
+                self.handle(now, Event::Command(Command::SelectAll));
+                self.handle(now, Event::Insert(text.into()));
+            }
+            (A::SetValue, 1, Some(D::Value(text)))
+                if self.active.gate().is_ok()
+                    && self.focus.is_none()
+                    && !self.kept.open
+                    && self.picker.is_none()
+                    && self.actions.edit.is_none()
+                    && !self.active.composing()
+                    && !text.is_empty()
+                    && self
+                        .active
+                        .accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(id, n)| id.0 == 1 && n.supports_action(A::SetValue)) =>
+            {
+                self.handle(now, Event::Command(Command::SelectAll));
+                self.handle(now, Event::Insert(text.into()));
+            }
+            _ => {}
+        }
     }
     /// Text on screen for platform font fallback.
     pub fn lines(&mut self) -> impl Iterator<Item = &str> {

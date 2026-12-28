@@ -243,6 +243,7 @@ impl Desktop {
         view.setWantsLayer(true);
 
         view.ivars().replace(Some(State {
+            ax: access::Access::new(&view),
             shell,
             #[cfg(feature = "trace")]
             recorder: trace::Recorder::default(),

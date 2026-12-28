@@ -55,6 +55,10 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("desktop_accessibility", || {
+                desktop_accessibility();
+                Ok(())
+            }),
             Trial::test("desktop_drafts", || {
                 desktop_drafts();
                 Ok(())
@@ -201,7 +205,11 @@ mod cases {
         // Lose the replacement, even on a fast disk. The prior published
         // text must survive both confirmed discard and process death.
         press(&app, "Discard");
-        wait(&app, Role::Button, "Discard for good");
+        wait(
+            &app,
+            Role::Button,
+            "Discard for good · Kept texts 1 · unpublished",
+        );
         common::mode(&home, 0o500);
         press(&app, "Discard for good");
         assert!(
@@ -321,7 +329,11 @@ mod cases {
             .tree()
             .nodes
             .into_iter()
-            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(title))
+            .find(|(_, n)| {
+                n.role() == Role::Button
+                    && n.label()
+                        .is_some_and(|name| name.split(" · Kept texts ").next() == Some(title))
+            })
             .unwrap()
             .1
             .bounds()
@@ -777,6 +789,36 @@ mod cases {
         assert!(before != app.pixels().unwrap());
         assert!(bar != app.status_pixels().unwrap());
         assert_eq!(body(&app), "中文");
+        close(app)
+    }
+    fn desktop_accessibility() {
+        let (f, p, doc, _) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        app.display();
+        app.command("moveRight:");
+        app.display();
+        assert_eq!(app.ax_built(), 0);
+        assert!(app.ax_children() > 0);
+        assert!(app.ax_built() > 0);
+        let tree = app.tree();
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Tree));
+        let area = &tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::MultilineTextInput)
+            .unwrap()
+            .1;
+        assert_eq!(area.text_selection().unwrap().focus.character_index, 1);
+        app.command("moveLeft:");
+        app.display();
+        assert!(app.ax_children() > 0);
+        assert!(app.ax_press("Toggle Sidebar"));
+        until(&app, || {
+            !app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::TreeItem)
+        });
         close(app)
     }
     fn desktop_link() {

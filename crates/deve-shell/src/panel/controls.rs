@@ -53,12 +53,15 @@ impl Panel {
     }
     pub(super) fn controls(&self, tree: &mut TreeUpdate) {
         let px = |v: f32| f64::from(v * self.scale);
-        for w in &self.widgets {
+        let mut outline = Node::new(Role::Tree);
+        outline.set_label(crate::msg::tree::title(self.lang));
+        for (index, w) in self.widgets.iter().enumerate() {
             let mut n = Node::new(w.role);
             n.set_label(w.name.as_str());
             if w.action == Action::Field
                 && let Some(line) = &self.line
             {
+                n.add_action(accesskit::Action::SetValue);
                 n.set_value(line.doc.text())
             }
             let r = w.rect;
@@ -86,12 +89,21 @@ impl Panel {
             if !w.hint.is_empty() {
                 n.set_description(w.hint.as_str());
             }
-            let id = NodeId(tree.nodes.len() as u64 + 1);
+            let id = NodeId(super::WIDGET + index as u64);
             if w.focus {
                 tree.focus = id
             }
-            tree.nodes[0].1.push_child(id);
+            if w.role == Role::TreeItem {
+                n.set_level(((w.indent - 8.) / 14.) as usize);
+                outline.push_child(id)
+            } else {
+                tree.nodes[0].1.push_child(id);
+            }
             tree.nodes.push((id, n))
+        }
+        if !outline.children().is_empty() {
+            tree.nodes[0].1.push_child(NodeId(super::WIDGET - 1));
+            tree.nodes.push((NodeId(super::WIDGET - 1), outline));
         }
     }
 }
@@ -159,12 +171,10 @@ pub(super) fn paint(
                     let k = (j * width as usize + i) * 4;
                     let ink = if w.focus && (j == t || j + 1 == b || i == l || i + 1 == a) {
                         theme.body.accent
+                    } else if w.field_bg && !w.selected && !w.focus {
+                        theme.bar
                     } else {
-                        if w.field_bg && !w.selected && !w.focus {
-                            theme.bar
-                        } else {
-                            theme.chosen
-                        }
+                        theme.chosen
                     };
                     pixels[k..k + 4].copy_from_slice(&ink);
                 }
