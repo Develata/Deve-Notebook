@@ -64,3 +64,94 @@ fn command_pool() {
         "after a command that wakes"
     );
 }
+
+#[derive(Debug, Clone, Copy)]
+enum Path {
+    Peer,
+    Delivery,
+    Settlement,
+    Command,
+}
+
+#[test]
+fn rights_signals() {
+    use deve_ledger::store::{DeliverySliceLimits, PeerFrame};
+    use std::sync::Arc;
+
+    let world = World::build();
+    for path in [Path::Peer, Path::Delivery, Path::Settlement, Path::Command] {
+        for wake in [false, true] {
+            let (_db, mut store) = Database::create();
+            deliver(&mut store, &world, &["g1", "c0"]);
+            let seen = Arc::new(AtomicUsize::new(0));
+            let n = seen.clone();
+            store.watch_rights(move || {
+                n.fetch_add(1, Ordering::SeqCst);
+            });
+            if wake {
+                assert_eq!(
+                    store.deliver(&frame(world.get("r1")), CLOCK).unwrap(),
+                    Response::New(State::Parked)
+                );
+                assert_eq!(seen.swap(0, Ordering::SeqCst), 1);
+            }
+            for (number, name) in [(1, "t0"), (2, "g2"), (3, "r1")] {
+                if wake && name == "r1" {
+                    break;
+                }
+                let op = world.get(name);
+                let wire = frame(op);
+                match path {
+                    Path::Peer => {
+                        let slice = store
+                            .deliver_peer_slice(
+                                &[PeerFrame {
+                                    wire: &wire,
+                                    received: None,
+                                }],
+                                Pending::default(),
+                                DeliverySliceLimits::default(),
+                                CLOCK,
+                            )
+                            .unwrap();
+                        assert_eq!(slice.slots, [Some(Response::New(State::Admitted))]);
+                    }
+                    Path::Delivery => assert_eq!(
+                        store.deliver(&wire, CLOCK).unwrap(),
+                        Response::New(State::Admitted)
+                    ),
+                    Path::Settlement => {
+                        let frames = [wire.as_slice()];
+                        committed(
+                            store
+                                .settle_signed_entry(
+                                    request("D1", number),
+                                    repo("R1"),
+                                    digest(&frames),
+                                    &frames,
+                                    CLOCK,
+                                )
+                                .unwrap(),
+                        );
+                    }
+                    Path::Command => {
+                        let answer =
+                            command(&mut store, number, prepare_plan(&[op], &Cell::new(0)))
+                                .unwrap();
+                        assert_eq!(command_receipt(answer).state, ReceiptState::Committed);
+                    }
+                }
+                assert_eq!(
+                    seen.swap(0, Ordering::SeqCst),
+                    usize::from(name != "t0"),
+                    "{path:?} {name} wake={wake}"
+                );
+            }
+            assert_eq!(store.state(&world.id("r1")).unwrap(), Some(State::Admitted));
+            assert_eq!(
+                store.waiting_revocations(world.id("g2")).unwrap(),
+                Some(vec![])
+            );
+        }
+    }
+}
