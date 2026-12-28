@@ -86,6 +86,19 @@ fn command_delivery_rechecks_owner() {
     }
 }
 #[test]
+fn vanished_tree_focus_returns() {
+    window(|s| {
+        let id = Id([3; 32]);
+        s.side.chosen = Some(id);
+        s.focus_control(Some(Action::Row(id)));
+        s.sync_ui();
+        assert_eq!(s.focus, Some(Action::Row(id)));
+        s.news(deve_client::TreeEvent::Changed(vec![id]));
+        s.sync_ui();
+        assert_eq!(s.focus, None);
+    });
+}
+#[test]
 fn retry_focus_returns() {
     fixture::window(|s| {
         fixture::load(s, "abc");

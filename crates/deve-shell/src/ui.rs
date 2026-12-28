@@ -227,9 +227,6 @@ impl Shell {
         }
         self.check_trash();
         self.reconcile(snapshot);
-        if matches!(self.focus, Some(Action::Row(_))) {
-            self.focus = self.side.chosen.map(Action::Row).or(Some(Action::Sidebar));
-        }
     }
     pub(super) fn focus_control(&mut self, action: Option<Action>) {
         if action.is_some() {

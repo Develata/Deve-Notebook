@@ -482,11 +482,17 @@ impl Shell {
                 });
             }
         }
+        // Put back can remove its own control on the first key down.
+        if self.kept.open && chord == "↵" && repeat {
+            return Some(Event::Wake);
+        }
         if let Some(item) = MENU.iter().find(|e| {
             !chord.is_empty()
                 && e.mac == chord
                 && (e.scope != Scope::Tree
-                    || self.picker.is_none() && matches!(self.focus, Some(Action::Row(_))))
+                    || self.picker.is_none()
+                        && self.kept.focus.is_none()
+                        && matches!(self.focus, Some(Action::Row(_))))
         }) {
             return Some(if repeat {
                 Event::Wake

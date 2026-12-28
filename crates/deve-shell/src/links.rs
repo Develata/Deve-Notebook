@@ -422,6 +422,10 @@ mod jumps {
             assert!(!s.pointing());
             assert!(s.kept_event(&Event::LinkDown(x, y, false)));
             assert!(s.kept_event(&Event::Press(x, y, 1, false)));
+            s.begin_name(Some(NodeKind::Doc));
+            assert!(s.naming());
+            assert!(s.kept_event(&Event::LinkDown(x, y, false)));
+            assert!(s.kept_event(&Event::Press(x, y, 1, false)));
         })
     }
     /// Where does a composed word land after a jump inside of the document?

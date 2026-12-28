@@ -321,7 +321,6 @@ impl Shell {
         }
         self.kept = Drawer {
             open,
-
             offered: Some(self.active.input.id),
             ..Default::default()
         };
@@ -912,7 +911,7 @@ impl Shell {
             self.kept.failed_copy = (!ok).then_some(hit);
             return true;
         }
-        if !self.kept.open || self.actions.edit.is_some() || self.picker.is_some() {
+        if !self.kept.open || self.picker.is_some() {
             return false;
         }
         match *e {
@@ -921,6 +920,8 @@ impl Shell {
             {
                 return true;
             }
+            Event::Press(x, y, ..) if self.actions.edit.is_some() => return self.covered(x, y),
+            _ if self.actions.edit.is_some() => return false,
             Event::Press(x, y, 1, _) | Event::LinkDown(x, y, _) | Event::CommandPress(x, y)
                 if !self.covered(x, y) || self.page.start =>
             {
@@ -1357,6 +1358,43 @@ fn drawer_keys_follow_focus() {
         assert!(s.kept.expanded.is_some());
         s.handle(0, Event::Key(KeyPress::Escape));
         assert!(!s.kept.open);
+    })
+}
+#[test]
+fn drawer_from_tree() {
+    fixture::window(|s| {
+        let id = Id([3; 32]);
+        s.side.chosen = Some(id);
+        s.focus_control(Some(Action::Row(id)));
+        s.active.input.refused.push_back("note".into());
+        s.drawer(true);
+        show(s);
+        s.handle(0, Event::Key(KeyPress::Tab(false)));
+        show(s);
+        let enter = s.binding("↵", false).unwrap();
+        assert!(matches!(enter, Event::Key(KeyPress::Enter)));
+        s.handle(0, enter);
+        assert!(s.kept.expanded.is_some());
+        assert!(s.kept.open);
+    })
+}
+#[test]
+fn drawer_after_put_repeat() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active.input.refused.push_back("note".into());
+        s.drawer(true);
+        show(s);
+        let i = s
+            .kept
+            .shown
+            .iter()
+            .position(|h| h.button == Button::Put)
+            .unwrap();
+        s.kept.focus = Some(i);
+        s.handle(0, s.binding("↵", false).unwrap());
+        assert_eq!(s.active.count_kept(), 0);
+        assert!(matches!(s.binding("↵", true), Some(Event::Wake)));
     })
 }
 #[test]
