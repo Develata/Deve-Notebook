@@ -54,6 +54,7 @@ impl Retry {
     }
 }
 pub(super) struct Session {
+    pub comparison: super::comparison::Comparison,
     pub retry: std::rc::Rc<Retry>,
     pub binding: Binding,
     pub local: EndPoint,
@@ -76,10 +77,16 @@ impl Drop for Session {
 }
 
 impl Session {
+    async fn compare<T: Send + 'static>(
+        &self,
+        f: impl FnOnce() -> std::result::Result<T, Error> + Send + 'static,
+    ) -> Result<T> {
+        self.comparison.run(&self.queue, &self.follower, f).await
+    }
     fn failure(&self, e: Error) -> Abort {
         match e {
             Error::Store(e) => {
-                self.queue.send(crate::host::engine::Job::FolderFailed(e));
+                self.queue.send(crate::host::engine::Job::StoreFailed(e));
                 Abort::Store
             }
             Error::Limit => Abort::Limit,
@@ -117,7 +124,11 @@ impl Session {
             return Err(Abort::Protocol);
         };
         let tip = self.tip.clone();
-        let cut = Arc::new(Frozen::capture(&self.reader, &self.pool).map_err(|e| self.failure(e))?);
+        let pool = self.pool.clone();
+        let reader = self.reader.clone();
+        let cut = self
+            .compare(move || Frozen::capture(&reader, &pool).map(Arc::new))
+            .await?;
         for port in [tx, rx] {
             port.attach(&cut, &self.pool)
         }
@@ -154,14 +165,20 @@ impl Session {
         } else {
             None
         };
-        let (mut source, dir) =
-            Source::start(cut, &peer, diff.as_ref(), self.slots).map_err(|e| self.failure(e))?;
+        let width = self.slots;
+        let (mut source, dir) = self
+            .compare(move || Source::start(cut, &peer, diff.as_ref(), width))
+            .await?;
         port.send(dir, None).await?;
         let mut reply = None;
         let hint = loop {
-            let body = source
-                .advance(reply.as_ref())
-                .map_err(|e| self.failure(e))?;
+            let body;
+            (source, body) = self
+                .compare(move || {
+                    let b = source.advance(reply.as_ref())?;
+                    Ok((source, b))
+                })
+                .await?;
             let last = matches!(body, Body::Boundary { .. });
             port.send(body, None).await?;
             let answer = port.recv().await.1;
@@ -170,14 +187,23 @@ impl Session {
             }
             reply = Some(answer);
         };
-        let plan = source
-            .plan(&hint, &versions, self.slots, WINDOW)
-            .map_err(|e| self.failure(e))?;
+        let supported = versions.clone();
+        let plan = self
+            .compare(move || source.plan(&hint, &supported, width, WINDOW))
+            .await?;
         let mut progress = Progress::default();
         let mut follow = self.offer(port, plan, &mut progress).await?;
         loop {
             tip.borrow_and_update();
-            if let Some(plan) = follow.batch(&versions).map_err(|e| self.failure(e))? {
+            let supported = versions.clone();
+            let batch;
+            (follow, batch) = self
+                .compare(move || {
+                    let b = follow.batch(&supported)?;
+                    Ok((follow, b))
+                })
+                .await?;
+            if let Some(plan) = batch {
                 follow = self.offer(port, plan, &mut progress).await?;
                 continue;
             }
@@ -211,7 +237,13 @@ impl Session {
                     return Err(Abort::Protocol);
                 }
             }
-            let page = plan.page().map_err(|e| self.failure(e))?;
+            let page;
+            (plan, page) = self
+                .compare(move || {
+                    let p = plan.page()?;
+                    Ok((plan, p))
+                })
+                .await?;
             let exact = matches!(
                 page,
                 Body::Page {
@@ -226,10 +258,15 @@ impl Session {
                 None
             };
             for i in 0..(WINDOW / PART) as u64 {
-                let Some(part) = plan
-                    .part(selection.as_ref(), i)
-                    .map_err(|e| self.failure(e))?
-                else {
+                let selected = selection.clone();
+                let piece;
+                (plan, piece) = self
+                    .compare(move || {
+                        let p = plan.part(selected.as_ref(), i)?;
+                        Ok((plan, p))
+                    })
+                    .await?;
+                let Some(part) = piece else {
                     break;
                 };
                 port.send(part, None).await?;
@@ -260,18 +297,31 @@ impl Session {
         supported: Bytes,
         mut progress: Progress,
     ) -> Result<()> {
-        let (mut receiver, diff) = Receiver::start(cut, &peer).map_err(|e| self.failure(e))?;
+        let (mut receiver, diff) = self.compare(move || Receiver::start(cut, &peer)).await?;
         if let Some(diff) = diff {
             port.send(diff, Some(m)).await?
         }
         loop {
             let (m, b) = port.recv().await;
             if matches!(b, Body::Boundary { .. }) {
-                port.send(receiver.boundary(&b).map_err(|e| self.failure(e))?, Some(m))
+                let hint;
+                (receiver, hint) = self
+                    .compare(move || {
+                        let h = receiver.boundary(&b)?;
+                        Ok((receiver, h))
+                    })
                     .await?;
+                port.send(hint, Some(m)).await?;
                 break;
             }
-            if let Some(answer) = receiver.answer(&b).map_err(|e| self.failure(e))? {
+            let answer;
+            (receiver, answer) = self
+                .compare(move || {
+                    let a = receiver.answer(&b)?;
+                    Ok((receiver, a))
+                })
+                .await?;
+            if let Some(answer) = answer {
                 port.send(answer, Some(m)).await?
             }
         }
@@ -323,11 +373,11 @@ impl Session {
                 return Err(Abort::Protocol);
             };
             port.release(&self.pool);
-            let head_gap = initial
-                .take()
-                .map(|r| r.head_gap())
-                .transpose()
-                .map_err(|e| self.failure(e))?;
+            let head_gap = if let Some(r) = initial.take() {
+                Some(self.compare(move || r.head_gap()).await?)
+            } else {
+                None
+            };
             let reply = if progress.gap {
                 Body::Incomplete {
                     position: position.clone(),

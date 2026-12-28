@@ -148,6 +148,7 @@ impl Host {
         (
             Session {
                 retry: self.retry.clone(),
+                comparison: self.comparison.clone(),
                 binding: Binding::fixture(n),
                 local,
                 queue: self.worker.queue.clone(),
@@ -300,6 +301,7 @@ struct Host {
     worker: Worker,
     files: super::scratch::Files,
     places: super::places::Places,
+    comparison: super::comparison::Comparison,
     retry: Rc<super::session::Retry>,
     reader: Reader,
     dir: tempfile::TempDir,
@@ -365,6 +367,7 @@ impl Host {
             worker,
             files,
             places: super::places::Places::new(6),
+            comparison: super::comparison::Comparison::start(6).unwrap(),
             retry: Default::default(),
             reader,
             dir,

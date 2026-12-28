@@ -75,6 +75,7 @@ pub(super) enum Job {
         reader: Option<u64>,
     },
     FolderFailed(StoreError),
+    StoreFailed(StoreError),
     RequestStatus(u64, Ticket, RequestStatus),
     RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
@@ -116,6 +117,9 @@ pub(super) struct Queue {
     pub hooks: Arc<dyn Hooks>,
 }
 impl Queue {
+    pub fn failure_sender(&self) -> mpsc::Sender<Job> {
+        self.tx.clone()
+    }
     pub fn send(&self, job: Job) {
         // Register precedes every job. Retire it only after Closed AND the
         // last queued write. Thus zero covers running jobs and the mpsc gap.
@@ -666,7 +670,7 @@ impl Writer {
                     }
                 }
             }
-            Job::FolderFailed(error) => {
+            Job::FolderFailed(error) | Job::StoreFailed(error) => {
                 if !self.closing && self.failure.is_none() {
                     self.fail(error);
                     self.stop_for_failure();
