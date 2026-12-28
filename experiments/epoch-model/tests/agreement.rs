@@ -1,0 +1,229 @@
+use deve_crdt::{
+    ControlState, UndoneOp,
+    testkit::UndoTextModel,
+    text::{ReferenceText, TextReplica, VisibleChar},
+    tree::{MoveTree, TreeEntry, TreeReplica},
+};
+use deve_model::{
+    ActorId, CharId, Frontier, IntentId, IntentKey, NodeId, NodeKind, NodeRef, OpId, TextEvent,
+    TextOp, TreeEvent, TreeMove, TreeOp,
+};
+use epoch_model::{Kind::*, replay::Hot, *};
+
+fn id(i: Id) -> OpId {
+    OpId::from_u64(i as u64 + 1)
+}
+fn actor(i: u8) -> ActorId {
+    ActorId::from_u64(i.into())
+}
+fn key(a: u8, k: u8) -> IntentKey {
+    IntentKey {
+        author: actor(a),
+        intent: IntentId::from_u64(k.into()),
+    }
+}
+fn node(i: Id) -> NodeId {
+    if i == ROOT {
+        NodeId::ROOT
+    } else {
+        NodeId(id(i).0)
+    }
+}
+fn targets(s: Set) -> Vec<OpId> {
+    ids(s).map(id).collect()
+}
+
+fn check(log: &[Op], h: &Hot) {
+    let mut a = ReferenceText::default();
+    let mut b = UndoTextModel::default();
+    let mut tree = MoveTree::default();
+    for (i, o) in log.iter().enumerate() {
+        let parents = ids(o.parents).map(id).collect::<Frontier>();
+        let IntentKey { author, intent } = key(o.author, o.intent);
+        if o.dag == Dag::Tree {
+            let op = match o.kind {
+                Move(n, p, t) => TreeOp::Move(TreeMove {
+                    child: n.map_or(NodeRef::New(NodeKind::Dir), |x| NodeRef::Existing(node(x))),
+                    new_parent: node(p),
+                    name: t.into(),
+                }),
+                Undo(a, k) => TreeOp::Undo { target: key(a, k) },
+                Revert(s) => TreeOp::Revert {
+                    targets: targets(s),
+                },
+                _ => unreachable!(),
+            };
+            tree.apply(&TreeEvent {
+                id: id(i),
+                parents,
+                author,
+                intent,
+                op,
+            })
+            .unwrap();
+        } else {
+            let op = match o.kind {
+                Ins(p, s) => TextOp::Insert {
+                    pos: p as u32,
+                    text: s.into(),
+                },
+                Del(p, n) => TextOp::Delete {
+                    pos: p as u32,
+                    len: n as u32,
+                },
+                Undo(a, k) => TextOp::Undo { target: key(a, k) },
+                Revert(s) => TextOp::Revert {
+                    targets: targets(s),
+                },
+                _ => unreachable!(),
+            };
+            let e = TextEvent {
+                id: id(i),
+                text_parents: parents,
+                auth_deps: Frontier::root(),
+                author,
+                intent,
+                op,
+            };
+            a.apply(&e).unwrap();
+            b.apply(&e).unwrap();
+        }
+    }
+    let full = judge::observe(log, h.all, h.all, 0);
+    assert_eq!(h.observe(h.all, 0), full, "{log:?}");
+    let v = full.main;
+    let undone = |d| {
+        v.undone
+            .iter()
+            .filter(|(i, _)| log[**i].dag == d)
+            .map(|(&i, &s)| UndoneOp {
+                op: id(i),
+                covered_by: targets(s),
+            })
+            .collect::<Vec<_>>()
+    };
+    let control = |d| {
+        v.controls
+            .iter()
+            .filter(|(i, _)| log[**i].dag == d)
+            .map(|(&i, &(a, s))| ControlState {
+                id: id(i),
+                author: actor(a),
+                effective_on: targets(s),
+            })
+            .collect::<Vec<_>>()
+    };
+    let visible: Vec<_> = v
+        .text
+        .iter()
+        .map(|&((i, k), value, a)| VisibleChar {
+            id: CharId {
+                op: id(i),
+                offset: k as u32,
+            },
+            value,
+            author: actor(a),
+        })
+        .collect();
+    for (chars, u, c) in [
+        (a.visible(), a.undone(), a.control()),
+        (b.visible(), b.undone(), b.control()),
+    ] {
+        assert_eq!(visible, chars, "{log:?}");
+        assert_eq!(undone(Dag::Text), u);
+        assert_eq!(control(Dag::Text), c);
+    }
+    assert_eq!(
+        tree.nodes(),
+        v.tree
+            .into_iter()
+            .map(|(i, (p, n))| (
+                node(i),
+                TreeEntry {
+                    parent: node(p),
+                    name: n.into()
+                }
+            ))
+            .collect()
+    );
+    assert_eq!(tree.undone(), undone(Dag::Tree));
+    assert_eq!(tree.control(), control(Dag::Tree));
+}
+
+#[test]
+fn v1() {
+    // Exhaust every parent subset for three steps and a fixed alphabet.
+    let mut seen = 0;
+    for tree in [false, true] {
+        let mut layer = vec![(vec![], Hot::default())];
+        for _ in 0..3 {
+            let mut next = vec![];
+            for (log, h) in layer {
+                for p in 0..=h.all {
+                    let mut actions = if tree {
+                        vec![
+                            Move(None, ROOT, "a"),
+                            Move(Some(0), ROOT, "b"),
+                            Move(Some(0), 1, "c"),
+                            Move(Some(1), 0, "d"),
+                        ]
+                    } else {
+                        vec![Ins(0, "aλ"), Ins(1, "b"), Del(0, 1), Ins(2, "c")]
+                    };
+                    actions.extend([Undo(1, 1), Revert(bit(1))]);
+                    for kind in actions {
+                        let mut o = Op::new(kind, p);
+                        if tree {
+                            o = o.tree()
+                        }
+                        if log.len() == 2 {
+                            o = o.by(2, 1)
+                        }
+                        let mut copy = h.clone();
+                        if copy.push(o).is_ok() {
+                            let mut l = log.clone();
+                            l.push(o);
+                            check(&l, &copy);
+                            seen += 1;
+                            assert!(seen < 4000 && next.len() < 4000);
+                            next.push((l, copy));
+                        }
+                    }
+                }
+            }
+            layer = next;
+        }
+    }
+    println!("v1 agreement: {seen} valid nonempty prefixes");
+}
+#[test]
+fn skipped_move_and_competing_reverts() {
+    let mut h = Hot::default();
+    let mut log = vec![];
+    for o in [
+        Op::new(Move(None, ROOT, "p"), 0),
+        Op::new(Move(None, ROOT, "q"), 0),
+        Op::new(Move(Some(0), 1, "p"), 3).by(1, 2),
+        Op::new(Move(Some(1), 0, "q"), 3),
+        Op::new(Undo(1, 2), 12).tree().by(2, 1),
+        Op::new(Revert(16), 16).tree(),
+        Op::new(Revert(16), 16).tree(),
+        Op::new(Revert(32), 96).tree(),
+    ] {
+        h.push(o).unwrap();
+        log.push(o);
+        check(&log, &h)
+    }
+}
+#[test]
+fn oracle_detects_corruption() {
+    let log = [Op::new(Ins(0, "ab"), 0), Op::new(Del(0, 1), 1)];
+    let mut h = Hot::default();
+    for o in log {
+        h.push(o).unwrap();
+    }
+    let expected = judge::observe(&log, 3, 3, 0);
+    assert_eq!(h.observe(3, 0), expected);
+    h.rows.get_mut(&1).unwrap().targets.clear();
+    assert_ne!(h.observe(3, 0), expected);
+}
