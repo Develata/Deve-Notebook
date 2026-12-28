@@ -147,8 +147,9 @@ from the same open instance. Following validates whole commits before filtering.
 Scratch supplies append-only runs and membership by handle. The host owns private
 temporary files and verifies each block before use. Charge memory and disk before
 growth, including both merge inputs and output, until drop deletes storage.
-Exhaustion, damaged scratch and cancellation discard the attempt. Exhaustion gives Limit, missing or
-damaged blocks give Reset. Only ledger errors return through the reader gate. No scratch survives as a cursor.
+Discard the attempt on cancellation, exhaustion (Limit), or a missing or
+damaged block (Reset). Only ledger errors return through the reader gate.
+No scratch survives as a cursor.
 Runs, sets and halves latch the first failure. Return its abort class on
 later calls, even if a failed merge has consumed one of the runs.
 
@@ -160,8 +161,9 @@ file from interruption before the marker. Keep unreadable and foreign entries.
 The directory serializes free-space checks at file and block growth with the
 host's floor (supplied in 5-4). Use one MemoryShare per host including writer
 reservations, one Scratch per follower with independent disk and cancellation
-for both directions and their Witness sets. Each witness replaces its set on the first ID of a new plan and releases the final set on drop. A run charges
-72 bytes per allocated memory slot, including the old allocation during growth.
+for both directions and their Witness sets. Each witness replaces
+its set on the first ID of a new plan and releases the final set on drop.
+A run charges 72 bytes per allocated memory slot, including the old allocation during growth.
 Files charge 104 bytes per record plus a 32-byte marker, rounded up to 4 KiB
 per file. A SHA-256 check binds each record to its random file ID and offset.
 Binary merges keep one sorted run per occupied size class. A set lookup needs
@@ -190,4 +192,5 @@ Follow reads at most 256 admission headers per snapshot and revalidates the
 whole row fingerprint on every slice. A concurrent eviction invalidates the
 attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows
 the ledger frame because S1 keeps no separate length. Only part copies data.
-Offers::follow requires an emitted End and consumes the plan. Keep Follow and wait for the checked reply before calling batch.
+Offers::follow requires an emitted End and consumes the plan. Keep Follow
+and wait for the checked reply before calling batch.

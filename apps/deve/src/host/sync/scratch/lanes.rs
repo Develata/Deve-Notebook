@@ -229,15 +229,15 @@ fn many_documents(n: usize, share: usize) {
             text.target = Target::Doc(NodeId(doc.0));
             text.auth_deps = [doc].into();
             let mut root = make(text, 1);
-            for j in 0..depth {
+            let edits = if i < changed { depth } else { 0 };
+            for j in 0..edits {
                 let mut edit = w.get("tX").op.clone();
                 edit.target = Target::Doc(NodeId(doc.0));
                 edit.parents = [root].into();
                 root = make(edit, 2 + j as u64);
             }
-            let base = frames.len() - depth - 2;
-            let end = if i < changed { base + 2 } else { frames.len() };
-            shared.extend(base..end);
+            let base = frames.len() - edits - 2;
+            shared.extend(base..base + 2);
         }
         let kept = shared
             .iter()
@@ -295,7 +295,7 @@ fn many_documents(n: usize, share: usize) {
     let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
     let mut reply = rx.answer(&wire.send(dir, None)).unwrap();
     let mut hint = None;
-    let total = n * (2 + depth) + 1;
+    let total = n * 2 + missing + 1;
     for _ in 0..=total {
         let msg = wire.send(tx.advance(reply.as_ref()).unwrap(), None);
         if let Body::Boundary { probes, .. } = msg {

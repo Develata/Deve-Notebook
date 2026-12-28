@@ -103,7 +103,10 @@ impl Run {
                 if k[1] as usize != g {
                     break;
                 }
-                let end = self.range(k)?.end;
+                let mut end = index + 1;
+                while end < self.len && target(self.get(end)?) == k {
+                    end += 1;
+                }
                 digest.target(&k, (end - index) as u64);
                 for i in index..end {
                     digest.heads(&[name(self.get(i)?)])

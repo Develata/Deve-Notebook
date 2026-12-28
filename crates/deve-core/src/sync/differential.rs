@@ -294,13 +294,11 @@ fn one_way(
     let scan = x.scan(&diff).unwrap();
     assert_eq!((walk.len, scan.len), (d.len(), d.len()));
     let mut last = None;
-    for i in 0..walk.len {
+    assert_eq!(walk.len, reference.residual.len());
+    for (i, &(height, id)) in reference.residual.iter().enumerate() {
         let (p, q) = (walk.get(i).unwrap(), scan.get(i).unwrap());
         assert_eq!(p, q);
-        assert_eq!(
-            p,
-            source::ordered(reference.residual[i].0, reference.residual[i].1)
-        );
+        assert_eq!(p, source::ordered(height, id));
         assert!(d.contains(&source::vertex(p)) && last < Some(p));
         last = Some(p);
     }
@@ -334,7 +332,7 @@ fn one_way(
     let mut done = false;
     for _ in 0..rows.len() + 4 {
         let mut ended = false;
-        for _ in 0..=offers.slots.len {
+        for _ in 0..=rows.len() {
             grow(a, b, r);
             let p = offers.page().unwrap();
             let Body::Page { slots, mode, .. } = &p else {

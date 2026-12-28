@@ -171,7 +171,12 @@ mod tests {
         row.extend(0u32.to_be_bytes());
         a.test_edit_raw_row("delivery", &1u64.to_be_bytes(), Some(&row))
             .unwrap();
-        // The row's own prefix is the tip's too, so only the recomputation sees it.
+        // The tip comparison can also catch this. Require rejection
+        // before any admission is exposed, even on the last row.
+        let row = reader
+            .at_cut(|v| v.visit_commit(start.at, 0, |_, _, _| panic!("exposed invalid row")))
+            .unwrap();
+        assert!(row.is_err());
         assert!(matches!(start.batch(&v), Err(Error::Reset)), "row");
     }
 }

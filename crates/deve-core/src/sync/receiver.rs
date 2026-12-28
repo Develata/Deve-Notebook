@@ -66,14 +66,13 @@ impl Receiver {
             .transpose()?;
         let mut seen = IdSet::new(&cut.pool);
         let mut common = cut.pool.run();
-        let mut directory = cut.pool.run();
+        let directory = cut.pool.run();
         if let Some(m) = &diff {
             for i in 0..cut.heads.len {
                 let b = cut.heads.get(i)?;
                 if !bit(m, b[1] as usize) {
                     seen.add(named(name(b)))?;
                     common.push(b)?;
-                    directory.push(b)?;
                 }
             }
         }
@@ -237,11 +236,13 @@ impl Receiver {
         }
         if let Some(d) = self.digests.take() {
             // Inferred and listed groups are each ordered but interleaved.
-            let mut sorted = IdSet::new(&self.cut.pool);
-            for i in 0..self.heads.len {
-                sorted.add(self.heads.get(i)?)?
+            let mut inferred = self.cut.pool.run();
+            for i in 0..self.common.len {
+                inferred.push(self.common.get(i)?)?;
             }
-            if sorted.sorted()?.groups()?.iter().map(|p| p.0).ne(d) {
+            let listed = std::mem::replace(&mut self.heads, self.cut.pool.run());
+            self.heads = inferred.merge(listed)?;
+            if self.heads.groups()?.iter().map(|p| p.0).ne(d) {
                 return Err(Error::Invalid);
             }
         }

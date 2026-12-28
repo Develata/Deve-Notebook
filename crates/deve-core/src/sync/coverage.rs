@@ -442,3 +442,33 @@ fn scan_cannot_accept_a_short_prefix() {
     a.test_remove_log(w.get("t0").op.target, 0).unwrap();
     assert!(matches!(x.scan(&diff), Err(Error::Store(_))));
 }
+
+#[test]
+fn equal_boundary_is_one_pass() {
+    let (_d, mut a) = create(Default::default());
+    load(&mut a, &base(&World::build(), 300));
+    let steps = Arc::new(AtomicUsize::new(0));
+    let s = Scratch::new(0, 1 << 26, Counting(steps.clone(), Arc::new(|_| {})));
+    let x = Arc::new(Frozen::capture(&a.reader(), &s).unwrap());
+    let (mut rx, _) = Receiver::start(x.clone(), &x.cut()).unwrap();
+    rx.answer(&Body::Dir {
+        targets: 0,
+        heads: 0,
+    })
+    .unwrap();
+    steps.store(0, SeqCst);
+    rx.boundary(&Body::Boundary {
+        rounds: 0,
+        probes: 0,
+    })
+    .unwrap();
+    let accesses = steps.load(SeqCst);
+    assert!(accesses <= 8 * x.heads.len + 256, "{accesses}");
+    // A capture holds the sorted levels, a merge destination and a
+    // growing copy. Each is bounded by one rounded directory.
+    let room = Scratch::new(4 << 20, 0, Memory);
+    let cut = Frozen::capture(&a.reader(), &room).unwrap();
+    let rounded = cut.heads.len.next_power_of_two() * size_of::<Block>();
+    assert_eq!(room.usage().0, rounded);
+    assert!(room.usage().2 <= 3 * rounded);
+}
