@@ -4,7 +4,12 @@ use epoch_model::search::promise::*;
 fn before_and_after_installation() {
     let result = small();
     println!("{result:?}");
-    assert!(result.smaller > 0 && result.recuts > result.smaller);
+    let c = result.count;
+    assert_eq!((c.prefixes, c.deliveries, c.leaves), (3226, 9378, 3076));
+    assert_eq!(
+        (result.smaller, result.recuts, result.views),
+        (1788, 3076, 17226)
+    );
 }
 
 #[test]

@@ -143,19 +143,20 @@ pub struct Small {
 
 pub fn small() -> Small {
     let mut out = Small::default();
-    for key in [1, 2] {
+    let mut reverts = 0;
+    for (second, key) in [(Ins(1, "b"), 1), (Ins(1, "b"), 2), (Undo(1, 1), 1)] {
         for extra in [None, Some(Ins(1, "z")), Some(Undo(1, key))] {
             let mut start = pair(Trace::new(Rule::Promise));
             start.push(Op::new(Ins(0, "a"), 0));
-            start.push(Op::new(Ins(1, "b"), 1).by(1, key));
+            start.push(Op::new(second, 1).by(1, key));
             let mut issuer = begin(&mut start);
             if let Some(kind) = extra {
                 let parents = if kind.control() { 2 } else { 1 };
                 let late = Op::new(kind, parents).by(2, 3);
                 assert_eq!(start.offer(late), New(Pending));
                 assert_eq!(issuer.receive(2, late.into()), New(Applied));
-                if key == 1 && kind.control() {
-                    // The old Undo covers both a and b. No start survives.
+                if (key == 1 && kind.control()) || second.control() {
+                    // An exterior Undo reaches a even after retreat.
                     assert!(Decision::issue(&issuer, 3, 3).is_none());
                     continue;
                 }
@@ -166,7 +167,12 @@ pub fn small() -> Small {
                 let mut mid = start.clone();
                 out.count.edge();
                 out.count.visit();
-                if mid.offer(a) != New(Applied) {
+                let reply = mid.offer(a);
+                if matches!(a.kind, Revert(_)) && a.parents & 2 != 0 {
+                    assert_eq!(reply, New(Pending));
+                    reverts += 1;
+                }
+                if reply != New(Applied) {
                     continue;
                 }
                 for b in extensions(&mid) {
@@ -194,6 +200,7 @@ pub fn small() -> Small {
             }
         }
     }
+    assert_eq!(reverts, 2);
     out
 }
 

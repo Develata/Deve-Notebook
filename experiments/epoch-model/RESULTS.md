@@ -284,12 +284,13 @@ nice -n 10 gtimeout -k 5s 520s cargo run --locked -q --manifest-path "$p" --bin 
 
 ### Comparing deliveries across the switch
 
-* Start with a → b of one author, same or distinct intents. Another answer adds nothing, a fork after a, or an undo of b. Same-intent undo covers both and refuses progress.
+* Start with one author's a → b (same or distinct intents) or a → Undo(a). Another answer adds nothing, a fork after a, or an undo of the second event's intent key.
+  An undo covering both inserts, or a forced retreat crossing the existing Undo, prevents progress. Check both direct and redundant parent Reverts of the initial Undo wait.
   For each other case try two more actions on all direct parent subsets, stale and redundant included. Continue only an admitted first action.
   Offer c at every gap, unit deletes at every position, Undo of any of three intents, or a singleton Revert where the base has a control.
   The first action in this alphabet can only admit an insert or delete. Revert chains and mixed targets use dedicated tests.
   Compare immediate submission before issue with reversed delivery after installation. Compare all retained R-closed views after those actions.
-  **3,110 forward prefixes, 9,070 offers, 2,980 pairs including 1,788 retreats, 16,994 retained views** (cap 200,000), **2,980 second cuts**.
+  **3,226 forward prefixes, 9,378 offers, 3,076 pairs including 1,788 retreats, 17,226 retained views** (cap 200,000), **3,076 second cuts**.
 * For each of two and three grant slots install twice, revoking the first grant at the second start. Permute a portable insert and its child delete, a breaking undo, an excluded insert,
   a grant depending on the breaking undo and an aware undo of the portable insert. 1,957 prefixes, 1,956 offers and 720 orders each. Assert exact outcomes including immediate duplicates.
 * Seeds 1–2 in the suite and 1–128 in the long run start with three grants, two text operations and a tree creation.

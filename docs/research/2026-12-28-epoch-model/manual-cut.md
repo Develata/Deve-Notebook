@@ -17,10 +17,11 @@ Fix one repository, one MAIN document d and a finite acyclic set of admitted eve
 For each event o, L(o) is its strict past via parents and authorization dependencies, R(o) via parents alone. Closure includes the seeds. Heads are maximal elements in the specified order.
 A ledger version W is L-closed. T(W) consists of all d text events in W. A text version is an R-closed subset. A frontier denotes the closure of its heads.
 Use [B5 §B](../../work/1b-b5.md) and [Undo §§1–5](../../work/1b-undo.md). Keep tree, grants, other documents and their histories intact. One document creation is implicit in the model.
+The text primaries are Insert and Delete. Text controls are Undo and Revert. Tree moves and their controls use a separate replay DAG. The cut freezes only d.
 For every control u, H(u) is the union of the text starts named by decisions in L(u). This is fixed on admission, monotone along dependencies.
 Undo reaches exactly the primaries in R(u) with its target (author, intent) outside H(u). Revert reaches the union of its targets' reaches less H(u).
 Require nonempty reach, and check type, DAG, past, author and inherited permission of **every** target, including frozen ones. A different author requires undo-any.
-For each reached primary independently, a control is effective unless an effective Revert for that primary targets it. Any effective covering Undo disables that primary.
+For each reached primary independently, a control is effective iff no effective Revert for that primary targets it. Any effective covering Undo disables that primary.
 
 Let B be the previous start (initially ∅). For a requested text version X in T(W), seek the greatest C with B ⊊ C ⊆ X satisfying
 * C is R-closed and ∀o ∈ T(W) ∖ C, C ⊆ R(o). This is [Eg-walker §3.5](https://arxiv.org/pdf/2409.14252#page=8) criticality in the replay order.
@@ -47,12 +48,13 @@ For a → {x,y} → m → n, asking for {a,x} permits {a} in the union. Both hea
 5. W releases covered copies. After M retain W. Outside W require C ⊆ R for d text. For an unaware submission apply step 3 at C with the revocations in W.
    For one seeing M apply ordinary validity including H, grant and anchor checks. Thus C is a floor even for admitted unaware controls. Never silently reinterpret an old mixed undo with a new mask.
    An aware mixed undo reaches only the live part. A Revert only of frozen controls fails. A new original seeing M must name a version covering C. An alias must name the same original frontier and branch in its own past.
-   Old off-base input can yield unverified recovery (Pending) even for a delete out of range. An in-range-base invalid delete still gets Range. A copy failure precedes deduplication. Descendants stay out through both edge kinds.
+   Old off-base input can yield unverified recovery (Pending) even for a delete out of range. An otherwise eligible out-of-range delete still gets Range. A copy failure precedes deduplication. Descendants stay out through both edge kinds.
 6. Before each switch check current issuance, complete W, local report coverage, all extra admissions, start, side data and reloaded tail. Switch atomically.
    Before each trim recheck roots, reader generation, pins, unreferenced storage and absence of any sibling decision. Stop on a fork. Never let a later winner erase evidence.
 
 **What can be known.** No signed v1 body dates itself relative to a promise. The same bytes can be delayed from before or made after it. Even an admission report need not distinguish who made an event when.
-With honest complete rosters one may infer pre-promise origin of a violating input from the promises themselves. A dishonest or excluded signer defeats this inference.
+If every possible origin participates, keeps a single durable promise and always signs new text over C₀ afterwards, missing C₀ implies creation before that origin's promise.
+This inference fails with exclusion, a dishonest key or a restored generation. Even a compliant user editing from a stale external base must pass the explicit check.
 The useful bit is irrevocable inclusion of this ID and its dependencies in this attempt's W. The model waits for M. Earlier release needs an authenticated inclusion witness in a report the issuer cannot omit.
 A signed per-origin prefix would also need non-forking sequence assignment, binding of IDs to slots and a promise watermark. A bare counter, a relay's word or a local arrival time cannot certify it.
 * In a star a trusted common durable intake can serialize the boundary and hold the content once. Every client still confirms settlement and the signing restriction.
@@ -60,20 +62,24 @@ A signed per-origin prefix would also need non-forking sequence assignment, bind
   [Sync §§1,7](../../work/5-sync.md) positions belong to one source and generation. Done may include parked copies. Bloom proves no absence.
 
 **A stuck attempt costs more than undo.** Ordinary edits on the current frontier need no reply. Old-base writes, mixed-intent controls, old names, activation and pending dependents can wait. Keep originals, reports and growing queues.
-Only a durable mutually exclusive cancellation by the issuance authority frees a promise. Retry pending work against the installed floor. A crash recovers that record. A timeout cannot distinguish a lost issuer from a delayed M.
+Before installation only a durable cancellation mutually exclusive with issue frees a promise. Retry pending work against the installed floor. A crash recovers that record. A timeout cannot distinguish a lost issuer from a delayed M.
 A successor needs the same intact exclusive record and authority. Otherwise retain restrictions indefinitely. A stale restore needs external freshness and reconciliation before signing or serving current reads.
 The [earlier Manual fallback](../../../experiments/epoch-model/src/manual.rs) fences publication until resolution and requires M in new text's L. Use it where selective checks cannot be enforced, or refuse. No general typing pause is needed under the stated assumptions.
 
 ## Why retreat works · plausible_but_unaccepted
 
 Assume trustworthy issuance, authentic closed evidence, honest continuing gates, no rollback, known rules, atomic storage, adequate capacity and no unresolved pin or fork.
-For **every** C ⊆ C₀ satisfying both tests in W and every event admitted outside W after the promise, C ⊆ C₀ ⊆ R(o) for text. Its fixed control reach misses C by inclusion.
-The same containment works for named versions. Restrictions on blocked grants do not shrink with the text. Controls in W, including any in C₀ ∖ C, require a fresh crossing test at C.
+Fix **any** C ⊆ C₀ passing both tests in W. If C ⊈ R(o), then C₀ ⊈ R(o), so the same pre-promise evidence would suffice for the original condition (b).
+Under the repaired rule, for every d text event o admitted outside W between the local promise and installation, C ⊆ C₀ ⊆ R(o). For every such control u, reach(u) ∩ C ⊆ reach(u) ∩ C₀ = ∅.
+Use no provisional mask. Each Undo includes every matching primary of a reused intent in its replay past outside its own H. Follow every Revert chain and apply the fixed horizon at each step.
+Adding C to the mask therefore removes no reached primary. The same containment applies to newly named original versions. The final blocked grants were already blocked in the promise.
+Controls in W, including any in C₀ ∖ C, require a fresh crossing test at C.
 Criticality alone does not imply this. With a then Undo(a) inside C₀, {a} is critical but the undo crosses it. Promise tests cannot certify omitted reports.
 No second ballot is needed for a retreat within the authorized interval. Demanding one can prevent issue after the last participant hands over its report and disconnects.
-Every admission seen by an honest participant before promising lies in W. Every later one is covered or passes those checks. No protected admission is withdrawn by the switch.
+Every admission seen by an honest participant before promising lies in W. Until installation every later one is covered or passes those checks. No protected admission is withdrawn by the switch.
 Even one lying ordinary signer cannot force a crossing through an honest gate. Before the receiver promises its own report protects the input. Afterwards uncertified violations wait.
 The liar can withhold its private work, obstruct completion or still make permitted edits. Honest replicas agree at equal admitted inputs and decisions. There is no protection against lying custody, reads or issuance.
+On a second attempt use the installed B, fresh answers and the old H of each control. A delayed old answer must never satisfy the new roster. Serialize comparable requests too. Return the installed start for a request it already covers.
 
 Compare full and pruned copies after **any** successful switch, for every finite continuation, delivery order and prefix under the same rules, retry schedule, evidence, side inventory and resource outcomes.
 Compare delivery replies and Obs, including ordered (insert ID, offset, value, author), tree, control authors and effective reaching pairs, undoers, names, waiting and late inventories.
@@ -101,6 +107,7 @@ The searches separate protocol and replay. No refinement proof to real storage, 
 Keep the Manual validation and audit facts wherever needed. The [smaller image](../../../experiments/epoch-model/src/promise/start.rs) represents some by their inputs.
 For each old MAIN text ID retain both direct edge lists, rules version, author and one of primary intent, Undo target key, Revert targets.
 Keep visible cells in order with original IDs, offsets and values. Look up their authors in that map. Keep authenticated decisions, other frames, request records, aggregate capacity counters and protected views.
+The issuer attests discarded facts. A new member cannot independently reverify erased originals. A commitment binds the image held separately. The eligible history listing starts above C.
 Recompute closures, heights, levels, reach and frozen pairs on verified rebuild. Index them for use. Old positions, deleted values, old signatures and primary insert/delete distinction are unnecessary for these observations.
 Retain the richer Manual rows or block if a consumer needs more. Under v1 keep every original. This study assumes separate per-repository authority to forget under D6/D15/D30/D31.
 
@@ -178,7 +185,7 @@ Reusable pages need not shrink a file. Budget workspace and downtime, drain tran
 ## Old cases rerun
 
 H refers to [the study](README.md), R1/R2, T and D to the [four reviews and original fixtures](../../../experiments/epoch-model/RESULTS.md#crosswalk-from-the-four-reviews).
-These are rerun fixtures for Manual or the earlier rules. See RESULTS for the additional Promise runs. A rerun of a shared check is not a second implementation.
+These are rerun fixtures for Manual or the earlier rules. See RESULTS for the additional Promise runs. The shared checks have one implementation.
 
 | Case | Manual outcome and evidence |
 |---|---|
