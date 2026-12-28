@@ -12,9 +12,17 @@ mod settle;
 mod signals;
 pub(crate) mod size;
 mod stream;
-/// Disposable comparison storage.
+/// Peer attempts, host turns and disposable comparison storage.
+#[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
 pub mod sync {
+    mod comparison;
+    #[cfg(all(test, feature = "testkit"))]
+    mod harness;
+    mod intake;
+    mod places;
+    pub(super) mod resources;
     pub mod scratch;
+    mod session;
 }
 #[cfg(test)]
 #[path = "../../tests/common/grant.rs"]

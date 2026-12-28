@@ -701,9 +701,9 @@ sync_join planned
 sync_load planned
 sync_places planned
 sync_resume planned
-sync_rotation planned
-sync_scratch planned
-sync_session planned
+sync_rotation required
+sync_scratch required
+sync_session required
 sync_tls planned
 sync_upgrade planned
 sync_wire required

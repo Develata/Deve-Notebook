@@ -9763,9 +9763,13 @@ due = "5-4"
 spec = "docs/work/5.md#What changes in Phase 2"
 quote = "A continuously runnable local front with reply room sees at most one sync visit including one in progress"
 covers = ["A5", "writer-rotation"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve", test = "host::engine::tests::sync_rotation_arrival_during_visit" },
+  { binary = "deve", test = "host::engine::turns::one_marker_for_ready_peers" },
+  { binary = "deve", test = "host::sync::harness::consumed_prefix_publishes_only_admissions" },
+]
 
 [[flows]]
 id = "sync_session"
@@ -9775,9 +9779,42 @@ due = "5-4"
 spec = "docs/work/5.md#After Open"
 quote = "Any deferral forces Incomplete through all later Ends on that lane."
 covers = ["A5", "Deferred", "Incomplete"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve", test = "host::sync::harness::gap_follows_and_recompares" },
+  { binary = "deve", test = "host::sync::harness::final_wake_in_both_directions" },
+  { binary = "deve", test = "host::sync::harness::faults::duplex_large_pages_release_before_receipt" },
+  { binary = "deve", test = "host::sync::harness::faults::cut_each_handoff" },
+  { binary = "deve", test = "host::sync::harness::faults::kill_writer_at_commit" },
+  { binary = "deve", test = "host::sync::harness::faults::mixed_histories_and_text" },
+  { binary = "deve", test = "host::sync::harness::faults::folder_save_while_following" },
+  { binary = "deve", test = "host::sync::harness::waiting_root_reoffer_and_local_delivery" },
+  { binary = "deve", test = "host::sync::harness::turns::stalled_merge_leaves_ping_and_other_follower_live" },
+  { binary = "deve", test = "host::log::comparison_hook_logs_and_returns" },
+  { binary = "deve", test = "host::sync::harness::turns::panic_is_local" },
+  { binary = "deve", test = "host::sync::harness::turns::store_failure_survives_cancellation" },
+  { binary = "deve", test = "host::sync::harness::turns::peer_terminal" },
+  { binary = "deve", test = "host::sync::harness::turns::seven_followers" },
+  { binary = "deve", test = "host::sync::harness::turns::last_credit_despite_pings" },
+  { binary = "deve", test = "host::sync::harness::turns::ready_or_queue" },
+  { binary = "deve", test = "host::sync::harness::turns::clean_pair_resets_backoff" },
+  { binary = "deve", test = "host::sync::harness::turns::reset_after_eviction" },
+  { binary = "deve", test = "host::sync::harness::turns::second_edit_at_every_moment" },
+  { binary = "deve", test = "host::sync::harness::turns::quiet_releases_sets_and_keeps_reading" },
+  { binary = "deve", test = "host::sync::harness::turns::cancelled_writer_keeps_ticket" },
+  { binary = "deve", test = "host::sync::harness::live::random_live" },
+  { binary = "deve", test = "host::sync::harness::live::ring_and_line" },
+  { binary = "deve", test = "host::sync::session::io::credit_during_loan" },
+  { binary = "deve", test = "host::sync::session::watch_precedes_capture" },
+  { binary = "deve", test = "host::sync::harness::paused_hello_deadline" },
+  { binary = "deve", test = "host::sync::harness::silent_follower_expires" },
+  { binary = "deve", test = "host::sync::places::fifo_rights_and_last_owner" },
+  { binary = "deve", test = "host::sync::places::late_close_and_idle_order" },
+  { binary = "deve", test = "host::sync::comparison::one_reader_thread" },
+  { binary = "deve", test = "host::sync::harness::two_cuts_and_reconnect" },
+  { binary = "deve", test = "host::sync::harness::uncertain_peer_commit_stops_every_lane" },
+]
 
 [[flows]]
 id = "sync_scratch"
@@ -9787,9 +9824,14 @@ due = "5-4"
 spec = "docs/work/5.md#Memory and disk"
 quote = "Each follower gets Z/6, no borrowing."
 covers = ["A1", "A5", "scratch"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "linux+macos"
+tests = [
+  { binary = "deve", test = "host::sync::harness::locked_sweep_and_exhaustion" },
+  { binary = "deve", test = "host::sync::harness::startup_never_sweeps_a_live_owner" },
+  { binary = "deve", test = "host::sync::scratch::tests::interrupted_create" },
+  { binary = "deve", test = "host::sync::scratch::sharing::floor_stops_creation" },
+]
 
 [[flows]]
 id = "serve_start"

@@ -182,6 +182,14 @@ pub struct Witness {
     ids: std::sync::Mutex<IdSet>,
 }
 impl Witness {
+    pub(super) fn following(pool: &Scratch) -> Self {
+        Self {
+            cut: Weak::new(),
+            pool: pool.clone(),
+            plan: None,
+            ids: std::sync::Mutex::new(IdSet::new(pool)),
+        }
+    }
     /// Share the follower's allowance with its comparison workers.
     pub fn new(cut: &Arc<Frozen>, pool: &Scratch) -> Self {
         Self {
@@ -224,7 +232,13 @@ impl deve_protocol::sync::Scratch for Witness {
 }
 
 #[cfg(test)]
+#[path = "../../../../../crates/deve-ledger/tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
 mod lanes;
+#[cfg(test)]
+#[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
+pub(super) mod support;
 
 fn storage(e: io::Error) -> Error {
     match e.kind() {
@@ -261,8 +275,18 @@ impl Checked {
             .into()
     }
 }
+// A single protocol page can merge many older runs.
+fn block_turn() {
+    thread_local! { static BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+    let next = (BLOCKS.get() + 1) % 256;
+    BLOCKS.set(next);
+    if next == 0 {
+        std::thread::yield_now();
+    }
+}
 impl Tape for Checked {
     fn append(&mut self, b: &Block) -> Result<(), Error> {
+        block_turn();
         let mut buf = [0; 104];
         buf[..72].copy_from_slice(b);
         buf[72..].copy_from_slice(&self.hash(self.next, b));
@@ -279,6 +303,7 @@ impl Tape for Checked {
         Ok(())
     }
     fn read(&self, i: usize) -> Result<Block, Error> {
+        block_turn();
         if i >= self.next {
             return Err(Error::Reset);
         }

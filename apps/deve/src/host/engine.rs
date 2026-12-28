@@ -52,7 +52,13 @@ impl Source {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
+#[path = "sync/turns.rs"]
+pub(super) mod turns;
+
 pub(super) enum Job {
+    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
+    Sync(turns::Visit),
     Register {
         conn: u64,
         tx: Sender,
@@ -71,6 +77,8 @@ pub(super) enum Job {
         reader: Option<u64>,
     },
     FolderFailed(StoreError),
+    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
+    StoreFailed(StoreError),
     RequestStatus(u64, Ticket, RequestStatus),
     RequestDetail(u64, Ticket, RequestDetail),
     Refuse(u64, Ticket, Error<'static>),
@@ -112,6 +120,10 @@ pub(super) struct Queue {
     pub hooks: Arc<dyn Hooks>,
 }
 impl Queue {
+    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
+    pub fn failure_sender(&self) -> mpsc::Sender<Job> {
+        self.tx.clone()
+    }
     pub fn send(&self, job: Job) {
         // Register precedes every job. Retire it only after Closed AND the
         // last queued write. Thus zero covers running jobs and the mpsc gap.
@@ -145,6 +157,7 @@ pub(super) struct Services {
 pub(super) type Opening = Result<Session, ErrorCode>;
 
 pub(super) struct Worker {
+    pub sync: Option<super::sync::resources::Resources>,
     pub queue: Queue,
     /// Carries the code of the cause that stops the host.
     pub stopped: oneshot::Receiver<&'static str>,
@@ -227,6 +240,7 @@ impl Worker {
                     log,
                     rx,
                     ring: VecDeque::new(),
+                    turns: Default::default(),
                     activity,
                     hooks,
                     stop: Some(stop),
@@ -255,6 +269,7 @@ impl Worker {
                 writer.failure.map_or(closed, Err)
             })?;
         Ok(Self {
+            sync: None,
             queue,
             stopped,
             binding,
@@ -340,6 +355,7 @@ struct Writer {
     host: SignerKey,
     rx: mpsc::Receiver<Job>,
     ring: VecDeque<Client>,
+    turns: turns::Turns,
     activity: Arc<Activity>,
     hooks: Arc<dyn Hooks>,
     stop: Option<oneshot::Sender<&'static str>>,
@@ -480,6 +496,32 @@ impl Writer {
             }
             self.advance_folder();
             self.retire();
+            if self.failure.is_some() || self.closing {
+                self.turns = Default::default();
+            } else if let Some(visit) = self.turns.next(
+                self.ring
+                    .iter()
+                    .filter(|c| !c.busy && !c.jobs.is_empty())
+                    .map(|c| c.conn),
+            ) {
+                if !visit.peer.cancelled() {
+                    let answer = (visit.work)(&mut self.engine);
+                    match answer {
+                        Ok(reply) => {
+                            self.publish();
+                            if self.failure.is_none() && !visit.peer.cancelled() {
+                                reply()
+                            }
+                        }
+                        Err(e) => self.fail(e),
+                    }
+                    if self.failure.is_some() {
+                        self.stop_for_failure()
+                    }
+                }
+                // Re-enter through the drain above before placing the marker.
+                continue;
+            }
             if let Some(i) = self.ring.iter().position(|c| !c.busy && !c.jobs.is_empty()) {
                 self.ring.rotate_left(i);
                 let mut client = self.ring.pop_front().unwrap();
@@ -634,7 +676,7 @@ impl Writer {
                     }
                 }
             }
-            Job::FolderFailed(error) => {
+            Job::FolderFailed(error) | Job::StoreFailed(error) => {
                 if !self.closing && self.failure.is_none() {
                     self.fail(error);
                     self.stop_for_failure();
@@ -655,6 +697,7 @@ impl Writer {
                 self.drain = Some(done);
                 self.halt(None);
             }
+            Job::Sync(v) => self.turns.push(v),
             Job::Shutdown => return false,
             // No job of this connection can be ahead of it.
             Job::Open(id, session) => {
