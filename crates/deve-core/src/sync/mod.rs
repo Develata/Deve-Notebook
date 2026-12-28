@@ -1,35 +1,49 @@
-//! In-process history comparison (Phase 5 §§1–6). No persistent peer cursor.
-//!
-//! Scratch is in memory. Each direction charges both cuts and all stages
-//! against the smaller allowance. Searches and plans keep their conservative
-//! reservations until dropped. Ledger membership has its own 32 MiB pool per
-//! read transaction (reach/map.rs). Original frames have a separate page cap.
-//!
-//! At 64 MiB, capture alone fits at most 34,950 single-head documents
-//! ((2^26 - 4096) / (1536 + 384)). Plan storage alone fits at most 104,851
-//! missing operations ((2^26 - 4096) / 640). The joint limit is lower. Even
-//! one repository chain to an empty peer fits at most 58,235 operations
-//! ((2^26 - 2×4096 - 384 - 8192 - 1280 - 4096) / (512 + 640)) after both
-//! captures, discovery and the plan header. These are arithmetic
-//! ceilings, not measured capacity. The entire plan precedes page one.
-//! If the job alone exceeds scratch, retrying cannot advance it. Implement disk
-//! spilling before using this on repositories that exceed the allowance.
-
+//! Peer comparison and transfer workers (Phase 5). The in-process oracle is test-only.
 use deve_ledger::store::{self, DeliveryPosition, Reader, StoreError};
-use deve_model::{Frontier, OpId, Target};
+#[cfg(test)]
+use deve_model::Frontier;
+use deve_model::{OpId, Target};
+mod follow;
+mod offers;
+pub use follow::Follow;
+pub use offers::{Offers, want};
+#[cfg(test)]
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
+#[cfg(test)]
+use std::sync::atomic::Ordering::Relaxed;
 
+mod frozen;
+mod receiver;
+mod source;
+pub use frozen::Frozen;
+pub use receiver::Receiver;
+pub use source::Source;
+#[cfg(test)]
+mod coverage;
+#[cfg(test)]
+mod differential;
+#[cfg(test)]
+mod halves;
+mod scratch;
+pub use scratch::{Block, IdSet, MemoryShare, Reservation, Scratch, Spill, Tape};
+#[cfg(test)]
 mod cut;
+#[cfg(test)]
 mod plan;
+#[cfg(test)]
 mod search;
+#[cfg(test)]
 pub use plan::{Mode, Page, Plan};
+#[cfg(test)]
 pub use search::Search;
+#[cfg(test)]
 mod suffix;
+#[cfg(test)]
 pub use cut::Cut;
+#[cfg(test)]
 pub use plan::exchange::{Done, States};
 
 #[cfg(test)]
@@ -55,8 +69,49 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+// Remember the first terminal outcome even for shared read methods.
+// Non-cloneable store errors reach the gate once. Later calls see a
+// stopped store, never a retry against partly consumed state.
+#[derive(Default)]
+struct Terminal(std::sync::OnceLock<Failure>);
+enum Failure {
+    Store,
+    Corrupt(&'static str),
+    Invalid,
+    Limit,
+    Reset,
+    Io(std::io::ErrorKind),
+}
+impl Terminal {
+    fn check(&self) -> Result<()> {
+        Err(match self.0.get() {
+            None => return Ok(()),
+            Some(Failure::Store) => Error::Store(StoreError::StoreStopped),
+            Some(Failure::Corrupt(why)) => Error::Store(StoreError::StoreCorrupt(why)),
+            Some(Failure::Invalid) => Error::Invalid,
+            Some(Failure::Limit) => Error::Limit,
+            Some(Failure::Reset) => Error::Reset,
+            Some(Failure::Io(kind)) => Error::Io((*kind).into()),
+        })
+    }
+    fn record<T>(&self, result: Result<T>) -> Result<T> {
+        if let Err(e) = &result {
+            self.0.get_or_init(|| match e {
+                Error::Store(StoreError::StoreCorrupt(why)) => Failure::Corrupt(why),
+                Error::Store(_) => Failure::Store,
+                Error::Invalid => Failure::Invalid,
+                Error::Limit => Failure::Limit,
+                Error::Reset => Failure::Reset,
+                Error::Io(e) => Failure::Io(e.kind()),
+            });
+        }
+        result
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
+#[cfg(test)]
 /// Page and hint limits may be lowered. Scratch is a local, per-job
 /// allowance until external runs are available.
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +128,7 @@ pub struct Limits {
     pub scratch: usize,
 }
 
+#[cfg(test)]
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -85,6 +141,7 @@ impl Default for Limits {
     }
 }
 
+#[cfg(test)]
 impl Limits {
     fn budget(self) -> Result<Budget> {
         let max = Self::default();
@@ -99,6 +156,7 @@ impl Limits {
     }
 }
 
+#[cfg(test)]
 /// Conservative reservations before growth. A B-tree node can have
 /// eleven keys and twelve edges. Charge a whole root per new collection,
 /// then allow splits, spare vector capacity and temporary copies.
@@ -108,6 +166,7 @@ struct Budget {
     held: usize,
 }
 
+#[cfg(test)]
 impl Budget {
     fn new(limit: usize) -> Self {
         Self {
@@ -148,6 +207,7 @@ impl Budget {
     }
 }
 
+#[cfg(test)]
 impl Drop for Budget {
     fn drop(&mut self) {
         self.release(self.held);
@@ -155,6 +215,7 @@ impl Drop for Budget {
 }
 
 type Key = [u8; 33];
+#[cfg(test)]
 type Covers = BTreeMap<Key, BTreeSet<OpId>>;
 
 fn key(target: Target) -> Key {
@@ -170,6 +231,7 @@ fn key(target: Target) -> Key {
     raw
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// One ordered offer, before the receiver requests bodies.
 pub struct Slot {
@@ -183,6 +245,7 @@ fn required<T>(value: Option<T>) -> store::Result<T> {
     value.ok_or(StoreError::StoreCorrupt("missing admitted sync input"))
 }
 
+#[cfg(test)]
 fn slot(view: &store::ReadCut<'_>, id: OpId) -> store::Result<Slot> {
     Ok(Slot {
         id,

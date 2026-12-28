@@ -122,3 +122,75 @@ The move tree stays resident. In `refused_moves_need_no_tree_reload`,
 50 withheld moves and a valid move in the following slice read zero log rows.
 
 At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot, a case for 5-4 to address when setting intake limits.
+
+## Comparison workers (5-3)
+
+A Frozen cut owns one Reader, its position, target-sorted covers and bounded pending
+sample. Share it between directions. Capture in one cancellable read. Source and
+Receiver consume checked Body values on reader workers. Lane checks the envelope,
+transcript and distinctness using the same scratch service, while Source
+rejects denials in the closure of K and Receiver checks admitted targets
+on receipt and at the final gap check. With no digest an unseen replacement
+ID or a different valid head of the same target is indistinguishable from
+another source cut. A missing head remains a gap. No worker holds a read
+across a message. Have tests inclusive frozen membership, Want tests live records.
+The source owns the cumulative search counters, FIFO and ordered runs. Both ends
+derive K. Reserving a probe consumes no expansion room (§3 step 2). At Boundary release the walk, after Hint release receiver K, after
+packing release source K and marks. Retain received heads for the final gap check.
+
+One network step handles at most one page. Local preparation can scan the cover,
+expand a round or sort the entire difference in bounded storage. A small walk
+stops at K's closure. Overflow restarts from target histories and merges by full
+height and ID. A frozen offer run holds only metadata. Read selected originals
+from the same open instance. Following validates whole commits before filtering.
+
+Scratch supplies append-only runs and membership by handle. The host owns private
+temporary files and verifies each block before use. Charge memory and disk before
+growth, including both merge inputs and output, until drop deletes storage.
+Discard the attempt on cancellation, exhaustion (Limit), or a missing or
+damaged block (Reset). Only ledger errors return through the reader gate.
+No scratch survives as a cursor.
+Runs, sets and halves latch the first failure. Return its abort class on
+later calls, even if a failed merge has consumed one of the runs.
+
+Prepare Files once under the store lock and clone it for every follower.
+Its startup callback reports only the retained count or the reason sync is
+unavailable. Local editing remains independent. Sweep only private, singly
+linked regular files matching the token and marker, including a zero-length
+file from interruption before the marker. Keep unreadable and foreign entries.
+The directory serializes free-space checks at file and block growth with the
+host's floor (supplied in 5-4). Use one MemoryShare per host including writer
+reservations, one Scratch per follower with independent disk and cancellation
+for both directions and their Witness sets. Each witness replaces
+its set on the first ID of a new plan and releases the final set on drop.
+A run charges 72 bytes per allocated memory slot, including the old allocation during growth.
+Files charge 104 bytes per record plus a 32-byte marker, rounded up to 4 KiB
+per file. A SHA-256 check binds each record to its random file ID and offset.
+Binary merges keep one sorted run per occupied size class. A set lookup needs
+at most O(log² n) checked blocks. These counters exclude fixed handles, allocator
+overhead, the separate message and bitmap buffers, one decoded op with its
+dependencies, and the ledger frontier pool. They do not bound process RSS.
+
+Frozen admission probes chunks of 128 own-target heads (§2). For §3 merge
+inferred, listed and probe positives in target and ID order. One linear pass
+eliminates identical local heads. B5 §B.3 and ledger views::check_structure
+constrain parents alone. An auth_dep can even reach another document, so
+discarding foreign K entries would change the residual. For remaining heads
+project K once onto S1 §7 chains. Each chain stays in one DAG. Include each
+member's own position and every reachable trie leaf, visiting shared nodes once.
+The first sorted coordinate at or above (chain, position) must match that chain.
+This costs two ledger reads per K member plus distinct trie nodes, then two
+per candidate membership, independent of K width. Large cross-DAG histories
+can have more trie nodes than heads. Binary scratch merges cost extra local
+I/O. Scratch::cancel interrupts run reads and growth in both directions.
+Scan enumerates at most 256 required dag_log frames per snapshot. In each
+differing DAG its last frozen admission is maximal in that slice, hence in
+its cover. The maximum head seq bounds the exact immutable log prefix even
+under low-height appends. This reads frames instead of history keys and
+uses seq only to enumerate. Output still sorts by (full L height, ID).
+Follow reads at most 256 admission headers per snapshot and revalidates the
+whole row fingerprint on every slice. A concurrent eviction invalidates the
+attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows
+the ledger frame because S1 keeps no separate length. Only part copies data.
+Offers::follow requires an emitted End and consumes the plan. Keep Follow
+and wait for the checked reply before calling batch.
