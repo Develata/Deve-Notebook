@@ -15,6 +15,8 @@ mod stream;
 /// Disposable comparison storage.
 pub mod sync {
     pub mod scratch;
+    #[cfg(all(test, feature = "testkit"))]
+    mod harness;
 }
 #[cfg(test)]
 #[path = "../../tests/common/grant.rs"]
