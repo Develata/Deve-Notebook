@@ -467,7 +467,9 @@ mod tests {
         for n in 1..=11 {
             assert!(dir(n).is_dir(), "pruned {n}");
         }
-        drop(owner);
+        // A child that another test forks right now shares this lock until
+        // it execs. Closing our file would leave it held, unlocking does not.
+        owner.unlock()?;
         prune(&root, time(12), &retained)?;
         for n in 1..=11 {
             assert_eq!(dir(n).is_dir(), n == 1 || n > 3);
