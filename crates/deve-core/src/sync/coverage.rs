@@ -7,7 +7,7 @@ use deve_ledger::{encode, encode_frame, op_id, sign_op};
 use deve_model::wire::{Bytes, sync::Body};
 use deve_model::{IntentId, NodeId, Payload};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 type Hook = Arc<dyn Fn(usize) + Send + Sync>;
 #[derive(Clone)]
@@ -55,7 +55,7 @@ fn position_cannot_pass_an_unoffered_edit() {
         }),
     );
     let pool = Scratch::new(0, 1 << 22, spill);
-    let cut = Frozen::capture(&reader, &pool, &false.into()).unwrap();
+    let cut = Frozen::capture(&reader, &pool).unwrap();
     assert!(!cut.contains(w.id("tX")).unwrap());
     assert_eq!(cut.position, before);
     assert_eq!(
@@ -131,9 +131,7 @@ fn one_edit_among_many_equal_documents() {
         let (_b, mut b) = create(Default::default());
         twins(&w, n, &mut a, &mut b);
         let pool = Scratch::new(4 << 20, 512 << 20, Memory);
-        let cap = |s: &Store| {
-            Arc::new(Frozen::capture(&s.reader(), &pool, &AtomicBool::new(false)).unwrap())
-        };
+        let cap = |s: &Store| Arc::new(Frozen::capture(&s.reader(), &pool).unwrap());
         let (x, y) = (cap(&a), cap(&b));
         let (mut rx, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
         let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
@@ -200,7 +198,7 @@ fn another_document_can_cover_a_head() {
     text.auth_deps = [doc, w.id("t0")].into();
     let other = publish(&text);
     let s = Scratch::new(72, 1 << 24, Memory);
-    let cut = Frozen::capture(&a.reader(), &s, &false.into()).unwrap();
+    let cut = Frozen::capture(&a.reader(), &s).unwrap();
     let mut k = s.run();
     k.push(frozen::head(key(text.target), other)).unwrap();
     let diff = cut.difference(&k).unwrap();
@@ -208,4 +206,45 @@ fn another_document_can_cover_a_head() {
     assert_eq!(cut.scan(&diff).unwrap().len, 0);
     s.cancel();
     assert!(matches!(cut.difference(&k), Err(Error::Reset)));
+}
+
+#[test]
+fn cancel_during_capture() {
+    let w = World::build();
+    let (_a, mut a) = create(Default::default());
+    let (_b, mut b) = create(Default::default());
+    twins(&w, 300, &mut a, &mut b);
+    let capture = |at| {
+        let steps = Arc::new(AtomicUsize::new(0));
+        let pool = Arc::new_cyclic(|weak: &std::sync::Weak<Scratch>| {
+            let weak = weak.clone();
+            let spill = Counting(
+                steps.clone(),
+                Arc::new(move |i| {
+                    if i == at {
+                        weak.upgrade().unwrap().cancel()
+                    }
+                }),
+            );
+            Scratch::new(4096, 1 << 26, spill)
+        });
+        let cut = Frozen::capture(&a.reader(), &pool);
+        if at != usize::MAX {
+            assert!(matches!(cut, Err(Error::Reset)))
+        } else {
+            assert!(cut.is_ok())
+        }
+        drop(cut);
+        assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
+        steps.load(SeqCst)
+    };
+    let full = capture(usize::MAX);
+    let worst = (0..full)
+        .step_by((full / 97).max(1))
+        .map(|at| capture(at) - at)
+        .max()
+        .unwrap();
+    println!("capture {full} worst {worst}");
+    assert!(worst <= 256);
+    a.reader().at_cut(|v| v.delivery_position()).unwrap();
 }

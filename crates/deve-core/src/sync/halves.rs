@@ -6,7 +6,7 @@ use deve_ledger::store::{Options, Store};
 use deve_model::wire::sync::Body;
 
 fn freeze(s: &Store, pool: &Scratch) -> Arc<Frozen> {
-    Arc::new(Frozen::capture(&s.reader(), pool, &false.into()).unwrap())
+    Arc::new(Frozen::capture(&s.reader(), pool).unwrap())
 }
 
 fn compare(a: Arc<Frozen>, b: Arc<Frozen>, slots: usize) -> (Source, Body, Receiver) {
@@ -55,13 +55,12 @@ fn capture_stops_on_store_error() {
     put(&mut a, &w, &["g1"]);
     let r = a.reader();
     let s = Scratch::new(72, 1 << 20, Memory);
-    assert!(matches!(
-        Frozen::capture(&r, &s, &true.into()),
-        Err(Error::Reset)
-    ));
+    let stopped = Scratch::new(72, 1 << 20, Memory);
+    stopped.cancel();
+    assert!(matches!(Frozen::capture(&r, &stopped), Err(Error::Reset)));
     a.test_remove_log(Target::Repository, 0).unwrap();
     assert!(matches!(
-        Frozen::capture(&r, &s, &false.into()),
+        Frozen::capture(&r, &s),
         Err(Error::Store(StoreError::StoreCorrupt(_)))
     ));
     assert!(matches!(
@@ -394,8 +393,8 @@ fn every_scratch_access_or_cancel() {
     put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
     put(&mut b, &w, &["g1", "c0"]);
     let run = |pool: &Scratch, stop: usize| -> Result<bool> {
-        let x = Arc::new(Frozen::capture(&a.reader(), pool, &false.into())?);
-        let y = Arc::new(Frozen::capture(&b.reader(), pool, &false.into())?);
+        let x = Arc::new(Frozen::capture(&a.reader(), pool)?);
+        let y = Arc::new(Frozen::capture(&b.reader(), pool)?);
         let (mut rx, diff) = Receiver::start(y.clone(), &x.cut())?;
         let (mut tx, dir) = Source::start(x, &y.cut(), diff.as_ref(), 1)?;
         let mut answer = rx.answer(&dir)?;
@@ -549,6 +548,7 @@ fn one_position_across_delivery_slices() {
         )
         .unwrap();
     }
+    assert_eq!(freeze(&a, &pool).pending.len, 257);
     put(&mut a, &w, &["g1"]);
     let p = start.batch(&v).unwrap().unwrap();
     assert_eq!(p.position().number, 1);
@@ -594,6 +594,14 @@ fn wide_fork_counts_and_digests() {
     let y = freeze(&a, &pool);
     a.deliver(&frames[257], &|| None).unwrap();
     let x = freeze(&a, &pool);
+    let mut ids = IdSet::new(&pool);
+    let (digest, n) = x.groups[0];
+    let mut wrong = digest;
+    wrong[0] ^= 1;
+    assert!(matches!(x.infer(0, wrong, &mut ids), Err(Error::Invalid)));
+    assert_eq!(x.infer(0, digest, &mut ids).unwrap(), n);
+    assert!(n > 0);
+    assert!(matches!(x.infer(0, digest, &mut ids), Err(Error::Invalid)));
     let last = deve_ledger::op_id(deve_ledger::parse_frame(&frames[257]).unwrap().body);
     frozen::LOOKUPS.set(0);
     for _ in 0..2 {

@@ -100,7 +100,7 @@ fn encoded_lane_and_reconnect() {
                 &pools[1]
             };
             assert_eq!(p.usage(), (0, 0, 72.min(p.usage().2)));
-            Arc::new(Frozen::capture(&s.reader(), p, &false.into()).unwrap())
+            Arc::new(Frozen::capture(&s.reader(), p).unwrap())
         });
         let repo = support::repo("R1");
         let mut wire = Link {
@@ -251,8 +251,8 @@ fn many_documents(n: usize, share: usize) {
         512 << 20,
         Files::prepare(&b, &e.path().join("runs"), 0, |r| assert_eq!(r.unwrap(), 0)).unwrap(),
     );
-    let x = Arc::new(Frozen::capture(&a.reader(), &pool, &false.into()).unwrap());
-    let y = Arc::new(Frozen::capture(&b.reader(), &sink, &false.into()).unwrap());
+    let x = Arc::new(Frozen::capture(&a.reader(), &pool).unwrap());
+    let y = Arc::new(Frozen::capture(&b.reader(), &sink).unwrap());
     let (mut rx, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
     let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
     let mut reply = rx.answer(&dir).unwrap();

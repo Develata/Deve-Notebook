@@ -7,7 +7,6 @@ use deve_model::wire::{
     Bytes,
     sync::{Body, Group, Position},
 };
-use std::sync::atomic::AtomicBool;
 
 pub(super) fn snapshot<T>(
     reader: &Reader,
@@ -128,15 +127,9 @@ pub struct Frozen {
 }
 
 impl Frozen {
-    /// Capture on a reader worker. Set cancel to abandon a scan.
-    pub fn capture(reader: &Reader, pool: &Scratch, cancel: &AtomicBool) -> Result<Self> {
-        let check = || {
-            if cancel.load(Relaxed) {
-                Err(Error::Reset)
-            } else {
-                Ok(())
-            }
-        };
+    /// Capture on a reader worker. Call Scratch::cancel to abandon a scan.
+    pub fn capture(reader: &Reader, pool: &Scratch) -> Result<Self> {
+        let check = || pool.check();
         check()?;
         let mut covers = IdSet::new(pool);
         let mut pending = pool.run();
