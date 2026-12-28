@@ -81,12 +81,15 @@ impl Resources {
             let _ = self.comparison.set(worker);
         }
         Ok(Session {
+            #[cfg(test)]
+            handoff: Box::new(|_| true),
             retry,
             comparison: self.comparison.get().unwrap().clone(),
             binding,
             local,
             queue: worker.queue.clone(),
             tip: worker.tip.clone(),
+            opening: worker.hello.clone(),
             reader: self.reader.clone(),
             follower,
             pool: self.memory.follower(self.disk, self.files.clone()),

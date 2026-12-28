@@ -100,6 +100,16 @@ impl Places {
     }
 }
 impl Follower {
+    #[cfg(test)]
+    pub fn has_page(&self) -> bool {
+        self.places
+            .0
+            .lock()
+            .unwrap()
+            .followers
+            .iter()
+            .any(|e| e.id == self.id && e.ticket)
+    }
     pub fn observe(&self, idle: bool, tip: &watch::Receiver<u64>, wake: &Waker) {
         let mut state = self.places.0.lock().unwrap();
         let since = state.next;

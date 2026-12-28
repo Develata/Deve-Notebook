@@ -60,9 +60,12 @@ pub(super) struct Session {
     pub comparison: super::comparison::Comparison,
     pub retry: std::rc::Rc<Retry>,
     pub binding: Binding,
+    #[cfg(test)]
+    pub handoff: Box<dyn Fn(&Push) -> bool>,
     pub local: EndPoint,
     pub queue: Queue,
     pub tip: watch::Receiver<u64>,
+    pub opening: watch::Receiver<crate::host::engine::Opening>,
     pub reader: Reader,
     pub follower: Arc<Follower>,
     pub pool: Scratch,
@@ -78,6 +81,32 @@ impl Drop for Session {
         self.follower.attempt.cancel();
         self.pool.cancel();
     }
+}
+
+async fn subscribed<T>(
+    tip: &watch::Receiver<u64>,
+    capture: impl Future<Output = Result<T>>,
+) -> Result<(watch::Receiver<u64>, T)> {
+    let mut subscription = tip.clone();
+    subscription.borrow_and_update();
+    let cut = capture.await?;
+    Ok((subscription, cut))
+}
+
+#[test]
+fn watch_precedes_capture() {
+    let (publish, tip) = watch::channel(0);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (watch, _) = runtime
+        .block_on(subscribed(&tip, async {
+            assert_eq!(publish.receiver_count(), 2);
+            publish.send_replace(1);
+            Ok(())
+        }))
+        .unwrap();
+    assert!(watch.has_changed().unwrap());
 }
 
 impl Session {
@@ -115,7 +144,19 @@ impl Session {
         };
         let ports =
             [self.local.clone(), remote].map(|e| Port::new(self.binding.0, e, self.queue.repo));
-        let result = io::pump(&mut socket, &ports, self.exchange(&ports), &self).await;
+        let result = {
+            let mut opening = self.opening.clone();
+            let mut stopped = std::pin::pin!(opening.wait_for(|v| v.is_err()));
+            let mut io =
+                std::pin::pin!(io::pump(&mut socket, &ports, self.exchange(&ports), &self));
+            poll_fn(|cx| {
+                if stopped.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(Err(Abort::Store));
+                }
+                io.as_mut().poll(cx)
+            })
+            .await
+        };
         self.follower.attempt.cancel();
         self.pool.cancel();
         let terminal = match &result {
@@ -151,12 +192,13 @@ impl Session {
         let (_, Body::Hello { versions, .. }) = io::within(10, rx.wait()).await? else {
             return Err(Abort::Protocol);
         };
-        let tip = self.tip.clone();
         let pool = self.pool.clone();
         let reader = self.reader.clone();
-        let cut = self
-            .compare(move || Frozen::capture(&reader, &pool).map(Arc::new))
-            .await?;
+        let (tip, cut) = subscribed(
+            &self.tip,
+            self.compare(move || Frozen::capture(&reader, &pool).map(Arc::new)),
+        )
+        .await?;
         for port in [tx, rx] {
             port.attach(&cut, &self.pool)
         }

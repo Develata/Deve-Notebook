@@ -202,6 +202,10 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             'priority: for credit in [true, false] {
                 for i in [first, 1 - first] {
                     if let Some(p) = ports[i].output(by, credit)? {
+                        #[cfg(test)]
+                        if !(session.handoff)(&p) {
+                            return Poll::Ready(Err(Abort::Reset));
+                        }
                         socket.start(&p).map_err(|_| Abort::Reset)?;
                         first = 1 - i;
                         cx.waker().wake_by_ref();

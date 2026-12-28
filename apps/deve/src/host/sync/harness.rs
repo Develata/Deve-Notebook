@@ -39,6 +39,82 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
     x.signature = deve_ledger::sign_op(&support::seed("D1"), &x.body);
     x
 }
+mod faults;
+#[test]
+fn uncertain_peer_commit_stops_every_lane() {
+    run(async {
+        let a = Host::new(&["g1"]);
+        let mut b = Host::at(
+            &[],
+            None,
+            None,
+            Some(Box::new(|run| deve_ledger::store::with_commit_failure(run))),
+        );
+        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (y, _) = b.session(EndPoint::Acceptor, 1);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        (&mut b.worker.stopped).await.unwrap();
+        assert!(first.await.unwrap().is_err());
+        assert!(second.await.unwrap().is_err());
+        assert_eq!(*b.worker.tip.borrow(), 0);
+        for _ in 0..16 {
+            let Ok((out, p)) = left.try_recv() else { break };
+            assert!(!out || p.covered.is_none());
+        }
+        a.close();
+        assert!(b.worker.shutdown().is_err());
+    })
+}
+#[test]
+fn startup_never_sweeps_a_live_owner() {
+    use crate::host::{Env, Stop};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let host = Host::new(&["g1"]);
+    let repo = host.reader.repo();
+    let path = host.dir.path().join("store");
+    let token = deve_local::endpoint::SocketName::new(repo, &path).unwrap();
+    let mut cfg = Config::new(path, repo, host.dir.path().join("device"));
+    cfg.runtime_dir = Some(root.path().to_owned());
+    let directory = root.path().join(format!("{}.sync", token.as_str()));
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = std::os::unix::net::UnixListener::bind(root.path().join("ipc")).unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let run = || {
+        let mut env = Env::product().unwrap();
+        env.listener = Some(socket.try_clone().unwrap());
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tx.send(()).unwrap();
+        env.stop = Stop::Channel(rx);
+        crate::host::run(cfg.clone(), env)
+    };
+    let file = directory.join(format!(".deve-compare-{:032x}", 88));
+    std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(&file)
+        .unwrap();
+    assert!(
+        matches!(run(),Err(crate::host::RunError::Start{failure,..}) if failure.code==deve_model::code::Code::StoreLocked)
+    );
+    assert!(file.exists());
+    let Host {
+        worker,
+        reader,
+        dir,
+        ..
+    } = host;
+    drop(reader);
+    worker.shutdown().unwrap();
+    run().unwrap();
+    assert!(!file.exists());
+    drop(dir);
+}
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
 #[test]
@@ -464,29 +540,43 @@ impl Host {
         Self::limited(names, None)
     }
     fn limited(names: &[&str], limit: Option<u64>) -> Self {
+        Self::at(names, limit, None, None)
+    }
+    fn at(
+        names: &[&str],
+        limit: Option<u64>,
+        root: Option<std::path::PathBuf>,
+        scope: Option<crate::host::EngineScope>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("store");
-        std::fs::create_dir(&path).unwrap();
+        let root = root.as_deref().unwrap_or(dir.path());
+        let path = root.join("store");
+        let exists = path.exists();
+        std::fs::create_dir_all(&path).unwrap();
         let repo = support::repo("R1");
-        let cfg = Config::new(path.clone(), repo, dir.path().join("device"));
+        let cfg = Config::new(path.clone(), repo, root.join("device"));
         let key = DeviceKey::open_or_create(&cfg.device_dir).unwrap();
         let host = key.public_key();
-        let mut store = Store::create(
-            &path,
-            &Descriptor {
-                root_key: support::key("R"),
-                nonce: [0; 16],
-            },
-            repo,
-            deve_ledger::store::Options {
-                limits: limit
-                    .map(deve_ledger::store::Limits::uniform)
-                    .unwrap_or_default(),
-                ..Default::default()
-            },
-            &|| Some(42),
-        )
-        .unwrap();
+        let mut store = if exists {
+            Store::open(&path, repo, Default::default(), &|| Some(42)).unwrap()
+        } else {
+            Store::create(
+                &path,
+                &Descriptor {
+                    root_key: support::key("R"),
+                    nonce: [0; 16],
+                },
+                repo,
+                deve_ledger::store::Options {
+                    limits: limit
+                        .map(deve_ledger::store::Limits::uniform)
+                        .unwrap_or_default(),
+                    ..Default::default()
+                },
+                &|| Some(42),
+            )
+            .unwrap()
+        };
         let world = support::World::build();
         for name in names {
             let op = world.get(name);
@@ -497,7 +587,7 @@ impl Host {
                 .unwrap();
         }
         let reader = store.reader();
-        let resources = Resources::prepare(&store, &cfg, dir.path(), "test", true, |r| {
+        let resources = Resources::prepare(&store, &cfg, root, "test", true, |r| {
             assert_eq!(r.unwrap(), 0)
         });
         let engine =
@@ -513,7 +603,7 @@ impl Host {
                 clock: Arc::new(|| Some(42)),
                 hooks: Arc::new(()),
                 log: None,
-                scope: None,
+                scope,
             },
         )
         .unwrap();
