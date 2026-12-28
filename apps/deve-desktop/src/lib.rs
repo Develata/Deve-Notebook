@@ -13,6 +13,7 @@ use deve_model::NodeId;
 use std::{ffi::OsString, path::PathBuf};
 
 /// Locations supplied before starting the window system.
+#[derive(Clone)]
 pub struct Options {
     /// CLI state root.
     pub root: PathBuf,

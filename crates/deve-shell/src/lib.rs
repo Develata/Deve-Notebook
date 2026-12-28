@@ -27,6 +27,8 @@ mod pointer;
 mod sidebar;
 mod status;
 mod tabs;
+mod windows;
+pub use windows::Fonts;
 mod theme;
 mod ui;
 type Shared = std::rc::Rc<std::cell::RefCell<Resources>>;
@@ -247,13 +249,25 @@ impl Shell {
         lang: Lang,
         compare: fn(&str, &str) -> std::cmp::Ordering,
     ) -> Result<Self, Error> {
+        Fonts::new(fonts)?.repository(client, branch, doc, lang, compare)
+    }
+}
+impl Fonts {
+    /// Use the same font resources for another repository.
+    pub fn repository(
+        &self,
+        client: Client,
+        branch: deve_model::BranchId,
+        doc: Option<Id>,
+        lang: Lang,
+        compare: fn(&str, &str) -> std::cmp::Ordering,
+    ) -> Result<Shell, Error> {
         let tree = client.tree(branch)?;
-        let resources = Resources::new(fonts, Limits::default())?;
         let document = doc
             .map(|doc| client.open(Address { branch, doc }, true))
             .transpose()?;
         let doc = doc.unwrap_or(Id::ROOT);
-        let mut shell = Self {
+        let mut shell = Shell {
             client,
             tree: Some(tree),
             doc,
@@ -267,15 +281,13 @@ impl Shell {
             picker: None,
             recent: vec![doc],
             held: None,
-            active: Opening::new(
-                document,
-                std::rc::Rc::new(std::cell::RefCell::new(resources)),
-                lang,
-            ),
+            active: Opening::new(document, self.0.clone(), lang),
         };
         shell.sync_ui();
         Ok(shell)
     }
+}
+impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;

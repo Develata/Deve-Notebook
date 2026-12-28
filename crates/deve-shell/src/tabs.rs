@@ -14,6 +14,8 @@ pub(super) struct Tabs {
     pending: Option<Id>,
     replacing: bool,
     pub(super) quitting: Option<u64>,
+    pub group: bool,
+    pub ready: bool,
     first: usize,
     discard: Option<TargetId>,
     pub command_click: bool,
@@ -316,6 +318,7 @@ impl Shell {
     }
     pub(super) fn poll_tabs(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
         let mut effect = None;
+        self.tabs.ready = false;
         let mut refused = None;
         let mut closed = false;
         {
@@ -369,6 +372,7 @@ impl Shell {
                     refused = Some(self.doc);
                     self.active.panel.damage(PanelId::Status);
                 }
+                Some(Effect::Quit) if self.tabs.group => self.tabs.ready = true,
                 Some(Effect::Quit) => {
                     for o in self.openings().filter(|o| o.hold_close) {
                         o.hold_close = false;

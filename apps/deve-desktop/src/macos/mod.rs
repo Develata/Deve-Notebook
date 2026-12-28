@@ -11,7 +11,7 @@ fn after_close(result: &Effect, restore: impl FnOnce(), front: impl FnOnce()) {
         front();
     }
 }
-fn join_worker(waived: bool, finished: bool) -> bool {
+pub(super) fn join_worker(waived: bool, finished: bool) -> bool {
     !waived || finished
 }
 #[test]
@@ -52,7 +52,7 @@ use deve_shell::{MENU, MenuAction};
 use input::{missing, plain};
 mod surface;
 mod wake;
-use crate::{Options, connector::Connection};
+use crate::{Options, connector::Network};
 #[cfg(feature = "testkit")]
 use deve_shell::TreeUpdate;
 use deve_shell::{Effect, Event, Shell};
@@ -68,7 +68,6 @@ use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::*;
 use std::{
     cell::RefCell, ffi::CString, os::unix::ffi::OsStrExt, path::Path, ptr::NonNull, task::Context,
-    thread::JoinHandle,
 };
 use surface::Surfaces;
 use wake::Events;
@@ -161,7 +160,7 @@ struct State {
     done: bool,
     #[cfg(feature = "testkit")]
     calls: usize,
-    worker: Option<JoinHandle<()>>,
+    network: Option<Network>,
 }
 impl State {
     fn schedule(&mut self, view: &View, now: u64) {
@@ -514,10 +513,9 @@ impl View {
             let quit = s.quitting;
             s.done = result == Some(Effect::Quit);
             if s.done
-                && let Some(worker) = s.worker.take()
-                && join_worker(s.shell.waived_write(), worker.is_finished())
+                && let Some(n) = s.network.take()
             {
-                let _ = worker.join();
+                n.finish(s.shell.waived_write());
             }
             if matches!(result, Some(Effect::Stay | Effect::Quit)) {
                 s.quitting = false;
@@ -689,7 +687,9 @@ impl Application {
         shown: bool,
         clock: impl Fn() -> u64 + 'static,
     ) -> Result<Self, &'static str> {
-        let connection = Connection::prepare(options)?;
+        let network = Network::new(options)?;
+        let (repo, path) = network.identify(&network.options.store)?;
+        let (client, _) = network.start(repo, path)?;
         let mtm = MainThreadMarker::new().ok_or("The desktop requires the main thread.")?;
         let app = NSApplication::sharedApplication(mtm);
         let policy = if shown {
@@ -701,12 +701,12 @@ impl Application {
         if app.activationPolicy() != policy {
             return Err("Cannot set activation policy.");
         }
-        let client = connection.client.clone();
+
         let fonts = fonts::Faces::system();
         let shell = Shell::repository(
             client.clone(),
             deve_model::BranchId::MAIN,
-            connection.doc,
+            network.options.doc,
             fonts.files(),
             language(shown),
             compare,
@@ -740,7 +740,7 @@ impl Application {
         window.setContentMinSize(NSSize::new(640., 400.));
         window.setContentView(Some(&view));
         view.setWantsLayer(true);
-        let worker = connection.start()?;
+
         view.ivars().replace(Some(State {
             shell,
             #[cfg(feature = "trace")]
@@ -768,7 +768,7 @@ impl Application {
             done: false,
             #[cfg(feature = "testkit")]
             calls: 0,
-            worker: Some(worker),
+            network: Some(network),
         }));
         let id = view.ivars().borrow().as_ref().unwrap().shell.target();
         view.install(id, shown);
@@ -1174,10 +1174,10 @@ impl Drop for Application {
         }
         self.window.setDelegate(None);
         self.app.setDelegate(None);
-        let worker = self.view.ivars().take().and_then(|s| s.worker);
+        let network = self.view.ivars().take().and_then(|s| s.network);
         self.client.shutdown();
-        if let Some(worker) = worker {
-            let _ = worker.join();
+        if let Some(n) = network {
+            n.finish(false)
         }
     }
 }

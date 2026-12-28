@@ -1,0 +1,106 @@
+use super::*;
+
+/// Font caches shared on the main thread.
+#[derive(Clone)]
+pub struct Fonts(pub(super) Shared);
+impl Fonts {
+    /// Load the system faces once for the application.
+    pub fn new(fonts: Vec<Font>) -> Result<Self, FontError> {
+        Ok(Self(std::rc::Rc::new(std::cell::RefCell::new(
+            Resources::new(fonts, Limits::default())?,
+        ))))
+    }
+}
+
+impl Shell {
+    /// Start the common second without permission to retire a document.
+    pub fn prepare_quit(&mut self, now: u64) {
+        self.tabs.group = true;
+        self.tabs.ready = false;
+        self.handle(now, Event::Close);
+    }
+    /// True after a poll in which all waits and warnings have settled.
+    pub fn prepared(&self) -> bool {
+        self.tabs.ready
+    }
+    /// Resolve the vote after polling every window.
+    pub fn resolve_quit(&mut self, leave: bool) {
+        self.tabs.group = false;
+        self.tabs.ready = false;
+        if !leave && self.tabs.quitting.take().is_some() {
+            for o in std::iter::once(&mut self.active)
+                .chain(self.tabs.background.iter_mut().map(|(_, o)| o))
+            {
+                if o.hold_close {
+                    o.hold_close = false;
+                    o.leave_by = None;
+                    o.say()
+                }
+            }
+            self.sync_ui();
+        }
+    }
+}
+
+#[test]
+fn mixed_window_model() {
+    fixture::window(|a| {
+        fixture::window(|b| {
+            fixture::window(|c| {
+                for w in [&mut *a, &mut *b, &mut *c] {
+                    w.handle(0, Event::Front(false));
+                    fixture::poll(w, 11000);
+                    assert_eq!(w.next_wake(), None);
+                }
+                for seed in 0..100u32 {
+                    let now = 12000 + seed as u64 * 2000;
+                    let mut windows = [&mut *a, &mut *b];
+                    let mut words = [String::new(), String::new()];
+                    for (i, w) in windows.iter_mut().enumerate() {
+                        w.active.editor = Some(Editor::open(fixture::start("abc"), now).unwrap());
+                        w.active.refresh(Scroll::Keep, false);
+                        words[i] = char::from_u32(0x4e00 + seed * 2 + i as u32)
+                            .unwrap()
+                            .to_string();
+                    }
+                    for i in [seed as usize % 2, 1 - seed as usize % 2] {
+                        windows[i].handle(now, Event::Insert(words[i].clone()));
+                        for (j, w) in windows.iter().enumerate() {
+                            if i == j || i != seed as usize % 2 {
+                                assert!(
+                                    w.active
+                                        .editor
+                                        .as_ref()
+                                        .unwrap()
+                                        .view()
+                                        .to_string()
+                                        .contains(&words[j])
+                                );
+                            }
+                        }
+                    }
+                    for w in &mut windows {
+                        w.prepare_quit(now)
+                    }
+                    windows[1].active.effect = Some(Effect::Stay);
+                    assert_eq!(fixture::poll(windows[0], now + 1000), None);
+                    assert!(windows[0].prepared());
+                    assert_eq!(fixture::poll(windows[1], now + 1000), Some(Effect::Stay));
+                    for (i, w) in windows.iter_mut().enumerate() {
+                        w.resolve_quit(false);
+                        assert!(
+                            w.active
+                                .editor
+                                .as_ref()
+                                .unwrap()
+                                .view()
+                                .to_string()
+                                .contains(&words[i])
+                        );
+                        assert!(!w.active.leaving());
+                    }
+                }
+            })
+        })
+    })
+}
