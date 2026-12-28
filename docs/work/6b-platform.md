@@ -187,7 +187,7 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_composition_trace` | F6 | Replaying a recorded trace in live mode shows the composition in the text, and only its commit reaches the host. | 6b-6 |
 | `desktop_composition_bound` | F6 | A composition ends once, in the document and at the place where it began, after changes by others, a change of tab or a late call. | 6b-6 |
 | `desktop_vm_pinyin` (`external`) | F6 | Pinyin composes inside the text in live mode, and its candidate window stands at the caret. | 6b-6 |
-| `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. | 6b-7 |
+| `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. A stalled connection does not delay another repository. | 6b-7 |
 | `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. | 6b-7 |
 | `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. | 6b-7 |
 | `desktop_one_process` | F1 | A second process on the same state directory says that Deve is running and ends with code 1. | 6b-7 |
