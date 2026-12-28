@@ -127,3 +127,47 @@ thread, nice for long runs. Fail on budget exhaustion. Bounded success
 cannot certify the unbounded claims. Proofs remain candidates.
 
 ## Changes and results
+
+See [the run and counterexample index](RESULTS.md) and
+[the study](../../docs/research/2026-12-28-epoch-model/README.md).
+The implementation makes the following restrictions explicit.
+
+* A slot is an abstract body identity including any elided fields.
+  Slots increase topologically and break all ID ties. Receive order is
+  independent. Even equal projected fields in different slots represent
+  distinct bodies. Inserts have 1–4 scalars. Nodes are directories.
+  Signer, author and intent are small integers. Grant IDs distinguish
+  generations, one permitted author per grant. An omitted grant means the
+  action has pre-established rights. All modeled grants confer write
+  membership. Expiry is represented by revocation. Copies of an ID have
+  the same body, token 0 fails verification. There is no byte decoder.
+* Eligibility uses the whole edit projection in the event's branch,
+  including the hidden events of that branch. The C1 value optimization
+  stops whenever there is proposal history. A pure reuse probe brings
+  in one source with its dependencies. The model lets a horizon pass
+  this probe to stress retention. It does not adjudicate a Decline.
+* In C1, barrier shape is tested when using it as evidence. The archive
+  signer stands for an authorized role. C2 models checked detached votes
+  as the signer set on the seal. Its only dependency is the binding anchor
+  with ledger past exactly the cut. The seal predecessor is inferred
+  from that past. Detect a valid sibling before comparing with the local
+  tip. Retain both signed seals, park new work and serve no current view.
+* C0 has one cold replay unit. In C1/C2 permanent registration is for
+  eligible anchors. Late originals are kept locally for isolated recovery.
+  Hot rows suffice to judge positions by ID without fetching old values.
+  C2 has no scalar eviction. The gate checks coverage of removed frames,
+  including the kept signature. Inventory transfer checks side status too.
+  The model takes a verified receipt as a record of the archive snapshot.
+  It does not simulate network proof generation.
+* Two quiet rounds exhaust a race between wider reads, ACK, votes, retirement,
+  issue and installation with one fixed outbox request per round. The
+  request and cut behind each round number are immutable. A vote stands
+  for a durable authorization for that round only.
+* The durable graph, transaction-level writer guards, semantic deliveries
+  and full-history oracle are separate experiments. Their composition,
+  freshness after restore, rollback across stores, real scheduling,
+  resource limits of a host and actual disk layout remain open.
+  The two-arm driver shares admission. It uses independent observation
+  and eligibility algorithms and explicit expected replies on selected
+  histories. The kernel agreement test is on accepted v1 prefixes.
+  These limitations apply to every positive result.
