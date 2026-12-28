@@ -78,6 +78,29 @@ impl Scan {
 }
 
 #[test]
+fn late_inventory_keeps_closed_drawer_idle() {
+    fixture::window(|s| {
+        for layer in s.panels().to_vec() {
+            if layer.frame.is_some() {
+                fixture::present(s, layer.id);
+            } else {
+                s.presented(layer);
+            }
+        }
+        assert!(!s.marked());
+        s.inventory(
+            None,
+            Arc::new(Inventory {
+                list: Overview::default(),
+                read_at: 0,
+                read: None,
+            }),
+        );
+        assert!(!s.kept.open);
+        assert!(!s.marked(), "empty reply requested another frame");
+    })
+}
+#[test]
 fn read_survives_refresh() {
     use deve_client::{Overview, SavedDocument, TextSize};
     fixture::window(|s| {
@@ -201,9 +224,9 @@ impl Shell {
         self.offline.offered = true;
         if self.kept.open || show {
             self.offline.refresh(&data);
+            self.active.panel.damage(PanelId::Recovery);
         }
         self.offline.inventory = Some(data);
-        self.active.panel.damage(PanelId::Recovery);
         if show {
             self.drawer(true)
         }
