@@ -153,8 +153,43 @@ impl Port {
     }
 }
 
+// The codec hides control frames. Observe incoming bytes below it so
+// that pongs keep a queued or quiet connection alive. The separate
+// fixed deadlines for partial frames, pushes and assembly still apply.
+pub(super) struct Watched<'a, S>(pub S, pub &'a Cell<Instant>);
+use std::{pin::Pin, task::Context};
+impl<S: AsyncRead + Unpin> AsyncRead for Watched<'_, S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let n = buf.filled().len();
+        let result = Pin::new(&mut self.0).poll_read(cx, buf);
+        if buf.filled().len() > n {
+            self.1.set(Instant::now())
+        }
+        result
+    }
+}
+impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<'_, S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
 pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut Socket<S>,
+    last_read: &Cell<Instant>,
     ports: &[Port; 2],
     work: impl Future<Output = Result<()>>,
     session: &Session,
@@ -163,10 +198,18 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     let mut first = 0;
     let follower = &session.follower;
     let mut retry = None;
+    let mut silence = Box::pin(time::sleep(Duration::from_secs(30)));
     let mut ping = Box::pin(time::sleep(Duration::from_secs(10)));
     let by = &ports[0].source;
     let peer = &ports[1].source;
     poll_fn(|cx| {
+        let end = last_read.get() + Duration::from_secs(30);
+        if silence.deadline() != end {
+            silence.as_mut().reset(end)
+        }
+        if silence.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(Abort::Timeout));
+        }
         if follower.attempt.cancelled() {
             return Poll::Ready(Err(Abort::Reset));
         }
@@ -182,12 +225,13 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 .is_ready();
         let quiet = ports.iter().all(|p| p.quiet(by));
         let parked = ports[0].parked.borrow();
+        let flushed = socket.poll_flush(cx);
         follower.observe(
-            quiet && !gap && parked.is_some(),
+            quiet && !gap && parked.is_some() && flushed.is_ready(),
             parked.as_ref().unwrap_or(&session.tip),
             cx.waker(),
         );
-        if let Poll::Ready(done) = socket.poll_flush(cx) {
+        if let Poll::Ready(done) = flushed {
             done.map_err(|_| Abort::Reset)?;
             if due && quiet {
                 return Poll::Ready(Ok(()));

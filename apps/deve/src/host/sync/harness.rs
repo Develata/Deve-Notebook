@@ -1,4 +1,5 @@
 //! Two real writers and a byte gate at each socket. No account state.
+use super::support;
 use crate::{
     device::{DeviceKey, KeyStore},
     host::{
@@ -25,8 +26,6 @@ use tokio::{
     net::UnixStream,
     task::LocalSet,
 };
-#[path = "../../../../../crates/deve-ledger/tests/common/mod.rs"]
-mod common;
 fn frame(x: &support::Signed) -> Vec<u8> {
     deve_ledger::encode_frame(&x.body, &x.signature)
 }
@@ -115,8 +114,7 @@ fn startup_never_sweeps_a_live_owner() {
     assert!(!file.exists());
     drop(dir);
 }
-#[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
-mod support;
+
 #[test]
 fn waiting_root_reoffer_and_local_delivery() {
     use deve_ledger::store::{PeerFrame, Pending};
@@ -170,6 +168,37 @@ fn waiting_root_reoffer_and_local_delivery() {
             Some(deve_ledger::State::Admitted)
         );
         host.close();
+    })
+}
+#[test]
+fn silent_follower_expires() {
+    run(async {
+        let a = Host::new(&["g1"]);
+        let b = Host::new(&["g1"]);
+        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (y, mut right) = b.session(EndPoint::Acceptor, 1);
+        let [tx, rx] = Link::pair();
+        let gate = rx.1.clone();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        observation(&mut left, true, 1).await;
+        observation(&mut right, true, 1).await;
+        tokio::time::pause();
+        gate.set(0, false);
+        // Drain already buffered final credits before a full silence interval.
+        for _ in 0..37 {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            tokio::task::yield_now().await;
+        }
+        assert!(first.is_finished());
+        assert_eq!(
+            first.await.unwrap(),
+            Err(deve_model::wire::sync::Abort::Timeout)
+        );
+        second.abort();
+        let _ = second.await;
+        a.close();
+        b.close();
     })
 }
 #[test]

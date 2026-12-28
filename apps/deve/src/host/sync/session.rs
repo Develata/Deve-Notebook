@@ -35,6 +35,7 @@ pub(super) struct Progress {
     pub scan: Option<Position>,
     pub covered: Option<Position>,
     pub gap: bool,
+    pub waiting: bool,
     pub states: u8,
     pub head_gap: Option<bool>,
     pub skipped: Option<Bytes>,
@@ -130,10 +131,11 @@ impl Session {
         }
     }
     pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, stream: S) -> Result<()> {
+        let last_read = Cell::new(tokio::time::Instant::now());
         let mut socket = io::within(
             5,
             Socket::upgrade(
-                stream,
+                io::Watched(stream, &last_read),
                 self.local == EndPoint::Acceptor,
                 "ws://localhost/sync",
             ),
@@ -149,8 +151,13 @@ impl Session {
         let result = {
             let mut opening = self.opening.clone();
             let mut stopped = std::pin::pin!(opening.wait_for(|v| v.is_err()));
-            let mut io =
-                std::pin::pin!(io::pump(&mut socket, &ports, self.exchange(&ports), &self));
+            let mut io = std::pin::pin!(io::pump(
+                &mut socket,
+                &last_read,
+                &ports,
+                self.exchange(&ports),
+                &self
+            ));
             poll_fn(|cx| {
                 if stopped.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Err(Abort::Store));
@@ -310,7 +317,11 @@ impl Session {
             if bytes > PART as u64 {
                 let mut ready = port.recv().await?.1;
                 if matches!(ready, Body::Queued { .. }) {
-                    ready = port.wait().await.1
+                    progress.waiting = true;
+                    (self.report)(true, progress);
+                    ready = port.wait().await.1;
+                    progress.waiting = false;
+                    (self.report)(true, progress);
                 }
                 if !matches!(ready, Body::Ready { .. }) {
                     return Err(Abort::Protocol);
@@ -450,7 +461,11 @@ impl Session {
                 if bytes > PART as u64 {
                     if ticket.queued() {
                         port.send(Body::Queued { index }, Some(plan)).await?;
-                        ticket.ready().await
+                        progress.waiting = true;
+                        (self.report)(false, &progress);
+                        ticket.ready().await;
+                        progress.waiting = false;
+                        (self.report)(false, &progress);
                     }
                     port.send(Body::Ready { index }, Some(plan)).await?
                 }

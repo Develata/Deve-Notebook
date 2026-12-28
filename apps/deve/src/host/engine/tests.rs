@@ -814,7 +814,19 @@ fn sync_rotation_arrival_during_visit() {
                 .collect();
             let (entered, wait) = oneshot::channel();
             let (release, gate) = mpsc::channel();
-            let first = worker.queue.visit(&peers[0], false, move |_| {
+            let withheld = db.grant(2, [op_id(&db.grant(1, Frontier::root()))].into());
+            let first = worker.queue.visit(&peers[0], false, move |engine| {
+                use deve_ledger::store::{PeerFrame, Pending};
+                let rejection = engine.deliver_peer_slice(
+                    &[PeerFrame {
+                        wire: &withheld,
+                        received: None,
+                    }],
+                    Pending::default(),
+                    Default::default(),
+                )?;
+                assert_eq!(rejection.consumed, 1);
+                assert!(rejection.slots[0].is_none());
                 entered.send(()).unwrap();
                 gate.recv_timeout(Duration::from_secs(15)).unwrap();
                 Ok(())

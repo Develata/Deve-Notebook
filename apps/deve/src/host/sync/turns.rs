@@ -62,12 +62,16 @@ impl Turns {
             return None;
         }
         let ahead = self.ahead.get_or_insert_with(|| locals.clone().collect());
-        // The ring only appends new clients. A skipped or closed client
-        // cannot delay the marker until it becomes ready again.
-        if let Some(id) = locals.clone().next()
-            && let Some(i) = ahead.iter().position(|&n| n == id)
-        {
-            ahead.drain(..=i);
+        // A previously blocked client may regain reply space ahead of
+        // another front. Preserve ring order without skipping that front.
+        ahead.retain(|id| locals.clone().any(|n| n == *id));
+        if !ahead.is_empty() {
+            if let Some(i) = ahead
+                .iter()
+                .position(|id| Some(*id) == locals.clone().next())
+            {
+                ahead.remove(i);
+            }
             return None;
         }
         self.ahead = None;
@@ -112,15 +116,25 @@ fn one_marker_for_ready_peers() {
             assert_eq!(order[i + count], (order[i].0, true));
             assert!(!order[i].1);
         }
+        // Client 2 recovers reply space between two already ready fronts.
+        assert!(turns.next([1, 3].into_iter()).is_none());
+        assert!(turns.next([2, 3, 1].into_iter()).is_none());
+        assert!(turns.next([3, 1, 2].into_iter()).is_none());
+        let v = turns.next([1, 2, 3].into_iter()).unwrap();
+        turns.push(v);
         for q in 0..8 {
             let mut visits = 1; // arrival during the preceding visit
-            for front in 0..=q {
-                assert!(turns.next([7].into_iter()).is_none());
-                assert!(visits <= front + 1);
-                let v = turns.next([7].into_iter()).unwrap();
-                turns.push(v);
-                visits += 1;
+            let mut served = 0;
+            for _ in 0..2 * (q + 1) {
+                if let Some(v) = turns.next([7].into_iter()) {
+                    visits += 1;
+                    turns.push(v)
+                } else {
+                    served += 1;
+                    assert!(visits <= served);
+                }
             }
+            assert_eq!(served, q + 1);
         }
         for peer in peers {
             peer.cancel()

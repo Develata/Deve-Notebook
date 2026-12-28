@@ -1,3 +1,4 @@
+use super::super::support;
 use super::*;
 use deve_core::sync::{Receiver, Source, want};
 use deve_ledger::{Descriptor, encode_frame};
@@ -9,10 +10,6 @@ use deve_model::{
     },
 };
 use deve_protocol::sync::Lane;
-#[path = "../../../../../../crates/deve-ledger/tests/common/mod.rs"]
-mod common;
-#[path = "../../../../../../crates/deve-ledger/tests/support/mod.rs"]
-mod support;
 
 fn store() -> (tempfile::TempDir, Store) {
     let d = tempfile::tempdir().unwrap();
