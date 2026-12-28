@@ -9802,6 +9802,8 @@ tests = [
   { binary = "deve", test = "host::sync::harness::turns::second_edit_at_every_moment" },
   { binary = "deve", test = "host::sync::harness::turns::quiet_releases_sets_and_keeps_reading" },
   { binary = "deve", test = "host::sync::harness::turns::cancelled_writer_keeps_ticket" },
+  { binary = "deve", test = "host::sync::harness::live::random_live" },
+  { binary = "deve", test = "host::sync::harness::live::ring_and_line" },
   { binary = "deve", test = "host::sync::session::watch_precedes_capture" },
   { binary = "deve", test = "host::sync::harness::paused_hello_deadline" },
   { binary = "deve", test = "host::sync::harness::silent_follower_expires" },
