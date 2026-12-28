@@ -142,6 +142,7 @@ impl Walk {
 
 /// One outgoing comparison. Feed only replies from this lane.
 pub struct Source {
+    pub(super) end: super::Terminal,
     pub(super) cut: Arc<Frozen>,
     pub(super) common: Run,
     walk: Option<Walk>,
@@ -217,6 +218,7 @@ impl Source {
         };
         Ok((
             Self {
+                end: Default::default(),
                 common,
                 walk: Some(walk),
                 negative: IdSet::new(s),
@@ -235,6 +237,11 @@ impl Source {
 
     /// None after Dir, then one Have per page. Stop at Boundary.
     pub fn advance(&mut self, reply: Option<&Body>) -> Result<Body> {
+        self.end.check()?;
+        let result = self.try_advance(reply);
+        self.end.record(result)
+    }
+    fn try_advance(&mut self, reply: Option<&Body>) -> Result<Body> {
         let s = &self.cut.pool;
         let walk = self.walk.as_mut().ok_or(Error::Invalid)?;
         match (self.waiting.take(), reply) {

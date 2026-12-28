@@ -120,6 +120,7 @@ impl Scratch {
 
     pub(super) fn run(&self) -> Run {
         Run {
+            end: Default::default(),
             ram: Vec::new(),
             charge: None,
             file: None,
@@ -131,6 +132,7 @@ impl Scratch {
 }
 
 pub(super) struct Run {
+    pub(super) end: super::Terminal,
     ram: Vec<Block>,
     charge: Option<Reservation>,
     file: Option<Box<dyn Tape>>,
@@ -162,6 +164,11 @@ impl Run {
     }
 
     pub fn push(&mut self, block: Block) -> Result<()> {
+        self.end.check()?;
+        let result = self.try_push(block);
+        self.end.record(result)
+    }
+    fn try_push(&mut self, block: Block) -> Result<()> {
         self.pool.check()?;
         let next = self.len.checked_add(1).ok_or(Error::Limit)?;
         if self.file.is_none() && self.len == self.ram.capacity() {
@@ -218,6 +225,11 @@ impl Run {
     }
 
     pub fn get(&self, i: usize) -> Result<Block> {
+        self.end.check()?;
+        let result = self.try_get(i);
+        self.end.record(result)
+    }
+    fn try_get(&self, i: usize) -> Result<Block> {
         self.pool.check()?;
         if i >= self.len {
             return Err(Error::Invalid);
@@ -229,6 +241,7 @@ impl Run {
     }
 
     pub fn lower(&self, key: &[u8]) -> Result<usize> {
+        self.end.check()?;
         let (mut lo, mut hi) = (0, self.len);
         for _ in 0..usize::BITS {
             if lo == hi {
@@ -245,6 +258,8 @@ impl Run {
     }
 
     pub(super) fn merge(self, other: Self) -> Result<Self> {
+        self.end.check()?;
+        other.end.check()?;
         if self.len == 0 {
             return Ok(other);
         }
@@ -284,6 +299,7 @@ pub(super) fn id_at(b: Block) -> OpId {
 
 /// Distinct comparison or plan IDs, also used by Lane.
 pub struct IdSet {
+    pub(super) end: super::Terminal,
     pool: Scratch,
     levels: Vec<Option<Run>>,
 }
@@ -296,6 +312,7 @@ impl IdSet {
     pub fn new(pool: &Scratch) -> Self {
         Self {
             pool: pool.clone(),
+            end: Default::default(),
             levels: Vec::new(),
         }
     }
@@ -309,6 +326,11 @@ impl IdSet {
         Ok(true)
     }
     pub(super) fn has(&self, b: Block) -> Result<bool> {
+        self.end.check()?;
+        let result = self.try_has(b);
+        self.end.record(result)
+    }
+    fn try_has(&self, b: Block) -> Result<bool> {
         for run in self.levels.iter().flatten() {
             let i = run.lower(&b)?;
             if i < run.len && run.get(i)? == b {
@@ -318,6 +340,11 @@ impl IdSet {
         Ok(false)
     }
     pub(super) fn add(&mut self, b: Block) -> Result<()> {
+        self.end.check()?;
+        let result = self.try_add(b);
+        self.end.record(result)
+    }
+    fn try_add(&mut self, b: Block) -> Result<()> {
         let mut r = self.pool.run();
         r.push(b)?;
         for slot in &mut self.levels {
@@ -333,6 +360,7 @@ impl IdSet {
         Ok(())
     }
     pub(super) fn sorted(self) -> Result<Run> {
+        self.end.check()?;
         let mut out = self.pool.run();
         for r in self.levels.into_iter().flatten() {
             out = if out.len == 0 { r } else { out.merge(r)? };
@@ -472,5 +500,21 @@ pub(super) mod tests {
         assert!(matches!(set.insert(OpId([1; 32])), Err(Error::Limit)));
         drop(set);
         assert_eq!(s.usage(), (0, 0, 0));
+    }
+
+    #[test]
+    fn failed_run_and_set_stay_closed() {
+        let s = Scratch::new(0, 8192, Memory);
+        let mut run = s.run();
+        run.push([0; 72]).unwrap();
+        assert!(matches!(run.get(1), Err(Error::Invalid)));
+        assert!(matches!(run.get(0), Err(Error::Invalid)));
+        assert!(matches!(run.push([1; 72]), Err(Error::Invalid)));
+        drop(run);
+        let mut set = IdSet::new(&s);
+        set.insert(OpId([0; 32])).unwrap();
+        assert!(matches!(set.insert(OpId([1; 32])), Err(Error::Limit)));
+        assert!(matches!(set.insert(OpId([0; 32])), Err(Error::Limit)));
+        assert!(matches!(set.sorted(), Err(Error::Limit)));
     }
 }

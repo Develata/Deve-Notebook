@@ -145,6 +145,8 @@ temporary files and verifies each block before use. Charge memory and disk befor
 growth, including both merge inputs and output, until drop deletes storage.
 Exhaustion, damaged scratch and cancellation discard the attempt. Exhaustion gives Limit, missing or
 damaged blocks give Reset. Only ledger errors return through the reader gate. No scratch survives as a cursor.
+Runs, sets and halves latch the first failure. Return its abort class on
+later calls, even if a failed merge has consumed one of the runs.
 
 Prepare Files once under the store lock and clone it for every follower.
 Its startup callback reports only the retained count or the reason sync is

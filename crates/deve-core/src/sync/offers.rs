@@ -115,6 +115,7 @@ impl Source {
     /// Consume a finished search. The driver supplies the checked Hello
     /// versions and local page bounds, never a remote reader.
     pub fn plan(self, hint: &Body, versions: &Bytes, slots: usize, bytes: usize) -> Result<Offers> {
+        self.end.check()?;
         hint.check().map_err(|_| Error::Invalid)?;
         let Body::Hint { summary } = hint else {
             return Err(Error::Invalid);
@@ -171,6 +172,7 @@ pub(super) fn check_versions(v: &Bytes) -> Result<()> {
 /// Immutable metadata plus a forward-only page cursor. Keep the selected
 /// page alive until its last Part. Lane owns acknowledgements and credit.
 pub struct Offers {
+    pub(super) end: super::Terminal,
     pub(super) reader: Reader,
     pub(super) position: DeliveryPosition,
     pub(super) slots: Run,
@@ -199,6 +201,7 @@ impl Offers {
             return Err(Error::Limit);
         }
         Ok(Self {
+            end: Default::default(),
             reader: reader.clone(),
             position: p,
             slots: pool.run(),
@@ -244,23 +247,30 @@ impl Offers {
     }
 
     /// Proposed scan position. Completion still requires the checked reply.
-    pub fn position(&self) -> DeliveryPosition {
-        self.position
+    pub fn position(&self) -> Result<DeliveryPosition> {
+        self.end.check()?;
+        Ok(self.position)
     }
 
     /// Complete totals, before Want.
-    pub fn declaration(&self) -> Body {
-        Body::Plan {
+    pub fn declaration(&self) -> Result<Body> {
+        self.end.check()?;
+        Ok(Body::Plan {
             position: position(self.position),
             pages: self.pages,
             slots: self.slots.len as u64,
             bytes: self.bytes,
             skipped_versions: self.skipped.clone(),
-        }
+        })
     }
 
     /// On a grant (or the private place), emit one Page or the counted End.
     pub fn page(&mut self) -> Result<Body> {
+        self.end.check()?;
+        let result = self.try_page();
+        self.end.record(result)
+    }
+    fn try_page(&mut self) -> Result<Body> {
         self.current.clear();
         if self.cursor == self.slots.len {
             return Ok(Body::End {
@@ -298,6 +308,11 @@ impl Offers {
 
     /// Read at most one part. None at the exact selected end, including empty Want.
     pub fn part(&self, want: Option<&Body>, index: u64) -> Result<Option<Body>> {
+        self.end.check()?;
+        let result = self.try_part(want, index);
+        self.end.record(result)
+    }
+    fn try_part(&self, want: Option<&Body>, index: u64) -> Result<Option<Body>> {
         if self.current.is_empty() {
             return Err(Error::Invalid);
         }

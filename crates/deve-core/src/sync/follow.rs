@@ -10,6 +10,7 @@ use deve_model::wire::Bytes;
 
 /// Local scan position. No prefix-coverage claim, including after Incomplete.
 pub struct Follow {
+    pub(super) end: super::Terminal,
     reader: Reader,
     pool: Scratch,
     at: DeliveryPosition,
@@ -19,14 +20,16 @@ pub struct Follow {
 
 impl Offers {
     /// Release the entire plan at End. Only the session can check its reply.
-    pub fn follow(self) -> Follow {
-        Follow {
+    pub fn follow(self) -> Result<Follow> {
+        self.end.check()?;
+        Ok(Follow {
+            end: Default::default(),
             reader: self.reader,
             pool: self.slots.pool.clone(),
             at: self.position,
             slots: self.max_slots,
             bytes: self.max_bytes,
-        }
+        })
     }
 }
 
@@ -34,6 +37,11 @@ impl Follow {
     /// Fix the tip once. Validate even an idle position. The first row
     /// may use the whole spill quota, later candidates need at most one page.
     pub fn batch(&self, versions: &Bytes) -> Result<Option<Offers>> {
+        self.end.check()?;
+        let result = self.try_batch(versions);
+        self.end.record(result)
+    }
+    fn try_batch(&self, versions: &Bytes) -> Result<Option<Offers>> {
         check_versions(versions)?;
         let tip = self.reader.at_cut(|v| v.delivery_position())?;
         let mut plan = Offers::new(&self.reader, &self.pool, self.at, self.slots, self.bytes)?;

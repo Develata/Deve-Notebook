@@ -33,6 +33,7 @@ pub(super) fn mask(n: usize, mut set: impl FnMut(usize) -> Result<bool>) -> Resu
 
 /// One incoming comparison, through the final admission recheck.
 pub struct Receiver {
+    pub(super) end: super::Terminal,
     cut: Arc<Frozen>,
     common: Run,
     positives: Option<Positives>,
@@ -79,6 +80,7 @@ impl Receiver {
         let left = heads.checked_sub(common.len as u64).ok_or(Error::Invalid)?;
         Ok((
             Self {
+                end: Default::default(),
                 positives: Some(Positives::new(&cut.pool)),
                 cut,
                 common,
@@ -104,6 +106,11 @@ impl Receiver {
 
     /// Dir has no reply. Each Heads or Probe returns Have.
     pub fn answer(&mut self, b: &Body) -> Result<Option<Body>> {
+        self.end.check()?;
+        let result = self.try_answer(b);
+        self.end.record(result)
+    }
+    fn try_answer(&mut self, b: &Body) -> Result<Option<Body>> {
         b.check().map_err(|_| Error::Invalid)?;
         if self.ended {
             return Err(Error::Invalid);
@@ -203,6 +210,11 @@ impl Receiver {
 
     /// Verify the counted end and compute R minus the downward closure of K.
     pub fn boundary(&mut self, b: &Body) -> Result<Body> {
+        self.end.check()?;
+        let result = self.try_boundary(b);
+        self.end.record(result)
+    }
+    fn try_boundary(&mut self, b: &Body) -> Result<Body> {
         if self.ended
             || self.left != 0
             || self.targets != Some(0)
@@ -242,6 +254,11 @@ impl Receiver {
 
     /// Recheck actual admission after the last page of the initial unit.
     pub fn head_gap(&self) -> Result<bool> {
+        self.end.check()?;
+        let result = self.try_head_gap();
+        self.end.record(result)
+    }
+    fn try_head_gap(&self) -> Result<bool> {
         if !self.ended {
             return Err(Error::Invalid);
         }

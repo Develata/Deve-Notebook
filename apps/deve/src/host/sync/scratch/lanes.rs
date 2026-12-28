@@ -143,7 +143,7 @@ fn encoded_lane_and_reconnect() {
             pages,
             slots,
             ..
-        } = wire.send(plan.declaration(), None)
+        } = wire.send(plan.declaration().unwrap(), None)
         else {
             unreachable!()
         };
@@ -274,7 +274,7 @@ fn many_documents(n: usize, share: usize) {
     let mut versions = Bytes(vec![0; 8192]);
     versions.0[0] = 2;
     let mut plan = tx.plan(&hint.unwrap(), &versions, 256, WINDOW).unwrap();
-    let Body::Plan { pages, slots, .. } = plan.declaration() else {
+    let Body::Plan { pages, slots, .. } = plan.declaration().unwrap() else {
         unreachable!()
     };
     assert_eq!(slots as usize, 3 * n + 1);

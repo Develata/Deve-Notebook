@@ -67,6 +67,46 @@ pub enum Error {
     Io(#[from] std::io::Error),
 }
 
+// Remember the first terminal outcome even for shared read methods.
+// Non-cloneable store errors reach the gate once. Later calls see a
+// stopped store, never a retry against partly consumed state.
+#[derive(Default)]
+struct Terminal(std::sync::OnceLock<Failure>);
+enum Failure {
+    Store,
+    Corrupt(&'static str),
+    Invalid,
+    Limit,
+    Reset,
+    Io(std::io::ErrorKind),
+}
+impl Terminal {
+    fn check(&self) -> Result<()> {
+        Err(match self.0.get() {
+            None => return Ok(()),
+            Some(Failure::Store) => Error::Store(StoreError::StoreStopped),
+            Some(Failure::Corrupt(why)) => Error::Store(StoreError::StoreCorrupt(why)),
+            Some(Failure::Invalid) => Error::Invalid,
+            Some(Failure::Limit) => Error::Limit,
+            Some(Failure::Reset) => Error::Reset,
+            Some(Failure::Io(kind)) => Error::Io((*kind).into()),
+        })
+    }
+    fn record<T>(&self, result: Result<T>) -> Result<T> {
+        if let Err(e) = &result {
+            self.0.get_or_init(|| match e {
+                Error::Store(StoreError::StoreCorrupt(why)) => Failure::Corrupt(why),
+                Error::Store(_) => Failure::Store,
+                Error::Invalid => Failure::Invalid,
+                Error::Limit => Failure::Limit,
+                Error::Reset => Failure::Reset,
+                Error::Io(e) => Failure::Io(e.kind()),
+            });
+        }
+        result
+    }
+}
+
 type Result<T> = std::result::Result<T, Error>;
 
 #[cfg(test)]

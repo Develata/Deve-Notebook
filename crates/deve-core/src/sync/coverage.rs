@@ -158,7 +158,7 @@ fn one_edit_among_many_equal_documents() {
         let reads = counts();
         samples.push((n, reads));
         println!("n={n} plan   (sync, reach) {:?}", reads);
-        let Body::Plan { slots, .. } = plan.declaration() else {
+        let Body::Plan { slots, .. } = plan.declaration().unwrap() else {
             unreachable!()
         };
         assert_eq!(slots, 1);

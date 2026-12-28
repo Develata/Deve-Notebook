@@ -226,7 +226,7 @@ fn seeded_reference_both_directions() {
             let mut offers = tx
                 .plan(&hint, &versions(&dst.reader()), width, 2 << 20)
                 .unwrap();
-            assert_eq!(offers.position(), oracle.position());
+            assert_eq!(offers.position().unwrap(), oracle.position());
             assert_eq!((offers.slots.len, offers.bytes), oracle.totals());
             assert_eq!(
                 source::bit(&offers.skipped, 2),
@@ -318,18 +318,18 @@ fn whole_rows_or_retry() {
     let pool = Scratch::new(72, 1 << 24, Memory);
     let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 2);
     let v = versions(&b.reader());
-    let start = tx.plan(&hint, &v, 2, 2 << 20).unwrap().follow();
+    let start = tx.plan(&hint, &v, 2, 2 << 20).unwrap().follow().unwrap();
     assert!(start.batch(&v).unwrap().is_none());
     put(&mut a, &w, &["g1"]);
     put(&mut a, &w, &["c0", "t0", "tX"]);
     put(&mut a, &w, &["n5"]);
     let first = start.batch(&v).unwrap().unwrap();
-    assert_eq!(first.position().number, 1);
+    assert_eq!(first.position().unwrap().number, 1);
     assert_eq!(first.slots.len, 1);
-    let mut second = first.follow().batch(&v).unwrap().unwrap();
-    assert_eq!(second.position().number, 2);
+    let mut second = first.follow().unwrap().batch(&v).unwrap().unwrap();
+    assert_eq!(second.position().unwrap().number, 2);
     assert!(matches!(
-        second.declaration(),
+        second.declaration().unwrap(),
         Body::Plan {
             pages: 2,
             slots: 3,
@@ -343,11 +343,11 @@ fn whole_rows_or_retry() {
             ..
         }
     ));
-    let last = second.follow().batch(&v).unwrap().unwrap();
-    assert_eq!(last.position().number, 3);
+    let last = second.follow().unwrap().batch(&v).unwrap().unwrap();
+    assert_eq!(last.position().unwrap().number, 3);
     assert_eq!(last.skipped.0[0], 4);
     assert_eq!(last.slots.len, 0);
-    let tail = last.follow();
+    let tail = last.follow().unwrap();
     assert!(tail.batch(&v).unwrap().is_none());
     a.close().unwrap();
     assert!(matches!(
@@ -527,7 +527,7 @@ fn one_position_across_delivery_slices() {
     let (tx, hint, _) = compare(freeze(&a, &pool), freeze(&b, &pool), 256);
     let v = versions(&b.reader());
     let zero = tx.cut.position;
-    let start = tx.plan(&hint, &v, 256, 2 << 20).unwrap().follow();
+    let start = tx.plan(&hint, &v, 256, 2 << 20).unwrap().follow().unwrap();
     a.set_shadow_oracle(false);
     let mut frames = Vec::new();
     for i in 0..257 {
@@ -551,9 +551,9 @@ fn one_position_across_delivery_slices() {
     assert_eq!(freeze(&a, &pool).pending.len, 257);
     put(&mut a, &w, &["g1"]);
     let p = start.batch(&v).unwrap().unwrap();
-    assert_eq!(p.position().number, 1);
+    assert_eq!(p.position().unwrap().number, 1);
     assert!(matches!(
-        p.declaration(),
+        p.declaration().unwrap(),
         Body::Plan {
             pages: 2,
             slots: 258,
@@ -564,7 +564,7 @@ fn one_position_across_delivery_slices() {
     for (i, entry) in old.admissions.iter().enumerate() {
         assert_eq!(scratch::id_at(p.slots.get(i).unwrap()), entry.id);
     }
-    assert!(p.follow().batch(&v).unwrap().is_none());
+    assert!(p.follow().unwrap().batch(&v).unwrap().is_none());
 }
 
 #[test]
@@ -641,4 +641,19 @@ fn wide_fork_counts_and_digests() {
         }
     );
     assert_eq!(tx.common.len, x.heads.len);
+}
+
+#[test]
+fn failed_halves_stay_closed() {
+    let w = World::build();
+    let (_a, mut a) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let s = Scratch::new(0, 1 << 24, Memory);
+    let x = freeze(&a, &s);
+    let (mut tx, dir) = Source::start(x.clone(), &x.cut(), None, 1).unwrap();
+    let (mut rx, _) = Receiver::start(x.clone(), &x.cut()).unwrap();
+    assert!(matches!(rx.answer(&x.cut()), Err(Error::Invalid)));
+    assert!(matches!(rx.answer(&dir), Err(Error::Invalid)));
+    assert!(matches!(tx.advance(Some(&dir)), Err(Error::Invalid)));
+    assert!(matches!(tx.advance(None), Err(Error::Invalid)));
 }
