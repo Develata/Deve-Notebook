@@ -40,8 +40,11 @@ impl Hot {
     /// Undo a take without treating a withheld frame as a cache hit.
     pub(super) fn restore(&mut self, doc: DocId, position: u128, text: Text) {
         let charge = text.charge();
-        // The exact allocation just taken, with no intervening publication.
-        debug_assert!(charge <= self.budget - self.bytes);
+        // A refused walk can grow buffers or split nodes. Drop this
+        // replica if it grew past the free space, never its neighbours.
+        if charge > self.budget - self.bytes {
+            return;
+        }
         self.bytes += charge;
         self.by_doc.insert(doc, position);
         self.by_use.insert(position, (doc, charge, Box::new(text)));

@@ -384,12 +384,10 @@ impl<'a, 'db> Engine<'a, 'db> {
                 let past = IndexedReplayPast::new(&self.rows, op);
                 #[cfg(feature = "store-metrics")]
                 let mut changes = observed.then(Vec::new);
-                // A rejected walk can grow spare capacity, changing later
-                // evictions. Keep the original allocations until admission.
-                let mut trial = full.then(|| text.clone());
-                let applied = trial.as_mut().unwrap_or(text).apply_checked(
+                let applied = text.apply_checked(
                     &event,
                     self.settings.limits,
+                    full,
                     past,
                     #[cfg(feature = "testkit")]
                     observations.walking_judgment,
@@ -404,9 +402,6 @@ impl<'a, 'db> Engine<'a, 'db> {
                             .restore(doc, position, working.text.take().expect("hit"));
                     }
                 } else {
-                    if let Some(trial) = trial {
-                        *text = trial;
-                    }
                     self.text_uses += 1;
                     working.last_use = Some(self.text_uses);
                 }
@@ -694,10 +689,18 @@ pub(super) fn project_admission(
     Ok(())
 }
 
-#[derive(Clone)]
 pub(super) struct Text {
     pub(super) replica: EgWalkerText,
     totals: Limits,
+}
+
+#[test]
+fn restore_rechecks_room() {
+    let text = Text::empty();
+    let mut hot = Hot::new(text.charge() - 1);
+    let doc = deve_model::NodeId([1; 32]);
+    hot.restore(doc, 1, text);
+    assert!(hot.position(doc).is_none());
 }
 
 /// The bytes a cached text replica holds, for the judging replicas and the
@@ -738,6 +741,7 @@ impl Text {
         &mut self,
         event: &TextEvent,
         limits: Limits,
+        full: bool,
         mut past: IndexedReplayPast<'_, disk::WriteTable<'_>>,
         #[cfg(feature = "testkit")] walking_judgment: bool,
         #[cfg(feature = "store-metrics")] changes: Option<&mut Vec<deve_crdt::text::VisibleChange>>,
@@ -748,6 +752,12 @@ impl Text {
             .into_iter()
             .zip(limits.fields())
             .all(|(next, limit)| next < limit);
+        // A full pool withholds both rejection and hold. Check capacity
+        // first so a successful kernel edit can never be withheld. For a
+        // kept frame, validity errors must still win over a capacity hold.
+        if full && !room {
+            return Ok(Err(ReplayError::CapacityExceeded(event.id)));
+        }
         #[cfg(feature = "testkit")]
         let before = self.replica.replay_counters();
         let result = self.dispatch(

@@ -80,6 +80,9 @@ fn load_work(m: usize, n: usize, cap: Pending, warm: bool, over: bool) -> (u64, 
             s.deliver_peer_slice(&input, cap, limits, &|| None).unwrap()
         });
         assert_eq!(r.consumed, n);
+        if over && cap == Pending::default() {
+            assert_eq!(hooks.judgment_kernel, 0, "withheld before kernel dispatch");
+        }
         assert_eq!(hooks.observations_load, u64::from(!warm));
         let counters = s.take_a3_counters();
         assert_eq!(counters.replica_load_frames, hooks.crash_row);
