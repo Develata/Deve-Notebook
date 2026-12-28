@@ -1,6 +1,8 @@
 //! The device's private Ed25519 key and its domain-tagged signing interface.
 
 pub(crate) mod agent;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) mod sync;
 
 use crate::key_file::Publish;
 use std::fs::File;
