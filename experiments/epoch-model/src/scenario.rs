@@ -47,6 +47,13 @@ impl Trace {
                 .with(|s| matches!(s, State::Held | State::Pending | State::Parked)),
         );
         assert_eq!(self.replica.read().unwrap(), want);
+        if self.replica.rule == Rule::Main {
+            // Drop late events even from the judge's insertion tree. The
+            // projection over all admitted rows must still agree.
+            let mut fresh = judge::observe(&self.log, self.main(), self.main(), want.waiting);
+            fresh.late = valid & !self.main();
+            assert_eq!(want, fresh);
+        }
     }
     pub fn components(&mut self, f: Set) -> Set {
         let heads = self.h().heads(f);

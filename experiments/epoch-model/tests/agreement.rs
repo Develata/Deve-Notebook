@@ -38,6 +38,9 @@ fn check(log: &[Op], h: &Hot) {
     let mut b = UndoTextModel::default();
     let mut tree = MoveTree::default();
     for (i, o) in log.iter().enumerate() {
+        if h.all & bit(i) == 0 || o.dag == Dag::Repo || o.proposal {
+            continue;
+        }
         let parents = ids(o.parents).map(id).collect::<Frontier>();
         let IntentKey { author, intent } = key(o.author, o.intent);
         if o.dag == Dag::Tree {
@@ -148,6 +151,36 @@ fn check(log: &[Op], h: &Hot) {
     );
     assert_eq!(tree.undone(), undone(Dag::Tree));
     assert_eq!(tree.control(), control(Dag::Tree));
+}
+
+#[test]
+fn replay_main_through_shrinkage_and_promotion() {
+    let mut t = scenario::Trace::new(epoch::Rule::Main);
+    let x = |kind, parents| Op::new(kind, parents).under(0).with(bit(0));
+    let a = |kind, parents| Op::new(kind, parents).by(2, 1).under(1).with(bit(1));
+    for op in [
+        Op::new(Grant(1, true), 0),
+        Op::new(Grant(2, true), 0),
+        a(Ins(0, "ab"), 0),
+        x(Del(1, 1), bit(2)),
+        x(Undo(1, 1), bit(3)),
+        x(Revert(bit(4)), bit(4)),
+        x(Move(None, ROOT, "c"), 0),
+        x(Undo(1, 1), bit(6)).tree(),
+        x(Move(Some(6), ROOT, "m"), bit(7)),
+        Op::new(Revoke(0), bit(0)),
+        a(Move(Some(6), ROOT, "n"), bit(6)),
+        a(Undo(1, 1), bit(3)),
+        a(Anchor(bit(5) | bit(8), None), 0).with(bit(1) | bit(5) | bit(8)),
+    ] {
+        t.push(op);
+        t.compare();
+        let mut selected = Hot::default();
+        for i in ids(t.main()) {
+            selected.add(i, t.log[i]).unwrap();
+        }
+        check(&t.log, &selected);
+    }
 }
 
 #[test]
