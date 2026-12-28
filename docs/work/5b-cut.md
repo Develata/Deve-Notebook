@@ -1,6 +1,6 @@
 # Phase 5b: a person deletes a document's old history
 
-- **Status:** draft 4, 2026-12-29, by Claude. Draft 2 failed in the model. Gemini reviewed draft 3 with four blockers, and looked again at their repair with two more. All six are worked in here, the last two without a third look. There is a proof and a random search without a failure ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). Not signed, nothing is built.
+- **Status:** draft 4, 2026-12-29, by Claude. Draft 2 failed in the model. Gemini reviewed draft 3 with four blockers, and looked again at their repair with two more. All six are worked in here, the last two without a third look. There is a proof and a random search without a failure ([note](../research/2026-12-28-epoch-model/cut-in-the-ledger.md)). **The owner agreed on 2026-12-29** to the points of [§10](#10-to-the-owner) and to end the reviews of the draft (D164, D166). The bytes of the ops and the rules version go to the owner before any code. Nothing is built.
 - **From** D162, the [study](../research/2026-12-28-epoch-model/manual-cut.md) by Codex and its review by Claude (no blocker; its eight points are worked in here).
 - **It replaces** the epoch protocol of [epochs-v2.md](epochs-v2.md) for the first release: no archive, no receipts, no seal over the repository.
 - **It needs a new rules version** (D31), the same one as adoption or one of its own.
@@ -93,7 +93,7 @@ If nothing is left to delete, an ask for the present start clears the old ones. 
 
 A named version (`Anchor`) is of the whole repository, and is meant to last (D6). If C reaches beyond a named version of d, this version of d cannot be computed any more.
 
-**Proposed:** the program lists these names before the yes. After the cut they still exist and still show every other document, and for d they say that its history was deleted. **Only the owner can cut across a name.** An agent and the setting stop at the oldest name that touches d. *To the owner,* [§10](#10-to-the-owner).
+**Settled (D166):** the program lists these names before the yes. After the cut they still exist and still show every other document, and for d they say that its history was deleted. **Only the owner can cut across a name.** An agent and the setting stop at the oldest name that touches d.
 
 Refused, with the reason: a start that would take in ops of a proposal (until adoption has its rules), or the text that the folder last saved for d, if the folder still needs it to compare.
 
@@ -112,7 +112,7 @@ After taking the cut, a device computes the start, compares the digest, writes t
 
 All this follows from V, so everybody has the same, and the digest covers all of it. It answers rule 3 for every op, since a late one is known by what it names.
 
-So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus the text. This is on paper. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Proposed:* the smaller set, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8. *To the owner,* [§10](#10-to-the-owner).
+So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus the text. This is on paper. The study keeps about 100 bytes: also the dependencies, author and rules version of each op, and what each undo named. *Settled (D166):* the smaller set, since **who undid what below the start** is part of the history that the person deletes. It changes the undo spec's §8.
 
 **The file gets smaller** only when the store is compacted, which needs the store for itself. Until then the space is used again. The program offers it, and does not do it unasked.
 
@@ -122,7 +122,7 @@ So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus t
 
 ## 8. The right
 
-`CUT`, a new bit of a grant. The owner's own devices have it. *Proposed:* an agent has it only if the owner turns it on for that agent, and the setting of §9 gives it to that one host. Removing a silent device needs the owner's key as today, so neither an agent nor the setting can do it.
+`CUT`, a new bit of a grant. The owner's own devices have it. *Settled (D164):* an agent has it only if the owner turns it on for that agent, and the setting of §9 gives it to that one host. Removing a silent device needs the owner's key as today, so neither an agent nor the setting can do it.
 
 **The worst that a holder can do:** delete all history of every document up to now, on all devices. With a program that breaks the rules (a "no" and a start for the same ask, or edits on an old copy after its answer) every key that may write can also make recent edits of others late, which are then shown as unsent on their devices. And a key that breaks them by passing on what it should hold back can bring down a cut that some have carried out already. These have then deleted more than the rest. It cannot change a text or an author unnoticed where the history was still there, since every member computes the start itself. A new device has to believe the start that it gets. Copies that are offline and backups keep theirs.
 
@@ -134,8 +134,8 @@ So about 32 bytes per op and 20 per intent stay in place of 866 to 1,446, plus t
 ## 10. To the owner
 
 1. **The right to delete** is one of its own, off for every agent until you turn it on. *Settled:* D164.
-2. **Names:** a cut by the owner can go past a named version, which then no longer shows this document. An agent and the setting stop there. *The other way:* keep a full copy of the text for each name, which keeps D6 as it is, and needs one more kind of content in the store and in sync.
-3. **Who undid what in the deleted part** goes too. Nothing later needs it. About 50 bytes stay for each op in place of 100. *The other way:* keep it, so that it can still be shown for text that is still there.
+2. **Names:** a cut by the owner can go past a named version, which then no longer shows this document. An agent and the setting stop there. *Settled:* D166. *The other way* was: keep a full copy of the text for each name, which keeps D6 as it is, and needs one more kind of content in the store and in sync.
+3. **Who undid what in the deleted part** goes too. Nothing later needs it. About 50 bytes stay for each op in place of 100. *Settled:* D166. *The other way* was: keep it, so that it can still be shown for text that is still there.
 
 ## 11. What is shown, and what is owed
 
