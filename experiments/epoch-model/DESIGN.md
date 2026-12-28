@@ -171,3 +171,93 @@ The implementation makes the following restrictions explicit.
   and eligibility algorithms and explicit expected replies on selected
   histories. The kernel agreement test is on accepted v1 prefixes.
   These limitations apply to every positive result.
+
+## Third classification rule · Main (study before implementation)
+
+Try to falsify the following independently of the storage question. Fix a
+repository and a finite B5 v1 admitted set S, closed under parents and
+auth_deps. Use L[o] = {o} ∪ L(o). Work within capacity. A parked, held or
+rejected body contributes nothing. Every non-root operation names exactly
+one grant (use explicit grants in these experiments). Only Grant and
+Revocation use the root. Both revocation reasons count, clocks do not.
+Let D(S) be grants named by admitted revocations. A witness in S is a root
+op or a use of a grant outside D(S). Define
+
+    Main(S) = ⋃ { L[w] : w is a witness in S }.
+    Late(S) = S ∖ Main(S).
+
+Keep every original and all admission facts. No seal, horizon or archive
+step. Apply the branch filter to this version **after** classification.
+A main-line proposal event need never appear on branch MAIN. The observable
+includes the late set and eligible anchor IDs, each read at its own version.
+Compare the hot projection with both the full-history judge and a fresh
+replay of just Main. Compute witnesses independently in the judge from raw
+events, without calling the hot classifier or using its reach index.
+
+### Falsifiable statements
+
+* A1. For every S and all delivery prefixes yielding S, Main is the same
+  closed set. Compare equal admitted sets, not intermediate replies or
+  arbitrary arrival-dependent capacity holds.
+* A2. For every o in S, if its grant is live there then o belongs. For every
+  growing chain containing o this persists while that grant stays live.
+  Separately test continued membership under a different grant, survival of
+  previously displayed IDs at an idle writer, and visible undo effects.
+* A3. For every revocation r in S and closed valid T ⊇ S, L[r] ⊆ Main(T).
+  Test whether the signer's entire local view must be in L[r].
+* A4. For every such r and every use x of its grant outside L[r] in S,
+  x belongs iff some witness has x in its strict ledger past. Include
+  authorization-only dependencies, wide root ops and later revocations.
+* A5. For every execution with immutable ops and non-rolling-back local
+  sets, ask if all live writers knowing r and signing only over their local
+  Main excludes later entry of x except through a pre-knowledge write.
+  Knowledge means admission at signing, never wall time or an inferred
+  edge. Try a delayed witness, a second compromised grant, a new generation,
+  a root grant over text, intake and anchors. Test this narrower bound:
+  fix a finite prefix ending at T and a set D of grants with revocations by
+  T. Let P be the union of inclusive pasts of all root and non-D operations
+  created through T, including undelivered ones. For every later creation
+  by root or non-D, require all its dependencies in its creator's local
+  Main, with that set containing revocations of **all** D. At every later
+  observer cut also containing them, every eligible use of D must be in P.
+  Quantify over all signers including future ones, agents and programs.
+  Deliberate imports are exceptions to this premise. Test strictness of
+  the bound separately from the stronger claim about the instant of entry.
+* A6. For every eligible witness depending on a late x, check promotion
+  of its entire past. Try to use this as a selective, durable, authorized
+  acceptance record, including across branches and changing grants.
+* A7. For every S check upward closure of Late. For each eligible version,
+  require identical positions, effective control pairs, delete targets,
+  original tree heights, placements and node references under fresh
+  replay. For each enlargement by a witness compare replaying the promoted
+  past then the witness in dependency order. Test late Undo and Revert,
+  their targets, mixed intents, proposal visibility and shrinkage. Check
+  representability separately by the B5 byte formulas. No horizon does
+  not imply every desired action can be signed.
+
+### Products, controls and costs
+
+Exhaust small labeled DAGs with two continuing writers, one stolen grant,
+optionally a second revoked grant, and one root. Vary the writers' parent
+sets and revocation pasts. Join equal delivered subsets only after checking
+incoming transitions. Separately vary two creators' local knowledge,
+including the second revocation. Follow with deterministic seeds mixing
+controls, text, tree, anchors and delayed events. Report exact alphabets,
+counts and exclusions. Mutate past inclusion, revoked support, dependence
+on arrival order and restriction to revocation pasts. Each must disagree
+with the independent judge on a specific history.
+
+Per product retain at most 128 events per history, 64 subset slots for
+six variable deliveries, no accumulating history queue. Enforce at most
+2 million states and 20 million transitions per product, model storage
+below 512 MiB by bounded dimensions, single-threaded under GNU timeout.
+Do not count a truncated run. The limits above apply to each seed group
+as well. No wall-time or allocator measurements.
+
+B. For every admissible row distinguish reversibility (including the
+first kept signature, both exact edge lists and the original ID order)
+from a guaranteed net saving. Charge dictionaries, primary mappings,
+ordering and recovery. Compare concrete paper layouts to the same
+S1 baseline as C2. Use the existing table counts only. Test rare values,
+deduplication retention and residual page slack against any claimed floor.
+No migration or signed rule change is part of this experiment.
