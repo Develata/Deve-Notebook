@@ -26,13 +26,61 @@ pub trait Spill: Send + Sync {
     fn open(&self) -> Result<Box<dyn Tape>>;
 }
 
+/// A host's single budget for run storage and concurrent writer work.
+#[derive(Clone)]
+pub struct MemoryShare(Arc<MemoryBudget>);
+struct MemoryBudget {
+    limit: usize,
+    ram: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+/// Keeps a writer allocation charged until dropped.
+pub struct Reservation(MemoryShare, usize);
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.0.ram.fetch_sub(self.1, Relaxed);
+    }
+}
+
+impl MemoryShare {
+    /// Set the host allowance once, in bytes.
+    pub fn new(limit: usize) -> Self {
+        Self(Arc::new(MemoryBudget {
+            limit,
+            ram: 0.into(),
+            peak: 0.into(),
+        }))
+    }
+    /// Reserve before growth. Keep the guard until the allocation is freed.
+    pub fn reserve(&self, amount: usize) -> Result<Reservation> {
+        let old = self
+            .0
+            .ram
+            .fetch_update(Relaxed, Relaxed, |n| {
+                n.checked_add(amount).filter(|&v| v <= self.0.limit)
+            })
+            .map_err(|_| Error::Limit)?;
+        self.0.peak.fetch_max(old + amount, Relaxed);
+        Ok(Reservation(self.clone(), amount))
+    }
+    /// One independent disk quota and cancellation flag per follower.
+    pub fn follower(&self, disk: usize, spill: impl Spill + 'static) -> Scratch {
+        Scratch(Arc::new(Pool {
+            memory: self.clone(),
+            disk,
+            spill: Box::new(spill),
+            used: 0.into(),
+            cancelled: false.into(),
+        }))
+    }
+}
+
 struct Pool {
     spill: Box<dyn Spill>,
-    memory: usize,
+    memory: MemoryShare,
     disk: usize,
-    ram: AtomicUsize,
     used: AtomicUsize,
-    peak: AtomicUsize,
     cancelled: AtomicBool,
 }
 
@@ -55,50 +103,25 @@ impl Scratch {
     }
 
     pub(super) fn walk_limit(&self) -> usize {
-        self.0.memory / 512
+        self.0.memory.0.limit / 512
     }
-    /// Byte allowances for run data and temporary files, respectively.
-    pub fn new(memory: usize, disk: usize, spill: impl Spill + 'static) -> Self {
-        Self(Arc::new(Pool {
-            memory,
-            disk,
-            spill: Box::new(spill),
-            ram: 0.into(),
-            used: 0.into(),
-            peak: 0.into(),
-            cancelled: false.into(),
-        }))
+    #[cfg(test)]
+    pub(super) fn new(memory: usize, disk: usize, spill: impl Spill + 'static) -> Self {
+        MemoryShare::new(memory).follower(disk, spill)
     }
-
-    /// Live RAM, live disk, high-water RAM, in bytes.
+    /// Live host RAM, follower disk, high-water host RAM, in bytes.
     pub fn usage(&self) -> (usize, usize, usize) {
         (
-            self.0.ram.load(Relaxed),
+            self.0.memory.0.ram.load(Relaxed),
             self.0.used.load(Relaxed),
-            self.0.peak.load(Relaxed),
+            self.0.memory.0.peak.load(Relaxed),
         )
     }
 
-    fn claim(&self, disk: bool, amount: usize) -> Result<()> {
-        let pool = &self.0;
-        let (used, limit) = if disk {
-            (&pool.used, pool.disk)
-        } else {
-            (&pool.ram, pool.memory)
-        };
-        let old = used
-            .fetch_update(Relaxed, Relaxed, |n| {
-                n.checked_add(amount).filter(|&x| x <= limit)
-            })
-            .map_err(|_| Error::Limit)?;
-        if !disk {
-            pool.peak.fetch_max(old + amount, Relaxed);
-        }
-        Ok(())
-    }
     pub(super) fn run(&self) -> Run {
         Run {
             ram: Vec::new(),
+            charge: None,
             file: None,
             len: 0,
             disk: 0,
@@ -109,6 +132,7 @@ impl Scratch {
 
 pub(super) struct Run {
     ram: Vec<Block>,
+    charge: Option<Reservation>,
     file: Option<Box<dyn Tape>>,
     pub len: usize,
     disk: usize,
@@ -125,9 +149,8 @@ impl Drop for Run {
 
 impl Run {
     fn free_ram(&mut self) {
-        let n = self.ram.capacity() * size_of::<Block>();
         self.ram = Vec::new();
-        self.pool.0.ram.fetch_sub(n, Relaxed);
+        self.charge = None;
     }
 
     pub fn push(&mut self, block: Block) -> Result<()> {
@@ -138,11 +161,13 @@ impl Run {
             let bytes = capacity
                 .checked_mul(size_of::<Block>())
                 .ok_or(Error::Limit)?;
-            if self.pool.claim(false, bytes).is_ok() {
-                let mut copy = Vec::with_capacity(capacity);
+            if let Ok(charge) = self.pool.0.memory.reserve(bytes) {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(capacity).map_err(|_| Error::Limit)?;
                 copy.extend_from_slice(&self.ram);
                 self.free_ram();
                 self.ram = copy;
+                self.charge = Some(charge);
             } else {
                 self.reserve_disk(next)?;
                 self.file = Some(self.pool.0.spill.open()?);
@@ -170,7 +195,12 @@ impl Run {
             .and_then(|n| n.checked_add(32))
             .and_then(|n| n.checked_next_multiple_of(4096))
             .ok_or(Error::Limit)?;
-        self.pool.claim(true, total - self.disk)?;
+        let pool = &self.pool.0;
+        pool.used
+            .fetch_update(Relaxed, Relaxed, |n| {
+                n.checked_add(total - self.disk).filter(|&v| v <= pool.disk)
+            })
+            .map_err(|_| Error::Limit)?;
         self.disk = total;
         Ok(())
     }
@@ -333,6 +363,95 @@ pub(super) mod tests {
         assert_eq!(s.usage(), (0, 0, 72));
     }
 
+    #[test]
+    fn host_ram_and_independent_disk() {
+        let memory = MemoryShare::new(144);
+        let writer = memory.reserve(72).unwrap();
+        let a = memory.follower(4096, Memory);
+        let b = memory.follower(4096, Memory);
+        let mut x = a.run();
+        let mut y = b.run();
+        x.push([1; 72]).unwrap();
+        y.push([2; 72]).unwrap();
+        assert_eq!(a.usage(), (144, 0, 144));
+        assert_eq!(b.usage(), (144, 4096, 144));
+        assert!(matches!(memory.reserve(1), Err(Error::Limit)));
+        drop(writer);
+        for _ in 1..39 {
+            y.push([2; 72]).unwrap();
+        }
+        assert!(matches!(y.push([2; 72]), Err(Error::Limit)));
+        x.push([3; 72]).unwrap();
+        assert_eq!(a.usage(), (0, 4096, 144));
+        drop(y);
+        assert_eq!(b.usage(), (0, 0, 144));
+        assert_eq!(x.get(0).unwrap(), [1; 72]);
+    }
+
+    #[test]
+    fn growth_counts_both_allocations() {
+        let s = Scratch::new(4096, 4096, Memory);
+        let mut run = s.run();
+        for i in 0..9 {
+            run.push([i; 72]).unwrap();
+        }
+        assert_eq!(s.usage(), (16 * 72, 0, (8 + 16) * 72));
+    }
+
+    #[test]
+    fn spill_releases_the_actual_allocation() {
+        let s = Scratch::new(72, 4096, Memory);
+        let mut run = s.run();
+        let layout = std::alloc::Layout::new::<Block>();
+        let (_, counts) = crate::allocations::with_layouts([layout; 2], || {
+            run.push([1; 72]).unwrap();
+            run.push([2; 72]).unwrap();
+        });
+        assert_eq!(counts.allocations, 1);
+        assert_eq!(counts.frees, 1);
+        assert_eq!(run.ram.capacity(), 0);
+    }
+
+    #[test]
+    fn disk_charged_through_drop() {
+        use std::sync::Weak;
+        struct Inspect(Arc<std::sync::OnceLock<Weak<Pool>>>);
+        struct File(Arc<Pool>, usize);
+        impl Spill for Inspect {
+            fn open(&self) -> Result<Box<dyn Tape>> {
+                Ok(Box::new(File(self.0.get().unwrap().upgrade().unwrap(), 0)))
+            }
+        }
+        impl Tape for File {
+            fn append(&mut self, _: &Block) -> Result<()> {
+                self.1 += 1;
+                assert_eq!(
+                    self.0.used.load(Relaxed),
+                    (32 + 104 * self.1).next_multiple_of(4096)
+                );
+                Ok(())
+            }
+            fn read(&self, _: usize) -> Result<Block> {
+                unreachable!()
+            }
+        }
+        impl Drop for File {
+            fn drop(&mut self) {
+                if !std::thread::panicking() {
+                    assert_eq!(self.0.used.load(Relaxed), 8192);
+                }
+            }
+        }
+        let holder = Arc::new(std::sync::OnceLock::new());
+        let s = Scratch::new(0, 8192, Inspect(holder.clone()));
+        holder.set(Arc::downgrade(&s.0)).unwrap();
+        let mut run = s.run();
+        for _ in 0..40 {
+            run.push([1; 72]).unwrap();
+        }
+        drop(run);
+        assert_eq!(s.usage(), (0, 0, 0));
+    }
     #[test]
     fn simultaneous_copies() {
         let s = Scratch::new(0, 8192, Memory);

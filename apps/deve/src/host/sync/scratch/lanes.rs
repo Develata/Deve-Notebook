@@ -87,10 +87,9 @@ fn encoded_lane_and_reconnect() {
         }
     }
     let pools = [(&a, &da), (&b, &db)].map(|(s, d)| {
-        Scratch::new(
-            72,
+        deve_core::sync::MemoryShare::new(72).follower(
             1 << 24,
-            Files::prepare(s, &d.path().join("runs")).unwrap(),
+            Files::prepare(s, &d.path().join("runs"), 0).unwrap(),
         )
     });
     for stop in 0..=5 {
@@ -244,15 +243,13 @@ fn many_documents(n: usize, share: usize) {
             assert_eq!(r, Response::New(State::Admitted))
         }
     }
-    let pool = Scratch::new(
-        share,
+    let pool = deve_core::sync::MemoryShare::new(share).follower(
         512 << 20,
-        Files::prepare(&a, &d.path().join("runs")).unwrap(),
+        Files::prepare(&a, &d.path().join("runs"), 0).unwrap(),
     );
-    let sink = Scratch::new(
-        share,
+    let sink = deve_core::sync::MemoryShare::new(share).follower(
         512 << 20,
-        Files::prepare(&b, &e.path().join("runs")).unwrap(),
+        Files::prepare(&b, &e.path().join("runs"), 0).unwrap(),
     );
     let x = Arc::new(Frozen::capture(&a.reader(), &pool, &false.into()).unwrap());
     let y = Arc::new(Frozen::capture(&b.reader(), &sink, &false.into()).unwrap());

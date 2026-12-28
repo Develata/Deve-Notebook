@@ -25,7 +25,7 @@ mod coverage;
 #[cfg(test)]
 mod halves;
 mod scratch;
-pub use scratch::{Block, IdSet, Scratch, Spill, Tape};
+pub use scratch::{Block, IdSet, MemoryShare, Reservation, Scratch, Spill, Tape};
 #[cfg(test)]
 mod cut;
 #[cfg(test)]

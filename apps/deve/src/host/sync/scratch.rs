@@ -13,14 +13,57 @@ use std::{
 const PREFIX: &str = ".deve-compare-";
 
 /// A private directory chosen by the store owner, swept before admitting peers.
-pub struct Files(PathBuf);
+#[derive(Clone)]
+pub struct Files(Arc<Directory>);
+struct Directory {
+    path: PathBuf,
+    floor: u64,
+    growth: std::sync::Mutex<()>,
+}
+impl Directory {
+    // Serialize the free-space check with the growth it permits. Other
+    // processes can still consume space, so writes remain fallible.
+    #[allow(unsafe_code)]
+    fn growing(&self, file: &File) -> io::Result<std::sync::MutexGuard<'_, ()>> {
+        use std::os::fd::AsRawFd;
+        let guard = self
+            .growth
+            .lock()
+            .map_err(|_| io::Error::other("scratch unavailable"))?;
+        if self.floor != 0 {
+            let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+            // SAFETY: the fd is borrowed and success initializes stats.
+            let stats = unsafe {
+                if libc::fstatvfs(file.as_raw_fd(), stats.as_mut_ptr()) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                stats.assume_init()
+            };
+            #[allow(clippy::unnecessary_cast)]
+            let block = stats.f_frsize as u64;
+            #[allow(clippy::unnecessary_cast)]
+            let free = (stats.f_bavail as u64).saturating_mul(block);
+            if free
+                .checked_sub(block.max(4096))
+                .is_none_or(|n| n < self.floor)
+            {
+                return Err(io::ErrorKind::StorageFull.into());
+            }
+        }
+        Ok(guard)
+    }
+}
 impl Files {
     /// The caller holds the corresponding open store's exclusive lock.
-    pub fn prepare(_owner: &Store, path: &Path) -> io::Result<Self> {
-        Self::sweep(path)
+    pub fn prepare(_owner: &Store, path: &Path, floor: u64) -> io::Result<Self> {
+        Self::prepare_directory(path, floor)
     }
 
+    #[cfg(test)]
     fn sweep(path: &Path) -> io::Result<Self> {
+        Self::prepare_directory(path, 0)
+    }
+    fn prepare_directory(path: &Path, floor: u64) -> io::Result<Self> {
         match fs::DirBuilder::new().mode(0o700).create(path) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             result => result?,
@@ -54,14 +97,20 @@ impl Files {
                 fs::remove_file(entry.path())?;
             }
         }
-        Ok(Self(path.to_owned()))
+        Ok(Self(Arc::new(Directory {
+            path: path.to_owned(),
+            floor,
+            growth: Default::default(),
+        })))
     }
 
     fn create(&self) -> io::Result<(PathBuf, Checked)> {
         let mut random = [0; 16];
         (deve_ledger::store::Options::default().entropy)(&mut random)?;
         let token = format!("{:032x}", u128::from_be_bytes(random));
-        let path = self.0.join(format!("{PREFIX}{token}"));
+        let path = self.0.path.join(format!("{PREFIX}{token}"));
+        let folder = File::open(&self.0.path)?;
+        let _guard = self.0.growing(&folder)?;
         let mut file = OpenOptions::new()
             .create_new(true)
             .mode(0o600)
@@ -73,7 +122,15 @@ impl Files {
             fs::remove_file(path)?;
             return Err(e);
         }
-        Ok((path, Checked { file, tag, next: 0 }))
+        Ok((
+            path,
+            Checked {
+                file,
+                tag,
+                next: 0,
+                dir: self.0.clone(),
+            },
+        ))
     }
 }
 
@@ -158,6 +215,7 @@ impl Spill for Files {
 }
 
 struct Checked {
+    dir: Arc<Directory>,
     file: File,
     tag: [u8; 32],
     next: usize,
@@ -177,6 +235,12 @@ impl Tape for Checked {
         let mut buf = [0; 104];
         buf[..72].copy_from_slice(b);
         buf[72..].copy_from_slice(&self.hash(self.next, b));
+        let start = 32 + 104 * self.next;
+        let _guard = if start / 4096 != (start + 103) / 4096 || start.is_multiple_of(4096) {
+            Some(self.dir.growing(&self.file)?)
+        } else {
+            None
+        };
         if self.file.write(&buf)? != buf.len() {
             return Err(io::Error::from(io::ErrorKind::WriteZero).into());
         }
@@ -263,5 +327,37 @@ mod tests {
         assert_eq!(fs::read(&other).unwrap(), b"foreign");
         let _open = files.open().unwrap();
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+}
+
+#[cfg(test)]
+mod sharing {
+    use super::*;
+    #[test]
+    fn second_follower_never_sweeps() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("runs");
+        let files = Files::sweep(&dir).unwrap();
+        let (name, _creating) = files.create().unwrap();
+        let memory = deve_core::sync::MemoryShare::new(0);
+        let first = memory.follower(4096, files.clone());
+        let second = memory.follower(4096, files.clone());
+        let mut a = IdSet::new(&first);
+        let mut b = IdSet::new(&second);
+        assert!(a.insert(OpId([1; 32])).unwrap());
+        assert!(b.insert(OpId([1; 32])).unwrap());
+        assert!(!a.insert(OpId([1; 32])).unwrap());
+        assert_eq!(first.usage().1, 4096);
+        assert_eq!(second.usage().1, 4096);
+        assert!(name.exists());
+    }
+
+    #[test]
+    fn floor_stops_creation() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("runs");
+        let files = Files::prepare_directory(&dir, u64::MAX).unwrap();
+        assert!(files.open().is_err());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 0);
     }
 }
