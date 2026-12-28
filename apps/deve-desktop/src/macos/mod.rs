@@ -163,6 +163,7 @@ struct State {
     clock: Rc<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
+    appearance: (bool, bool),
     scale: f64,
     quitting: bool,
     done: bool,
@@ -536,6 +537,9 @@ impl View {
                 s.shell.accessible_action(now, request)
             }
             if let Some(event) = event {
+                if let Event::Appearance(dark, high) = event {
+                    s.appearance = (dark, high);
+                }
                 s.shell.handle(now, event);
             }
             let result = s.shell.poll(now, &mut Context::from_waker(&s.events.waker));

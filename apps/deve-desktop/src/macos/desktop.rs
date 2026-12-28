@@ -272,6 +272,7 @@ impl Desktop {
             clock: self.clock.clone(),
             shown,
             visible: false,
+            appearance: (false, false),
             scale: 1.,
             quitting: false,
             done: false,
@@ -491,6 +492,7 @@ impl Desktop {
                 let mut shell = self
                     .fonts
                     .repository(c.clone(), BranchId::MAIN, w.front.map(NodeId), l, compare)
+                    .inspect_err(|_| c.shutdown())
                     .ok()?;
                 shell.restore_workspace(&w);
                 Some((shell, c, rx))
@@ -503,6 +505,9 @@ impl Desktop {
             s.shell = self.fonts.start_page(l, compare);
             s.shell.welcome(vec![], true)
         }
+        let (dark, high) = s.appearance;
+        s.shell
+            .handle((self.clock)(), Event::Appearance(dark, high));
         s.done = false;
         s.quitting = false;
         drop(state);

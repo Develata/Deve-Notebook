@@ -488,7 +488,6 @@ mod cases {
             })
         });
         common::mode(&home, 0o700);
-        fs::rename(parked, &p.exe).unwrap();
         app.pick(1);
         if case == "write" {
             until(&app, || {
@@ -500,6 +499,12 @@ mod cases {
             assert_eq!(app.opening(), opening);
             assert_ne!(status(&app), "Closing…");
         }
+        if case == "write" {
+            wait(&app, Role::Button, "Try now");
+            assert!(!status(&app).is_empty());
+            until(&app, || status(&app).contains("missing"));
+        }
+        fs::rename(parked, &p.exe).unwrap();
         app.display();
         if app
             .tree()
@@ -547,10 +552,19 @@ mod cases {
         app.visibility(true, true, 1.);
         until(&app, || status(&app).contains("ten minutes"));
         assert_eq!(seen.methods(), ["hello"]);
+        app.appearance(true, true);
         old.store(false, std::sync::atomic::Ordering::SeqCst);
         press(&app, "Try now");
         wait(&app, Role::TextRun, "中文");
-        close(app)
+        app.display();
+        let dark = app
+            .pixels()
+            .unwrap()
+            .chunks_exact(4)
+            .filter(|p| p[..3] == [35, 35, 33])
+            .count();
+        close(app);
+        assert!(dark > 10000, "lost dark appearance");
     }
     fn desktop_connection() {
         for kill in [true, false] {
