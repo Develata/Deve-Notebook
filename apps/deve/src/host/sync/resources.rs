@@ -13,6 +13,8 @@ use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
 use deve_protocol::server::Admission;
 use std::{io, path::Path, rc::Rc};
 
+mod rights;
+
 const FLOOR: u64 = 256_000_000;
 pub(in crate::host) struct Resources {
     files: Files,
