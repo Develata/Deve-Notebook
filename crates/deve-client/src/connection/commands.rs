@@ -40,7 +40,6 @@ enum Phase {
     Status,
     Send,
     Parts,
-    Author,
     Record(Next),
     Detail(Box<Writing>, Code),
 }
@@ -66,14 +65,14 @@ impl TreeWork {
             .or(self.next_question)
     }
 
-    pub fn clicked(&mut self) -> Round<()> {
-        if let Some(w) = &mut self.active {
-            if matches!(w.phase, Phase::Author) {
-                return Err(Lost::Drop);
-            }
-            if matches!(w.phase, Phase::Send) {
-                w.retry = None;
-            }
+    pub fn clicked(&mut self, hub: &Hub) -> Round<()> {
+        if hub.commands.get().is_some_and(Commands::needs_author) {
+            return Err(Lost::Drop);
+        }
+        if let Some(w) = &mut self.active
+            && matches!(w.phase, Phase::Send)
+        {
+            w.retry = None;
         }
         Ok(())
     }
@@ -200,12 +199,11 @@ impl Current {
         hub.wake.notify_one();
     }
 
-    fn author(&mut self, commands: &Commands, hub: &Hub) -> Step {
-        // A new hello will read the original bytes from the file again.
-        self.release(hub);
-        commands.waiting(self.row.id, "AuthorNotBound".into());
-        self.phase = Phase::Author;
-        Step::Waiting
+    fn author(&self, commands: &Commands) -> Step {
+        // Retire just the socket turn. A new hello will ask status
+        // before reading these same request bytes from disk.
+        commands.unbound(self.row.author);
+        Step::Retire
     }
 
     /// Charge before reading. A worker wake, rather than a disk wait
@@ -258,14 +256,14 @@ impl Current {
         if !self.recording() && !commands.current(&self.row) {
             return Ok(Step::Retire);
         }
-        if self.retry.is_some_and(|t| t > Instant::now()) || matches!(self.phase, Phase::Author) {
+        if self.retry.is_some_and(|t| t > Instant::now()) {
             return Ok(Step::Waiting);
         }
         self.retry = None;
         if matches!(self.phase, Phase::Send | Phase::Parts)
             && socket.peer.author != Some(self.row.author)
         {
-            return Ok(self.author(commands, &driver.hub));
+            return Ok(self.author(commands));
         }
         if matches!(self.phase, Phase::Send | Phase::Parts | Phase::Record(_))
             && let Some(step) = self.prepare(commands, &driver.hub)
@@ -317,7 +315,6 @@ impl Current {
                     Err(code) => self.later(commands, Phase::Status, code.name()),
                 });
             }
-            Phase::Author => unreachable!(),
         };
         Ok(match next {
             Next::Committed(r) => Step::Publish(TreeState::Done(committed(&self.row, &r)?)),
@@ -342,7 +339,7 @@ impl Current {
             },
             Next::Status => Step::Again,
             Next::Retry(code) => self.later(commands, Phase::Send, code.name()),
-            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands, &driver.hub),
+            Next::Hold(ErrorCode::AuthorNotBound) => self.author(commands),
             Next::Hold(code) => self.hold(commands, code.name()),
             Next::Invalid => return Err(Lost::Contradiction),
             Next::Unknown => unreachable!("only a namespace change"),
@@ -406,10 +403,14 @@ fn waiting_for_an_author_does_not_tie_up_the_allowance_or_an_idle_socket() {
             delay: Pause::default(),
             retry: None,
         };
-        assert!(matches!(w.author(commands, hub), Step::Waiting));
+        assert!(matches!(w.author(commands), Step::Retire));
+        w.release(hub);
+        assert!(matches!(TreeWork::default().clicked(hub), Err(Lost::Drop)));
         assert_eq!(hub.orders.lock().unwrap().charged(), 0);
         assert!(w.work.is_none());
         assert!(!commands.busy());
+        assert!(!commands.checking());
+        assert!(matches!(commands.first(w.row.key, &hub.store), Due::Idle));
         commands.connected();
         assert!(commands.busy());
         assert!(matches!(

@@ -221,8 +221,8 @@ impl Deck {
         self.up = None;
     }
 
-    fn clicked(&mut self) -> Round<()> {
-        self.tree.clicked()?;
+    fn clicked(&mut self, hub: &Hub) -> Round<()> {
+        self.tree.clicked(hub)?;
         for lane in &mut self.lanes {
             for w in &mut lane.writes {
                 if w.needs_author() {
@@ -280,7 +280,7 @@ impl Deck {
                 if socket.peer.author.is_none() {
                     return Err(Lost::Drop);
                 }
-                self.clicked()?;
+                self.clicked(&d.hub)?;
                 clicks = now;
             }
             // Release windows before spending a new one, including a

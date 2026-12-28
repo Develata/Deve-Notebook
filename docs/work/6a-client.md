@@ -161,7 +161,7 @@ target ID, even on “already achieved”. A receipt never edits the visible tre
 | Publishing | Disk error | No send. Distinguish an absent file from uncertain durability after rename |
 | Open | First send on an uninterrupted connection | Send recorded bytes, one command at a time in order |
 | Open | Restart or connection loss | Ask status first. Only on unknown may the identical request take a send turn beside the streams |
-| Open | Cannot send for this author | Wait for a new session. A status can still supply a receipt. Never substitute a new author |
+| Open | Cannot send for this author | Wait for a new session for that author only. Keep the order among the other authors. Status may still supply a receipt. Never substitute an author |
 | Open | Passing error without a record | Stay open, retry with growing pauses as for edits |
 | Open | Abandon | Stop new sends, publish abandoned, report it. A pending call may still answer |
 | Abandoned | Next connection, same store and key | Ask status once. Loss leaves it abandoned for the next connection. Never send |

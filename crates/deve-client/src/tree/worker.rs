@@ -8,7 +8,7 @@ use crate::policy::Pause;
 use crate::{FileError, Files, identity::Point, submission::Frozen};
 use deve_editor::Code;
 use deve_model::{
-    IntentId, NodeId, RepoId, SignerKey,
+    ActorId, IntentId, NodeId, RepoId, SignerKey,
     wire::{Bytes, RequestId},
 };
 use std::{
@@ -131,6 +131,7 @@ struct Book {
     port: Weak<Port>,
     generation: u64,
     loaded: bool,
+    unbound: BTreeSet<ActorId>,
     last: u64,
     pending: BTreeMap<RequestId, (Option<NodeId>, u64)>,
     slots: BTreeMap<RequestId, Slot>,
@@ -188,18 +189,23 @@ impl Book {
             self.active.insert((row.seq, row.id));
         }
         let id = row.id;
+        let waiting = (row.state == TreeState::Open && self.unbound.contains(&row.author))
+            .then(|| Code::from("AuthorNotBound"));
         let slot = Slot {
             row,
             generation,
             question: None,
             changing: None,
-            waiting: None,
+            waiting,
             presented: false,
             unreadable: None,
             error: None,
             applied: None,
         };
         self.tell(slot.event());
+        if let Some(code) = slot.waiting.clone() {
+            self.tell(TreeEvent::Waiting { id, code });
+        }
         self.slots.insert(id, slot);
     }
 }
@@ -351,6 +357,7 @@ impl Commands {
     pub fn connected(&self) {
         let mut book = self.state.lock().unwrap();
         book.generation += 1;
+        book.unbound.clear();
         let Book { active, slots, .. } = &mut *book;
         for (_, id) in active.iter() {
             let slot = slots.get_mut(id).unwrap();
@@ -359,29 +366,63 @@ impl Commands {
         }
     }
 
+    // A session keeps its author. Let other authors and status
+    // questions keep their turns, including after an explicit refusal.
+    pub fn unbound(&self, author: ActorId) {
+        let mut book = self.state.lock().unwrap();
+        if !book.unbound.insert(author) {
+            return;
+        }
+        let Book {
+            slots,
+            active,
+            port,
+            ..
+        } = &mut *book;
+        let port = port.upgrade();
+        for &(_, id) in active.iter() {
+            let s = slots.get_mut(&id).unwrap();
+            if s.row.author == author
+                && s.row.state == TreeState::Open
+                && !s.blocked()
+                && s.changing.is_none()
+            {
+                let code = Code::from("AuthorNotBound");
+                s.waiting = Some(code.clone());
+                if let Some(p) = &port {
+                    p.notice(TreeEvent::Waiting { id, code });
+                }
+            }
+        }
+        drop(book);
+        if let Some(p) = port {
+            p.wake_notices();
+        }
+    }
+
+    pub fn needs_author(&self) -> bool {
+        let book = self.state.lock().unwrap();
+        book.active.iter().any(|(_, id)| {
+            let s = &book.slots[id];
+            s.row.state == TreeState::Open
+                && !s.blocked()
+                && s.changing.is_none()
+                && book.unbound.contains(&s.row.author)
+        })
+    }
+
     pub fn busy(&self) -> bool {
         let book = self.state.lock().unwrap();
-        if !book.pending.is_empty() || !book.loaded {
-            return true;
-        }
-        let mut first = None;
-        for (_, id) in &book.active {
-            let s = &book.slots[id];
-            if s.blocked() {
-                continue;
-            }
-            if s.changing.is_some()
-                || s.row.state == TreeState::Abandoned && s.generation != Some(book.generation)
-            {
-                return true;
-            }
-            if s.row.state == TreeState::Open {
-                first.get_or_insert(s);
-            }
-        }
-        // A later send cannot overtake the first one. If only a new
-        // author could help, let the last stream close the idle socket.
-        first.is_some_and(|s| s.waiting.as_ref().map(Code::as_str) != Some("AuthorNotBound"))
+        !book.pending.is_empty()
+            || !book.loaded
+            || book.active.iter().any(|(_, id)| {
+                let s = &book.slots[id];
+                !s.blocked()
+                    && (s.changing.is_some()
+                        || s.row.state == TreeState::Abandoned
+                            && s.generation != Some(book.generation)
+                        || s.row.state == TreeState::Open && !book.unbound.contains(&s.row.author))
+            })
     }
 
     pub fn first(&self, peer: SignerKey, store: &Bytes) -> Due {
@@ -404,7 +445,9 @@ impl Commands {
             };
             match route {
                 Route::Send => {
-                    send.get_or_insert(&slot.row);
+                    if !book.unbound.contains(&slot.row.author) {
+                        send.get_or_insert(&slot.row);
+                    }
                 }
                 Route::Status if let Some(retry) = &slot.question => {
                     if next.is_none_or(|(at, _)| retry.at < at) {
