@@ -88,6 +88,10 @@ impl Resources {
             handoff: Box::new(|_| true),
             #[cfg(test)]
             ignore: Box::new(|_| false),
+            #[cfg(test)]
+            after_empty: None,
+            #[cfg(test)]
+            before_slice: None,
             retry,
             comparison: self.comparison.clone(),
             binding,

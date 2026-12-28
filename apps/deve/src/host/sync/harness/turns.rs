@@ -451,3 +451,148 @@ fn reset_after_eviction() {
         b.close();
     })
 }
+
+struct Pause {
+    arrived: oneshot::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+    hook: Arc<dyn Fn() + Send + Sync>,
+}
+fn pause_at(skip: usize) -> Pause {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (tx, arrived) = oneshot::channel();
+    let (release, rx) = std::sync::mpsc::channel();
+    let count = AtomicUsize::new(0);
+    let channels = Mutex::new(Some((tx, rx)));
+    let hook = Arc::new(move || {
+        if count.fetch_add(1, Ordering::Relaxed) == skip {
+            let (tx, rx) = channels.lock().unwrap().take().unwrap();
+            tx.send(()).unwrap();
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+    });
+    Pause {
+        arrived,
+        release,
+        hook,
+    }
+}
+
+#[test]
+fn cancelled_writer_keeps_ticket() {
+    run(async {
+        let a = Host::new(&["g1", "c0"]);
+        let b = Host::new(&["g1", "c0"]);
+        let w = support::World::build();
+        a.append(frame(&insertion(&w, 777, "x".repeat(70_000))))
+            .await;
+        let (x, _) = a.session(EndPoint::Dialler, 1);
+        let (mut y, _) = b.session(EndPoint::Acceptor, 1);
+        let owner = y.follower.clone();
+        let pause = pause_at(0);
+        y.before_slice = Some(pause.hook);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        pause.arrived.await.unwrap();
+        second.abort();
+        assert!(second.await.unwrap_err().is_cancelled());
+        let held = owner.has_page();
+        pause.release.send(()).unwrap();
+        b.worker
+            .queue
+            .visit(&Default::default(), false, |_| Ok(()))
+            .await
+            .unwrap();
+        assert!(held);
+        assert!(!owner.has_page());
+        let _ = first.await;
+        a.close();
+        b.close();
+    });
+}
+
+#[test]
+fn second_edit_at_every_moment() {
+    run(async {
+        let a = Host::new(&["g1", "c0"]);
+        let b = Host::new(&["g1", "c0"]);
+        let w = support::World::build();
+        let (mut x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (y, mut right) = b.session(EndPoint::Acceptor, 1);
+        let follower = x.follower.clone();
+        let mut pause = pause_at(1);
+        x.after_empty = Some(pause.hook);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        observation(&mut left, true, 2).await;
+        observation(&mut right, true, 2).await;
+        for _ in 0..200_000 {
+            if follower.idle() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(follower.idle());
+        for i in 0..8 {
+            a.append(frame(&insertion(&w, 5000 + 2 * i, "p".into())))
+                .await;
+            if i == 0 {
+                (&mut pause.arrived).await.unwrap();
+            } else {
+                for _ in 0..1 << i {
+                    tokio::task::yield_now().await;
+                }
+            }
+            let q = insertion(&w, 5001 + 2 * i, "q".into());
+            a.append(frame(&q)).await;
+            if i == 0 {
+                pause.release.send(()).unwrap();
+            }
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                observation(&mut right, false, 4 + 2 * i),
+            )
+            .await
+            .expect("lost final wake");
+            assert!(b.reader.at_cut(|v| v.record_state(q.id)).unwrap().is_some());
+        }
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        a.close();
+        b.close();
+    });
+}
+
+#[test]
+fn quiet_releases_sets_and_keeps_reading() {
+    run(async {
+        let a = Host::new(&["g1", "c0", "t0"]);
+        let b = Host::new(&["g1"]);
+        let (x, _) = a.session(EndPoint::Dialler, 1);
+        let (y, _) = b.session(EndPoint::Acceptor, 1);
+        let pools = [&x, &y].map(|s| (s.pool.clone(), s.pool.usage().0, s.follower.clone()));
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        for _ in 0..500_000 {
+            if pools.iter().all(|(_, _, f)| f.idle()) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        for (pool, base, f) in pools {
+            assert!(f.idle());
+            assert_eq!((pool.usage().0, pool.usage().1), (base, 0));
+        }
+        tokio::time::pause();
+        seconds(42).await;
+        assert!(!first.is_finished() && !second.is_finished());
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        a.close();
+        b.close();
+    });
+}

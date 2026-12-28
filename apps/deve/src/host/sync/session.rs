@@ -73,6 +73,10 @@ pub(super) struct Session {
     pub handoff: Box<dyn Fn(&Push) -> bool>,
     #[cfg(test)]
     pub ignore: Box<dyn Fn(&Push) -> bool>,
+    #[cfg(test)]
+    pub after_empty: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(test)]
+    pub before_slice: Option<Arc<dyn Fn() + Send + Sync>>,
     pub local: EndPoint,
     pub queue: Queue,
     pub tip: watch::Receiver<u64>,
@@ -309,9 +313,17 @@ impl Session {
             tip.borrow_and_update();
             let supported = versions.clone();
             let batch;
+            #[cfg(test)]
+            let after_empty = self.after_empty.clone();
             (follow, batch) = self
                 .compare(move || {
                     let b = follow.batch(&supported)?;
+                    #[cfg(test)]
+                    if b.is_none()
+                        && let Some(stop) = after_empty
+                    {
+                        stop();
+                    }
                     Ok((follow, b))
                 })
                 .await?;
@@ -597,11 +609,17 @@ impl Session {
             let caps = self.caps;
             for _ in 0..slots.len() {
                 let guard = ticket.clone();
+                #[cfg(test)]
+                let before_slice = self.before_slice.clone();
                 let charge = self.writer.clone();
                 let result = self
                     .queue
                     .visit(&self.follower.attempt, true, move |engine| {
                         let _guard = guard;
+                        #[cfg(test)]
+                        if let Some(stop) = before_slice {
+                            stop();
+                        }
                         let _charge = charge;
                         let mut input =
                             Vec::with_capacity(frames.iter().count() - page_state.consumed);

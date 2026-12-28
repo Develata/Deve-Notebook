@@ -350,6 +350,10 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
             parked.as_ref().unwrap_or(&session.tip),
             cx.waker(),
         );
+        #[cfg(test)]
+        if gap {
+            assert!(!follower.idle(), "gap counted as idle");
+        }
         if let Poll::Ready(done) = flushed {
             done.map_err(|_| Abort::Reset)?;
             if due && quiet {

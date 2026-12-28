@@ -252,13 +252,22 @@ fn late_close_and_idle_order() {
     assert!(places.enter().is_none());
     let (tx, rx) = watch::channel(0);
     let (_other, quiet) = watch::channel(0);
+    struct Count(std::sync::atomic::AtomicUsize);
+    impl std::task::Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let count = Arc::new(Count(0.into()));
+    let wake = Waker::from(count.clone());
     f[0].observe(true, &rx, Waker::noop());
     for i in [3, 2, 3] {
-        f[i].observe(true, &quiet, Waker::noop())
+        f[i].observe(true, &quiet, &wake)
     }
     tx.send_replace(1);
     let seventh = places.enter().unwrap();
     assert!(f[3].attempt.cancelled());
+    assert_eq!(count.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     drop(f.remove(3));
     assert!(!seventh.attempt.cancelled());
     assert_eq!(places.0.lock().unwrap().followers.len(), 6);
