@@ -27,8 +27,114 @@ use tokio::{
 };
 #[path = "../../../../../crates/deve-ledger/tests/common/mod.rs"]
 mod common;
+fn frame(x: &support::Signed) -> Vec<u8> {
+    deve_ledger::encode_frame(&x.body, &x.signature)
+}
+fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
+    let mut x = w.get("t0").clone();
+    x.op.intent = deve_model::IntentId::from_u64(n);
+    x.op.payload = deve_model::Payload::Insert { pos: 0, text };
+    x.body = deve_ledger::encode(&x.op);
+    x.id = deve_ledger::op_id(&x.body);
+    x.signature = deve_ledger::sign_op(&support::seed("D1"), &x.body);
+    x
+}
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
+
+impl Host {
+    async fn append(&self, frame: Vec<u8>) {
+        let before = *self.worker.tip.borrow();
+        self.worker
+            .queue
+            .visit(&Default::default(), false, move |engine| {
+                engine.deliver_product_slice(&[&frame], Default::default(), &|| Some(1))?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(*self.worker.tip.borrow(), before + 1);
+    }
+}
+async fn observation(reports: &mut Reports, source: bool, number: u64) -> Progress {
+    for _ in 0..32 {
+        let (out, p) = reports.recv().await.unwrap();
+        if out == source && p.scan.as_ref().is_some_and(|v| v.number >= number) {
+            return p;
+        }
+    }
+    panic!("missing observation")
+}
+#[test]
+fn gap_follows_and_recompares() {
+    run(async {
+        let w = support::World::build();
+        let a = Host::new(&["g1", "c0"]);
+        let b = Host::limited(&["g1", "c0"], Some(3));
+        let big = insertion(&w, 2221, "abcdef".into());
+        a.append(frame(&big)).await;
+        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (mut y, mut right) = b.session(EndPoint::Acceptor, 1);
+        y.caps = Default::default();
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        let p = observation(&mut left, true, 3).await;
+        assert!(p.gap && p.covered.is_none());
+        a.append(frame(w.get("m1"))).await;
+        let p = observation(&mut right, false, 4).await;
+        assert!(p.gap && p.covered.is_none());
+        assert_eq!(b.reader.at_cut(|v| v.record_state(big.id)).unwrap(), None);
+        assert!(first.await.unwrap().is_ok() | second.await.unwrap().is_ok());
+        let (x, mut left) = a.session(EndPoint::Dialler, 2);
+        let (y, _) = b.session(EndPoint::Acceptor, 2);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        let p = observation(&mut left, true, 4).await;
+        assert!(!p.gap && p.covered == p.scan);
+        assert!(matches!(
+            b.reader.at_cut(|v| v.record_state(big.id)).unwrap(),
+            Some(deve_ledger::State::Held(_))
+        ));
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        a.close();
+        b.close();
+    });
+}
+
+#[test]
+fn final_wake_in_both_directions() {
+    run(async {
+        let w = support::World::build();
+        let a = Host::new(&["g1", "c0"]);
+        let b = Host::new(&["g1", "c0"]);
+        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (y, mut right) = b.session(EndPoint::Acceptor, 1);
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        observation(&mut left, true, 2).await;
+        observation(&mut right, true, 2).await;
+        a.append(frame(w.get("t0"))).await;
+        observation(&mut right, false, 3).await;
+        b.append(frame(w.get("m1"))).await;
+        observation(&mut left, false, 4).await;
+        for (host, name) in [(&a, "m1"), (&b, "t0")] {
+            assert_eq!(
+                host.reader.at_cut(|v| v.record_state(w.id(name))).unwrap(),
+                Some(deve_ledger::State::Admitted)
+            );
+        }
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        a.close();
+        b.close();
+    })
+}
 use super::session::{Binding, Progress, Session};
 use deve_core::sync::MemoryShare;
 use deve_model::wire::sync::EndPoint;
@@ -41,6 +147,7 @@ impl Host {
         let files = self.files.clone();
         (
             Session {
+                retry: self.retry.clone(),
                 binding: Binding::fixture(n),
                 local,
                 queue: self.worker.queue.clone(),
@@ -89,11 +196,24 @@ fn two_cuts_and_reconnect() {
             for reports in [&mut left, &mut right] {
                 let (_, initial) = reports.recv().await.unwrap();
                 assert!(initial.scan.is_none() && initial.covered.is_none());
-                for _ in 0..2 {
-                    let (_, p) = reports.recv().await.unwrap();
+                let mut seen = [false; 2];
+                for _ in 0..16 {
+                    let (source, p) = reports.recv().await.unwrap();
                     assert!(p.covered.is_some());
                     assert_eq!(p.scan, p.covered);
+                    seen[usize::from(source)] = true;
+                    if seen == [true, true] {
+                        break;
+                    }
                 }
+                assert_eq!(seen, [true, true]);
+            }
+            if n == 2 {
+                let id = support::World::build().id("tX");
+                assert_eq!(
+                    a.reader.at_cut(|v| v.record_state(id)).unwrap(),
+                    Some(deve_ledger::State::Admitted)
+                );
             }
             first.abort();
             assert!(first.await.is_err());
@@ -180,11 +300,15 @@ struct Host {
     worker: Worker,
     files: super::scratch::Files,
     places: super::places::Places,
+    retry: Rc<super::session::Retry>,
     reader: Reader,
     dir: tempfile::TempDir,
 }
 impl Host {
     fn new(names: &[&str]) -> Self {
+        Self::limited(names, None)
+    }
+    fn limited(names: &[&str], limit: Option<u64>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("store");
         std::fs::create_dir(&path).unwrap();
@@ -199,7 +323,12 @@ impl Host {
                 nonce: [0; 16],
             },
             repo,
-            Default::default(),
+            deve_ledger::store::Options {
+                limits: limit
+                    .map(deve_ledger::store::Limits::uniform)
+                    .unwrap_or_default(),
+                ..Default::default()
+            },
             &|| Some(42),
         )
         .unwrap();
@@ -236,6 +365,7 @@ impl Host {
             worker,
             files,
             places: super::places::Places::new(6),
+            retry: Default::default(),
             reader,
             dir,
         }

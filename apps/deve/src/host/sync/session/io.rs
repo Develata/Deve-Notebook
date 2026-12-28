@@ -29,6 +29,8 @@ pub(super) struct Port {
     input: RefCell<Option<(u64, Body)>>,
     sent: Cell<u64>,
     ack: Cell<u64>,
+    parked: RefCell<Option<watch::Receiver<u64>>>,
+    gap: Cell<bool>,
 }
 impl Port {
     pub fn new(binding: Digest, source: EndPoint, repo: RepoId) -> Self {
@@ -42,10 +44,23 @@ impl Port {
             input: Default::default(),
             sent: Cell::new(0),
             ack: Cell::new(0),
+            parked: Default::default(),
+            gap: Cell::new(false),
         }
     }
     pub fn attach(&self, cut: &Arc<Frozen>, pool: &Scratch) {
         self.facts.0.replace(Some(Witness::new(cut, pool)));
+    }
+    pub fn park(&self, tip: Option<watch::Receiver<u64>>) {
+        self.parked.replace(tip);
+    }
+    fn quiet(&self, by: &EndPoint) -> bool {
+        let lane = self.lane.borrow();
+        lane.between_units()
+            && self.sent.get() == self.ack.get()
+            && lane.credit(by).is_none()
+            && self.input.borrow().is_none()
+            && self.out.borrow().is_none()
     }
     pub fn release(&self, pool: &Scratch) {
         self.facts.0.replace(Some(Witness::following(pool)));
@@ -77,6 +92,15 @@ impl Port {
     }
     fn accept(&self, peer: &EndPoint, p: Push) -> Result<()> {
         self.lane.borrow_mut().receive(peer, &p)?;
+        if matches!(
+            p,
+            Push::Data {
+                body: Body::Deferred { .. },
+                ..
+            }
+        ) {
+            self.gap.set(true)
+        }
         match p {
             Push::Data { m, body, .. } => {
                 self.input.replace(Some((m, body)));
@@ -97,6 +121,15 @@ impl Port {
             }
         } else if let Some(push) = self.out.take() {
             if lane.send(by, &push)? {
+                if matches!(
+                    push,
+                    Push::Data {
+                        body: Body::Deferred { .. },
+                        ..
+                    }
+                ) {
+                    self.gap.set(true)
+                }
                 self.sent.set(self.sent.get() + 1);
                 return Ok(Some(push));
             }
@@ -110,10 +143,12 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut Socket<S>,
     ports: &[Port; 2],
     work: impl Future<Output = Result<()>>,
-    follower: &Follower,
+    session: &Session,
 ) -> Result<()> {
     let mut work = std::pin::pin!(work);
     let mut first = 0;
+    let follower = &session.follower;
+    let mut retry = None;
     let by = &ports[0].source;
     let peer = &ports[1].source;
     poll_fn(|cx| {
@@ -123,8 +158,25 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         if let Poll::Ready(done) = work.as_mut().poll(cx) {
             return Poll::Ready(done);
         }
+        let gap = ports.iter().any(|p| p.gap.get());
+        let due = gap
+            && retry
+                .get_or_insert_with(|| Box::pin(tokio::time::sleep(session.retry.next())))
+                .as_mut()
+                .poll(cx)
+                .is_ready();
+        let quiet = ports.iter().all(|p| p.quiet(by));
+        let parked = ports[0].parked.borrow();
+        follower.observe(
+            quiet && !gap && parked.is_some(),
+            parked.as_ref().unwrap_or(&session.tip),
+            cx.waker(),
+        );
         if let Poll::Ready(done) = socket.poll_flush(cx) {
             done.map_err(|_| Abort::Reset)?;
+            if due && quiet {
+                return Poll::Ready(Ok(()));
+            }
             'priority: for credit in [true, false] {
                 for i in [first, 1 - first] {
                     if let Some(p) = ports[i].output(by, credit)? {

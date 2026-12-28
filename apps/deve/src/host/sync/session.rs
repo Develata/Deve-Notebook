@@ -44,7 +44,17 @@ impl Progress {
         self.scan = Some(p)
     }
 }
+#[derive(Default)]
+pub(super) struct Retry(Cell<u32>);
+impl Retry {
+    fn next(&self) -> std::time::Duration {
+        let n = self.0.get();
+        self.0.set((n + 1).min(6));
+        std::time::Duration::from_secs(1 << n)
+    }
+}
 pub(super) struct Session {
+    pub retry: std::rc::Rc<Retry>,
     pub binding: Binding,
     pub local: EndPoint,
     pub queue: Queue,
@@ -84,13 +94,7 @@ impl Session {
         };
         let ports =
             [self.local.clone(), remote].map(|e| Port::new(self.binding.0, e, self.queue.repo));
-        io::pump(
-            &mut socket,
-            &ports,
-            self.exchange(&ports),
-            self.follower.as_ref(),
-        )
-        .await
+        io::pump(&mut socket, &ports, self.exchange(&ports), &self).await
     }
     async fn exchange(&self, [tx, rx]: &[Port; 2]) -> Result<()> {
         let mut supported = Bytes(vec![0; 8192]);
@@ -137,7 +141,7 @@ impl Session {
         cut: Arc<Frozen>,
         peer: Body,
         versions: Bytes,
-        _tip: watch::Receiver<u64>,
+        mut tip: watch::Receiver<u64>,
     ) -> Result<()> {
         let diff = if matches!(
             cut.cut(),
@@ -170,8 +174,21 @@ impl Session {
             .plan(&hint, &versions, self.slots, WINDOW)
             .map_err(|e| self.failure(e))?;
         let mut progress = Progress::default();
-        self.offer(port, plan, &mut progress).await?;
-        std::future::pending().await
+        let mut follow = self.offer(port, plan, &mut progress).await?;
+        loop {
+            tip.borrow_and_update();
+            if let Some(plan) = follow.batch(&versions).map_err(|e| self.failure(e))? {
+                follow = self.offer(port, plan, &mut progress).await?;
+                continue;
+            }
+            // A commit during batch invalidates this empty observation.
+            if tip.has_changed().map_err(|_| Abort::Reset)? {
+                continue;
+            }
+            port.park(Some(tip.clone()));
+            tip.changed().await.map_err(|_| Abort::Reset)?;
+            port.park(None);
+        }
     }
     async fn offer(
         &self,
