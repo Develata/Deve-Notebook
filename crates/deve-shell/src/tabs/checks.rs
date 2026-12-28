@@ -80,6 +80,21 @@ fn other(s: &Shell) -> Opening {
     o
 }
 #[test]
+fn cancelled_vote_forgets_layout() {
+    window(|s| {
+        let id = Id([3; 32]);
+        s.tabs.order.push(id);
+        s.tabs.asleep.insert(id, Place::default());
+        s.prepare_quit(0);
+        s.resolve_quit(false);
+        s.close_tab(id);
+        assert!(!s.tabs.order.contains(&id));
+        s.active.effect = Some(Effect::Stay);
+        assert_eq!(poll(s, 1), Some(Effect::Stay));
+        assert!(!s.tabs.order.contains(&id));
+    })
+}
+#[test]
 fn refusal_stops_quit() {
     window(|s| {
         let id = Id([2; 32]);

@@ -28,6 +28,7 @@ impl Shell {
         self.tabs.group = false;
         self.tabs.ready = false;
         if !leave && self.tabs.quitting.take().is_some() {
+            self.tabs.preserve = None;
             for o in std::iter::once(&mut self.active)
                 .chain(self.tabs.background.iter_mut().map(|(_, o)| o))
             {

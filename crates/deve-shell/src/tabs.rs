@@ -16,7 +16,7 @@ pub(super) struct Tabs {
     pub(super) quitting: Option<u64>,
     pub group: bool,
     pub restoring: bool,
-    preserve: Option<Workspace>,
+    pub(super) preserve: Option<Workspace>,
     pub ready: bool,
     first: usize,
     discard: Option<TargetId>,
