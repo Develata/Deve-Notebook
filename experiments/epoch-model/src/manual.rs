@@ -1,5 +1,7 @@
 //! D162 experiment. C is a text version. W is the much larger agreed
 //! ledger inventory, including retained history above C and in other DAGs.
+pub mod rounds;
+
 use crate::{
     Kind::*,
     delivery::{Frame, Replica, State},
