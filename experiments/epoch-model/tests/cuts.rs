@@ -76,9 +76,20 @@ fn r3_and_lag() {
     for del in [true, false] {
         let mut t = erased(del);
         t.replica.fault = Fault::DropRestorable;
-        assert_eq!(t.replica.snapshot(0).order[0].value, None);
+        let mut lost = t.replica.snapshot(0);
+        let m1 = t.replica.epoch.last.unwrap();
+        let restore = Op::new(if del { Undo(1, 2) } else { Revert(2) }, 2)
+            .with(bit(m1))
+            .v2();
         t.replica.fault = Fault::None;
         t.reclaim();
+        let mut good = t.clone();
+        let j = good.push(restore);
+        good.compare();
+        assert_eq!(good.replica.read().unwrap().main.text, [((0, 0), 'λ', 2)]);
+        lost.add(j, restore).unwrap();
+        assert_eq!(lost.visible_ids(lost.all), [(0, 0)]);
+        assert_eq!(lost.order[0].value, None);
         let m2 = t.seal();
         let barrier = ids(t.log[m2].deps())
             .find(|&i| t.log[i].kind == Barrier)

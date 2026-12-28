@@ -48,6 +48,54 @@ fn old_alias_and_version() {
     t.compare();
 }
 #[test]
+fn seal_binding_and_monotone_horizon() {
+    let mut t = Trace::new(Rule::Ledger);
+    t.push(Op::new(Ins(0, "x"), 0));
+    t.push(Op::new(Ins(1, "y"), 1));
+    let a = t.push(Op::new(Anchor(1, None), 2));
+    let wrong = Op::new(Seal { cut: 3, horizon: 0 }, bit(a)).by(0, 0);
+    // The anchor sees xy but names x. Checking just its past accepts it.
+    assert_eq!(t.h().rows[&a].ledger, 3);
+    let mut bad = t.clone();
+    bad.replica.fault = Fault::NoAnchor;
+    bad.push(wrong);
+    assert_eq!(bad.replica.read().unwrap().anchors[&a].string(), "x");
+    assert_eq!(t.offer(wrong), New(Rejected(Error::Structure)));
+
+    t.seal();
+    t.seal();
+    t.reclaim();
+    let cut = t.main();
+    let e = t.components(cut);
+    let seal = |horizon| Op::new(Seal { cut, horizon }, e).by(0, 0);
+    let before = t.replica.epoch;
+    assert_ne!(before.horizon, 0);
+    for horizon in [0, e | cut] {
+        assert_eq!(
+            t.clone().offer(seal(horizon)),
+            New(Rejected(Error::Structure))
+        );
+    }
+    // A regressing U invalidates replacing the union H by the latest U.
+    // Remove only the comparison with the preceding horizon.
+    let mut h = t.h().clone();
+    let j = t.log.len();
+    h.add(j, seal(0)).unwrap();
+    let after = Epoch {
+        horizon: 0,
+        ..before
+    }
+    .advance(&h, j, Rule::Ledger, Fault::None)
+    .unwrap();
+    assert_eq!(after.horizon, 0);
+    assert_eq!(
+        h.add(j + 1, Op::new(Undo(1, 1), 2).with(bit(j)).v2()),
+        Err(Error::EmptyUndo)
+    );
+    t.push(seal(cut));
+    t.compare();
+}
+#[test]
 fn lost_promises() {
     let mut t = Trace::new(Rule::Ledger);
     t.push(Op::new(Ins(0, "p"), 0));

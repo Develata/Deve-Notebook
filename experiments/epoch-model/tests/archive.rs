@@ -17,6 +17,19 @@ fn outage() {
     r.archive = r.inventory();
     assert!(r.evict_c0(1));
     assert!(r.local.is_empty());
+    // A final release differs from an outage. Even a reachable
+    // archive no longer has the cold unit's only input.
+    let mut last = r.clone();
+    let mut policy = Forget {
+        owner: true,
+        same_repo: true,
+        authorized: 1,
+        ..Forget::default()
+    };
+    assert!(!policy.release(&mut last.archive, 1, 1));
+    assert!(policy.release(&mut last.archive, 1, 0));
+    assert!(last.online);
+    assert_eq!(last.read(), None);
     let mut full = r.clone();
     r.online = false;
     let next = Op::new(Ins(1, "b"), 1);
