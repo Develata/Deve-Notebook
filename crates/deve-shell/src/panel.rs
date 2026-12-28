@@ -174,7 +174,7 @@ impl Page {
 
 type SourceLinks = (Stamp, Vec<(std::ops::Range<usize>, TargetClass, String)>);
 pub(super) struct Panel {
-    images: images::Images,
+    pub(super) images: images::Images,
     pub resources: super::Shared,
     size: Size,
     scale: f32,

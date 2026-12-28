@@ -1,6 +1,6 @@
 //! One ephemeral data task per explicit gesture. No default redirect handling.
 use super::*;
-use deve_shell::{BODY_LIMIT, ImageRequest};
+use deve_shell::{BODY_LIMIT, ImageFailure, ImageRequest};
 use objc2::AnyThread;
 use std::{sync::Mutex, task::Waker};
 
@@ -8,27 +8,70 @@ struct Transfer {
     request: Option<ImageRequest>,
     body: Vec<u8>,
     redirect: Option<String>,
-    refused: bool,
+    failure: Option<ImageFailure>,
     hops: u8,
     wake: Waker,
 }
-fn checked(raw: &str) -> Option<Retained<NSURL>> {
-    let url = NSURL::URLWithString(&NSString::from_str(raw))?;
-    let scheme = url.scheme()?.to_string().to_ascii_lowercase();
-    let authority = raw.split_once("://")?.1.split(['/', '?', '#']).next()?;
-    let mut host = url.host()?.to_string();
-    if let Some(port) = url.port() {
-        host.push(':');
-        host.push_str(&port.to_string())
+// Use Foundation's IDNA conversion for both the frame and the request.
+pub(super) fn address(raw: &str) -> Option<String> {
+    let (_, rest) = raw.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty()
+        || authority.ends_with(':')
+        || authority.contains(['@', '%'])
+        || raw.contains(['\\', ' '])
+        || deve_shell::printable(raw) != raw
+    {
+        return None;
     }
-    (matches!(scheme.as_str(), "http" | "https")
-        && !host.is_empty()
-        && host.eq_ignore_ascii_case(authority)
+    let url = NSURL::URLWithString(&NSString::from_str(raw))?;
+    let absolute = url.absoluteString()?.to_string();
+    let (scheme, tail) = absolute.split_once("://")?;
+    let wire = tail.split(['/', '?', '#']).next()?;
+    let parts = NSURLComponents::componentsWithURL_resolvingAgainstBaseURL(&url, false)?;
+    let mut host = parts.encodedHost()?.to_string();
+    if host.is_empty() || !host.is_ascii() {
+        return None;
+    }
+    if host.contains([':', '[', ']']) {
+        let ip = host.trim_start_matches('[').trim_end_matches(']');
+        ip.parse::<std::net::Ipv6Addr>().ok()?;
+        host = format!("[{ip}]");
+    }
+    if let Some(port) = url.port() {
+        let port = port.to_string().parse::<u16>().ok()?;
+        if port == 0 {
+            return None;
+        }
+        host.push_str(&format!(":{port}"));
+    }
+    (matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https")
+        && host.eq_ignore_ascii_case(wire)
         && url.user().is_none()
-        && url.password().is_none()
-        && !raw.contains('\\')
-        && deve_shell::printable(raw) == raw)
-        .then_some(url)
+        && url.password().is_none())
+    .then_some(absolute)
+}
+fn checked(raw: &str) -> Option<Retained<NSURL>> {
+    let canonical = address(raw)?;
+    (canonical == raw).then(|| NSURL::URLWithString(&NSString::from_str(raw)))?
+}
+fn body_fits(used: usize, chunk: usize) -> bool {
+    chunk <= BODY_LIMIT - used
+}
+fn response(status: Option<isize>, error: bool) -> Result<(), ImageFailure> {
+    if error || status.is_none() {
+        Err(ImageFailure::Unreachable)
+    } else if status != Some(200) {
+        Err(ImageFailure::Refused)
+    } else {
+        Ok(())
+    }
+}
+fn redirect_policy(old: &NSURL, new: &NSURL) -> Result<bool, ImageFailure> {
+    if downgrade(old, new) {
+        return Err(ImageFailure::Insecure);
+    }
+    Ok(follow(old, new))
 }
 fn downgrade(old: &NSURL, new: &NSURL) -> bool {
     old.scheme()
@@ -74,9 +117,15 @@ define_class!(
             let Some(job)=t.request.take() else{return};
             if let Some(url)=t.redirect.take(){
                 job.redirect(url)
-            }else if error.is_none()&&!t.refused&&task.response().and_then(|r|r.downcast::<NSHTTPURLResponse>().ok()).is_some_and(|r|r.statusCode()==200){
-                job.complete(&t.body)
-            }else{drop(job)}
+            }else if let Some(why)=t.failure{
+                job.fail(why)
+            }else{
+                let status=task.response().and_then(|r|r.downcast::<NSHTTPURLResponse>().ok()).map(|r|r.statusCode());
+                match response(status,error.is_some()){
+                    Ok(())=>job.complete(&t.body),
+                    Err(why)=>job.fail(why),
+                }
+            }
             t.wake.wake_by_ref()
         }
     }
@@ -85,11 +134,12 @@ define_class!(
         #[unsafe(method(URLSession:dataTask:didReceiveData:))]
         fn data(&self,_:&NSURLSession,task:&NSURLSessionDataTask,chunk:&NSData){
             let mut t=self.ivars().lock().unwrap();
-            if chunk.length()>BODY_LIMIT-t.body.len(){
-                t.refused=true;
+            if t.failure.is_some() || t.redirect.is_some(){return}
+            if !body_fits(t.body.len(),chunk.length()){
+                t.failure=Some(ImageFailure::TooLarge);
                 drop(t);
                 task.cancel()
-            }else if !t.refused&&t.redirect.is_none(){
+            }else{
                 // SAFETY: immutable callback argument, borrowed only inside the callback.
                 t.body.extend_from_slice(unsafe{chunk.as_bytes_unchecked()})
             }
@@ -101,14 +151,13 @@ define_class!(
             let mut t=self.ivars().lock().unwrap();
             t.hops+=1;
             let mut next=std::ptr::null();
-            t.refused=true;
+            t.failure=Some(ImageFailure::Address);
             if t.hops<=8 && let Some(from)=old.URL() && let Some(url)=new.URL().and_then(|u|u.absoluteString())
-                &&let Some(to)=checked(&url.to_string()) && !downgrade(&from,&to){
-                if follow(&from,&to){
-                    t.refused=false;
-                    next=std::ptr::from_ref(new)
-                }else{
-                    t.redirect=Some(url.to_string())
+                &&let Some(to)=checked(&url.to_string()){
+                match redirect_policy(&from,&to){
+                    Ok(true)=>{t.failure=None;next=std::ptr::from_ref(new)}
+                    Ok(false)=>t.redirect=Some(url.to_string()),
+                    Err(why)=>t.failure=Some(why),
                 }
             }
             drop(t);
@@ -120,7 +169,7 @@ define_class!(
 );
 pub(super) fn start(job: ImageRequest, wake: Waker) {
     let Some(url) = checked(job.url()) else {
-        drop(job);
+        job.fail(ImageFailure::Address);
         wake.wake();
         return;
     };
@@ -134,7 +183,7 @@ pub(super) fn start(job: ImageRequest, wake: Waker) {
         request: Some(job),
         body: vec![],
         redirect: None,
-        refused: false,
+        failure: None,
         hops: 0,
         wake,
     }));
@@ -152,10 +201,37 @@ pub(super) fn start(job: ImageRequest, wake: Waker) {
     session.finishTasksAndInvalidate()
 }
 #[test]
+fn web_authorities() {
+    assert!(checked("https://[::1]:8080/p").is_some());
+    let ascii = address("https://bücher.example/p").unwrap();
+    assert_eq!(ascii, "https://xn--bcher-kva.example/p");
+    assert!(checked(&ascii).is_some());
+    for bad in [
+        "https://[bad]/x",
+        "http://a:65536/",
+        "http://a:",
+        "https://user@a",
+    ] {
+        assert!(address(bad).is_none(), "{bad}");
+    }
+}
+#[test]
+fn web_response_limits() {
+    assert!(body_fits(BODY_LIMIT - 2, 2));
+    assert!(!body_fits(BODY_LIMIT - 2, 3));
+    assert!(!body_fits(0, BODY_LIMIT + 1));
+    assert_eq!(response(Some(200), false), Ok(()));
+    for status in [401, 500] {
+        assert_eq!(response(Some(status), false), Err(ImageFailure::Refused))
+    }
+    assert_eq!(response(None, true), Err(ImageFailure::Unreachable));
+}
+#[test]
 fn web_policy() {
     let https = checked("https://example.org/a").unwrap();
     let http = checked("http://example.org/a").unwrap();
-    assert!(downgrade(&https, &http));
+    assert_eq!(redirect_policy(&https, &http), Err(ImageFailure::Insecure));
+    assert_eq!(redirect_policy(&http, &https), Ok(true));
     assert!(!downgrade(&http, &https));
     assert!(follow(&http, &https));
     assert!(!follow(

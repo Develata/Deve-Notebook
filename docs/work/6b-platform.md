@@ -192,7 +192,7 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched. | 6b-7 |
 | `desktop_one_process` | F1 | A second process on the same state directory says that Deve is running and ends with code 1. | 6b-7 |
 | `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. Retry keeps the window appearance. | 6b-7 |
-| `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. Load requires an uncut host and port. | 6b-8 |
+| `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. Load requires an uncut host and port. An image failure explains whether another try is possible. | 6b-8 |
 | `desktop_drop` | F1 | A folder dropped on the window opens as a repository, and anything else is refused before the drop. | 6b-8 |
 | `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer. A stale action cannot target a replacement. | 6b-8 |
 | `desktop_vm_window` (`external`) | F1 | In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front. | 6b-8 |

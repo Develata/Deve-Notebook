@@ -184,7 +184,7 @@ impl Desktop {
         let app = NSApplication::sharedApplication(mtm);
         let id = self.next.get();
         self.next.set(id + 1);
-        let (shell, client, drained) = if let Some((repo, p)) = &repo {
+        let (mut shell, client, drained) = if let Some((repo, p)) = &repo {
             let (client, rx) = self
                 .network
                 .borrow()
@@ -222,6 +222,7 @@ impl Desktop {
             );
             (shell, None, None)
         };
+        shell.image_addresses(web::address);
         let size = NSSize::new(960., 640.);
         let frame = NSRect::new(NSPoint::new(0., 0.), size);
         let style = NSWindowStyleMask::Titled
@@ -513,6 +514,7 @@ impl Desktop {
             s.shell = self.fonts.start_page(l, compare);
             s.shell.welcome(vec![], true)
         }
+        s.shell.image_addresses(web::address);
         let (dark, high) = s.appearance;
         s.shell
             .handle((self.clock)(), Event::Appearance(dark, high));

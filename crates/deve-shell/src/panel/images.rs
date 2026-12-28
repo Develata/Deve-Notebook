@@ -5,59 +5,75 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage};
 use std::{
     collections::HashMap,
     io::Cursor,
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
+    sync::{Mutex, mpsc},
 };
 
 /// Body bytes, independent of any Content-Length.
 pub const BODY_LIMIT: usize = 20_000_000;
 const WORK: u64 = 96_000_000;
 const STORED: usize = 32_000_000;
-static USED: AtomicUsize = AtomicUsize::new(0);
+mod cache;
+use cache::Bitmap;
 static DECODER: Mutex<()> = Mutex::new(());
-struct Bitmap(RgbaImage);
-impl Drop for Bitmap {
-    fn drop(&mut self) {
-        USED.fetch_sub(self.0.len(), Ordering::Relaxed);
+/// Why a web image remains a placeholder.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum ImageFailure {
+    /// Network failure.
+    Unreachable,
+    /// Rejected by server.
+    Refused,
+    /// Beyond transfer, decoder or display limits.
+    TooLarge,
+    /// Invalid or unsupported data.
+    Invalid,
+    /// A secure connection would be lost.
+    Insecure,
+    /// Unsupported address.
+    Address,
+}
+impl ImageFailure {
+    fn message(self, l: crate::Lang) -> &'static str {
+        use crate::msg::desktop as m;
+        match self {
+            Self::Unreachable => m::unreachable(l),
+            Self::Refused => m::refusal(l),
+            Self::TooLarge => m::oversize(l),
+            Self::Invalid => m::invalid_image(l),
+            Self::Insecure => m::insecure(l),
+            Self::Address => m::invalid_address(l),
+        }
     }
 }
-fn decode(bytes: &[u8], width: u32, before: impl FnOnce()) -> Option<Bitmap> {
+fn decode(bytes: &[u8], width: u32, before: impl FnOnce()) -> Result<Bitmap, ImageFailure> {
     if bytes.len() > BODY_LIMIT {
-        return None;
+        return Err(ImageFailure::TooLarge);
     }
-    let _one = DECODER.lock().ok()?;
+    let _one = DECODER.lock().map_err(|_| ImageFailure::Invalid)?;
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .ok()?;
+        .map_err(|_| ImageFailure::Invalid)?;
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(WORK);
     reader.limits(limits);
-    let decoder = reader.into_decoder().ok()?;
+    let decoder = reader.into_decoder().map_err(|_| ImageFailure::Invalid)?;
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || u64::from(w) * u64::from(h) > WORK / 4 || decoder.total_bytes() > WORK {
-        return None;
+        return Err(ImageFailure::TooLarge);
     }
     before();
-    let source = DynamicImage::from_decoder(decoder).ok()?;
+    let source = DynamicImage::from_decoder(decoder).map_err(|_| ImageFailure::Invalid)?;
     let small = if w > width || h > 2048 {
         source.thumbnail(width, 2048)
     } else {
         source
     };
     let pixels = small.into_rgba8();
-    USED.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-        n.checked_add(pixels.len()).filter(|v| *v <= STORED)
-    })
-    .ok()?;
-    Some(Bitmap(pixels))
+    Bitmap::store(pixels)
 }
 
 enum Answer {
     Redirect(String),
-    Done(Option<Bitmap>),
+    Done(Result<Bitmap, ImageFailure>),
 }
 /// A single authorization. Dropping its opening drops the receiving end.
 pub struct ImageRequest {
@@ -74,6 +90,10 @@ impl ImageRequest {
     pub fn redirect(self, url: String) {
         let _ = self.send.send(Answer::Redirect(url));
     }
+    /// Report a transport refusal without trying to decode its body.
+    pub fn fail(self, why: ImageFailure) {
+        let _ = self.send.send(Answer::Done(Err(why)));
+    }
     /// Decode off the main thread. Invalid data leaves a retry button.
     pub fn complete(self, bytes: &[u8]) {
         let _ = self
@@ -85,6 +105,7 @@ impl ImageRequest {
 #[derive(Clone, PartialEq)]
 struct Button {
     node: NodeId,
+    label_width: f32,
     id: ExternalId,
     url: String,
     rect: Rect,
@@ -92,10 +113,12 @@ struct Button {
     generation: u64,
 }
 #[derive(Default)]
-pub(super) struct Images {
+pub(crate) struct Images {
+    pub(crate) address: Option<fn(&str) -> Option<String>>,
     buttons: [Vec<Button>; 2],
     down: Option<Button>,
     ready: HashMap<ExternalId, Bitmap>,
+    failures: HashMap<ExternalId, ImageFailure>,
     redirects: HashMap<ExternalId, String>,
     pending: Option<(ExternalId, mpsc::Receiver<Answer>)>,
     request: Option<ImageRequest>,
@@ -141,7 +164,7 @@ impl Images {
                     kind:
                         ExternalKind::Image {
                             class: TargetClass::Web,
-                            target,
+                            ..
                         },
                     state: ExternalState::Blocked,
                     ..
@@ -149,7 +172,7 @@ impl Images {
                 else {
                     return false;
                 };
-                authority(target).is_some()
+                true
             })
             .collect::<Vec<_>>();
         for &id in &ids {
@@ -174,6 +197,7 @@ impl Images {
             ..
         } = t;
         let pane = layer.id as usize;
+        let mut visible = vec![];
         let buttons = &mut self.buttons[pane];
         buttons.clear();
         let frame = layer.frame.unwrap();
@@ -213,54 +237,81 @@ impl Images {
                 continue;
             }
             let bitmap = self.ready.get(&item.id).filter(|_| item.ready);
-            for y in (y0 * scale).round() as u32..((y1 * scale).round() as u32).min(height) {
-                for x in (x0 * scale).round() as u32..((x1 * scale).round() as u32).min(width) {
-                    let k = ((y * width + x) * 4) as usize;
-                    let dest = &mut pixels[k..k + 4];
-                    if let Some(Bitmap(img)) = bitmap {
-                        let sample = |v: u32, a: f32, size: f32, n: u32| {
-                            (((v as f32 / scale - a) / size * n as f32) as u32).min(n - 1)
-                        };
-                        let p = img.get_pixel(
-                            sample(x, r.x, r.width, img.width()),
-                            sample(y, r.y, r.height, img.height()),
-                        );
-                        let alpha = u32::from(p[3]) * u32::from(item.opacity) / 255;
-                        for i in 0..3 {
-                            dest[i] = ((u32::from(p[i]) * alpha
-                                + u32::from(dest[i]) * (255 - alpha))
-                                / 255) as u8
+            let mut paint = |bitmap: Option<&RgbaImage>| {
+                for y in (y0 * scale).round() as u32..((y1 * scale).round() as u32).min(height) {
+                    for x in (x0 * scale).round() as u32..((x1 * scale).round() as u32).min(width) {
+                        let k = ((y * width + x) * 4) as usize;
+                        let dest = &mut pixels[k..k + 4];
+                        if let Some(img) = bitmap {
+                            let sample = |v: u32, a: f32, size: f32, n: u32| {
+                                (((v as f32 / scale - a) / size * n as f32) as u32).min(n - 1)
+                            };
+                            let p = img.get_pixel(
+                                sample(x, r.x, r.width, img.width()),
+                                sample(y, r.y, r.height, img.height()),
+                            );
+                            let alpha = u32::from(p[3]) * u32::from(item.opacity) / 255;
+                            for i in 0..3 {
+                                dest[i] = ((u32::from(p[i]) * alpha
+                                    + u32::from(dest[i]) * (255 - alpha))
+                                    / 255) as u8
+                            }
+                        } else {
+                            dest.copy_from_slice(&theme.bar)
                         }
-                    } else {
-                        dest.copy_from_slice(&theme.bar)
                     }
                 }
-            }
-            if bitmap.is_some() || x1 - x0 < 24. || y1 - y0 < 22. {
+            };
+            if bitmap.is_some_and(|b| b.read(|img| paint(Some(img))).is_some()) {
+                visible.push(item.id);
                 continue;
             }
-            let url = self
-                .redirects
-                .get(&item.id)
-                .map_or(target, String::as_str)
-                .to_owned();
+            paint(None);
+            if x1 - x0 < 24. || y1 - y0 < 22. {
+                continue;
+            }
+            let raw = self.redirects.get(&item.id).map_or(target, String::as_str);
+            let canonical = self
+                .address
+                .map_or_else(|| Some(raw.to_owned()), |validate| validate(raw));
+            let valid = canonical.as_deref().and_then(authority).is_some();
+            let url = canonical.unwrap_or_else(|| crate::printable(raw));
             let space = x1 - x0 - 12.;
             let (address, fits) = address_label(&url, space, res);
-            let enabled = fits && y1 - y0 >= 48. && self.pending.is_none();
-            for (text, y, ink) in [
-                (address, y0 + 2., theme.body.text),
+            let failure = if valid && fits {
+                self.failures.get(&item.id).copied()
+            } else {
+                Some(ImageFailure::Address)
+            };
+            let enabled = y1 - y0 >= 48.
+                && self.pending.is_none()
+                && !matches!(
+                    failure,
+                    Some(ImageFailure::TooLarge | ImageFailure::Address | ImageFailure::Insecure)
+                );
+            let second = if enabled {
+                crate::msg::desktop::load(lang)
+            } else {
+                ""
+            };
+            let message = failure.map(|f| f.message(lang)).unwrap_or("");
+            let inset = if enabled { 72. } else { 0. };
+            for (text, x, y, ink) in [
+                (address, 0., y0 + 2., theme.body.text),
+                (caption(second, space, res), 0., y0 + 26., theme.body.link),
                 (
-                    caption(crate::msg::desktop::load(lang), space, res),
+                    caption(message, (space - inset).max(1.), res),
+                    inset,
                     y0 + 26.,
-                    theme.body.link,
+                    theme.body.text,
                 ),
             ] {
-                if y > y0 + 2. && !enabled {
+                if x >= space || y + 18. > y1 || text.width() == 0. {
                     continue;
                 }
                 raster::label(
                     &text,
-                    Point::new(x0 + 6., y).unwrap(),
+                    Point::new(x0 + 6. + x, y).unwrap(),
                     ink,
                     res,
                     Target {
@@ -275,6 +326,7 @@ impl Images {
             if enabled {
                 buttons.push(Button {
                     node: fresh(IMAGE),
+                    label_width: space,
                     id: item.id,
                     url,
                     layer: pane,
@@ -288,21 +340,51 @@ impl Images {
                 });
             }
         }
+        for (id, b) in &self.ready {
+            b.seen(1 << pane, visible.contains(id));
+        }
         Ok(())
+    }
+    pub(crate) fn hidden(&self) {
+        for b in self.ready.values() {
+            b.seen(3, false)
+        }
     }
 }
 impl Panel {
+    // Check the entire address line as well as the button. An overlay can
+    // obscure only the end of a host without covering the press itself.
+    fn image_available(&self, b: &Button) -> bool {
+        let layer = self.layers[b.layer];
+        let r = b.rect;
+        !layer.dirty
+            && layer.generation == b.generation
+            && layer.frame.is_some()
+            && [
+                PanelId::Field,
+                PanelId::Recovery,
+                PanelId::Sidebar,
+                PanelId::Picker,
+                PanelId::Outline,
+            ]
+            .into_iter()
+            .all(|id| {
+                self.layers[id as usize].frame.is_none_or(|o| {
+                    o.x >= r.x + b.label_width + 6.
+                        || o.x + o.width <= r.x
+                        || o.y >= r.y + r.height
+                        || o.y + o.height <= r.y - 22.
+                })
+            })
+    }
     fn image_at(&self, x: f32, y: f32) -> Option<Button> {
         self.images
             .buttons
             .iter()
             .flatten()
             .find(|b| {
-                let l = self.layers[b.layer];
                 let r = b.rect;
-                !l.dirty
-                    && l.frame.is_some()
-                    && l.generation == b.generation
+                self.image_available(b)
                     && x >= r.x
                     && x < r.x + r.width
                     && y >= r.y
@@ -312,7 +394,7 @@ impl Panel {
     }
     pub(super) fn image_nodes(&self, tree: &mut TreeUpdate) {
         for b in self.images.buttons.iter().flatten() {
-            if self.layers[b.layer].generation != b.generation {
+            if !self.image_available(b) {
                 continue;
             }
             let mut n = Node::new(Role::Button);
@@ -346,11 +428,7 @@ impl Shell {
         let p = &self.active.panel;
 
         if let Some(b) = p.images.buttons.iter().flatten().find(|b| b.node.0 == id)
-            && !p.layers[b.layer].dirty
-            && p.layers[b.layer].generation == b.generation
-            && p.layers[b.layer].frame.is_some()
-            && (!self.side.visible || b.rect.x >= 264.)
-            && !p.inside(b.rect.x, b.rect.y)
+            && p.image_available(b)
         {
             self.request_image(b.clone());
         }
@@ -360,19 +438,16 @@ impl Shell {
         let (x, y, up) = match *e {
             Event::Press(x, y, ..) => (x, y, false),
             Event::LinkUp(x, y, _) if p.images.down.is_some() => (x, y, true),
-            Event::Release | Event::Drag(..) | Event::Front(false) => {
+            Event::Drag(..) if p.images.down.is_some() => return true,
+            Event::Release | Event::Front(false) => {
                 p.images.down = None;
                 return false;
             }
             _ => return false,
         };
-        let button = p.image_at(x, y).filter(|_| {
-            !self.kept.open
-                && (!self.side.visible || x >= 264.)
-                && self.picker.is_none()
-                && self.actions.edit.is_none()
-                && !p.inside(x, y)
-        });
+        let button = p
+            .image_at(x, y)
+            .filter(|_| !self.kept.open && self.picker.is_none() && self.actions.edit.is_none());
         if !up {
             p.images.down = button;
             return p.images.down.is_some();
@@ -398,7 +473,27 @@ impl Shell {
             p.damage(PanelId::Right);
         }
     }
-    pub(crate) fn poll_image(&mut self) {
+    pub(crate) fn poll_image(&mut self, wake: &std::task::Waker) {
+        let p = &mut self.active.panel;
+        let mut evicted = false;
+        p.images.ready.retain(|id, b| {
+            if b.watch(wake) {
+                true
+            } else {
+                let _ = p
+                    .resources
+                    .borrow_mut()
+                    .set_external(*id, ExternalState::Wanted);
+                evicted = true;
+                false
+            }
+        });
+        if evicted {
+            p.damage(PanelId::Body);
+            p.damage(PanelId::Right);
+            self.active.refresh(Scroll::Keep, false);
+        }
+
         let p = &mut self.active.panel;
         let Some((id, recv)) = &p.images.pending else {
             return;
@@ -406,29 +501,30 @@ impl Shell {
         let answer = match recv.try_recv() {
             Ok(a) => a,
             Err(mpsc::TryRecvError::Empty) => return,
-            Err(_) => Answer::Done(None),
+            Err(_) => Answer::Done(Err(ImageFailure::Unreachable)),
         };
         let id = *id;
         p.images.pending = None;
+        p.images.failures.remove(&id);
         match answer {
-            Answer::Redirect(url) if authority(&url).is_some() => {
+            Answer::Redirect(url) => {
                 p.images.redirects.insert(id, url);
             }
-            Answer::Done(Some(bitmap)) => {
-                let size = Size::new(
-                    bitmap.0.width() as f32 / p.scale,
-                    bitmap.0.height() as f32 / p.scale,
-                )
-                .unwrap();
-                if p.resources
-                    .borrow_mut()
-                    .set_external(id, ExternalState::Ready { size })
-                    .is_ok()
+            Answer::Done(Ok(bitmap)) => {
+                if let Some(size) = bitmap.read(|img| {
+                    Size::new(img.width() as f32 / p.scale, img.height() as f32 / p.scale).unwrap()
+                }) && bitmap.watch(wake)
+                    && p.resources
+                        .borrow_mut()
+                        .set_external(id, ExternalState::Ready { size })
+                        .is_ok()
                 {
                     p.images.ready.insert(id, bitmap);
                 }
             }
-            _ => {}
+            Answer::Done(Err(why)) => {
+                p.images.failures.insert(id, why);
+            }
         }
         p.damage(PanelId::Body);
         p.damage(PanelId::Right);
@@ -474,7 +570,7 @@ mod tests {
             let job = s.image_request().unwrap();
             assert_eq!(job.url(), "https://example.org/test");
             job.redirect("https://images.example.org/a".into());
-            s.poll_image();
+            s.poll_image(std::task::Waker::noop());
             s.accessible_action(4, old());
             assert!(s.image_request().is_none());
             fixture::present(s, PanelId::Body);
@@ -547,9 +643,83 @@ mod tests {
         }
     }
     #[test]
+    fn covered_address_cannot_load() {
+        fixture::window(|s| {
+            fixture::load(s, "text\n\n![alt](https://example.org/test)");
+            s.handle(1, Event::Mode(crate::Mode::Preview));
+            fixture::present(s, PanelId::Body);
+            let p = &mut s.active.panel;
+            let button = p.images.buttons[0][0].clone();
+            assert!(p.image_available(&button));
+            let r = button.rect;
+            p.layers[PanelId::Outline as usize].place(Some(Rect {
+                x: r.x + 80.,
+                y: r.y - 20.,
+                width: 50.,
+                height: 20.,
+            }));
+            assert!(p.image_at(r.x + 1., r.y + 1.).is_none());
+            s.image_click(button.node.0);
+            assert!(s.image_request().is_none());
+        })
+    }
+    #[test]
+    fn image_press_survives_movement() {
+        fixture::window(|s| {
+            fixture::load(s, "text\n\n![alt](https://example.org/test)");
+            s.handle(1, Event::Mode(crate::Mode::Preview));
+            fixture::present(s, PanelId::Body);
+            let r = s.active.panel.images.buttons[0][0].rect;
+            for inside in [false, true] {
+                s.handle(2, Event::Press(r.x + 3., r.y + 3., 1, false));
+                s.handle(2, Event::Drag(r.x + 4., r.y + 3.));
+                s.handle(
+                    2,
+                    Event::LinkUp(if inside { r.x + 5. } else { r.x - 1. }, r.y + 3., false),
+                );
+                assert_eq!(s.image_request().is_some(), inside);
+            }
+        })
+    }
+    #[test]
+    fn failed_image_retry_policy() {
+        use ImageFailure::*;
+        for (why, retry) in [
+            (TooLarge, false),
+            (Unreachable, true),
+            (Refused, true),
+            (Invalid, true),
+            (Insecure, false),
+            (Address, false),
+        ] {
+            fixture::window(|s| {
+                fixture::load(s, "text\n\n![alt](https://example.org/test)");
+                s.handle(1, Event::Mode(crate::Mode::Preview));
+                fixture::present(s, PanelId::Body);
+                let id = s.active.panel.images.buttons[0][0].node;
+                s.image_click(id.0);
+                s.image_request().unwrap().fail(why);
+                s.poll_image(std::task::Waker::noop());
+                fixture::present(s, PanelId::Body);
+                assert_eq!(
+                    !s.active.panel.images.buttons[0].is_empty(),
+                    retry,
+                    "{why:?}"
+                );
+                assert_eq!(s.active.panel.images.failures.values().next(), Some(&why));
+            })
+        }
+    }
+    #[test]
     fn cap_precedes_decode() {
         let gif=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
-        assert_eq!(decode(gif, 100, || {}).unwrap().0.width(), 1);
+        assert_eq!(
+            decode(gif, 100, || {})
+                .unwrap()
+                .read(|p| p.width())
+                .unwrap(),
+            1
+        );
         let mut jumbo = gif.to_vec();
         jumbo[6..10].copy_from_slice(&[0x88, 0x13, 0x88, 0x13]);
         let header = ImageReader::new(Cursor::new(&jumbo))
@@ -558,9 +728,9 @@ mod tests {
             .into_dimensions()
             .unwrap();
         assert_eq!(header, (5000, 5000));
-        assert!(decode(&jumbo, 100, || panic!("decoded oversized image")).is_none());
+        assert!(decode(&jumbo, 100, || panic!("decoded oversized image")).is_err());
         let mut huge = gif.to_vec();
         huge.resize(BODY_LIMIT + 1, 0);
-        assert!(decode(&huge, 100, || panic!("decoded oversized body")).is_none());
+        assert!(decode(&huge, 100, || panic!("decoded oversized body")).is_err());
     }
 }

@@ -21,7 +21,7 @@ mod fixture;
 mod frames;
 mod outline;
 mod panel;
-pub use panel::images::{BODY_LIMIT, ImageRequest};
+pub use panel::images::{BODY_LIMIT, ImageFailure, ImageRequest};
 mod picker;
 mod place;
 #[cfg(test)]
@@ -160,6 +160,7 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
+    image_address: Option<fn(&str) -> Option<String>>,
     offline: offline::Offline,
     kept: kept::Drawer,
     page: page::Page,
@@ -304,6 +305,7 @@ impl Fonts {
         let branch = deve_model::BranchId::MAIN;
         let document = None;
         Shell {
+            image_address: None,
             offline: Default::default(),
             kept: Default::default(),
             page: Default::default(),
@@ -446,7 +448,7 @@ impl Shell {
                 cx.waker().wake_by_ref();
             }
         }
-        self.poll_image();
+        self.poll_image(cx.waker());
         self.outline_tick(now);
         self.drag_tick(now);
         self.open_created();
@@ -809,7 +811,12 @@ impl Shell {
         pixels: &mut [u8],
         width: u32,
     ) -> Result<(), raster::Error> {
+        self.active.panel.images.address = self.image_address;
         self.active.draw(id, pixels, width)
+    }
+    /// Use the transport parser to obtain the ASCII address before drawing.
+    pub fn image_addresses(&mut self, parse: fn(&str) -> Option<String>) {
+        self.image_address = Some(parse);
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
@@ -1094,6 +1101,9 @@ impl Opening {
                 self.finish(result)
             }
             Event::Front(front) => {
+                if !front {
+                    self.panel.images.hidden();
+                }
                 self.front = front;
                 if !front {
                     self.release();
