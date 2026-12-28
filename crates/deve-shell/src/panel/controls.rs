@@ -132,6 +132,12 @@ pub(super) fn paint(
         if icon && w.role != Role::TreeItem {
             continue;
         }
+        // Reserve the entire closing instruction before truncating a name.
+        let suffix = if w.status && !w.hint.is_empty() {
+            caption(&w.hint, r.width, res).natural_width() + 3.
+        } else {
+            0.
+        };
         let mut write = |text: &str, left: f32, space: f32, ink: Color| {
             if space <= 0. {
                 return Ok(());
@@ -157,11 +163,30 @@ pub(super) fn paint(
         }
         let mut end = r.width - 5.;
         if !w.hint.is_empty() {
-            end -= 68.;
-            write(&w.hint, end, 68., theme.body.faint)?;
+            let width = if suffix > 0. { suffix } else { 68. };
+            end -= width;
+            write(
+                &w.hint,
+                end,
+                width,
+                if w.status {
+                    theme.body.text
+                } else {
+                    theme.body.faint
+                },
+            )?;
         }
         if w.action != Action::Field {
-            write(&w.name, start, end - start, theme.body.text)?;
+            write(
+                if w.status {
+                    w.name.strip_suffix(&w.hint).unwrap_or(&w.name)
+                } else {
+                    &w.name
+                },
+                start,
+                end - start,
+                theme.body.text,
+            )?;
         }
     }
     Ok(())

@@ -98,6 +98,28 @@ fn document_warnings_own_the_drawn_bar() {
 }
 
 #[test]
+fn long_name_keeps_close_sentence() {
+    crate::fixture::window(|s| {
+        s.handle(0, Event::Resize(640., 640., 1.));
+        for locale in [Locale::En, Locale::ZhCn] {
+            let l = Lang { locale, ..EN };
+            let o = &mut s.active;
+            o.lang = l;
+            o.panel.lang = l;
+            let mut a = Actions::default();
+            let name = if locale == Locale::En {
+                "W".repeat(255)
+            } else {
+                "名".repeat(85)
+            };
+            a.loss([1; 16], m::uncertain(l, m::menu::create_folder(l), &name));
+            let before = bar(o, &a);
+            a.leave(l, &s.side, true);
+            assert!(bar(o, &a) != before);
+        }
+    });
+}
+#[test]
 fn quit_waits_for_disk_not_the_host() {
     let side = sidebar::Sidebar::new(str::cmp);
     for abandoning in [false, true] {

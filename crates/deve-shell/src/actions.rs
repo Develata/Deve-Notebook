@@ -1026,7 +1026,15 @@ fn status_widgets(
             0.
         };
         let y = panel.height() - 30.;
-        let button = if title.is_empty() { 0. } else { 132. };
+        let suffix = m::leave(panel.lang, "");
+        let asking = action == Action::Dismiss && text.ends_with(&suffix);
+        let button = if title.is_empty() {
+            0.
+        } else if asking {
+            80.
+        } else {
+            132.
+        };
         let extra = matches!(action, Action::Restore | Action::Root | Action::Created(_));
         let button = if extra { 108. } else { button };
         let end = panel.width() - if extra { 30. } else { 0. };
@@ -1041,7 +1049,7 @@ fn status_widgets(
             list.push(w);
         }
         let space = end - x - button;
-        let state = panel.status_width(space);
+        let state = panel.status_width(if asking { 128. } else { space });
         let mut w = Widget::new(
             Action::Label,
             Role::Label,
@@ -1055,6 +1063,9 @@ fn status_widgets(
             text,
             [x + state, y, space - state, 30.],
         );
+        if asking {
+            label.hint = suffix;
+        }
         label.status = true;
         list.push(label);
         list.push(w);
