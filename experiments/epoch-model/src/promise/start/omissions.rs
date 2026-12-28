@@ -81,8 +81,8 @@ fn audit_rights_and_intent() {
     assert_ne!(narrow.view(w).controls, h.view(w).controls);
     let old = Op::new(Undo(1, 4), 64).v2();
     let wrong = load(4, Payload::Primary(0)).unwrap();
-    assert!(unsafe_at(h, d.cut(), 0, old));
-    assert!(!unsafe_at(&wrong, d.cut(), 0, old));
+    assert!(unsafe_at(h, d.text_cut(), 0, old));
+    assert!(!unsafe_at(&wrong, d.text_cut(), 0, old));
 }
 
 #[test]

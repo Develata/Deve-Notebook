@@ -66,7 +66,7 @@ fn shrink_once_install_with_live_tail_and_join_without_old_frames() {
     assert_eq!(t.offer(z), New(Pending));
     assert_eq!(issuer.receive(4, z.into()), New(Applied));
     let d = Decision::issue(&issuer, 5, 3).unwrap();
-    assert_eq!(d.cut(), 1);
+    assert_eq!(d.text_cut(), 1);
     assert!(d.install(&mut t.replica, true).is_none()); // z not released yet
     assert!(d.cover(&mut t.replica));
     assert_eq!(t.replica.states[&4], Applied);

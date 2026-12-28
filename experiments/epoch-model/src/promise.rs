@@ -1,6 +1,7 @@
 //! Manual cut with selective intake. Ordinary validity still interprets
 //! every control at its signed past. We never speculate on a new horizon.
 mod start;
+pub mod rounds;
 pub use start::Decision;
 
 use crate::{

@@ -134,7 +134,7 @@ impl Decision {
         })
     }
 
-    pub fn cut(&self) -> Set {
+    pub fn text_cut(&self) -> Set {
         self.epoch.horizon
     }
 
@@ -178,12 +178,15 @@ impl Decision {
     pub fn install(&self, r: &mut Replica, prune: bool) -> Option<()> {
         let h = r.hot.as_ref()?;
         let w = self.epoch.cut;
-        if !self.matches(r) || w & !h.all != 0 || self.image != Image::capture(h, w, self.cut()) {
+        if !self.matches(r)
+            || w & !h.all != 0
+            || self.image != Image::capture(h, w, self.text_cut())
+        {
             return None;
         }
         let mut next = r.clone();
         if prune {
-            next.local.retain(|&i, _| self.cut() & bit(i) == 0);
+            next.local.retain(|&i, _| self.text_cut() & bit(i) == 0);
             let new = self.image.load(h.all, &next.local)?;
             if new.observe(new.all, 0) != h.observe(h.all, 0) {
                 return None;
@@ -204,7 +207,7 @@ impl Decision {
             rule: Rule::Promise,
             hot: Some(self.image.load(w, frames)?),
             states: ids(w).map(|i| (i, State::Applied)).collect(),
-            local: ids(w & !self.cut()).map(|i| (i, frames[&i])).collect(),
+            local: ids(w & !self.text_cut()).map(|i| (i, frames[&i])).collect(),
             ..Replica::default()
         };
         self.publish(&mut r)?;
