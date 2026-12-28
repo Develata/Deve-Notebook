@@ -107,7 +107,7 @@ deve-render          Markdown（comrak 1.4.0，须保持 ADR 0022 的用例数�
 
 **独占打开**：同一仓库同时只有一个写入者。打开前在数据文件上探测 redb 的锁，已被占用报 `StoreLocked`，探测或解锁出错报 `LocksUnsupported`。锁的范围、回退与检查顺序见 [S1 §1](work/2-s1.md#1-files-opening-and-isolation)。
 
-**进程模型**：Phase 2 按每仓库一个 host 验收。Phase 5 每台设备一个进程管全部仓库。进程崩溃时所有仓库一起关闭，已经确认的内容保留。本机连接、窗口进程、仓库开关时机和内存分配仍在研究（[ADR 0029](adr/0029-one-process-per-device.md)，D171）。
+**进程模型**：Phase 2 按每仓库一个 host 验收。Phase 5 每台设备一个进程管全部仓库。进程崩溃时所有仓库一起关闭，已经确认的内容保留。本机连接在 `hello` 里说明要哪个仓库，窗口始终是客户端，没人用的仓库会关闭，内容一致且安静的对端只保留连接（[ADR 0029](adr/0029-one-process-per-device.md)，D171、D173）。
 
 host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动方案【议】：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。
 
