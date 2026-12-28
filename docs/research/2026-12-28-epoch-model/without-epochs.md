@@ -1,6 +1,6 @@
 # Does the first release need epochs? No, as far as this study goes
 
-**Status, 2026-12-29:** the first recommendation, no reclaiming in the first release, was not taken: a person reclaims by hand (D162). The second and third are not answered. The analysis below stands as it was.
+**Status, 2026-12-29:** the first recommendation, no reclaiming in the first release, was not taken: a person reclaims by hand (D162). The second was taken (D163). The third is not planned. The analysis below stands as it was.
 
 - **Status:** 2026-12-28, by Claude. The rule `Main` below was attacked in the model by Codex, whose run was cut off before its verdict. Gemini reviewed the whole note; [what it changed](#review). Nothing here changes a signed text. The owner decides.
 - **Follows** the [study of the three designs](README.md) (Codex, not yet reviewed).
