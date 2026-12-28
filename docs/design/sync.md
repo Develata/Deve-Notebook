@@ -128,7 +128,11 @@ At a full pool even a root-signed revocation that would only wait is withheld wi
 A Frozen cut owns one Reader, its position, target-sorted covers and bounded pending
 sample. Share it between directions. Capture in one cancellable read. Source and
 Receiver consume checked Body values on reader workers. Lane checks the envelope,
-transcript and distinctness using the same scratch service. No worker holds a read
+transcript and distinctness using the same scratch service, while Source
+rejects denials in the closure of K and Receiver checks admitted targets
+on receipt and at the final gap check. With no digest an unseen replacement
+ID or a different valid head of the same target is indistinguishable from
+another source cut. A missing head remains a gap. No worker holds a read
 across a message. Have tests inclusive frozen membership, Want tests live records.
 The source owns the cumulative search counters, FIFO and ordered runs. Both ends
 derive K. Reserving a probe consumes no expansion room (§3 step 2). At Boundary release the walk, after Hint release receiver K, after

@@ -181,6 +181,14 @@ impl Receiver {
             }
             self.previous = Some(id);
             if let Some(k) = k {
+                if self
+                    .cut
+                    .reader
+                    .at_cut(|v| v.header(id))?
+                    .is_some_and(|h| key(h.target) != k)
+                {
+                    return Err(Error::Invalid);
+                }
                 self.heads.push(head(k, id))?
             }
             let yes = self.cut.contains(id)?;
@@ -262,13 +270,16 @@ impl Receiver {
         if !self.ended {
             return Err(Error::Invalid);
         }
+        let mut gap = false;
         for i in 0..self.heads.len {
-            let id = name(self.heads.get(i)?);
-            if self.cut.reader.at_cut(|v| v.header(id))?.is_none() {
-                return Ok(true);
+            let b = self.heads.get(i)?;
+            match self.cut.reader.at_cut(|v| v.header(name(b)))? {
+                Some(h) if key(h.target) != target(b) => return Err(Error::Invalid),
+                None => gap = true,
+                _ => {}
             }
         }
-        Ok(false)
+        Ok(gap)
     }
 }
 

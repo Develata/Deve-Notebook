@@ -815,3 +815,72 @@ fn no_follow_until_end() {
     assert!(matches!(offer.page(), Err(Error::Invalid)));
     assert!(matches!(offer.follow(), Err(Error::Invalid)));
 }
+
+#[test]
+fn denial_below_positive_stops_plan() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let s = Scratch::new(4096, 1 << 22, Memory);
+    let x = freeze(&a, &s);
+    let (mut tx, _) = Source::start(x.clone(), &x.cut(), None, 1).unwrap();
+    let mut reply = None;
+    for _ in 0..16 {
+        let msg = tx.advance(reply.as_ref()).unwrap();
+        let (Body::Heads { ids, .. } | Body::Probe { ids, .. }) = msg else {
+            assert!(matches!(msg, Body::Boundary { .. }));
+            assert!(matches!(
+                tx.plan(
+                    &Body::Hint {
+                        summary: Summary::Exact
+                    },
+                    &versions(&a.reader()),
+                    256,
+                    2 << 20
+                ),
+                Err(Error::Invalid)
+            ));
+            return;
+        };
+        reply = Some(Body::Have {
+            mask: receiver::mask(ids.len(), |i| Ok(ids[i] != w.id("c0"))).unwrap(),
+        });
+    }
+    panic!("no boundary")
+}
+
+#[test]
+fn substituted_target_checked_immediately_or_at_gap() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let s = Scratch::new(4096, 1 << 22, Memory);
+    let empty = freeze(&a, &s);
+    put(&mut a, &w, &["g1"]);
+    let full = freeze(&a, &s);
+    let dir = Body::Dir {
+        targets: 1,
+        heads: 1,
+    };
+    let wrong = Body::Heads {
+        target: Bytes(key(Target::Tree).to_vec()),
+        total: 1,
+        offset: 0,
+        ids: vec![w.id("g1")],
+    };
+    let (mut rx, _) = Receiver::start(full.clone(), &full.cut()).unwrap();
+    rx.answer(&dir).unwrap();
+    assert!(matches!(rx.answer(&wrong), Err(Error::Invalid)));
+    let (_db, mut b) = create(Default::default());
+    let (mut rx, _) = Receiver::start(freeze(&b, &s), &full.cut()).unwrap();
+    rx.answer(&dir).unwrap();
+    rx.answer(&wrong).unwrap();
+    rx.boundary(&Body::Boundary {
+        rounds: 0,
+        probes: 0,
+    })
+    .unwrap();
+    assert!(rx.head_gap().unwrap());
+    put(&mut b, &w, &["g1"]);
+    assert!(matches!(rx.head_gap(), Err(Error::Invalid)));
+    assert!(!empty.contains(w.id("g1")).unwrap());
+}

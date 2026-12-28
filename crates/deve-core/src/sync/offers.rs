@@ -122,6 +122,15 @@ impl Source {
         }
         let limit = c.pool.walk_limit();
         let diff = c.difference(&self.common)?;
+        // A denial below any positive contradicts frozen admission,
+        // even when version filtering would hide the missing slot.
+        for i in 0..self.denied.len {
+            let id = id_at(self.denied.get(i)?);
+            if snapshot(&c.reader, |v| diff.prefixes.covers(&v, id))? {
+                return Err(Error::Invalid);
+            }
+        }
+        drop(self.denied);
         let order = match c.walk(&diff, limit)? {
             Some(order) => order,
             None => c.scan(&diff)?,

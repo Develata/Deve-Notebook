@@ -147,6 +147,7 @@ pub struct Source {
     pub(super) common: Run,
     walk: Option<Walk>,
     negative: IdSet,
+    pub(super) denied: Run,
     listed: Run,
     cursor: usize,
     offset: usize,
@@ -222,6 +223,7 @@ impl Source {
                 common,
                 walk: Some(walk),
                 negative: IdSet::new(s),
+                denied: s.run(),
                 listed,
                 cursor: 0,
                 offset: 0,
@@ -255,6 +257,7 @@ impl Source {
                         }
                         walk.positives.push(&self.cut, k, id)?;
                     } else if !self.empty {
+                        self.denied.push(named(id))?;
                         self.negative.add(named(id))?;
                         if let Some(k) = k {
                             let b = head(k, OpId([0; 32]));
