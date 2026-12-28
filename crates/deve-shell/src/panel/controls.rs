@@ -30,18 +30,17 @@ impl Panel {
             self.layers[2].mark()
         }
         if self.widgets != list || self.widget_ids.len() != list.len() {
-            self.widget_ids.truncate(list.len());
-            for (i, w) in list.iter().enumerate() {
-                if i == self.widget_ids.len() {
-                    self.widget_ids.push(fresh(WIDGET));
-                } else if self.widgets[i].action != w.action
-                    || self.widgets[i].name != w.name
-                    || self.widgets[i].hint != w.hint
-                    || self.widgets[i].owner != w.owner
-                {
-                    self.widget_ids[i] = fresh(WIDGET);
-                }
-            }
+            let mut prior: Vec<_> = self
+                .widgets
+                .iter()
+                .zip(self.widget_ids.drain(..))
+                .map(Some)
+                .collect();
+            self.widget_ids.extend(
+                list.iter()
+                    .enumerate()
+                    .map(|(i, w)| reuse(&mut prior, i, WIDGET, |old| w.same_control(old))),
+            );
             for id in [
                 PanelId::Sidebar,
                 PanelId::Tabs,
@@ -101,7 +100,7 @@ impl Panel {
             if matches!(w.role, Role::TreeItem | Role::Tab | Role::ListBoxOption) {
                 n.set_selected(w.selected)
             }
-            if !matches!(w.action, Action::Label | Action::Field) {
+            if !matches!(w.action, Action::Label | Action::Field | Action::Drawer) {
                 n.add_action(accesskit::Action::Click)
             }
             if !w.hint.is_empty() {

@@ -114,6 +114,7 @@ impl Opening {
         let e = self.editor.as_mut().unwrap();
         e.end_step(self.now);
         e.insert(self.now, self.input.refused.front().unwrap())?;
+        self.retire_front_input();
         self.input.refused.pop_front();
         self.save_list();
         let e = self.editor.as_mut().unwrap();
@@ -121,6 +122,7 @@ impl Opening {
         commands::bring(e)
     }
     pub(super) fn discard(&mut self) {
+        self.retire_front_input();
         self.input.refused.pop_front();
         self.save_list();
     }

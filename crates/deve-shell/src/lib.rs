@@ -50,7 +50,7 @@ pub fn explain_connection(lang: Lang, code: &str) -> String {
     status::connection(lang, code)
 }
 pub use ui::KeyPress;
-use ui::{Action, Widget};
+use ui::{Action, Subject, Widget};
 const EN: Lang = Lang {
     locale: Locale::En,
     platform: Platform::Macos,
@@ -174,6 +174,7 @@ pub struct Shell {
     side: sidebar::Sidebar,
     focus: Option<Action>,
     previous_focus: Option<Action>,
+    focus_lost_at: Option<u64>,
     links: links::Links,
     outline: outline::Outline,
     picker: Option<picker::Picker>,
@@ -318,6 +319,7 @@ impl Fonts {
             side: sidebar::Sidebar::new(compare),
             focus: None,
             previous_focus: None,
+            focus_lost_at: None,
             links: Default::default(),
             outline: Default::default(),
             picker: None,
@@ -424,6 +426,12 @@ impl Shell {
             }
             self.active.handle(now, event);
             self.sync_ui();
+            return;
+        }
+        if matches!(event, Event::Command(_) | Event::Insert(_))
+            && !self.naming()
+            && !self.document_input(now)
+        {
             return;
         }
         if !self.tree_input(&event) && !self.route(&event) {
@@ -567,6 +575,14 @@ impl Shell {
             .is_none_or(|t| now.saturating_sub(t) > 400);
         self.actions.last_beep = Some(now);
     }
+    // Direct commands and text services must agree even if a transient
+    // control vanished earlier in this turn of the host clock.
+    fn document_input(&self, now: u64) -> bool {
+        self.focus.is_none()
+            && !self.outline.focus
+            && self.kept.focus.is_none()
+            && self.focus_lost_at != Some(now)
+    }
     /// Route an input method call to its original target.
     pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
         if id == self.target()
@@ -589,7 +605,7 @@ impl Shell {
             self.active.now = now;
             return self.name_input(call);
         }
-        if self.focus.is_some() || self.outline.focus || self.kept.focus.is_some() {
+        if !self.document_input(now) {
             return Answer::None;
         }
         let was_empty = self.active.input.refused.is_empty();
@@ -664,13 +680,13 @@ impl Shell {
             return action == Action::Field;
         }
         if self.kept.asking() || self.active.retry {
-            return matches!(action, Action::Line(_));
+            return matches!(action, Action::Line(_) | Action::Drawer);
         }
         if self.actions.asking() || self.active.confirming() {
             return matches!(action, Action::Dismiss | Action::Cancel);
         }
         if self.page.start {
-            return matches!(action, Action::Line(_) | Action::Page(_));
+            return matches!(action, Action::Line(_) | Action::Drawer | Action::Page(_));
         }
         true
     }
@@ -683,9 +699,10 @@ impl Shell {
     }
     fn accessible_press(&mut self, action: Action) {
         match action {
-            Action::Label | Action::Field => return,
+            Action::Label | Action::Field | Action::Drawer => return,
+            Action::Line(i) if self.inert_text(i) => return,
             Action::Line(i) => {
-                self.kept.focus = Some(i);
+                self.kept.select(Some(i));
                 self.kept_press(i);
             }
             Action::Page(i) => self.choose_page(i),
@@ -713,9 +730,24 @@ impl Shell {
                     node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
                 }
                 if let Action::Line(i) = w.action
-                    && self.question_text(i)
+                    && self.inert_text(i)
                 {
                     node.clear_actions();
+                }
+                if let Action::Line(i) = w.action
+                    && let Some(title) = self.page_title(i)
+                {
+                    node.set_label(title);
+                }
+                if matches!(w.action, Action::Line(_) | Action::Drawer) {
+                    for (down, action) in [
+                        (false, accesskit::Action::ScrollUp),
+                        (true, accesskit::Action::ScrollDown),
+                    ] {
+                        if self.kept.can_page(down) {
+                            node.add_action(action);
+                        }
+                    }
                 }
                 if w.disabled || !self.reachable(w.action) {
                     node.set_disabled();
@@ -747,7 +779,7 @@ impl Shell {
                     self.image_click(id)
                 }
             }
-            (A::Click, id, _) if id >= panel::WIDGET => {
+            (action @ (A::Click | A::ScrollUp | A::ScrollDown), id, _) if id >= panel::WIDGET => {
                 let p = &self.active.panel;
                 let Some(w) = p.widget(id) else {
                     return;
@@ -755,7 +787,12 @@ impl Shell {
                 if w.disabled || !self.reachable(w.action) || p.layers[w.layer() as usize].dirty {
                     return;
                 }
-                self.accessible_press(w.action);
+                if action == A::Click {
+                    self.accessible_press(w.action);
+                } else if matches!(w.action, Action::Line(_) | Action::Drawer) {
+                    self.kept.page(action == A::ScrollDown);
+                    self.sync_ui();
+                }
             }
             (A::SetValue, id, Some(D::Value(text)))
                 if id >= panel::WIDGET

@@ -23,6 +23,22 @@ fn fresh(kind: u64) -> NodeId {
             .expect("accessibility IDs exhausted"),
     )
 }
+// Reconcile only the previous visible controls, never a historical cache.
+// Each match consumes its ID once. The common unchanged-order case is linear.
+fn reuse<T>(
+    prior: &mut [Option<(T, NodeId)>],
+    index: usize,
+    kind: u64,
+    same: impl Fn(&T) -> bool,
+) -> NodeId {
+    let matches = |entry: &Option<(T, NodeId)>| entry.as_ref().is_some_and(|(old, _)| same(old));
+    let found = if prior.get(index).is_some_and(matches) {
+        Some(index)
+    } else {
+        prior.iter().position(matches)
+    };
+    found.map_or_else(|| fresh(kind), |i| prior[i].take().unwrap().1)
+}
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
 fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
@@ -528,13 +544,22 @@ impl Panel {
     pub fn damage(&mut self, id: PanelId) {
         self.layers[id as usize].mark()
     }
+    // A generation identifies the drawing, not how much of it the host
+    // managed to present. A clipped receipt cannot authorize a question.
+    fn matches_picture(&self, picture: LayerInfo) -> bool {
+        let current = self.layers[picture.id as usize];
+        picture.generation == current.generation && picture.frame == current.frame
+    }
     pub fn accepted(&self, picture: LayerInfo) -> bool {
         let current = self.layers[picture.id as usize];
-        current.drawn && picture.generation == current.generation
+        current.drawn && self.matches_picture(picture)
     }
     pub fn presented(&mut self, picture: LayerInfo) {
+        if !self.matches_picture(picture) {
+            return;
+        }
         let layer = &mut self.layers[picture.id as usize];
-        if picture.generation == layer.generation && (layer.drawn || layer.frame.is_none()) {
+        if layer.drawn || layer.frame.is_none() {
             layer.dirty = false;
             layer.drawn = false;
         }

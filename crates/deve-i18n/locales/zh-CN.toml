@@ -232,6 +232,8 @@
 "desktop.try_now" = "立即重试"
 "desktop.pending" = "待发送 {count} 项更改"
 "desktop.inventory" = "无法读取待处理的文件操作。请检查磁盘。"
+"desktop.previous_page" = "上一页保留文字"
+"desktop.next_page" = "下一页保留文字"
 "desktop.kept" = "保留的文字"
 "desktop.count" = "{count} 段文字不在文档中"
 "desktop.empty" = "没有保留的文字"

@@ -32,6 +32,7 @@ pub enum KeyPress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Label,
+    Drawer,
     Page(usize),
     Retry,
     Kept,
@@ -55,9 +56,24 @@ pub(super) enum Action {
     Abandon([u8; 16]),
     Field,
 }
+// Only actions whose dispatch argument is transient need an explicit
+// subject. A tree row or tab already carries its immutable node ID.
+#[derive(Clone, PartialEq)]
+pub(super) enum Subject {
+    Target(TargetId),
+    Notice(TargetId, bool, Option<Id>),
+    Restore(Id, Id),
+    Destination(Id),
+    Created(Id),
+    Message(String),
+    Result(TargetId, picker::Choice),
+    Recent(std::path::PathBuf, [u8; 32]),
+    Recovery(kept::Part),
+    Heading(deve_render::TextRevision, std::ops::Range<usize>),
+}
 #[derive(Clone, PartialEq)]
 pub(super) struct Widget {
-    pub owner: Option<TargetId>,
+    pub owner: Option<Box<Subject>>,
     pub action: Action,
     pub role: Role,
     pub name: String,
@@ -105,6 +121,27 @@ impl Widget {
             field_bg: false,
         }
     }
+    pub fn identify(&mut self, owner: Subject) {
+        self.owner = Some(Box::new(owner));
+    }
+    pub fn same_control(&self, other: &Self) -> bool {
+        use Action::*;
+        if self.layer() != other.layer() {
+            return false;
+        }
+        match (self.action, other.action) {
+            (Line(_), Line(_)) => matches!((self.owner.as_deref(),other.owner.as_deref()),
+                (Some(Subject::Recovery(a)),Some(Subject::Recovery(b))) if self.name == other.name && a.same_subject(b)),
+            (Result(_), Result(_))
+            | (Page(_), Page(_))
+            | (Heading(_), Heading(_))
+            | (Mark(_), Mark(_)) => self.owner == other.owner,
+            (Label, Label) | (Clear, Clear) => {
+                self.name == other.name && self.hint == other.hint && self.owner == other.owner
+            }
+            _ => self.action == other.action && self.owner == other.owner,
+        }
+    }
     pub fn hit(&self, x: f32, y: f32) -> bool {
         let r = self.rect;
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
@@ -139,6 +176,7 @@ impl Shell {
         }
     }
     pub(super) fn sync_ui(&mut self) {
+        let had_control = self.focus.is_some() || self.outline.focus;
         let lang = self.language();
         let mut list = vec![Widget::new(
             Action::Sidebar,
@@ -159,15 +197,28 @@ impl Shell {
         }
         self.refresh_link();
         self.tree_widgets(&mut list);
+        let survives = |action| {
+            let old = self
+                .active
+                .panel
+                .widgets
+                .iter()
+                .find(|w| w.status && w.action == action);
+            list.iter()
+                .any(|w| w.action == action && old.is_none_or(|old| w.same_control(old)))
+        };
+        // A release must not accept a replacement, even if the replacement
+        // has already been presented and carries the very same caption.
+        self.held = self.held.filter(|&action| survives(action));
         // A transient button (e.g. Dismiss) can disappear while focused.
         // Restore the origin only if it still exists in this window.
         if let Some(action) = self.focus
-            && !list.iter().any(|w| w.action == action)
+            && !survives(action)
         {
             let prior = self
                 .previous_focus
                 .take()
-                .filter(|a| list.iter().any(|w| w.action == *a));
+                .filter(|a| *a != action && survives(*a));
             self.focus_control(prior);
         }
         for w in &mut list {
@@ -177,9 +228,12 @@ impl Shell {
         self.picker_widgets(&mut list);
         self.page_widgets(&mut list);
         self.kept_widgets(&mut list);
+        if had_control && self.focus.is_none() && !self.outline.focus {
+            self.focus_lost_at = Some(self.active.now);
+        }
         for w in &mut list {
             if matches!(w.action, Action::Field) {
-                w.owner = Some(self.target())
+                w.identify(Subject::Target(self.target()))
             }
         }
         let id = if matches!(self.focus, Some(Action::Row(_))) {
@@ -236,6 +290,9 @@ impl Shell {
         self.reconcile(snapshot);
     }
     pub(super) fn focus_control(&mut self, action: Option<Action>) {
+        // A deliberate move supersedes a lost control. The host clock need
+        // not have advanced. `sync_ui` marks a loss after its own call.
+        self.focus_lost_at = None;
         if action.is_some() {
             self.active.release();
             self.active.end_input();
@@ -359,6 +416,9 @@ impl Shell {
                     self.held = Some(w.action);
                     self.focus_control(Some(w.action));
                 } else if y >= 38. && (!self.side.visible || x >= 264.) {
+                    // An explicit return to the document supersedes a lost
+                    // control even if the host clock has not advanced.
+                    self.focus_lost_at = None;
                     if self.focus.is_some() {
                         self.focus_control(None)
                     }
@@ -372,7 +432,6 @@ impl Shell {
                 }
                 self.tabs.command_click = false;
             }
-            Event::Insert(_) | Event::Command(_) if self.focus.is_some() => {}
             _ => return false,
         }
         true

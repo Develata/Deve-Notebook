@@ -995,6 +995,37 @@ mod cases {
                 .iter()
                 .any(|(_, n)| n.role() == Role::TreeItem)
         });
+        // A refused commit supplies a real, multi-page recovery record.
+        app.key();
+        app.mark("a");
+        app.insert(&"line\n".repeat(80), Some((0, 2)));
+        let press_named = |prefix: &str| {
+            app.display();
+            let title = app
+                .tree()
+                .nodes
+                .into_iter()
+                .find_map(|(_, n)| {
+                    let label = n.label()?;
+                    (n.role() == Role::Button && label.starts_with(prefix))
+                        .then(|| label.to_owned())
+                })
+                .unwrap();
+            assert!(app.ax_press(&title));
+        };
+        wait(&app, Role::Label, "line");
+        press_named("Discard ·");
+        wait(&app, Role::Button, "Next page of kept texts");
+        press_named("Next page of kept texts");
+        wait(&app, Role::Button, "Previous page of kept texts");
+        press_named("Previous page of kept texts");
+        until(&app, || {
+            !app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("Previous page of kept texts"))
+        });
+        assert_eq!(body(&app), "中文");
         close(app)
     }
     fn desktop_remote_image() {

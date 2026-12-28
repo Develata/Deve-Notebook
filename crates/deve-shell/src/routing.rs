@@ -99,6 +99,60 @@ fn vanished_tree_focus_returns() {
     });
 }
 #[test]
+fn disappearing_control_does_not_deliver_same_turn_input() {
+    window(|s| {
+        fixture::load(s, "abc");
+        s.focus_control(Some(Action::Row(Id([3; 32]))));
+        s.sync_ui();
+        s.news(deve_client::TreeEvent::Changed(vec![Id([3; 32])]));
+        s.sync_ui();
+        s.handle(0, Event::Command(Command::Enter));
+        s.input(0, s.target(), Call::Insert("x".into(), None));
+        assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
+        s.handle(0, Event::Press(430., 120., 1, false));
+        s.handle(0, Event::Release);
+        s.input(0, s.target(), Call::Key);
+        s.input(0, s.target(), Call::Insert("again".into(), None));
+        assert!(
+            s.active
+                .editor
+                .as_ref()
+                .unwrap()
+                .view()
+                .to_string()
+                .contains("again")
+        );
+        s.handle(1, Event::Insert("x".into()));
+        assert!(
+            s.active
+                .editor
+                .as_ref()
+                .unwrap()
+                .view()
+                .to_string()
+                .contains('x')
+        );
+    });
+}
+#[test]
+fn a_deliberate_move_ends_the_guard_of_a_lost_control() {
+    window(|s| {
+        fixture::load(s, "abc");
+        let id = Id([3; 32]);
+        s.focus_control(Some(Action::Row(id)));
+        s.sync_ui();
+        s.news(deve_client::TreeEvent::Changed(vec![id]));
+        s.sync_ui();
+        assert!(!s.document_input(0));
+        // As opening a document from the tree or the palette does.
+        s.focus_control(None);
+        s.sync_ui();
+        s.handle(0, Event::Insert("x".into()));
+        let text = s.active.editor.as_ref().unwrap().view().to_string();
+        assert!(text.contains('x'), "{text}");
+    });
+}
+#[test]
 fn retry_focus_returns() {
     fixture::window(|s| {
         fixture::load(s, "abc");

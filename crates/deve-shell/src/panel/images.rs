@@ -116,7 +116,7 @@ struct Button {
 pub(crate) struct Images {
     pub(crate) address: Option<fn(&str) -> Option<String>>,
     buttons: [Vec<Button>; 2],
-    down: Option<Button>,
+    down: Option<NodeId>,
     ready: HashMap<ExternalId, Bitmap>,
     failures: HashMap<ExternalId, ImageFailure>,
     redirects: HashMap<ExternalId, String>,
@@ -199,7 +199,10 @@ impl Images {
         let pane = layer.id as usize;
         let mut visible = vec![];
         let buttons = &mut self.buttons[pane];
-        buttons.clear();
+        let mut prior: Vec<_> = buttons
+            .drain(..)
+            .map(|b| Some(((b.id, b.url), b.node)))
+            .collect();
         let frame = layer.frame.unwrap();
         let mut clip = Rect {
             x: 0.,
@@ -325,7 +328,9 @@ impl Images {
             }
             if enabled {
                 buttons.push(Button {
-                    node: fresh(IMAGE),
+                    node: reuse(&mut prior, buttons.len(), IMAGE, |(id, address)| {
+                        *id == item.id && address == &url
+                    }),
                     label_width: space,
                     id: item.id,
                     url,
@@ -449,11 +454,12 @@ impl Shell {
             .image_at(x, y)
             .filter(|_| !self.kept.open && self.picker.is_none() && self.actions.edit.is_none());
         if !up {
-            p.images.down = button;
+            p.images.down = button.map(|b| b.node);
             return p.images.down.is_some();
         }
-        if let Some(b) = p.images.down.take()
-            && Some(&b) == button.as_ref()
+        if let Some(id) = p.images.down.take()
+            && let Some(b) = button
+            && b.node == id
         {
             self.request_image(b);
         }
@@ -662,6 +668,22 @@ mod tests {
             s.image_click(button.node.0);
             assert!(s.image_request().is_none());
         })
+    }
+    #[test]
+    fn image_press_survives_repaint() {
+        fixture::window(|s| {
+            fixture::load(s, "text\n\n![alt](https://example.org/test)");
+            s.handle(1, Event::Mode(crate::Mode::Preview));
+            fixture::present(s, PanelId::Body);
+            let b = s.active.panel.images.buttons[0][0].clone();
+            s.handle(2, Event::Press(b.rect.x + 3., b.rect.y + 3., 1, false));
+            s.active.panel.damage(PanelId::Body);
+            fixture::present(s, PanelId::Body);
+            let next = s.active.panel.images.buttons[0][0].clone();
+            assert_eq!(next.node, b.node);
+            s.handle(3, Event::LinkUp(next.rect.x + 3., next.rect.y + 3., false));
+            assert_eq!(s.image_request().unwrap().url(), b.url);
+        });
     }
     #[test]
     fn image_press_survives_movement() {
