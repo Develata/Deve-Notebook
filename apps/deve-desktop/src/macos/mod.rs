@@ -73,6 +73,42 @@ use std::{
 use surface::Surfaces;
 use wake::Events;
 
+fn open_url(raw: &str, launch: impl FnOnce(&NSURL) -> bool) -> bool {
+    if raw.contains('\\') || deve_shell::printable(raw) != raw {
+        return false;
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(raw)) else {
+        return false;
+    };
+    let Some(s) = url.scheme() else { return false };
+    matches!(
+        s.to_string().to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto"
+    ) && launch(&url)
+}
+#[test]
+fn check_native_scheme() {
+    for address in [
+        "file:///tmp/n",
+        "javascript:void(0)",
+        "//host",
+        "https://a\\b",
+        "http://x\u{202e}",
+        "data:text/plain,x",
+    ] {
+        assert!(!open_url(address, |_| panic!(
+            "unexpected dispatch {address}"
+        )))
+    }
+    for address in [
+        "Https://example.org",
+        "http://example.org",
+        "mailto:a@example.org",
+    ] {
+        assert!(open_url(address, |_| true));
+        assert!(!open_url(address, |_| false));
+    }
+}
 fn directory_url(path: &Path) -> Result<Retained<NSURL>, ()> {
     let mut bytes = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| ())?
@@ -110,6 +146,8 @@ struct State {
     #[cfg(feature = "testkit")]
     notifications: (usize, usize),
     board: Retained<NSPasteboard>,
+    #[cfg(feature = "testkit")]
+    opened: Vec<String>,
     #[cfg(feature = "testkit")]
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
     fonts: fonts::Faces,
@@ -185,13 +223,29 @@ define_class!(
                 }
             }
         }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn new_appearance(&self){
+            // SAFETY: forward this NSView notification to the superclass.
+            unsafe{let _:()=msg_send![super(self),viewDidChangeEffectiveAppearance];}
+            self.appearance_changed();
+        }
+        #[unsafe(method(deveContrast:))]
+        fn contrast(&self,_:&NSNotification){self.appearance_changed();}
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self,event:&NSEvent){self.hover(event);}
+        #[unsafe(method(flagsChanged:))]
+        fn flags(&self,event:&NSEvent){self.hover(event);}
         #[unsafe(method(mouseDragged:))]
         fn drag(&self,event:&NSEvent){
             let p=self.convertPoint_fromView(event.locationInWindow(),None);
             self.drive(Some(Event::Drag(p.x as f32,p.y as f32)));
         }
         #[unsafe(method(mouseUp:))]
-        fn up(&self,_:&NSEvent){self.drive(Some(Event::Release));}
+        fn up(&self,event:&NSEvent){
+ let p=self.convertPoint_fromView(event.locationInWindow(),None);
+ self.drive(Some(Event::LinkUp(p.x as f32,p.y as f32,event.modifierFlags().contains(NSEventModifierFlags::Command))));
+ self.drive(Some(Event::Release));
+}
         #[unsafe(method(rightMouseDown:))]
         fn right(&self,_:&NSEvent){self.drive(Some(Event::Release));}
         #[unsafe(method(otherMouseDown:))]
@@ -208,6 +262,9 @@ define_class!(
                 if event.modifierFlags().contains(NSEventModifierFlags::Command)&&point.x<264.&&point.y>=38.&&self.ivars().borrow().as_ref().is_some_and(|s|s.shell.control_at(point.x as f32,point.y as f32)){
                     self.drive(Some(Event::CommandPress(point.x as f32,point.y as f32)));return
                 }
+                if event.modifierFlags().contains(NSEventModifierFlags::Command)&&point.y>=38.{
+ self.drive(Some(Event::LinkDown(point.x as f32,point.y as f32,event.modifierFlags().contains(NSEventModifierFlags::Shift))));return
+ }
                 self.drive(Some(Event::Press(point.x as f32,point.y as f32,event.clickCount().clamp(1,3) as u8,event.modifierFlags().contains(NSEventModifierFlags::Shift))));
                 return;
             }
@@ -227,7 +284,7 @@ define_class!(
             let p=self.convertPoint_fromView(event.locationInWindow(),None);
             let (x,y)=(p.x as f32,p.y as f32);
             let (dx,dy)=((-unit*event.scrollingDeltaX()) as f32,(-unit*event.scrollingDeltaY()) as f32);
-            if y<38.||x<264.&&self.ivars().borrow().as_ref().is_some_and(|s|s.shell.panels()[7].frame.is_some()){
+            if y<38.||self.ivars().borrow().as_ref().is_some_and(|s|[7,9].iter().any(|&i|s.shell.panels()[i].frame.is_some_and(|r|x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height))){
                 self.drive(Some(Event::Wheel(x,y,if y<38.&&dx!=0.{dx}else{dy})))
             }else{self.drive(Some(Event::Scroll(dx,dy)))}
         }
@@ -273,6 +330,49 @@ define_class!(
 );
 
 impl View {
+    fn hover(&self, event: &NSEvent) {
+        let p = self.convertPoint_fromView(event.locationInWindow(), None);
+        self.drive(Some(Event::Hover(
+            p.x as f32,
+            p.y as f32,
+            event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Command),
+        )));
+        let hand = self
+            .ivars()
+            .borrow()
+            .as_ref()
+            .filter(|s| s.shown)
+            .map(|s| s.shell.pointing());
+        if let Some(hand) = hand {
+            if hand {
+                NSCursor::pointingHandCursor()
+            } else {
+                NSCursor::arrowCursor()
+            }
+            .set()
+        }
+    }
+    fn appearance_changed(&self) {
+        if !self
+            .ivars()
+            .try_borrow()
+            .is_ok_and(|s| s.as_ref().is_some_and(|s| s.shown))
+        {
+            return;
+        }
+        // SAFETY: AppKit exports immutable appearance names on supported macOS.
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let matched = self
+            .effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]));
+        let high = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast();
+        self.drive(Some(Event::Appearance(
+            matched.as_deref() == Some(dark),
+            high,
+        )));
+    }
     fn bound(&self, event: &NSEvent) -> bool {
         let flags = event.modifierFlags();
         let mut chord = String::new();
@@ -499,6 +599,25 @@ impl View {
             self.drive(Some(answer));
             return;
         }
+        if let Some(Effect::Open(raw)) = &decision {
+            let ok = open_url(raw, |url| {
+                if shown {
+                    return NSWorkspace::sharedWorkspace().openURL(url);
+                }
+                #[cfg(feature = "testkit")]
+                self.ivars()
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .opened
+                    .push(raw.clone());
+                true
+            });
+            if !ok {
+                self.drive(Some(Event::OpenFailed))
+            }
+            return;
+        }
         if decision == Some(Effect::Beep) {
             if shown {
                 NSBeep()
@@ -630,6 +749,8 @@ impl Application {
             #[cfg(feature = "testkit")]
             notifications: (0, 0),
             #[cfg(feature = "testkit")]
+            opened: vec![],
+            #[cfg(feature = "testkit")]
             before_write: None,
             board: if shown {
                 NSPasteboard::generalPasteboard()
@@ -655,6 +776,19 @@ impl Application {
         app.setDelegate(Some(ProtocolObject::from_ref(&*view)));
         let bar = input::menu(&view);
         if shown {
+            window.setAcceptsMouseMovedEvents(true);
+            // SAFETY: the main-thread observer takes one notification and is removed on drop.
+            unsafe {
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .addObserver_selector_name_object(
+                        &view,
+                        sel!(deveContrast:),
+                        Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
+                        None,
+                    );
+            }
+            view.appearance_changed();
             app.setMainMenu(Some(&bar));
             window.center();
             window.makeKeyAndOrderFront(None);
@@ -809,14 +943,30 @@ impl Application {
             NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
         self.bar.performKeyEquivalent(&event)
     }
+    /// Inject the system appearance edge without changing system preferences.
+    pub fn appearance(&self, dark: bool, high: bool) {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        self.view.drive(Some(Event::Appearance(dark, high)))
+    }
+    /// URLs accepted by the hidden window's private launcher.
+    pub fn opened(&self) -> Vec<String> {
+        self.view.ivars().borrow().as_ref().unwrap().opened.clone()
+    }
+    /// Use the responder and local coordinates without moving a pointer.
+    pub fn command_click(&self, x: f64, y: f64) {
+        self.gesture(x, y, 1, NSEventModifierFlags::Command);
+    }
     /// Send a mouse gesture inside the never-shown test window.
     pub fn click(&self, x: f64, y: f64, count: isize) {
+        self.gesture(x, y, count, NSEventModifierFlags::empty())
+    }
+    fn gesture(&self, x: f64, y: f64, count: isize, flags: NSEventModifierFlags) {
         assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
         assert!(y >= 38.);
         let point = self.view.convertPoint_toView(NSPoint::new(x, y), None);
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
             let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                kind,point,NSEventModifierFlags::empty(),0.,self.window.windowNumber(),None,1,count,1.).unwrap();
+                kind,point,flags,0.,self.window.windowNumber(),None,1,count,1.).unwrap();
             let before = self.activity().2;
             self.window.sendEvent(&event);
             // AppKit can ignore a mouse event in an unordered window.
@@ -1014,6 +1164,14 @@ impl Application {
 }
 impl Drop for Application {
     fn drop(&mut self) {
+        if self.view.ivars().borrow().as_ref().is_some_and(|s| s.shown) {
+            // SAFETY: same observer and center as in Application::new.
+            unsafe {
+                NSWorkspace::sharedWorkspace()
+                    .notificationCenter()
+                    .removeObserver(&self.view);
+            }
+        }
         self.window.setDelegate(None);
         self.app.setDelegate(None);
         let worker = self.view.ivars().take().and_then(|s| s.worker);

@@ -8712,9 +8712,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "The outline has every heading, shows the current one, and a choice moves the text there."
 covers = ["desktop_outline"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_outline" }]
 
 [[flows]]
 id = "desktop_commands"
@@ -8724,9 +8724,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work."
 covers = ["desktop_commands"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_commands" }]
 
 [[flows]]
 id = "desktop_theme"
@@ -8736,9 +8736,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A change of the system's appearance redraws every panel and changes no text."
 covers = ["desktop_theme"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_theme" }]
 
 [[flows]]
 id = "desktop_link"
@@ -8748,9 +8748,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret."
 covers = ["desktop_link"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_link" }]
 
 [[flows]]
 id = "desktop_composition_trace"

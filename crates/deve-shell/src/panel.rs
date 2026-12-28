@@ -337,7 +337,8 @@ impl Panel {
             if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
                 let layout = page.as_ref()?.layout(doc);
                 let point = Point::new(x - r.x, y - r.y)?;
-                if let Some(link) = layout.hit(point).link {
+                let hit = layout.hit(point);
+                if let Some(link) = hit.link {
                     return Some((i == 1, link));
                 }
                 if i != 0 || !matches!(self.mode, ModeChoice::Source | ModeChoice::Split) {
@@ -383,9 +384,7 @@ impl Panel {
                 let targets = &self.source_links.as_ref()?.1;
                 let mut rects = vec![];
                 for (range, class, target) in targets {
-                    if !range.contains(&layout.hit(point).at.offset)
-                        && layout.hit(point).at.offset != range.end
-                    {
+                    if !range.contains(&hit.at.offset) && hit.at.offset != range.end {
                         continue;
                     }
                     rects.clear();
@@ -419,6 +418,19 @@ impl Panel {
             }
         }
         None
+    }
+    #[cfg(test)]
+    pub fn visible_layouts(&self, doc: &Document) -> Vec<(usize, Vec<Rect>)> {
+        self.body
+            .iter()
+            .chain(&self.right)
+            .map(|page| {
+                (
+                    page.report.remaining,
+                    page.layout(doc).lines().map(|line| line.rect).collect(),
+                )
+            })
+            .collect()
     }
     pub fn top(&self, d: &Document) -> Option<usize> {
         Some(self.body.as_ref()?.layout(d).lines().next()?.range.start)
@@ -470,7 +482,7 @@ impl Panel {
             x: 0.,
             y: TOP,
             width: 264.,
-            height: self.size.height() - TOP - BAR,
+            height: self.size.height() - TOP - if self.width() < 900. { BAR } else { 0. },
         }));
         let left = self.left();
         let body = Rect {
@@ -868,7 +880,11 @@ impl Panel {
             .chain(&self.right)
             .filter_map(move |page| doc.map(|d| (d, page)))
             .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
-            .chain(self.widgets.iter().map(|w| w.name.as_str()))
+            .chain(
+                self.widgets
+                    .iter()
+                    .flat_map(|w| [w.name.as_str(), w.hint.as_str()]),
+            )
             .chain(self.line.iter().map(|l| l.doc.text()))
             .chain([
                 self.status.as_str(),

@@ -50,6 +50,22 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("desktop_outline", || {
+                desktop_outline();
+                Ok(())
+            }),
+            Trial::test("desktop_commands", || {
+                desktop_commands();
+                Ok(())
+            }),
+            Trial::test("desktop_theme", || {
+                desktop_theme();
+                Ok(())
+            }),
+            Trial::test("desktop_link", || {
+                desktop_link();
+                Ok(())
+            }),
             Trial::test("desktop_tree", || {
                 desktop_tree();
                 Ok(())
@@ -347,6 +363,103 @@ mod cases {
                 .iter()
                 .any(|(_, n)| n.label() == Some("Dismiss"))
         });
+        close(app)
+    }
+    fn desktop_commands() {
+        let (f, p, doc, _) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        settled(&app, "page.md");
+        assert!(app.shortcut("k", 40));
+        app.insert("PAGE", None);
+        wait(&app, Role::ListBoxOption, "page.md");
+        app.binding(53, false, false);
+        app.mark("字");
+        menu(&app, Palette(true));
+        app.insert("select-all", None);
+        app.binding(36, false, false);
+        menu(&app, Edit(Copy));
+        assert_eq!(app.clipboard().as_deref(), Some("字中文"));
+        app.key();
+        app.command("moveToEndOfDocument:");
+        app.command("deleteToBeginningOfLine:");
+        assert_eq!(body(&app), "");
+        menu(&app, New(NodeKind::Doc));
+        app.insert("name", None);
+        assert!(!app.perform(Key(deve_shell::KeyPress::Delete)));
+        app.command("deleteToBeginningOfLine:");
+        app.binding(53, false, false);
+        wait(&app, Role::TreeItem, "page.md");
+        menu(&app, View(Mode::Preview));
+        assert!(!app.perform(Edit(Paste)));
+        menu(&app, Palette(true));
+        app.insert("paste", None);
+        app.binding(36, false, false);
+        assert!(
+            app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::ListBoxOption && n.is_disabled())
+        );
+        app.binding(53, false, false);
+        close(app)
+    }
+    fn desktop_outline() {
+        let (f, p, doc, _) = page_with("中文\n\n# First\n\n## Second\n\nend");
+        let app = start(options(&f, &p, doc), &Rc::default());
+        menu(&app, Outline);
+        for name in ["First", "Second"] {
+            wait(&app, Role::ListBoxOption, name);
+        }
+        app.binding(125, false, false);
+        app.binding(36, false, false);
+        app.insert("X", None);
+        menu(&app, View(Mode::Source));
+        assert!(body(&app).contains("X## Second"), "{}", body(&app));
+        menu(&app, Pin);
+        wait(&app, Role::ListBoxOption, "First");
+        app.display();
+        close(app)
+    }
+    fn desktop_theme() {
+        let (f, p, doc, _) = page();
+        let now = Rc::new(Cell::new(0));
+        let app = start(options(&f, &p, doc), &now);
+        settled(&app, "page.md");
+        let before = app.pixels().unwrap();
+        let bar = app.status_pixels().unwrap();
+        let held = app.hold_surfaces();
+        app.appearance(true, false);
+        app.display();
+        app.appearance(false, true);
+        app.appearance(true, true);
+        app.display();
+        drop(held);
+        now.set(100);
+        app.tick();
+        app.display();
+        assert!(before != app.pixels().unwrap());
+        assert!(bar != app.status_pixels().unwrap());
+        assert_eq!(body(&app), "中文");
+        close(app)
+    }
+    fn desktop_link() {
+        let (f, p, doc, _) = page_with("中文\n\n[Example](https://example.org)");
+        let app = start(options(&f, &p, doc), &Rc::default());
+        menu(&app, View(Mode::Preview));
+        let r = app
+            .tree()
+            .nodes
+            .into_iter()
+            .find(|(_, n)| n.role() == Role::TextRun && n.value() == Some("Example"))
+            .unwrap()
+            .1
+            .bounds()
+            .unwrap();
+        let (x, y) = (r.x0 + 6., (r.y0 + r.y1) / 2.);
+        app.click(x, y, 1);
+        assert!(app.opened().is_empty());
+        app.command_click(x, y);
+        assert_eq!(app.opened(), ["https://example.org"]);
         close(app)
     }
     fn desktop_tabs() {

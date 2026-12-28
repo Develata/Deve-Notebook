@@ -17,6 +17,8 @@ pub use field::{Answer, Call, Control, TargetId};
 mod actions;
 #[cfg(test)]
 mod fixture;
+#[cfg(test)]
+mod frames;
 mod outline;
 mod panel;
 mod picker;

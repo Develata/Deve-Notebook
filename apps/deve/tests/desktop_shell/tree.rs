@@ -776,6 +776,51 @@ fn mixed_window_model() {
                         host = f.start();
                         active_tab(&mut s, TITLES[i]).await;
                     }
+                    10 => {
+                        s.handle(0, s.binding("⌘K", false).unwrap());
+                        s.handle(0, Event::Insert(TITLES[i].into()));
+                        assert!(has(&mut s, Role::ListBoxOption, TITLES[i]));
+                        key(&mut s, K::Enter);
+                        active_tab(&mut s, TITLES[i]).await;
+                    }
+                    11 => {
+                        let offset = s.offset();
+                        s.handle(0, Event::Appearance(true, false));
+                        s.handle(0, Event::Appearance(false, true));
+                        assert_eq!(offset, s.offset());
+                    }
+                    12 | 13 => {
+                        s.handle(0, Event::Insert("\n\n# Chapter\n\n[Read](#chapter)".into()));
+                        s.handle(0, Event::Mode(Mode::Preview));
+                        if a == 12 {
+                            s.handle(0, s.binding("⇧⌘O", false).unwrap());
+                            assert!(has(&mut s, Role::ListBoxOption, "Chapter"));
+                            key(&mut s, K::Enter);
+                        } else {
+                            let r = s
+                                .accessibility()
+                                .nodes
+                                .into_iter()
+                                .find(|(_, n)| {
+                                    n.role() == Role::TextRun && n.value() == Some("Read")
+                                })
+                                .unwrap()
+                                .1
+                                .bounds()
+                                .unwrap();
+                            let (x, y) = (r.x0 as f32 + 4., (r.y0 + r.y1) as f32 / 2.);
+                            s.handle(0, Event::Hover(x, y, true));
+                            assert!(s.pointing());
+                            s.handle(0, Event::LinkDown(x, y, false));
+                            s.handle(0, Event::LinkUp(x, y, true));
+                            assert!(!s.pointing());
+                        }
+                        s.handle(0, Event::Mode(Mode::Live));
+                        s.handle(0, Event::Command(SelectAll));
+                        s.handle(0, Event::Insert(expected[i].clone()));
+                        s.handle(0, Event::Front(false));
+                        active_tab(&mut s, TITLES[i]).await;
+                    }
                     5..=9 if order.len() > 1 => {
                         key(&mut s, K::Close);
                         order.retain(|&x| x != i);

@@ -38,7 +38,7 @@ impl Theme {
         };
         Self {
             body,
-            bar: pair(0xf1eee7, 0x2a2a28),
+            bar: pair(0xf4f1eb, 0x2a2a28),
             chosen: pair(0xe5e0d6, 0x3b3a36),
             selection: pair(0xcce0ef, 0x334256),
         }
@@ -125,6 +125,14 @@ fn paints_only_from_theme() {
 #[test]
 fn repaint() {
     crate::fixture::window(|s| {
+        let layout = |s: &mut crate::Shell| {
+            s.active
+                .panel
+                .visible_layouts(crate::frame(&mut s.active.editor).unwrap())
+        };
+        s.handle(0, crate::Event::Mode(crate::Mode::Split));
+        let before_layout = layout(s);
+        assert_eq!(before_layout.len(), 2);
         let version = s.active.editor.as_ref().unwrap().version();
         let offset = s.offset();
         for dark in [true, false, true] {
@@ -135,6 +143,7 @@ fn repaint() {
             }
             assert!(s.panels().iter().all(|p| p.dirty));
             assert_eq!(offset, s.offset());
+            assert_eq!(before_layout, layout(s));
             let e = s.active.editor.as_ref().unwrap();
             assert_eq!(e.version(), version);
             assert_eq!(e.view().to_string(), "abc");
