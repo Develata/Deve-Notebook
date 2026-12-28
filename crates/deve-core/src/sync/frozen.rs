@@ -49,6 +49,9 @@ pub(super) fn name(b: Block) -> OpId {
     OpId(b[33..65].try_into().unwrap())
 }
 
+#[cfg(test)]
+thread_local! {pub(super) static LOOKUPS:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};}
+
 impl Run {
     pub(super) fn range(&self, k: Key) -> Result<std::ops::Range<usize>> {
         let lo = self.lower(&k)?;
@@ -73,7 +76,15 @@ impl Run {
                 let b = self.get(i)?;
                 chunk.push(if heads { name(b) } else { id_at(b) });
             }
-            if v.frontier_l(&chunk.into_iter().collect()).contains(id)? == Some(true) {
+            let frontier = chunk.into_iter().collect();
+            let mut q = v.frontier_l(&frontier);
+            let answer = q.contains(id)?;
+            #[cfg(test)]
+            {
+                let w = q.work();
+                LOOKUPS.set(LOOKUPS.get() + w.primary_states + w.op_rows + w.node_rows);
+            }
+            if answer == Some(true) {
                 return Ok(true);
             }
         }

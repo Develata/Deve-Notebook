@@ -161,7 +161,7 @@ impl Source {
         diff: Option<&Body>,
         page: usize,
     ) -> Result<(Self, Body)> {
-        let Body::Cut { heads, .. } = peer else {
+        let Body::Cut { heads, digests, .. } = peer else {
             return Err(Error::Invalid);
         };
         peer.check().map_err(|_| Error::Invalid)?;
@@ -174,6 +174,15 @@ impl Source {
             _ => return Err(Error::Invalid),
         };
         let s = &cut.pool;
+        // A peer that also advertised digests has already committed to
+        // exactly one difference mask. Small cuts only disclose a count.
+        if let (Some(m), Some(d)) = (mask, digests)
+            && d.iter()
+                .enumerate()
+                .any(|(i, h)| bit(m, i) != (cut.groups[i].0 != *h))
+        {
+            return Err(Error::Invalid);
+        }
         let mut walk = Walk::new(s);
         let mut common = s.run();
         let mut listed = s.run();

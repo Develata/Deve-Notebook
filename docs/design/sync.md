@@ -96,3 +96,21 @@ temporary files and verifies each block before use. Charge memory and disk befor
 growth, including both merge inputs and output, until drop deletes storage.
 Exhaustion, damaged scratch and cancellation discard the attempt. Ledger errors
 return through the reader gate. No scratch survives as a cursor.
+
+Use one Scratch per follower for both directions and their Witness sets. The
+driver calls Release::clear after each accepted Boundary and End. A run charges
+72 bytes per allocated memory slot, including the old allocation during growth.
+Files charge 104 bytes per record plus a 32-byte marker, rounded up to 4 KiB
+per file. A SHA-256 check binds each record to its random file ID and offset.
+Binary merges keep one sorted run per occupied size class. A set lookup needs
+at most O(log² n) checked blocks. These counters exclude fixed handles, allocator
+overhead, the separate message and bitmap buffers, one decoded op with its
+dependencies, and the ledger frontier pool. They do not bound process RSS.
+
+A membership test uses chunks of 128 heads from the target or all of K.
+A miss may visit each member. Scan reads at most 256 history rows per snapshot.
+Follow reads at most 256 admission headers per snapshot and revalidates the
+whole row fingerprint on every slice. A concurrent eviction invalidates the
+attempt. Use Offers::declaration, page and part in Lane order. Sizing borrows
+the ledger frame because S1 keeps no separate length. Only part copies data.
+Keep Follow after End and wait for the checked reply before calling batch.

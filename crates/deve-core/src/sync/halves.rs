@@ -557,3 +557,71 @@ fn one_position_across_delivery_slices() {
     }
     assert!(p.follow().batch(&v).unwrap().is_none());
 }
+
+#[test]
+fn wide_fork_counts_and_digests() {
+    let w = World::build();
+    let (_d, mut a) = create(Default::default());
+    a.set_shadow_oracle(false);
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let mut frames = Vec::new();
+    for i in 0..258 {
+        let mut op = w.get("tX").op.clone();
+        op.intent = deve_model::IntentId::from_u64(1100 + i);
+        let body = deve_ledger::encode(&op);
+        frames.push(deve_ledger::encode_frame(
+            &body,
+            &deve_ledger::sign_op(&crate::support::seed("D1"), &body),
+        ));
+    }
+    let pool = Scratch::new(4096, 1 << 24, Memory);
+    for batch in frames[..257].chunks(256) {
+        a.deliver_batch(
+            &batch.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+            &|| None,
+        )
+        .unwrap();
+    }
+    let y = freeze(&a, &pool);
+    a.deliver(&frames[257], &|| None).unwrap();
+    let x = freeze(&a, &pool);
+    let last = deve_ledger::op_id(deve_ledger::parse_frame(&frames[257]).unwrap().body);
+    frozen::LOOKUPS.set(0);
+    for _ in 0..2 {
+        assert!(!y.contains(last).unwrap())
+    }
+    let reads = frozen::LOOKUPS.get();
+    println!("two misses over 257 heads: {reads} primary, op and trie reads");
+    assert!(reads > 0);
+    let (_, diff) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), diff.as_ref(), 256).unwrap();
+    assert_eq!(
+        dir,
+        Body::Dir {
+            targets: 1,
+            heads: 258
+        }
+    );
+    assert!(
+        matches!(tx.advance(None).unwrap(),Body::Heads{ids,total:258,offset:0,..} if ids.len()==256)
+    );
+    assert!(matches!(
+        Source::start(
+            x.clone(),
+            &y.cut(),
+            Some(&Body::Diff {
+                mask: Bytes(vec![0; 32])
+            }),
+            256
+        ),
+        Err(Error::Invalid)
+    ));
+    let (tx, hint, _) = compare(x.clone(), x.clone(), 256);
+    assert_eq!(
+        hint,
+        Body::Hint {
+            summary: Summary::Exact
+        }
+    );
+    assert_eq!(tx.common.len, x.heads.len);
+}
