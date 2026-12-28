@@ -73,3 +73,52 @@ The receiving driver reserves `Assembly` at Direct or Want for a nonempty select
 Stage each validated Part before credit. Verify all original IDs via `finish` and pass the charged
 `Frames` to the writer. Emit receipts only on durable results. The lane checks the transcript,
 including sticky gaps. It cannot infer ledger answers, membership or the truth of an offered timestamp.
+
+## What a refusal reads
+
+A withheld edit earns no cache use. A resident text returns to its old
+position, charged again because even a refused walk can split nodes or
+reserve space. If it no longer fits, drop that text. A cold load serves
+the rest of the slice. After publishing kept uses, put each load used
+only by withheld edits at the cold end if it fits in free space. It
+evicts nothing and goes before warmer entries on eviction. A later kept
+use promotes it normally. Without room the next slice loads it again.
+
+At a full pool the store checks its limits before applying an edit in
+place. A hold and a rejection both give a withheld slot (`None`). With
+room in the pool, validity errors still take precedence over a capacity
+hold. If the kernel has applied an edit that the store must then hold,
+discard the changed replica. No trial copy is needed. For 256 admitted
+edits on one resident document at a full pool,
+`full_pool_admits_without_copying_the_replica` counts zero allocations
+of a full character chunk, against one for a control clone.
+
+`refusals_reload` counts log rows, not elapsed time. Without a time limit,
+50 distinct edits after 200 admissions fit in one slice. The cache can
+hold the text. With pending space the ledger keeps the rejection or hold.
+At a full pool it withholds all 50.
+
+| Starting replica | Edit | Full pool | With pending space |
+|---|---|---:|---:|
+| Cold | Out of range | 200 | 200 |
+| Resident | Out of range | 0 | 0 |
+| Cold | Over capacity | 200 | 200 |
+| Resident | Over capacity | 0 | 0 |
+
+With the default 4 ms limit, loading the cold document ends the first
+slice after one frame. For 32 distinct out-of-range edits at a full pool
+after 4,096 admissions, the counts were as follows.
+
+| Cache space | Log loads | Rows read |
+|---|---:|---:|
+| Enough for the text | 1 | 4,096 |
+| None | 32 | 131,072 |
+
+The limit is checked between frames. Without space the cost is one
+load per slice, here one per edit. With space, later slices read no log
+rows while the document remains resident.
+
+The move tree stays resident. In `refused_moves_need_no_tree_reload`,
+50 withheld moves and a valid move in the following slice read zero log rows.
+
+At a full pool even a root-signed revocation that would only wait is withheld with a `None` slot, a case for 5-4 to address when setting intake limits.

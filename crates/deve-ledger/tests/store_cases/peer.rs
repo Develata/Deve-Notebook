@@ -71,30 +71,56 @@ fn waiting_revocations_reopen() {
 
 #[test]
 fn waiting_index_overflow_recovers() {
+    use deve_ledger::store::{ReceiptState, Settlement, codec::RequestKey};
     let w = World::build();
-    let (_dir, mut s) = open(100);
-    let clock = || None;
     let mut frames = vec![frame(w.get("rv1"))];
+    let mut waiting = Vec::new();
     for i in 0..1024 {
         let mut op = w.get("r1").op.clone();
         op.intent = IntentId::from_u64(50500 + i);
-        frames.push(frame(&signed(op, "R")));
+        let revocation = signed(op, "R");
+        waiting.push(revocation.id);
+        frames.push(frame(&revocation));
     }
-    for chunk in frames[..1024].chunks(256) {
-        s.deliver_batch(&chunk.iter().map(Vec::as_slice).collect::<Vec<_>>(), &clock)
-            .unwrap();
+    let cap = Pending {
+        rows: 1025,
+        ..Pending::PEER_LIMITS
+    };
+    let grant = frame(w.get("g1"));
+    for settlement in [false, true] {
+        let (_dir, mut s) = open(100);
+        for chunk in frames[..1024].chunks(256) {
+            let slice: Vec<_> = chunk.iter().map(Vec::as_slice).collect();
+            if settlement {
+                s.deliver_batch(&slice, &|| None).unwrap();
+            } else {
+                peer(&mut s, &slice, cap);
+            }
+        }
+        let mut expected = waiting[..1023].to_vec();
+        expected.sort_unstable();
+        assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), Some(expected));
+        peer(&mut s, &[&frames[1024]], cap);
+        assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), None);
+        // A settlement can only commit admissions, so it can cross down
+        // by waking rv1, never cross up by leaving a new waiter.
+        if settlement {
+            let key = RequestKey {
+                creating_key: crate::support::key("D1"),
+                request_id: [42; 16],
+            };
+            let result = s
+                .settle_signed_entry(key, repo("R1"), [1; 32], &[&grant], &|| None)
+                .unwrap();
+            assert!(matches!(result, Settlement::Receipt(r) if r.state == ReceiptState::Committed));
+        } else {
+            peer(&mut s, &[&grant], cap);
+        }
+        assert_eq!(s.state(&w.id("rv1")).unwrap(), Some(State::Admitted));
+        let mut expected = waiting.clone();
+        expected.sort_unstable();
+        assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), Some(expected));
     }
-    assert_eq!(
-        s.waiting_revocations(w.id("g2")).unwrap().unwrap().len(),
-        1023
-    );
-    s.deliver(&frames[1024], &clock).unwrap();
-    assert_eq!(s.waiting_revocations(w.id("g2")).unwrap(), None);
-    s.deliver(&frame(w.get("g1")), &clock).unwrap();
-    assert_eq!(
-        s.waiting_revocations(w.id("g2")).unwrap().unwrap().len(),
-        1024
-    );
 }
 
 fn open(limit: u64) -> (Directory, Store) {
@@ -142,10 +168,11 @@ fn random_peer_slices() {
         root_key: public_key(&history::ROOT_SEED),
         nonce: history::NONCE,
     };
-    for seed in 0..8 {
+    let mut warm = false;
+    for seed in 0..16 {
         let mut rng = Rng::new(seed + 42);
         let h = history::history(seed, 24);
-        let mut pair = Pair::new(history::pinned(), &d, &[1]).unwrap();
+        let mut pair = crate::persistent::Pair::<7000>::new(history::pinned(), &d, &[1]).unwrap();
         pair.set_capacity_limit(3 + rng.below(16));
         let frames = h
             .order(seed)
@@ -165,41 +192,67 @@ fn random_peer_slices() {
             };
             let chunk = frames[pos..]
                 .iter()
-                .take(limit)
-                .map(Vec::as_slice)
+                .take(10)
+                .map(|wire| PeerFrame {
+                    wire,
+                    received: match rng.below(3) {
+                        0 => None,
+                        1 => Some(0),
+                        _ => Some(rng.next()),
+                    },
+                })
                 .collect::<Vec<_>>();
-            pos += pair.peer(&chunk, cap, limit);
+            let reopen = rng.below(4) == 0 || pos + limit >= frames.len();
+            pos += pair.peer(&chunk, cap, limit, reopen);
+            warm |= !pair.store().test_hot().is_empty();
         }
         assert_eq!(pos, frames.len());
     }
+    assert!(warm);
 }
 
 #[test]
-fn withheld_does_not_publish_or_evict_text() {
+fn withheld_uses_only_free_space_at_the_cold_end() {
     let w = World::build();
-    let dir = Directory::new();
-    let mut s = Store::create(
-        &dir.0,
-        &descriptor(),
-        repo("R1"),
-        Options {
-            limits: Limits::uniform(3),
-            replica_budget: 1 << 20,
-            ..Default::default()
-        },
-        &|| None,
-    )
-    .unwrap();
-    for name in ["g1", "c0", "m1", "t0"] {
-        s.deliver(&frame(w.get(name)), &|| None).unwrap();
-    }
-    let before = s.test_hot();
-    assert_eq!(before.len(), 1);
-    let bad = text_op(&w, "m1", insert(9, "a"), &[], &[w.id("m1")], 9100);
-    for input in [frame(&bad), frame(w.get("tX"))] {
-        assert_eq!(peer(&mut s, &[&input], Pending::default()).slots, [None]);
-        assert_eq!(s.test_hot(), before);
-        s.test_check_hot().unwrap();
+    let bad = frame(&text_op(&w, "m1", insert(9, "a"), &[], &[w.id("m1")], 9100));
+    let mut budget = u64::MAX;
+    for fits in [true, false] {
+        let dir = Directory::new();
+        let mut s = Store::create(
+            &dir.0,
+            &descriptor(),
+            repo("R1"),
+            Options {
+                replica_budget: budget,
+                ..Default::default()
+            },
+            &|| None,
+        )
+        .unwrap();
+        for name in ["g1", "c0", "m1", "t0"] {
+            s.deliver(&frame(w.get(name)), &|| None).unwrap();
+        }
+        let before = s.test_hot();
+        assert_eq!(before.len(), 1);
+        budget = before[0].1;
+        for _ in 0..2 {
+            assert_eq!(peer(&mut s, &[&bad], Pending::default()).slots, [None]);
+            let after = s.test_hot();
+            assert_eq!(after.len(), 1 + usize::from(fits));
+            assert_eq!(after[0], before[0]);
+            s.test_check_hot().unwrap();
+        }
+        if fits {
+            let cold = s.test_hot()[1].0;
+            assert_eq!(cold, node(&w, "m1"));
+            let kept = peer(&mut s, &[&bad], Pending::PEER_LIMITS);
+            assert!(matches!(
+                kept.slots[0],
+                Some(Response::New(State::Rejected(_)))
+            ));
+            assert_eq!(s.test_hot()[0].0, cold);
+            s.test_check_hot().unwrap();
+        }
     }
 }
 
@@ -433,3 +486,5 @@ fn permanent_rejection_all_orders() {
         }
     }
 }
+
+mod refusals;
