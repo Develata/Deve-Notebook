@@ -76,28 +76,47 @@ including sticky gaps. It cannot infer ledger answers, membership or the truth o
 
 ## What a refusal reads
 
-The ledger test `refusals_reload` counts log rows read during one slice of
-50 distinct edits following 200 admitted edits on one document. The pool
-either has room or accepts no pending growth. With room the store keeps
-the rejection or hold. At the cap all 50 slots return `None`.
+A withheld edit earns no cache use. A resident text returns to its old
+position, charged again because even a refused walk can split nodes or
+reserve space. If it no longer fits, drop that text. A cold load serves
+the rest of the slice. After publishing kept uses, put each load used
+only by withheld edits at the cold end if it fits in free space. It
+evicts nothing and goes before warmer entries on eviction. A later kept
+use promotes it normally. Without room the next slice loads it again.
 
-| Starting replica | Edit | Full before | Full after | Room before and after |
-|---|---|---:|---:|---:|
-| Cold | Out of range | 10,000 | 200 | 200 |
-| Resident | Out of range | 0 | 0 | 0 |
-| Cold | Over capacity | 10,000 | 200 | 200 |
-| Resident | Over capacity | 10,000 | 0 | 0 |
+At a full pool the store checks its limits before applying an edit in
+place. A hold and a rejection both give a withheld slot (`None`). With
+room in the pool, validity errors still take precedence over a capacity
+hold. If the kernel has applied an edit that the store must then hold,
+discard the changed replica. No trial copy is needed. For 256 admitted
+edits on one resident document at a full pool,
+`full_pool_admits_without_copying_the_replica` counts zero allocations
+of a full character chunk, against one for a control clone.
 
-The slice keeps a cold load in the ordinary working set until it ends.
-Only a kept use earns publication. A resident hit on a withheld edit returns
-at its old position. The next slice pays for a cold document again.
-The kernel can leave spare capacity after a rejected walk, and a store
-limit can refuse an edit after the kernel applied it. At the cap we judge
-on one temporary copy at a time and adopt it only on admission. This costs
-a replica copy per text judgment there, preserves the original charge on
-refusal and avoids decoding and replaying history. Include that copy and
-the working set in peak memory estimates. The resident byte budget still
-applies at publication. These counts measure log work only.
+`refusals_reload` counts log rows, not elapsed time. Without a time limit,
+50 distinct edits after 200 admissions fit in one slice. The cache can
+hold the text. With pending space the ledger keeps the rejection or hold.
+At a full pool it withholds all 50.
+
+| Starting replica | Edit | Full pool | With pending space |
+|---|---|---:|---:|
+| Cold | Out of range | 200 | 200 |
+| Resident | Out of range | 0 | 0 |
+| Cold | Over capacity | 200 | 200 |
+| Resident | Over capacity | 0 | 0 |
+
+With the default 4 ms limit, loading the cold document ends the first
+slice after one frame. For 32 distinct out-of-range edits at a full pool
+after 4,096 admissions, the counts were as follows.
+
+| Cache space | Log loads | Rows read |
+|---|---:|---:|
+| Enough for the text | 1 | 4,096 |
+| None | 32 | 131,072 |
+
+The limit is checked between frames. Without space the cost is one
+load per slice, here one per edit. With space, later slices read no log
+rows while the document remains resident.
 
 The move tree stays resident. In `refused_moves_need_no_tree_reload`,
 50 withheld moves and a valid move in the following slice read zero log rows.
