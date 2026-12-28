@@ -1,6 +1,6 @@
 # Does the first release need epochs? No, as far as this study goes
 
-- **Status:** 2026-12-29, by Claude. The rule `Main` below was attacked in the model by Codex, whose run was cut off before its verdict. Gemini reviewed the whole note; [what it changed](#review). Nothing here changes a signed text. The owner decides.
+- **Status:** 2026-12-28, by Claude. The rule `Main` below was attacked in the model by Codex, whose run was cut off before its verdict. Gemini reviewed the whole note; [what it changed](#review). Nothing here changes a signed text. The owner decides.
 - **Follows** the [study of the three designs](README.md) (Codex, not yet reviewed).
 
 **Answer.**
@@ -117,7 +117,7 @@ What does not get harder: v1 ops need no epoch fields (D31), and every original 
 
 ## Review
 
-Gemini (`gemini-helium-high`, 2026-12-29, reading only) called four points stopping. What came of them:
+Gemini (`gemini-helium-high`, 2026-12-28, reading only) called four points stopping. What came of them:
 
 | Finding | Here |
 |---|---|
