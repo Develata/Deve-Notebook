@@ -73,3 +73,26 @@ The receiving driver reserves `Assembly` at Direct or Want for a nonempty select
 Stage each validated Part before credit. Verify all original IDs via `finish` and pass the charged
 `Frames` to the writer. Emit receipts only on durable results. The lane checks the transcript,
 including sticky gaps. It cannot infer ledger answers, membership or the truth of an offered timestamp.
+
+## Comparison workers (5-3)
+
+A Frozen cut owns one Reader, its position, target-sorted covers and bounded pending
+sample. Share it between directions. Capture in one cancellable read. Source and
+Receiver consume checked Body values on reader workers. Lane checks the envelope,
+transcript and distinctness using the same scratch service. No worker holds a read
+across a message. Have tests inclusive frozen membership, Want tests live records.
+The source owns the cumulative search counters, FIFO and ordered runs. Both ends
+derive K. At Boundary release the walk, after Hint release receiver K, after
+packing release source K and marks. Retain received heads for the final gap check.
+
+One network step handles at most one page. Local preparation can scan the cover,
+expand a round or sort the entire difference in bounded storage. A small walk
+stops at K's closure. Overflow restarts from target histories and merges by full
+height and ID. A frozen offer run holds only metadata. Read selected originals
+from the same open instance. Following validates whole commits before filtering.
+
+Scratch supplies append-only runs and membership by handle. The host owns private
+temporary files and verifies each block before use. Charge memory and disk before
+growth, including both merge inputs and output, until drop deletes storage.
+Exhaustion, damaged scratch and cancellation discard the attempt. Ledger errors
+return through the reader gate. No scratch survives as a cursor.
