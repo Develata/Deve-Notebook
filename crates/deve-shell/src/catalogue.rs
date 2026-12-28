@@ -517,7 +517,8 @@ fn catalogue_chords() {
         assert!(s.binding("⌘⌫", false).is_none());
         s.focus = Some(Action::Row(s.doc));
         assert!(matches!(s.binding("⌘⌫", true), Some(Event::Wake)));
-        s.begin_name(Some(NodeKind::Dir));assert!(s.naming());
+        s.begin_name(Some(NodeKind::Dir));
+        assert!(s.naming());
         assert!(s.binding("⌘⌫", false).is_none());
     });
 }

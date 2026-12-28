@@ -73,6 +73,7 @@ impl Panel {
     }
 }
 pub(super) fn paint(
+    theme: Theme,
     widgets: &[Widget],
     id: PanelId,
     frame: Rect,
@@ -88,7 +89,7 @@ pub(super) fn paint(
     } = target;
     if id == PanelId::Sidebar {
         for p in pixels.chunks_exact_mut(4) {
-            p.copy_from_slice(&[241, 238, 231, 255])
+            p.copy_from_slice(&theme.bar)
         }
     }
     for w in widgets.iter().filter(|w| w.layer() == id) {
@@ -107,13 +108,29 @@ pub(super) fn paint(
                 for i in l..a {
                     let k = (j * width as usize + i) * 4;
                     let ink = if w.focus && (j == t || j + 1 == b || i == l || i + 1 == a) {
-                        [45, 91, 122, 255]
+                        theme.body.accent
                     } else {
-                        [229, 224, 214, 255]
+                        theme.chosen
                     };
                     pixels[k..k + 4].copy_from_slice(&ink);
                 }
             }
+        }
+        let icon = icons::draw(
+            w,
+            x,
+            y,
+            theme.body.faint,
+            Target {
+                width,
+                height,
+                scale,
+                pixels,
+                layer: Layer::Content,
+            },
+        );
+        if icon && w.role != Role::TreeItem {
+            continue;
         }
         let mut write = |text: &str, left: f32, space: f32, ink: Color| {
             if space <= 0. {
@@ -135,33 +152,17 @@ pub(super) fn paint(
             )
         };
         let mut start = w.indent;
-        if w.role == Role::TreeItem {
-            write(
-                match w.expanded {
-                    Some(true) => "⌄",
-                    Some(false) => "›",
-                    None => "·",
-                },
-                start,
-                15.,
-                SECONDARY,
-            )?;
-            start += 16.;
+        if icon {
+            start += 20.;
         }
         let mut end = r.width - 5.;
         if !w.hint.is_empty() {
             end -= 68.;
-            write(&w.hint, end, 68., SECONDARY)?;
+            write(&w.hint, end, 68., theme.body.faint)?;
         }
-        let text = match w.action {
-            Action::New(crate::NodeKind::Doc) => "+",
-            Action::New(crate::NodeKind::Dir) => "⊞",
-            Action::Field => "",
-            Action::EndOffer | Action::Close(_) => "×",
-            Action::Sidebar => "◫",
-            _ => &w.name,
-        };
-        write(text, start, end - start, [45, 42, 37, 255])?;
+        if w.action != Action::Field {
+            write(&w.name, start, end - start, theme.body.text)?;
+        }
     }
     Ok(())
 }

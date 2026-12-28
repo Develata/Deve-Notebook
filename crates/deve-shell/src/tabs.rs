@@ -263,6 +263,7 @@ impl Shell {
         self.active.end_input();
         self.tabs.discard = self.active.take_discard().or(self.tabs.discard);
         self.active.handle(now, Event::Front(false));
+        next.panel.recolor(self.active.panel.theme);
         next.panel.sidebar = self.side.visible;
         next.panel.outside = false;
         next.handle(now, Event::Resize(w, h, s));

@@ -37,6 +37,7 @@ impl Panel {
                 .floor_char_boundary((f.head + 4096).min(f.text.len()));
             for _ in 0..15 {
                 let (doc, mut page) = label(
+                    self.theme,
                     f.text[start..end].to_owned(),
                     width,
                     &mut self.resources.borrow_mut(),
@@ -106,8 +107,14 @@ impl Panel {
             if let Some((d, _)) = self.refusal.take() {
                 self.resources.borrow_mut().forget(d.id());
             }
-            self.refusal =
-                refused.map(|s| label(s, self.size.width(), &mut self.resources.borrow_mut()));
+            self.refusal = refused.map(|s| {
+                label(
+                    self.theme,
+                    s,
+                    self.size.width(),
+                    &mut self.resources.borrow_mut(),
+                )
+            });
             self.layers[5].mark();
         }
         self.layers[5].place(self.refusal.as_ref().map(|_| Rect {

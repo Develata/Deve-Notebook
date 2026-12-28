@@ -20,6 +20,7 @@ mod pointer;
 mod sidebar;
 mod status;
 mod tabs;
+mod theme;
 mod ui;
 type Shared = std::rc::Rc<std::cell::RefCell<Resources>>;
 use deve_i18n::msg;
@@ -49,6 +50,8 @@ use std::{
 pub enum Event {
     /// A new viewport and its backing scale.
     Resize(f32, f32, f32),
+    /// Dark appearance and increased contrast.
+    Appearance(bool, bool),
     /// Positive towards the end of the document.
     Scroll(f32, f32),
     /// Vertical wheel delta at a window point.
@@ -250,6 +253,13 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if let Event::Appearance(dark, high) = event {
+            if self.active.panel.recolor(theme::Theme::new(dark, high)) {
+                self.active.refresh(Scroll::Keep, false);
+                self.sync_ui()
+            }
+            return;
+        }
         if let Event::Invoke(action) = event {
             self.invoke(action);
             self.sync_ui();
@@ -740,7 +750,11 @@ impl Opening {
                 self.panel.resize(w, h, s);
                 Scroll::Keep
             }
-            Event::Invoke(_) | Event::Key(_) | Event::Middle(..) | Event::CommandPress(..) => {
+            Event::Appearance(..)
+            | Event::Invoke(_)
+            | Event::Key(_)
+            | Event::Middle(..)
+            | Event::CommandPress(..) => {
                 return;
             }
             Event::Wheel(_, _, y) => Scroll::By(Delta::new(0., y).unwrap_or_default()),

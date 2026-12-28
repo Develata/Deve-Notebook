@@ -1,4 +1,6 @@
 mod controls;
+mod icons;
+use crate::theme::Theme;
 mod line;
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use deve_render::{
@@ -8,40 +10,18 @@ use deve_render::{
 
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
-const BAR_PAPER: Color = [244, 241, 235, 255];
-const PAPER: Color = [252, 250, 246, 255];
-const SECONDARY: Color = [104, 99, 90, 255];
-
-fn style(mode: Mode, bar: bool) -> Settings {
+fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
     let length = |x| Length::new(x).unwrap();
     let face = |size, line, weight| Type::new("System", size, line, weight).unwrap();
-    let link = [45, 91, 122, 255];
-    let ink = if bar { SECONDARY } else { [45, 42, 37, 255] };
+    let mut palette = theme.body;
+    if bar {
+        palette.paper = theme.bar;
+    }
     Settings {
         flow: Flow::Scroll,
         mode,
         table: TableSource::Cell,
-        palette: Palette {
-            paper: if bar { BAR_PAPER } else { PAPER },
-            text: ink,
-            faint: SECONDARY,
-            link,
-            code: ink,
-            panel: [242, 239, 233, 255],
-            rule: [215, 211, 204, 255],
-            error: [166, 58, 40, 255],
-            accent: link,
-            alerts: [
-                link,
-                [52, 107, 68, 255],
-                link,
-                [138, 90, 16, 255],
-                [166, 58, 40, 255],
-            ],
-            placeholder: SECONDARY,
-            floating: PAPER,
-            dimmed: 120,
-        },
+        palette,
         metrics: Metrics {
             text: face(16., 26., 400),
             code: if bar {
@@ -178,6 +158,7 @@ pub(super) struct Panel {
     size: Size,
     scale: f32,
     pub mode: ModeChoice,
+    pub theme: Theme,
     styles: [Settings; 3],
     right: Option<Page>,
     line: Option<line::Line>,
@@ -238,14 +219,14 @@ fn caption(text: &str, width: f32, res: &mut Resources) -> Label {
     )
     .expect("bounded label")
 }
-fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
+fn label(theme: Theme, text: String, width: f32, res: &mut Resources) -> (Document, Page) {
     let doc = Document::new(text, TextRevision(0)).expect("short status");
     let mut view = View::new(&doc);
     let report = update(
         &mut view,
         &doc,
         res,
-        &style(Mode::Source, true),
+        &style(Mode::Source, true, theme),
         Size::new(width, BAR).unwrap(),
         (0, Scroll::Keep, None, false),
     );
@@ -268,12 +249,14 @@ impl Panel {
     pub fn new(resources: super::Shared, initial: String) -> Self {
         let size = Size::new(960., 640.).unwrap();
 
+        let theme = Theme::new(false, false);
         let mut panel = Self {
+            theme,
             resources,
             size,
             scale: 1.,
             mode: ModeChoice::Live,
-            styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false)),
+            styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
             right: None,
             line: None,
             refusal: None,
@@ -315,6 +298,18 @@ impl Panel {
     }
     pub fn top(&self, d: &Document) -> Option<usize> {
         Some(self.body.as_ref()?.layout(d).lines().next()?.range.start)
+    }
+    pub fn recolor(&mut self, theme: Theme) -> bool {
+        if self.theme == theme {
+            return false;
+        }
+        self.theme = theme;
+        for style in &mut self.styles {
+            style.palette = theme.body;
+        }
+        self.refusal_line(None);
+        self.invalidate();
+        true
     }
     pub fn invalidate(&mut self) {
         for layer in &mut self.layers {
@@ -765,11 +760,11 @@ impl Panel {
         }
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(if id == PanelId::Caret {
-                &[45, 91, 122, 255]
-            } else if id == PanelId::Status {
-                &BAR_PAPER
+                &self.theme.body.accent
+            } else if matches!(id, PanelId::Status | PanelId::Tabs) {
+                &self.theme.bar
             } else {
-                &PAPER
+                &self.theme.body.paper
             });
         }
         let paint = |page: &Page, pixels: &mut [u8]| {
@@ -783,7 +778,7 @@ impl Panel {
                             for pixel in pixels[start + x(r.x) * 4..start + x(r.x + r.width) * 4]
                                 .chunks_exact_mut(4)
                             {
-                                pixel.copy_from_slice(&[188, 218, 240, 255]);
+                                pixel.copy_from_slice(&self.theme.selection);
                             }
                         }
                     }
@@ -804,6 +799,7 @@ impl Panel {
         };
         match id {
             PanelId::Status if self.widgets.iter().any(|w| w.status) => controls::paint(
+                self.theme,
                 &self.widgets,
                 id,
                 frame,
@@ -817,6 +813,7 @@ impl Panel {
                 },
             )?,
             PanelId::Tabs | PanelId::Sidebar => controls::paint(
+                self.theme,
                 &self.widgets,
                 id,
                 frame,
@@ -842,7 +839,7 @@ impl Panel {
                         for p in pixels[row * stride + left * 4..row * stride + right * 4]
                             .chunks_exact_mut(4)
                         {
-                            p.copy_from_slice(&[45, 91, 122, 255]);
+                            p.copy_from_slice(&self.theme.body.accent);
                         }
                     }
                 }
@@ -854,7 +851,7 @@ impl Panel {
                 raster::label(
                     &state,
                     Point::new(12., 6.).unwrap(),
-                    SECONDARY,
+                    self.theme.body.faint,
                     &mut self.resources.borrow_mut(),
                     Target {
                         width,
@@ -874,7 +871,7 @@ impl Panel {
                     raster::label(
                         &label,
                         Point::new(right, 6.).unwrap(),
-                        SECONDARY,
+                        self.theme.body.faint,
                         &mut self.resources.borrow_mut(),
                         Target {
                             width,
@@ -891,7 +888,7 @@ impl Panel {
                     raster::label(
                         &path,
                         Point::new(left, 6.).unwrap(),
-                        SECONDARY,
+                        self.theme.body.faint,
                         &mut self.resources.borrow_mut(),
                         Target {
                             width,
