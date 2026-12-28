@@ -129,6 +129,57 @@ impl DeliveryHeads {
     }
 }
 
+impl crate::store::ReadCut<'_> {
+    /// Check a complete S2 transition before exposing any first admission.
+    /// Borrow the row, visiting one header at a time. False stops the visitor
+    /// (the caller must discard its partial result). None means validated tip.
+    pub fn visit_commit(
+        &self,
+        at: DeliveryPosition,
+        mut visit: impl FnMut(OpId, u16) -> Result<bool>,
+    ) -> Result<std::result::Result<Option<DeliveryPosition>, LiveCutInvalid>> {
+        use sha2::{Digest, Sha256};
+        let rows = self.delivery_rows();
+        let tip = match validate(rows, at)? {
+            Ok(tip) => tip,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        if at.number == tip {
+            return Ok(Ok(None));
+        }
+        let number = at.number + 1;
+        let value = rows.required(Tab::Delivery, &number.to_be_bytes())?;
+        let row = visit_delivery(value.value(), |_, _| {})?;
+        // CommitInfo::follows, directly over the borrowed IDs in wire order.
+        let fingerprint: [u8; 32] = Sha256::new()
+            .chain_update(super::TAG)
+            .chain_update(at.fingerprint)
+            .chain_update(number.to_be_bytes())
+            .chain_update((row.admissions.len() as u64).to_be_bytes())
+            .chain_update(row.admissions.as_flattened())
+            .finalize()
+            .into();
+        if row.admissions.is_empty() || row.fingerprint != fingerprint {
+            return Ok(Err(LiveCutInvalid::PrefixMismatch));
+        }
+        for &raw in row.admissions {
+            let id = OpId(raw);
+            let record = rows
+                .record(&id)?
+                .filter(|r| r.state == State::Admitted)
+                .ok_or(StoreError::StoreCorrupt("delivery admission"))?;
+            if !visit(id, record.header.rules)? {
+                break;
+            }
+        }
+        Ok(Ok(Some(DeliveryPosition {
+            number,
+            fingerprint,
+            ..at
+        })))
+    }
+}
+
 /// One commit.
 #[derive(Debug)]
 pub struct DeliveryStep {

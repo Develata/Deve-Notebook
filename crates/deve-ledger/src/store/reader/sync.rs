@@ -37,6 +37,12 @@ impl Reader {
     }
 }
 
+impl<'a> ReadCut<'a> {
+    pub(in crate::store) fn delivery_rows(&self) -> &'a crate::store::disk::ReadRows {
+        self.rows
+    }
+}
+
 impl ReadCut<'_> {
     /// Tip in this snapshot, including a rebuilt generation at number zero.
     pub fn delivery_position(&self) -> Result<DeliveryPosition> {
