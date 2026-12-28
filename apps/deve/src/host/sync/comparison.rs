@@ -42,6 +42,10 @@ impl Drop for Active {
     }
 }
 impl Comparison {
+    #[cfg(test)]
+    pub fn idle(&self) -> bool {
+        self.0.active.load(Ordering::Acquire) == 0
+    }
     pub fn start(limit: usize) -> Self {
         let (tx, rx) = mpsc::sync_channel(2 * limit);
         Self(Rc::new(Pool {

@@ -106,6 +106,15 @@ fn panic_is_local() {
             })
             .await;
         assert_eq!(answer, Err(Abort::Reset));
+        // Unwinding closes the reply channel before it returns the stack.
+        // Submitting while it is still occupied can legitimately grow the pool.
+        for _ in 0..100_000 {
+            if s.comparison.idle() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(s.comparison.idle());
         drop(s);
         let (next, _) = h.session(EndPoint::Dialler, 2);
         let same = tokio::time::timeout(
