@@ -14,7 +14,6 @@ struct Local {
     options: Options,
     instance: PathBuf,
     device: PathBuf,
-    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn refused(error: StartError, program: &std::path::Path) -> ConnectError {
@@ -72,7 +71,8 @@ fn other_missing_paths_do_not_blame_the_program() {
 
 impl Local {
     async fn connect(self: Arc<Self>, repo: RepoId, instance: Bytes) -> Attempt<UnixStream> {
-        let _turn = self.turn.clone().lock_owned().await;
+        // All drivers run on one LocalSet. start_after builds and spawns
+        // the child synchronously in one poll. Only the waits can overlap.
         let mut damaged = false;
         let result = match state::present(&self.options.store, &self.instance) {
             Err(_) => Err(ConnectError::Later("StoreMissing".into())),
@@ -108,7 +108,6 @@ pub(super) struct Network {
     pub options: Options,
     jobs:
         tokio::sync::mpsc::UnboundedSender<(Driver, Arc<Local>, tokio::sync::oneshot::Sender<()>)>,
-    turn: Arc<tokio::sync::Mutex<()>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 
@@ -168,7 +167,6 @@ impl Network {
             files,
             worker: Some(worker),
             jobs,
-            turn: Default::default(),
         })
     }
     pub fn identify(&self, store: &std::path::Path) -> Result<(RepoId, PathBuf), &'static str> {
@@ -194,7 +192,6 @@ impl Network {
             device: state::root(&self.options.root)
                 .map_err(|_| STATE)?
                 .join("device"),
-            turn: self.turn.clone(),
         });
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.jobs.send((driver, local, tx)).map_err(|_| STATE)?;
@@ -208,6 +205,59 @@ impl Network {
             let _ = worker.join();
         }
     }
+}
+#[test]
+fn stalled_hello_does_not_block_another_repository() {
+    use deve_local::endpoint::SocketName;
+    use std::{
+        fs,
+        os::unix::{fs::DirBuilderExt, net::UnixListener},
+        task::{Context, Waker},
+    };
+    let dir = PathBuf::from(format!(
+        "/tmp/deve-connect-{}-{}",
+        std::process::id(),
+        std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos()
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let _enter = runtime.enter();
+    let start = |id| {
+        let repo = RepoId([id; 32]);
+        let store = dir.join(id.to_string());
+        fs::create_dir(&store).unwrap();
+        let listener =
+            UnixListener::bind(dir.join(SocketName::new(repo, &store).unwrap().as_str())).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let client = Arc::new(Local {
+            options: Options {
+                root: dir.clone(),
+                program: dir.join("absent"),
+                runtime: Some(dir.clone()),
+                store: store.clone(),
+                doc: None,
+            },
+            instance: store.clone(),
+            device: dir.join("device"),
+        });
+        (
+            listener,
+            Box::pin(client.connect(repo, Bytes(store.as_os_str().as_bytes().to_vec()))),
+        )
+    };
+    let (a, mut first) = start(1);
+    let (b, mut second) = start(2);
+    let cx = &mut Context::from_waker(Waker::noop());
+    assert!(first.as_mut().poll(cx).is_pending());
+    let _held = a.accept().unwrap();
+    assert!(second.as_mut().poll(cx).is_pending());
+    let reached = b.accept().is_ok();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(reached, "second repository never reached its host");
 }
 #[test]
 fn connector_sentences() {

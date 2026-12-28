@@ -1,5 +1,6 @@
 mod controls;
 mod icons;
+pub(crate) mod images;
 use crate::theme::Theme;
 mod line;
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
@@ -8,6 +9,20 @@ use deve_render::{
     *,
 };
 
+pub(super) const WIDGET: u64 = 1 << 62;
+// Each allocation is permanent for this process. The high bits classify
+// action targets, never truncate an epoch or encode a list offset.
+fn fresh(kind: u64) -> NodeId {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(3);
+    NodeId(
+        kind | NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                (n < images::IMAGE - 1).then_some(n + 1)
+            })
+            .expect("accessibility IDs exhausted"),
+    )
+}
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
 fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
@@ -42,7 +57,7 @@ fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
             indent: length(24.),
             padding: length(6.),
             space: length(2.),
-            placeholder: Size::new(96., 64.).unwrap(),
+            placeholder: Size::new(280., 56.).unwrap(),
             margin: length(if bar { 12. } else { 40. }),
             column: length(65536.),
         },
@@ -159,6 +174,7 @@ impl Page {
 
 type SourceLinks = (Stamp, Vec<(std::ops::Range<usize>, TargetClass, String)>);
 pub(super) struct Panel {
+    pub(super) images: images::Images,
     pub resources: super::Shared,
     size: Size,
     scale: f32,
@@ -180,6 +196,9 @@ pub(super) struct Panel {
     pub layers: [LayerInfo; 10],
     pub sidebar: bool,
     pub outside: bool,
+    pub area: NodeId,
+    widget_ids: Vec<NodeId>,
+    runs: Vec<(usize, usize, NodeId)>,
     pub widgets: Vec<super::Widget>,
     pub selection: Option<Selection>,
     pub pointer_down: bool,
@@ -282,12 +301,16 @@ impl Panel {
             #[cfg(test)]
             reads: 0,
             source_links: None,
+            images: Default::default(),
             identity: None,
             styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
             right: None,
             line: None,
             sidebar: false,
             outside: false,
+            area: fresh(0),
+            widget_ids: vec![],
+            runs: vec![],
             widgets: vec![],
             layers: [
                 PanelId::Body,
@@ -629,23 +652,29 @@ impl Panel {
                 view.advance(doc, &mut self.resources.borrow_mut(), 32)
                     .expect("same revision");
             }
-            let report = update(
-                &mut view,
-                doc,
-                &mut self.resources.borrow_mut(),
-                &self.styles[match mode {
-                    Mode::Live => 0,
-                    Mode::Source => 1,
-                    Mode::Preview => 2,
-                }],
-                size,
-                (
-                    now,
-                    scroll,
-                    if right { self.selection } else { source },
-                    self.pointer_down && self.in_right == right,
-                ),
-            );
+            let mut layout_page = |scroll| {
+                update(
+                    &mut view,
+                    doc,
+                    &mut self.resources.borrow_mut(),
+                    &self.styles[match mode {
+                        Mode::Live => 0,
+                        Mode::Source => 1,
+                        Mode::Preview => 2,
+                    }],
+                    size,
+                    (
+                        now,
+                        scroll,
+                        if right { self.selection } else { source },
+                        self.pointer_down && self.in_right == right,
+                    ),
+                )
+            };
+            let mut report = layout_page(scroll);
+            if images::Images::enable(&mut self.resources.borrow_mut(), doc) {
+                report = layout_page(Scroll::Keep);
+            }
             let layout = view.layout(doc, &report.stamp).expect("just updated");
             let mut rects = vec![];
             if let Some(sel) = highlight {
@@ -795,21 +824,41 @@ impl Panel {
             .min()
     }
 
-    pub fn tree(&self, doc: Option<&Document>) -> TreeUpdate {
+    pub fn tree(&mut self, doc: Option<&Document>) -> TreeUpdate {
         let mut window = Node::new(Role::Window);
-        window.set_children(vec![NodeId(1), NodeId(2)]);
+        let mut run_count = 0;
+        let left = self.left();
+        window.set_children(vec![self.area, NodeId(2)]);
         let mut area = Node::new(Role::MultilineTextInput);
         area.set_label(super::msg::status::document(self.lang));
         if !self.writable {
             area.set_read_only();
         }
         let mut status = Node::new(Role::Status);
+        status.set_live(accesskit::Live::Polite);
         status.set_label(self.status.as_str());
         status.set_description(self.path.as_str());
         let mut nodes = vec![(NodeId(0), window), (NodeId(2), status)];
         if let (Some(doc), Some(page)) = (doc, &self.body) {
             let layout = page.layout(doc);
+            let mut ends = [None, None];
+            let mut covered = 0;
+            let mut complete = true;
             for line in layout.lines() {
+                complete &= line.range.start >= covered
+                    && doc
+                        .text()
+                        .get(covered..line.range.start)
+                        .is_some_and(|s| s.chars().all(|c| c == '\n'))
+                    && doc.text().get(line.range.clone()) == Some(line.text);
+                covered = line.range.end;
+                let mut offset = 0;
+                let passage = layout
+                    .passage(Pos {
+                        offset: line.range.start,
+                        affinity: Affinity::After,
+                    })
+                    .ok();
                 let mut append = |text: &str, source: Option<&str>| {
                     let mut run = Node::new(Role::TextRun);
                     run.set_value(text);
@@ -822,12 +871,37 @@ impl Panel {
                     let r = line.rect;
                     let px = |v: f32| f64::from(v * self.scale);
                     run.set_bounds(accesskit::Rect::new(
-                        px(self.left() + r.x),
+                        px(left + r.x),
                         px(TOP + r.y),
-                        px(self.left() + r.x + r.width),
+                        px(left + r.x + r.width),
                         px(TOP + r.y + r.height),
                     ));
-                    let id = NodeId(nodes.len() as u64 + 1);
+                    if self
+                        .runs
+                        .get(run_count)
+                        .is_none_or(|&(start, at, _)| (start, at) != (line.range.start, offset))
+                    {
+                        self.runs.truncate(run_count);
+                        self.runs.push((line.range.start, offset, fresh(0)));
+                    }
+                    let id = self.runs[run_count].2;
+                    run_count += 1;
+                    if let (Some(selection), Some(p)) = (self.selection, &passage) {
+                        for (end, pos) in ends.iter_mut().zip([selection.anchor, selection.head]) {
+                            if line.range.contains(&pos.offset) || pos.offset == line.range.end {
+                                let at = layout.passage(pos).map_or(p.at, |q| q.at);
+                                if let Some(i) = at.checked_sub(p.at + offset)
+                                    && let Some(prefix) = text.get(..i)
+                                {
+                                    *end = Some(accesskit::TextPosition {
+                                        node: id,
+                                        character_index: prefix.chars().count(),
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    offset += text.len();
                     area.push_child(id);
                     nodes.push((id, run));
                 };
@@ -860,15 +934,25 @@ impl Panel {
                     append(&line.text[start..], None);
                 }
             }
+            if let [Some(anchor), Some(focus)] = ends {
+                area.set_text_selection(accesskit::TextSelection { anchor, focus });
+            }
+            // SetValue replaces the whole source. Never infer offscreen or
+            // hidden Markdown from the text of a few displayed lines.
+            if self.writable && complete && covered == doc.text().len() {
+                area.add_action(accesskit::Action::SetValue);
+            }
         }
-        nodes.push((NodeId(1), area));
+        self.runs.truncate(run_count);
+        nodes.push((self.area, area));
         let mut tree = TreeUpdate {
             nodes,
             tree: Some(TreeInfo::new(NodeId(0))),
             tree_id: TreeId::ROOT,
-            focus: NodeId(1),
+            focus: self.area,
         };
         self.controls(&mut tree);
+        self.image_nodes(&mut tree);
         tree
     }
 
@@ -897,6 +981,7 @@ impl Panel {
                 p.mark();
             }
         }
+        self.images = Default::default();
         *self.resources.borrow_mut() = Resources::new(fonts, Limits::default())?;
         Ok(())
     }
@@ -1077,6 +1162,20 @@ impl Panel {
                 };
                 if let Some(page) = page {
                     paint(page, pixels)?;
+                    self.images.paint(
+                        &page.picture,
+                        *layer,
+                        self.lang,
+                        &mut self.resources.borrow_mut(),
+                        self.theme,
+                        Target {
+                            width,
+                            height,
+                            scale,
+                            pixels,
+                            layer: Layer::Content,
+                        },
+                    )?;
                 }
             }
         }

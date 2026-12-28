@@ -57,6 +57,7 @@ pub(super) enum Action {
 }
 #[derive(Clone, PartialEq)]
 pub(super) struct Widget {
+    pub owner: Option<TargetId>,
     pub action: Action,
     pub role: Role,
     pub name: String,
@@ -70,6 +71,8 @@ pub(super) struct Widget {
     pub overlay: Option<PanelId>,
     pub disabled: bool,
     pub bold: bool,
+    pub secondary: bool,
+    pub field_bg: bool,
 }
 impl Widget {
     pub fn new(
@@ -79,6 +82,7 @@ impl Widget {
         [x, y, width, height]: [f32; 4],
     ) -> Self {
         Self {
+            owner: None,
             action,
             role,
             name: name.into(),
@@ -97,6 +101,8 @@ impl Widget {
             overlay: None,
             disabled: false,
             bold: false,
+            secondary: false,
+            field_bg: false,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
@@ -154,11 +160,15 @@ impl Shell {
         self.refresh_link();
         self.tree_widgets(&mut list);
         // A transient button (e.g. Dismiss) can disappear while focused.
-        // Keep keyboard navigation on a visible control in that case.
+        // Restore the origin only if it still exists in this window.
         if let Some(action) = self.focus
             && !list.iter().any(|w| w.action == action)
         {
-            self.focus = Some(Action::Sidebar);
+            let prior = self
+                .previous_focus
+                .take()
+                .filter(|a| list.iter().any(|w| w.action == *a));
+            self.focus_control(prior);
         }
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
@@ -167,6 +177,11 @@ impl Shell {
         self.picker_widgets(&mut list);
         self.page_widgets(&mut list);
         self.kept_widgets(&mut list);
+        for w in &mut list {
+            if matches!(w.action, Action::Field) {
+                w.owner = Some(self.target())
+            }
+        }
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen
         } else {
@@ -219,14 +234,14 @@ impl Shell {
         }
         self.check_trash();
         self.reconcile(snapshot);
-        if matches!(self.focus, Some(Action::Row(_))) {
-            self.focus = self.side.chosen.map(Action::Row).or(Some(Action::Sidebar));
-        }
     }
     pub(super) fn focus_control(&mut self, action: Option<Action>) {
         if action.is_some() {
             self.active.release();
             self.active.end_input();
+        }
+        if action != self.focus {
+            self.previous_focus = self.focus;
         }
         self.focus = action;
         self.active.panel.outside = action.is_some();

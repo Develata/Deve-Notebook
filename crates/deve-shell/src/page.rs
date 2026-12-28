@@ -36,7 +36,7 @@ pub(super) struct Page {
 impl Page {
     pub(super) fn repository_name(&self, id: [u8; 32]) -> Option<String> {
         let (p, _) = self.recent.iter().find(|(_, r)| *r == id)?;
-        Some(printable(&p.to_string_lossy()))
+        Some(printable(&p.file_name()?.to_string_lossy()))
     }
 }
 impl Shell {
@@ -71,7 +71,10 @@ impl Shell {
             m::inventory(l).into()
         } else if let Some(code) = &self.page.paused {
             if let Some(editor) = &self.active.editor {
-                m::pending(l, editor.pending().count() as u64)
+                match editor.pending().count() {
+                    0 => String::new(),
+                    n => m::pending(l, n as u64),
+                }
             } else if self.doc == Id::ROOT {
                 status::connection(l, code)
             } else {
@@ -122,17 +125,8 @@ impl Shell {
             width,
             height,
         }));
-        let line_width = if self.kept.open {
-            (width - 340.).min(600.)
-        } else {
-            600.
-        };
-        let x = if self.kept.open {
-            10.
-        } else {
-            (width - 600.) / 2.
-        };
-        let mut line = |name: String, y: f32, i: Option<usize>| {
+        let x = (width - 600.) / 2.;
+        let mut line = |name: String, y: f32, i: Option<usize>, secondary: bool| {
             let mut w = Widget::new(
                 i.map_or(Action::Label, Action::Page),
                 if i.is_some() {
@@ -141,20 +135,28 @@ impl Shell {
                     Role::Label
                 },
                 name,
-                [x, y, line_width, 29.],
+                [x, y, if i == Some(0) { 132. } else { 600. }, 26.],
             );
             w.overlay = Some(PanelId::Recovery);
-            w.focus = i == Some(self.page.focus);
-            w.bold = y < 117.;
+            w.focus = self.kept.focus.is_none() && i == Some(self.page.focus);
+            w.selected = i == Some(0);
+            w.secondary = secondary;
+            w.bold = y < 100.;
             list.push(w);
         };
-        line("Deve Notebook".into(), 56., None);
-        line(m::folder(l).into(), 92., Some(0));
-        line(self.page.message.clone(), 124., None);
-        if !self.page.recent.is_empty() {
-            line(m::recent(l).into(), 160., None)
+        line("Deve Notebook".into(), 52., None, false);
+        line(m::folder(l).into(), 84., Some(0), false);
+        let mut y = 118.;
+        if !self.page.message.is_empty() {
+            line(self.page.message.clone(), y, None, false);
+            y += 30.;
         }
-        let n = ((height - 153.) / 32.) as usize;
+        if !self.page.recent.is_empty() {
+            line(m::recent(l).into(), y, None, true);
+            y += 28.;
+        }
+        let reserve = if self.kept.open { 166. } else { 0. };
+        let n = (((height + 38. - reserve - y) / 54.) as usize).max(1);
         for (i, (path, _)) in self
             .page
             .recent
@@ -164,14 +166,13 @@ impl Shell {
             .take(n)
         {
             line(
-                format!(
-                    "{}    {}",
-                    printable(&path.file_name().unwrap_or_default().to_string_lossy()),
-                    printable(&path.to_string_lossy())
-                ),
-                190. + i.saturating_sub(self.page.focus.saturating_sub(n)) as f32 * 32.,
+                printable(&path.file_name().unwrap_or_default().to_string_lossy()),
+                y,
                 Some(i + 1),
-            )
+                false,
+            );
+            line(printable(&path.to_string_lossy()), y + 24., None, true);
+            y += 54.;
         }
     }
     pub(super) fn page_event(&mut self, e: &Event) -> bool {
@@ -189,6 +190,7 @@ impl Shell {
                 return true;
             }
             Event::Key(KeyPress::Enter) => self.page.focus,
+            Event::Press(_, _, n, _) if n > 1 => return true,
             Event::Press(x, y, ..) => match self
                 .active
                 .panel
@@ -203,6 +205,10 @@ impl Shell {
             Event::Insert(_) | Event::Key(_) | Event::Command(_) => return true,
             _ => return false,
         };
+        self.choose_page(i);
+        true
+    }
+    pub(super) fn choose_page(&mut self, i: usize) {
         self.page.focus = i;
         self.page.request = if i == 0 {
             Some(DesktopAction::Folder)
@@ -212,7 +218,6 @@ impl Shell {
                 .get(i - 1)
                 .map(|(p, id)| DesktopAction::Recent(p.clone(), *id))
         };
-        true
     }
 }
 

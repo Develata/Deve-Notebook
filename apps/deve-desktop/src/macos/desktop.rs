@@ -34,7 +34,7 @@ pub(super) struct Desktop {
     network: RefCell<Option<Network>>,
     reader: RefCell<Option<inventory::Reader>>,
     windows: RefCell<Vec<Native>>,
-    next: Cell<u64>,
+    pub(super) next: Cell<u64>,
     shown: bool,
     clock: Rc<dyn Fn() -> u64>,
     faces: Rc<RefCell<fonts::Faces>>,
@@ -59,7 +59,7 @@ impl Desktop {
     ) -> Result<Rc<Self>, &'static str> {
         let dir = network.options.root.join("desktop");
         let layout = Layout::read(&dir);
-        let arg = if network.options.store.as_os_str().is_empty() {
+        let arg = if layout.newer() || network.options.store.as_os_str().is_empty() {
             None
         } else {
             Some(network.identify(&network.options.store)?)
@@ -125,6 +125,12 @@ impl Desktop {
         let windows = self.windows.borrow();
         (windows[0].window.clone(), windows[0].view.clone())
     }
+    #[cfg(feature = "testkit")]
+    pub(super) fn hidden(&self, index: usize) -> (Retained<NSWindow>, Retained<View>) {
+        assert!(!self.shown);
+        let windows = self.windows.borrow();
+        (windows[index].window.clone(), windows[index].view.clone())
+    }
     fn live(&self) -> Vec<Native> {
         self.windows.borrow().clone()
     }
@@ -178,7 +184,7 @@ impl Desktop {
         let app = NSApplication::sharedApplication(mtm);
         let id = self.next.get();
         self.next.set(id + 1);
-        let (shell, client, drained) = if let Some((repo, p)) = &repo {
+        let (mut shell, client, drained) = if let Some((repo, p)) = &repo {
             let (client, rx) = self
                 .network
                 .borrow()
@@ -195,7 +201,10 @@ impl Desktop {
                     language(shown),
                     compare,
                 )
-                .map_err(|_| "Cannot open document.")?;
+                .map_err(|_| {
+                    client.shutdown();
+                    "Cannot open document."
+                })?;
             if let Some(saved) = saved {
                 shell.restore_workspace(&saved.workspace())
             }
@@ -213,6 +222,7 @@ impl Desktop {
             );
             (shell, None, None)
         };
+        shell.image_addresses(web::address);
         let size = NSSize::new(960., 640.);
         let frame = NSRect::new(NSPoint::new(0., 0.), size);
         let style = NSWindowStyleMask::Titled
@@ -241,8 +251,11 @@ impl Desktop {
         window.setContentMinSize(NSSize::new(640., 400.));
         window.setContentView(Some(&view));
         view.setWantsLayer(true);
+        // SAFETY: immutable system pasteboard type.
+        view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
 
         view.ivars().replace(Some(State {
+            ax: access::Access::new(&view),
             shell,
             #[cfg(feature = "trace")]
             recorder: trace::Recorder::default(),
@@ -260,6 +273,7 @@ impl Desktop {
             clock: self.clock.clone(),
             shown,
             visible: false,
+            appearance: (false, false),
             scale: 1.,
             quitting: false,
             done: false,
@@ -390,13 +404,21 @@ impl Desktop {
                 .is_none_or(|s| s.done && s.restart.is_none())
         }) {
             NSApplicationTerminateReply::TerminateNow
-        } else if windows.iter().any(|w| {
+        } else if let Some(busy) = windows.iter().find(|w| {
             w.view
                 .ivars()
                 .borrow()
                 .as_ref()
                 .is_some_and(|s| s.restart.is_some() || s.quitting)
         }) {
+            busy.view
+                .ivars()
+                .borrow_mut()
+                .as_mut()
+                .unwrap()
+                .shell
+                .logout_refused();
+            busy.view.setNeedsDisplay(true);
             NSApplicationTerminateReply::TerminateCancel
         } else {
             self.request(&windows[0].view, true);
@@ -479,6 +501,7 @@ impl Desktop {
                 let mut shell = self
                     .fonts
                     .repository(c.clone(), BranchId::MAIN, w.front.map(NodeId), l, compare)
+                    .inspect_err(|_| c.shutdown())
                     .ok()?;
                 shell.restore_workspace(&w);
                 Some((shell, c, rx))
@@ -491,6 +514,10 @@ impl Desktop {
             s.shell = self.fonts.start_page(l, compare);
             s.shell.welcome(vec![], true)
         }
+        s.shell.image_addresses(web::address);
+        let (dark, high) = s.appearance;
+        s.shell
+            .handle((self.clock)(), Event::Appearance(dark, high));
         s.done = false;
         s.quitting = false;
         drop(state);
@@ -669,6 +696,23 @@ impl Desktop {
         }
         self.snapshot(false)
     }
+    pub(super) fn folder(self: &Rc<Self>, v: &View, path: PathBuf) -> bool {
+        let Some(id) = v
+            .ivars()
+            .borrow()
+            .as_ref()
+            .filter(|s| !s.done && !s.quitting)
+            .map(|s| s.id)
+        else {
+            return false;
+        };
+        if self.quitting.get() || !path.is_dir() {
+            return false;
+        }
+        self.choose(v, id, path, None);
+        self.snapshot(false);
+        true
+    }
     fn choose(self: &Rc<Self>, v: &View, id: u64, p: PathBuf, expected: Option<RepoId>) {
         let found = self.network.borrow().as_ref().unwrap().identify(&p);
         let mut conflict = None;
@@ -692,7 +736,10 @@ impl Desktop {
             };
             if ok {
                 self.remember(repo, &path);
-                self.remove(id);
+                // A live repository must go through the normal leave gate.
+                if self.live().iter().any(|w| w.id == id && w.repo.is_none()) {
+                    self.remove(id);
+                }
                 return;
             }
         }

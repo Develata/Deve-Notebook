@@ -86,6 +86,53 @@ fn command_delivery_rechecks_owner() {
     }
 }
 #[test]
+fn vanished_tree_focus_returns() {
+    window(|s| {
+        let id = Id([3; 32]);
+        s.side.chosen = Some(id);
+        s.focus_control(Some(Action::Row(id)));
+        s.sync_ui();
+        assert_eq!(s.focus, Some(Action::Row(id)));
+        s.news(deve_client::TreeEvent::Changed(vec![id]));
+        s.sync_ui();
+        assert_eq!(s.focus, None);
+    });
+}
+#[test]
+fn retry_focus_returns() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        for prior in [Some(Action::Sidebar), None] {
+            s.focus_control(prior);
+            s.page.paused = Some("LocalIo".into());
+            s.sync_ui();
+            let r = s
+                .active
+                .panel
+                .widgets
+                .iter()
+                .find(|w| w.action == Action::Retry)
+                .unwrap()
+                .rect;
+            s.handle(0, Event::Press(r.x + 3., r.y + 3., 1, false));
+            s.handle(0, Event::Release);
+            s.page.paused = None;
+            s.sync_ui();
+            assert_eq!(s.focus, prior);
+        }
+        s.handle(1, Event::Insert("ok".into()));
+        assert!(
+            s.active
+                .editor
+                .as_ref()
+                .unwrap()
+                .view()
+                .to_string()
+                .contains("ok")
+        );
+    });
+}
+#[test]
 fn outline_hover_and_focus() {
     window(|s| {
         load(s, "# h\n\ntext");

@@ -55,8 +55,73 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("two_windows_vote", || {
+                two_windows("vote");
+                Ok(())
+            }),
+            Trial::test("two_windows_write", || {
+                two_windows("write");
+                Ok(())
+            }),
+            Trial::test("two_windows_duplicate", || {
+                two_windows("duplicate");
+                Ok(())
+            }),
+            Trial::test("desktop_accessibility", || {
+                desktop_accessibility();
+                Ok(())
+            }),
+            Trial::test("desktop_remote_image", || {
+                desktop_remote_image();
+                Ok(())
+            }),
+            Trial::test("desktop_finder", || {
+                desktop_finder();
+                Ok(())
+            }),
+            Trial::test("desktop_drop", || {
+                desktop_drop();
+                Ok(())
+            }),
             Trial::test("desktop_drafts", || {
                 desktop_drafts();
+                Ok(())
+            }),
+            Trial::test("desktop_logout_busy", || {
+                let (f, p, doc, _) = page();
+                let app = start(options(&f, &p, doc), &Rc::default());
+                settled(&app, "page.md");
+                app.insert("latest", None);
+                app.close();
+                assert!(app.logout_cancelled());
+                app.display();
+                let named = app.tree().nodes.iter().any(|(_, n)| {
+                    n.label()
+                        .is_some_and(|label| label.contains("Log out") && label.contains("page.md"))
+                });
+                until(&app, || app.done());
+                assert!(named, "refusing window must identify the busy text");
+                Ok(())
+            }),
+            Trial::test("desktop_newer_layout", || {
+                let (f, p, doc, _) = page();
+                let opts = options(&f, &p, doc);
+                let dir = opts.root.join("desktop");
+                fs::create_dir_all(&dir).unwrap();
+                common::mode(&dir, 0o700);
+                let file = dir.join("layout.json");
+                let bytes = br#"{"version":2,"unknown":true}"#;
+                fs::write(&file, bytes).unwrap();
+                let app = Application::new(opts, false, || 0).unwrap();
+                app.visibility(true, true, 1.);
+                wait(&app, Role::Button, "Open Folder…");
+                app.finder_path(&f.store);
+                until(&app, || app.inventoried());
+                let mut app = app;
+                app.pick(0);
+                close(app);
+                assert_eq!(fs::read(file).unwrap(), bytes);
+                assert!(!dir.join("layout.broken.json").exists());
                 Ok(())
             }),
             Trial::test("desktop_layout", || {
@@ -201,7 +266,11 @@ mod cases {
         // Lose the replacement, even on a fast disk. The prior published
         // text must survive both confirmed discard and process death.
         press(&app, "Discard");
-        wait(&app, Role::Button, "Discard for good");
+        wait(
+            &app,
+            Role::Button,
+            "Discard for good · Kept texts 1 · unpublished",
+        );
         common::mode(&home, 0o500);
         press(&app, "Discard for good");
         assert!(
@@ -309,7 +378,7 @@ mod cases {
         );
         assert_eq!(fs::read(dir.join("layout.broken.json")).unwrap(), b"{");
         press(&app, "Read");
-        wait(&app, Role::Button, "unpublished");
+        wait(&app, Role::Label, "unpublished");
         wait(&app, Role::Label, "May be in the document already");
         press(&app, "Copy");
         assert_eq!(app.clipboard().as_deref(), Some("unpublished"));
@@ -321,7 +390,11 @@ mod cases {
             .tree()
             .nodes
             .into_iter()
-            .find(|(_, n)| n.role() == Role::Button && n.label() == Some(title))
+            .find(|(_, n)| {
+                n.role() == Role::Button
+                    && n.label()
+                        .is_some_and(|name| name.split(" · Kept texts ").next() == Some(title))
+            })
             .unwrap()
             .1
             .bounds()
@@ -387,6 +460,108 @@ mod cases {
         menu(&app, Quit);
         until(&app, || app.windows().iter().all(|x| x.1));
     }
+    fn two_windows(case: &str) {
+        let (f, p, doc, _) = page();
+        let mut other = Fixture::of_another_repository();
+        other.device = root(&f).join("device");
+        other.grant_in(other.open());
+        configure(&f, &other.store, &other.repo.0);
+        let now = Rc::new(Cell::new(0));
+        let opts = options(&f, &p, doc);
+        let home = opts.root.join("desktop/client");
+        let mut app = start(opts, &now);
+        app.finder_path(&other.store);
+        until(&app, || app.windows().len() == 2 && app.inventoried());
+        app.pick(1);
+        app.visibility(true, true, 1.);
+        app.display();
+        create(&app, true, "second");
+        settled(&app, "second");
+        wait(&app, Role::Tab, "second");
+        wait(&app, Role::Status, "Saved");
+        app.insert("sibling", None);
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        app.front(true);
+        let opening = app.opening();
+        if case == "duplicate" {
+            let attempts = app.window_attempts();
+            app.finder_path(&f.store);
+            assert_eq!(app.window_attempts(), attempts, "another window attempted");
+            assert_eq!(app.windows().len(), 2, "one window per repository");
+            let text = body(&app);
+            menu(&app, Quit);
+            until(&app, || app.windows().iter().all(|w| w.1));
+            assert_eq!(text, "sibling");
+            return;
+        }
+        app.pick(0);
+        app.insert("edit", None);
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        app.front(true);
+        let parked = f.base.path().join("parked");
+        fs::rename(&p.exe, &parked).unwrap();
+        // No dispatch between stopping the host and submitting Undo.
+        p.end();
+        if case == "vote" {
+            menu(&app, Edit(Undo));
+        } else {
+            app.insert("pending", None);
+            common::mode(&home, 0o500);
+        }
+        wait(&app, Role::Button, "Try now");
+        app.pick(1);
+        wait(&app, Role::Button, "Try now");
+        app.pick(0);
+        menu(&app, Quit);
+        now.set(1100);
+        app.tick();
+        until(&app, || {
+            status(&app).contains(if case == "vote" {
+                "Undo"
+            } else {
+                "Backup failed"
+            })
+        });
+        common::mode(&home, 0o700);
+        app.pick(1);
+        if case == "write" {
+            until(&app, || {
+                assert_eq!(app.windows().len(), 2, "lost the sibling");
+                !app.done() && app.opening() != opening
+            });
+        } else {
+            assert!(!app.done());
+            assert_eq!(app.opening(), opening);
+            assert_ne!(status(&app), "Closing…");
+        }
+        if case == "write" {
+            wait(&app, Role::Button, "Try now");
+            assert!(!status(&app).is_empty());
+            until(&app, || status(&app).contains("missing"));
+        }
+        fs::rename(parked, &p.exe).unwrap();
+        app.display();
+        if app
+            .tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Try now"))
+        {
+            press(&app, "Try now");
+        }
+        wait(&app, Role::Status, "Saved");
+        app.click(430., 120., 1);
+        app.key();
+        app.insert("again", None);
+        assert!(body(&app).contains("again"));
+        assert!(body(&app).contains("sibling"));
+        app.pick(0);
+        app.display();
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|w| w.1));
+    }
     fn desktop_version() {
         use common::relay::{self, Fate};
         use deve_model::wire::{Error, IncompatibleDetail, IncompatibleReason, SupportedVersions};
@@ -414,10 +589,19 @@ mod cases {
         app.visibility(true, true, 1.);
         until(&app, || status(&app).contains("ten minutes"));
         assert_eq!(seen.methods(), ["hello"]);
+        app.appearance(true, true);
         old.store(false, std::sync::atomic::Ordering::SeqCst);
         press(&app, "Try now");
         wait(&app, Role::TextRun, "中文");
-        close(app)
+        app.display();
+        let dark = app
+            .pixels()
+            .unwrap()
+            .chunks_exact(4)
+            .filter(|p| p[..3] == [35, 35, 33])
+            .count();
+        close(app);
+        assert!(dark > 10000, "lost dark appearance");
     }
     fn desktop_connection() {
         for kill in [true, false] {
@@ -778,6 +962,146 @@ mod cases {
         assert!(bar != app.status_pixels().unwrap());
         assert_eq!(body(&app), "中文");
         close(app)
+    }
+    fn desktop_accessibility() {
+        let (f, p, doc, _) = page();
+        let app = start(options(&f, &p, doc), &Rc::default());
+        app.display();
+        app.command("moveRight:");
+        app.display();
+        assert_eq!(app.ax_built(), 0);
+        assert!(app.ax_children() > 0);
+        assert!(app.ax_built() > 0);
+        let tree = app.tree();
+        assert!(tree.nodes.iter().any(|(_, n)| n.role() == Role::Tree));
+        let area = &tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == Role::MultilineTextInput)
+            .unwrap()
+            .1;
+        assert_eq!(area.text_selection().unwrap().focus.character_index, 1);
+        let before = app.ax_built();
+        app.command("moveLeft:");
+        app.display();
+        let active = app.ax_built() - before;
+        assert_eq!(active, app.tree().nodes.len());
+        eprintln!("AX nodes for one arrow key before activation 0, after {active}");
+        assert!(app.ax_children() > 0);
+        assert!(app.ax_press("Toggle Sidebar"));
+        until(&app, || {
+            !app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::TreeItem)
+        });
+        close(app)
+    }
+    fn desktop_remote_image() {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+        };
+        let server = || {
+            let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            l.set_nonblocking(true).unwrap();
+            l
+        };
+        let first = server();
+        let second = server();
+        let url = format!("http://{}/one", first.local_addr().unwrap());
+        let dest = format!("http://{}/three", second.local_addr().unwrap());
+        let (f, p, doc, _) = page_with(format!("中文\n\n![red]({url})").leak());
+        let app = start(options(&f, &p, doc), &Rc::default());
+        menu(&app, View(Mode::Preview));
+        let button = |url: &str| format!("Load · {url}");
+        let visible = |url: &str| {
+            app.display();
+            app.tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some(button(url).as_str()))
+        };
+        let answer = |listener: &TcpListener, path: &str, redirect: Option<&str>| {
+            let mut client = None;
+            until(&app, || {
+                client = listener.accept().ok();
+                client.is_some()
+            });
+            let (mut client, _) = client.unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            client
+                .set_write_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut bytes = vec![];
+            for byte in std::io::BufReader::new(&mut client).take(8192).bytes() {
+                bytes.push(byte.unwrap());
+                if bytes.ends_with(b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.starts_with(&format!("GET {path} ")));
+            assert!(!text.to_ascii_lowercase().contains("\r\ncookie:"));
+            if let Some(to) = redirect {
+                write!(client,"HTTP/1.1 302 Found\r\nLocation: {to}\r\nSet-Cookie: private=yes; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                let gif=b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;";
+                write!(client,"HTTP/1.1 200 OK\r\nContent-Type: image/gif\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",gif.len()).unwrap();
+                client.write_all(gif).unwrap()
+            }
+        };
+        until(&app, || visible(&url));
+        assert!(first.accept().is_err());
+        press(&app, &button(&url));
+        answer(&first, "/one", Some("/two"));
+        answer(&first, "/two", Some(&dest));
+        until(&app, || {
+            assert!(second.accept().is_err(), "silent redirect");
+            visible(&dest)
+        });
+        press(&app, &button(&dest));
+        answer(&second, "/three", None);
+        until(&app, || {
+            app.display();
+            app.pixels().is_some_and(|p| {
+                p.chunks_exact(4)
+                    .any(|c| c == [255, 0, 0, 255] || c == [0, 0, 255, 255])
+            })
+        });
+        assert!(!visible(&dest));
+        close(app)
+    }
+    fn desktop_finder() {
+        let (f, p, doc, _) = page();
+        let other = Fixture::of_another_repository();
+        configure(&f, &other.store, &other.repo.0);
+        let app = start(options(&f, &p, doc), &Rc::default());
+        app.finder_path(&other.store);
+        app.finder_path(&f.store);
+        until(&app, || app.windows().len() == 2 && app.inventoried());
+        assert_eq!(body(&app), "中文");
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|w| w.1));
+    }
+    fn desktop_drop() {
+        let (f, p, doc, _) = page();
+        let other = Fixture::of_another_repository();
+        configure(&f, &other.store, &other.repo.0);
+        let app = start(options(&f, &p, doc), &Rc::default());
+        let file = f.base.path().join("not a folder.md");
+        fs::write(&file, "text").unwrap();
+        assert_eq!(app.drop_path(&file), [false; 3]);
+        assert_eq!(app.drop_paths(&[&f.store, &other.store]), [false; 3]);
+        assert_eq!(app.drop_path(&f.store), [true; 3]);
+        assert_eq!(app.windows().len(), 1);
+        assert_eq!(app.drop_path(&other.store), [true; 3]);
+        until(&app, || app.windows().len() == 2 && app.inventoried());
+        assert_eq!(body(&app), "中文");
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|w| w.1));
     }
     fn desktop_link() {
         let (f, p, doc, _) = page_with("中文\n\n[Example](https://example.org)");

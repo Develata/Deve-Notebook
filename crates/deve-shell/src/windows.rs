@@ -28,6 +28,7 @@ impl Shell {
         self.tabs.group = false;
         self.tabs.ready = false;
         if !leave && self.tabs.quitting.take().is_some() {
+            self.tabs.preserve = None;
             for o in std::iter::once(&mut self.active)
                 .chain(self.tabs.background.iter_mut().map(|(_, o)| o))
             {
@@ -73,8 +74,9 @@ fn mixed_window_model() {
                     w.handle(now, Event::Insert("blocked".into()));
                     assert_eq!(before, w.active.editor.as_ref().unwrap().view().to_string());
                     w.active.retry = false;
-                    w.drawer(false);
                     for (i, w) in windows.iter_mut().enumerate() {
+                        // Either window can finish the crash walk in a question.
+                        w.drawer(false);
                         w.active.editor = Some(Editor::open(fixture::start("abc"), now).unwrap());
                         w.active.refresh(Scroll::Keep, false);
                         words[i] = char::from_u32(0x4e00 + seed * 2 + i as u32)

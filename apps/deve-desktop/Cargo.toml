@@ -22,13 +22,15 @@ deve-protocol = { path = "../../crates/deve-protocol" }
 tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+accesskit.workspace = true
+accesskit_macos.workspace = true
 memmap2.workspace = true
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSTextInputClient", "NSTextInputContext", "NSPasteboard", "NSAppearance", "NSCursor", "NSWorkspace", "NSAccessibility", "NSOpenPanel", "NSPanel", "NSSavePanel"] }
+objc2-app-kit = { workspace = true, features = ["NSTextInputClient", "NSTextInputContext", "NSPasteboard", "NSPasteboardItem", "NSDragging", "NSAppearance", "NSCursor", "NSWorkspace", "NSAccessibility", "NSOpenPanel", "NSPanel", "NSSavePanel"] }
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-core-text.workspace = true
-objc2-foundation = { workspace = true, features = ["NSLocale"] }
+objc2-foundation = { workspace = true, features = ["NSLocale", "NSURLSession", "NSOperation", "NSURLRequest", "NSURLResponse", "NSHTTPCookieStorage", "NSURLCache", "NSURLCredentialStorage", "NSData", "NSDate"] }
 objc2-io-surface.workspace = true
 objc2-quartz-core.workspace = true
 

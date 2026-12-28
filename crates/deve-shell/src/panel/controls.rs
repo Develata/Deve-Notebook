@@ -29,7 +29,19 @@ impl Panel {
             self.path = path;
             self.layers[2].mark()
         }
-        if self.widgets != list {
+        if self.widgets != list || self.widget_ids.len() != list.len() {
+            self.widget_ids.truncate(list.len());
+            for (i, w) in list.iter().enumerate() {
+                if i == self.widget_ids.len() {
+                    self.widget_ids.push(fresh(WIDGET));
+                } else if self.widgets[i].action != w.action
+                    || self.widgets[i].name != w.name
+                    || self.widgets[i].hint != w.hint
+                    || self.widgets[i].owner != w.owner
+                {
+                    self.widget_ids[i] = fresh(WIDGET);
+                }
+            }
             for id in [
                 PanelId::Sidebar,
                 PanelId::Tabs,
@@ -51,14 +63,23 @@ impl Panel {
             self.widgets = list;
         }
     }
+    pub(crate) fn widget(&self, id: u64) -> Option<&Widget> {
+        self.widget_ids
+            .iter()
+            .position(|n| n.0 == id)
+            .map(|i| &self.widgets[i])
+    }
     pub(super) fn controls(&self, tree: &mut TreeUpdate) {
         let px = |v: f32| f64::from(v * self.scale);
-        for w in &self.widgets {
+        let mut outline = Node::new(Role::Tree);
+        outline.set_label(crate::msg::tree::title(self.lang));
+        for (index, w) in self.widgets.iter().enumerate() {
             let mut n = Node::new(w.role);
             n.set_label(w.name.as_str());
             if w.action == Action::Field
                 && let Some(line) = &self.line
             {
+                n.add_action(accesskit::Action::SetValue);
                 n.set_value(line.doc.text())
             }
             let r = w.rect;
@@ -80,18 +101,27 @@ impl Panel {
             if matches!(w.role, Role::TreeItem | Role::Tab | Role::ListBoxOption) {
                 n.set_selected(w.selected)
             }
-            if w.action != Action::Label {
+            if !matches!(w.action, Action::Label | Action::Field) {
                 n.add_action(accesskit::Action::Click)
             }
             if !w.hint.is_empty() {
                 n.set_description(w.hint.as_str());
             }
-            let id = NodeId(tree.nodes.len() as u64 + 1);
+            let id = self.widget_ids[index];
             if w.focus {
                 tree.focus = id
             }
-            tree.nodes[0].1.push_child(id);
+            if w.role == Role::TreeItem {
+                n.set_level(((w.indent - 8.) / 14.) as usize);
+                outline.push_child(id)
+            } else {
+                tree.nodes[0].1.push_child(id);
+            }
             tree.nodes.push((id, n))
+        }
+        if !outline.children().is_empty() {
+            tree.nodes[0].1.push_child(NodeId(super::WIDGET - 1));
+            tree.nodes.push((NodeId(super::WIDGET - 1), outline));
         }
     }
 }
@@ -146,7 +176,7 @@ pub(super) fn paint(
             }
             continue;
         }
-        if w.selected || w.focus {
+        if w.selected || w.focus || w.field_bg {
             let bound = |v: f32| (v * scale).round() as usize;
             let (l, t, b, a) = (
                 bound(x),
@@ -159,6 +189,8 @@ pub(super) fn paint(
                     let k = (j * width as usize + i) * 4;
                     let ink = if w.focus && (j == t || j + 1 == b || i == l || i + 1 == a) {
                         theme.body.accent
+                    } else if w.field_bg {
+                        theme.bar
                     } else {
                         theme.chosen
                     };
@@ -241,7 +273,7 @@ pub(super) fn paint(
                 },
                 start,
                 end - start,
-                if w.disabled {
+                if w.disabled || w.secondary {
                     theme.body.faint
                 } else {
                     theme.body.text

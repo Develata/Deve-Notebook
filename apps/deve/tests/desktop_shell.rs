@@ -1096,6 +1096,65 @@ fn composition_quit_in_both_orders() {
     })
 }
 #[test]
+fn typing_does_not_scan() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (mut s, task) = window(&f, doc);
+        until(&mut s, |_, m| m == "Saved").await;
+        let _ = s.scan();
+        for i in 1..=10 {
+            s.handle(i, Event::Insert("x".into()));
+        }
+        s.handle(11, Event::Front(false));
+        until_time(&mut s, 1500, |_, m| m == "Saved").await;
+        assert_eq!(s.scan(), None);
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn dismiss_only_second_record() {
+    use deve_model::{
+        IntentId,
+        request::{Command, CommandBase},
+        wire::Call,
+    };
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        for (i, name) in [(1, "one.md"), (3, "two.md")] {
+            let doc = make(&f, &mut author, i, NodeKind::Doc, NodeId::ROOT, name, &[]).await;
+            let (mut s, task) = window(&f, doc);
+            until(&mut s, |_, m| m == "Saved").await;
+            let trash = Command::TreeDelete {
+                node: node(doc),
+                base: CommandBase {
+                    branch: BranchId::MAIN,
+                    base: [doc].into(),
+                    intent: IntentId([(i + 1) as u8; 16]),
+                },
+            };
+            let call = Call::Command(common::host::command(&f, (i + 1) as u8, trash));
+            common::reads::committed(author.call(&call).await.unwrap());
+            s.handle(0, Event::Insert(name.into()));
+            s.handle(0, Event::Front(false));
+            until(&mut s, |_, m| m.contains("draft")).await;
+            close(&mut s, task).await;
+        }
+        let files = Files::open(f.base.path().join("client")).unwrap();
+        let before = files.overview().unwrap();
+        assert_eq!(before.rejected.len(), 2);
+        let first = before.rejected[0].record.path();
+        let second = before.rejected[1].record.path();
+        deve_shell::Scan::Dismiss(second.into()).run(&files);
+        assert!(first.exists());
+        assert!(!second.exists());
+    })
+}
+#[test]
 fn writing_to_trash_reports_the_draft_or_lost_undo() {
     use deve_model::{
         IntentId,
@@ -2253,13 +2312,22 @@ fn desktop_drafts_without_layout() {
             shell.inventory(None, std::sync::Arc::new(result));
         }
         let tree = shell.accessibility();
-        for label in ["previous", "Copy", "May be in the document already"] {
+        for label in [
+            "previous",
+            "Copy · Kept texts 1 · previous",
+            "May be in the document already",
+        ] {
             assert!(
                 tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
                 "{label}"
             )
         }
-        assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Discard")));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label().is_some_and(|s| s.starts_with("Discard")))
+        );
     });
 }
 fn inventory_picture(files: &Files, case: &str) {

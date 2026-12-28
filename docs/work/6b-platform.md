@@ -1,5 +1,7 @@
 # Phase 6b, macOS: libraries, the platform layer and the tests
 
+For 6b-8, `desktop_accessibility` queries native children and presses a named button. Selection and the outline are also checked in the shell tree. A key before the first query builds zero nodes. After activation one displayed frame builds the visible tree and passes only changed nodes to the adapter. Level 1 replays old actions after a discard question or redirect replaces a button. `desktop_remote_image` uses two loopback HTTP listeners. HTTPS policy is checked without a TLS connection. `desktop_drop` calls the destination directly with a private pasteboard. `desktop_finder` calls the delegate. `python3 -I scripts/desktop-bundle.py --test` builds in a temporary directory, verifies signatures and checks the sibling choice without starting the application. These checks leave actual speech, drag delivery, Launch Services and a visible launch to a real session.
+
 The offscreen text pictures put the two draft halves, an input refusal and an earlier text beside two separate inventory views from a real host refusal and an interrupted tree operation. The refusal test presses Dismiss and verifies that the corresponding draft remains. The 6b-7 harness starts a second copy of the hidden test process for lock exclusion and crash recovery. It waits for a refused commit to appear in a published backup before killing that copy. A new hidden application reads and copies it without a store, layout or host. The two halves and crashes around a backup replacement are tested separately at level 1. The three-window idle check starts after the tree snapshots and outstanding inventory requests have arrived. A shown window is still needed for key-window changes, the folder panel, placement, the Finder and wake notifications.
 
 - **Status:** accepted on 2026-12-27 with [`6b.md`](6b.md) (D152). See its status for the implementation. Where the two differ, `6b.md` counts.
@@ -181,18 +183,18 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_outline` | F7 | The outline has every heading, shows the current one, and a choice moves the text there. | 6b-5 |
 | `desktop_commands` | F12 | Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work. | 6b-5 |
 | `desktop_theme` | F11 | A change of the system's appearance redraws every panel and changes no text. | 6b-5 |
-| `desktop_link` | F8 | A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. | 6b-5 |
+| `desktop_link` | F8 | A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. The address takes precedence until Command is released. Covered links cannot open. | 6b-5 |
 | `desktop_composition_trace` | F6 | Replaying a recorded trace in live mode shows the composition in the text, and only its commit reaches the host. | 6b-6 |
 | `desktop_composition_bound` | F6 | A composition ends once, in the document and at the place where it began, after changes by others, a change of tab or a late call. | 6b-6 |
 | `desktop_vm_pinyin` (`external`) | F6 | Pinyin composes inside the text in live mode, and its candidate window stands at the caret. | 6b-6 |
-| `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. | 6b-7 |
-| `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. | 6b-7 |
-| `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. | 6b-7 |
+| `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. A stalled connection does not delay another repository. | 6b-7 |
+| `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation. Return twice keeps the text. | 6b-7 |
+| `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched. | 6b-7 |
 | `desktop_one_process` | F1 | A second process on the same state directory says that Deve is running and ends with code 1. | 6b-7 |
-| `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. | 6b-7 |
-| `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. | 6b-8 |
-| `desktop_drop` | F1 | A folder dropped on the window opens as a repository, and anything else is refused before the drop. | 6b-8 |
-| `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. | 6b-8 |
+| `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. Retry keeps the window appearance. | 6b-7 |
+| `desktop_remote_image` | F8 | Opening a document makes no request. A click on "load" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. Load requires an uncut host and port. An image failure explains whether another try is possible. | 6b-8 |
+| `desktop_drop` | F1 | A folder dropped on the window opens as a repository, and anything else is refused before the drop. Two folders are refused together. | 6b-8 |
+| `desktop_accessibility` | F13 | The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer. A stale action cannot target a replacement. | 6b-8 |
 | `desktop_vm_window` (`external`) | F1 | In a real session the window opens, resizes, goes full screen, takes a key, a scroll and a drop, shows the last of many quick edits, and a second start brings it to the front. | 6b-8 |
 | `desktop_latency` (`external`) | F4 | p99 from event to present is at most 16.7 ms for typing and scrolling at 100,000 characters in live, source and pages. | 6a-gate |
 

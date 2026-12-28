@@ -8,7 +8,7 @@ enum Source {
     Draft(DraftId, Half),
     Earlier(usize),
     Input(usize),
-    Offline(usize),
+    Offline(deve_model::RepoId, Address, usize),
     Disk,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,6 +33,7 @@ enum Button {
     Dismiss(std::path::PathBuf),
     Reveal(std::path::PathBuf),
     Refresh,
+    Details(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Hit {
@@ -40,25 +41,50 @@ struct Hit {
     button: Button,
     confirm: bool,
 }
+// Bind the question to every line, including those outside the viewport.
+// Hit shares the underlying Row with its other lines.
+#[derive(PartialEq)]
+struct Layout {
+    lines: Vec<(String, Option<Hit>)>,
+    first: usize,
+    bounds: [f32; 5],
+}
 #[derive(Default)]
 pub(super) struct Drawer {
     pub open: bool,
     offered: Option<TargetId>,
     first: usize,
-    focus: usize,
+    more: bool,
+    pub focus: Option<usize>,
     question: Option<Hit>,
+    layout: Option<Layout>,
     expanded: Option<std::rc::Rc<Row>>,
+    identity: Option<TargetId>,
     current: Vec<Hit>,
     shown: Vec<Hit>,
     changed: bool,
+    copying: Option<(Ticket, Hit)>,
+    failed_copy: Option<Hit>,
 }
 impl Drawer {
+    fn copy(&mut self, slot: &mut Option<Effect>, hit: Hit, text: String) {
+        if slot.is_some() {
+            return;
+        }
+        let ticket = Ticket(Default::default());
+        self.copying = Some((ticket.clone(), hit));
+        *slot = Some(Effect::Write(ticket, text));
+    }
+    pub(super) fn asking(&self) -> bool {
+        self.question.is_some()
+    }
     pub fn present(&mut self) {
         self.shown.clone_from(&self.current)
     }
     fn lines(
         &mut self,
         rows: Vec<Row>,
+        path: &str,
         lang: Lang,
         put: bool,
         discard: bool,
@@ -72,12 +98,21 @@ impl Drawer {
                 confirm,
             };
             let asked = |button| self.question.as_ref() == Some(&hit(button, false));
+            if !path.is_empty() {
+                let age = if matches!(r.source, Source::Earlier(_)) {
+                    m::earlier(lang)
+                } else {
+                    m::session(lang)
+                };
+                lines.push((format!("{age} · {path}"), None));
+            }
             if r.marked {
                 lines.push((m::mark(lang).into(), None))
             }
             let full = self.expanded.as_ref() == Some(&r);
-            let mut limit = if full { usize::MAX } else { 3 };
-            for swap in &r.words {
+            let mut limit = if full { usize::MAX } else { 6 };
+            let mut more = false;
+            'words: for swap in &r.words {
                 for (gone, text) in [(true, &swap.gone), (false, &swap.come)] {
                     if text.is_empty() {
                         continue;
@@ -87,7 +122,8 @@ impl Drawer {
                         let mut chars = shown.chars().peekable();
                         loop {
                             if limit == 0 {
-                                break;
+                                more = true;
+                                break 'words;
                             }
                             let mut text = String::new();
                             for c in chars.by_ref().take(16) {
@@ -102,11 +138,14 @@ impl Drawer {
                                 break;
                             }
                         }
-                        if limit == 0 {
-                            break;
-                        }
                     }
                 }
+            }
+            if more {
+                lines.push((
+                    format!("…  {}", m::read(lang)),
+                    Some(hit(Button::Expand, false)),
+                ));
             }
             if put {
                 let yes = asked(Button::Put);
@@ -264,7 +303,9 @@ impl Opening {
                     )
                 }
             }
-            (Source::Offline(_) | Source::Disk, _) => return Err(deve_editor::InputError::NoDraft),
+            (Source::Offline(..) | Source::Disk, _) => {
+                return Err(deve_editor::InputError::NoDraft);
+            }
             (Source::Earlier(i), true) => {
                 e.put_in(now, i)?;
             }
@@ -288,6 +329,9 @@ impl Opening {
 }
 impl Shell {
     pub(super) fn drawer(&mut self, open: bool) {
+        if !open {
+            self.offline.close()
+        }
         self.kept = Drawer {
             open,
             offered: Some(self.active.input.id),
@@ -324,6 +368,7 @@ impl Shell {
         let rows = self.active.kept_rows();
         let mut lines = self.kept.lines(
             rows,
+            &self.side.path(self.doc),
             l,
             self.active.gate().is_ok(),
             self.active.can_discard(),
@@ -341,14 +386,17 @@ impl Shell {
                 (m::retry(l).into(), Some(hit(Button::Retry, false))),
                 (m::copy_all(l).into(), Some(hit(Button::CopyAll, false))),
             ];
-            if asked {
+            if asked || self.kept.expanded.as_ref() == Some(&row) {
                 for word in &row.words {
                     for t in [&word.gone, &word.come] {
                         for line in t.split('\n').filter(|s| !s.is_empty()) {
                             let shown = printable(line);
                             let mut chars = shown.chars().peekable();
                             while chars.peek().is_some() {
-                                disk.push((chars.by_ref().take(16).collect::<String>(), None))
+                                disk.push((
+                                    chars.by_ref().take(16).collect::<String>(),
+                                    Some(hit(Button::Expand, false)),
+                                ))
                             }
                         }
                     }
@@ -362,25 +410,73 @@ impl Shell {
             lines = disk;
         }
         self.offline_lines(&mut lines);
+        if let Some(failed) = &self.kept.failed_copy
+            && let Some(i) = lines.iter().position(|(_, h)| h.as_ref() == Some(failed))
+        {
+            let after = i
+                + 1
+                + usize::from(
+                    lines
+                        .get(i + 1)
+                        .is_some_and(|(_, h)| matches!(h,Some(h) if h.button==Button::Discard)),
+                );
+            lines.insert(after, (m::copy_failed(l).into(), None));
+        }
         if lines.is_empty() {
             lines.push((m::empty(l).into(), None))
         }
         let d = &mut self.kept;
         let p = &mut self.active.panel;
-        let x = p.width() - 320.;
-        let height = p.height() - 68.;
-        if !self.page.start {
+        let (x, top, width) = if self.page.start {
+            (
+                (p.width() - 600.) / 2.,
+                list.last().map_or(120., |w| w.rect.y + w.rect.height + 12.),
+                600.,
+            )
+        } else {
+            let x = p.width() - 320.;
             p.layers[PanelId::Recovery as usize].place(Some(deve_render::Rect {
                 x,
                 y: 38.,
                 width: 320.,
-                height,
-            }))
+                height: p.height() - 68.,
+            }));
+            (x + 9., 44., 302.)
+        };
+        let opening = d.question.is_some() && d.layout.is_none();
+        if d.question.is_some() {
+            let layout = Layout {
+                // Continuation lines share a potentially very large Row.
+                // Compare it once per block, not once per 16 characters.
+                lines: lines
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, hit))| {
+                        let continuation = i > 0
+                            && hit.as_ref().is_some_and(|h| {
+                                h.button == Button::Expand && lines[i - 1].1.as_ref() == Some(h)
+                            });
+                        (name.clone(), if continuation { None } else { hit.clone() })
+                    })
+                    .collect(),
+                first: d.first,
+                bounds: [x, top, width, p.height(), p.dimensions().2],
+            };
+            if let Some(previous) = &d.layout {
+                if previous != &layout {
+                    // Rebuild without a confirmation before publishing any hits.
+                    d.question = None;
+                    d.focus = None;
+                    return self.kept_widgets(list);
+                }
+            } else {
+                d.layout = Some(layout);
+            }
+        } else {
+            d.layout = None;
         }
-        let count = ((height - 38.) / 25.) as usize;
-        d.first = d.first.min(lines.len().saturating_sub(count));
         let mut hits = vec![];
-        let mut line = |name: String, y: f32, hit: Option<Hit>| {
+        let mut add = |name: String, hit: Option<Hit>, rect: [f32; 4], heading: bool| {
             let action = if let Some(hit) = hit {
                 hits.push(hit);
                 Action::Line(hits.len() - 1)
@@ -395,28 +491,157 @@ impl Shell {
                     Role::Button
                 },
                 name,
-                [x + 9., y, 302., 25.],
+                rect,
             );
-            w.focus = action == Action::Line(d.focus);
-            w.bold = y < 76. || matches!(action, Action::Line(i) if hits[i].confirm);
+            if let Action::Line(i) = action {
+                let text = hits[i].button == Button::Expand;
+                if text {
+                    w.role = Role::Label;
+                }
+                w.field_bg = text;
+                w.selected = !text && !heading;
+                w.focus = Some(i) == d.focus;
+                w.bold = heading || hits[i].confirm;
+            } else {
+                w.secondary = true
+            }
             w.overlay = Some(PanelId::Recovery);
             list.push(w)
         };
-        line(
+        add(
             format!("×   {}", if d.changed { m::changed(l) } else { m::kept(l) }),
-            44.,
             Some(Hit {
                 button: Button::Close,
                 row: None,
                 confirm: false,
             }),
+            [x, top, width, 26.],
+            true,
         );
-        for (i, (name, hit)) in lines.into_iter().skip(d.first).take(count).enumerate() {
-            line(name, 76. + 25. * i as f32, hit)
+        let mut y = top + 32.;
+        // Scroll whole lines, keeping the actions in one indivisible row.
+        let mut lines = lines.into_iter().peekable();
+        let mut index = 0;
+        d.more = false;
+        while let Some((name, hit)) = lines.next() {
+            let actions = |h: &Option<Hit>| {
+                h.as_ref().is_some_and(|h| {
+                    matches!(h.button, Button::Put | Button::Copy | Button::Discard)
+                })
+            };
+            let group = actions(&hit);
+            let mut items = vec![(name, hit)];
+            if group {
+                while lines.peek().is_some_and(|(_, h)| actions(h)) {
+                    items.push(lines.next().unwrap());
+                }
+            }
+            index += 1;
+            if index <= d.first {
+                continue;
+            }
+            let text = items[0]
+                .1
+                .as_ref()
+                .is_some_and(|h| h.button == Button::Expand);
+            let h = if text {
+                22.
+            } else if items[0].1.is_some() {
+                26.
+            } else {
+                21.
+            };
+            if y + h > p.height() - if self.page.start { 4. } else { 32. } {
+                d.more = true;
+                break;
+            }
+            let confirming = items.iter().any(|(_, h)| {
+                h.as_ref()
+                    .is_some_and(|h| h.confirm && h.button == Button::Discard)
+            });
+            let mut left = x;
+            for (name, hit) in items {
+                let mut len = width;
+                if let Some(t) = &hit
+                    && !text
+                {
+                    len = match t.button {
+                        Button::Put if t.confirm => 126.,
+                        Button::Put => 78.,
+                        Button::Copy => 56.,
+                        Button::Discard if t.confirm => 124.,
+                        Button::Discard => 70.,
+                        _ => (name
+                            .chars()
+                            .map(|c| if c.is_ascii() { 8. } else { 14. })
+                            .sum::<f32>()
+                            + 18.)
+                            .min(width),
+                    };
+                    if t.button == Button::Give || t.button == Button::Copy && confirming {
+                        left = x + width - len;
+                    }
+                    if t.button == Button::Discard {
+                        // The destructive confirmation must never cover the first press.
+                        left = if t.confirm { x + 86. } else { x + width - len };
+                    }
+                }
+                add(name, hit, [left, y, len, h], false);
+                left += len + 6.;
+            }
+            y += h + if group {
+                12.
+            } else if text && lines.peek().is_some_and(|(_, h)| actions(h)) {
+                5.
+            } else if text {
+                0.
+            } else {
+                3.
+            };
+        }
+        if index <= d.first && d.first > 0 {
+            d.first = index.saturating_sub(1);
+        }
+        // An index can now name a different text, or even Give up.
+        if let Some(i) = d.focus
+            && d.current.get(i) != hits.get(i)
+        {
+            d.focus = None;
+            for w in list
+                .iter_mut()
+                .filter(|w| matches!(w.action, Action::Line(_)))
+            {
+                w.focus = false;
+            }
+        }
+        if opening {
+            d.focus = hits.iter().position(|h| {
+                h.button == Button::Expand && d.question.as_ref().is_some_and(|q| q.row == h.row)
+            });
+            for w in list.iter_mut() {
+                if let Action::Line(i) = w.action {
+                    w.focus = Some(i) == d.focus;
+                }
+            }
+        }
+        if d.focus.is_some() {
+            for w in list
+                .iter_mut()
+                .filter(|w| !matches!(w.action, Action::Line(_)))
+            {
+                w.focus = false;
+            }
         }
         if d.current != hits {
             p.damage(PanelId::Recovery);
-            d.current = hits
+            d.current = hits;
+            d.identity = Some(TargetId::new());
+        }
+        for w in list
+            .iter_mut()
+            .filter(|w| matches!(w.action, Action::Line(_)))
+        {
+            w.owner = d.identity;
         }
     }
     fn offline_lines(&mut self, lines: &mut Vec<(String, Option<Hit>)>) {
@@ -443,7 +668,12 @@ impl Shell {
         repos.extend(list.documents.iter().filter(|d| !d.open).map(|d| d.repo));
         repos.extend(list.rejected.iter().map(|r| r.repo));
         repos.extend(list.commands.iter().map(|r| r.repo));
-        let hex = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let hex = |id: [u8; 32]| {
+            id[..4]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
         for repo in repos
             .into_iter()
             .filter(|repo| self.offline.repo.is_none_or(|r| *repo == r))
@@ -460,7 +690,11 @@ impl Shell {
                 let id = d.address.doc;
                 let live =
                     !self.page.start && self.side.live(id) && d.address.branch == self.branch;
-                let name = if live { self.side.title(id) } else { hex(id.0) };
+                let name = if live {
+                    self.side.path(id)
+                } else {
+                    format!("{} · {}", m::unnamed(l), hex(id.0))
+                };
                 let mut count = 0;
                 let mut size = 0;
                 let mut time = 0;
@@ -474,11 +708,13 @@ impl Shell {
                             .as_secs(),
                     )
                 }
-                detail(&mut extra, &name);
+                extra.push((name, None));
                 extra.push((format!("{} · {size} B", count_texts(l, count)), None));
                 if time > 0 {
                     let minutes = data.read_at.saturating_sub(time) / 60;
-                    let when = if minutes < 60 {
+                    let when = if minutes == 0 {
+                        m::now(l).into()
+                    } else if minutes < 60 {
                         m::minutes(l, minutes)
                     } else if minutes < 1440 {
                         m::hours(l, minutes / 60)
@@ -494,23 +730,35 @@ impl Shell {
                     extra.push((m::gone(l).into(), None))
                 }
                 extra.push((m::read(l).into(), button(Button::Read(repo, d.address))));
-                if let Some((r, a, texts)) = &data.read
-                    && *r == repo
-                    && *a == d.address
-                {
+                if let Some(texts) = self.offline.reading(repo, d.address) {
                     let rows = texts
                         .iter()
                         .enumerate()
                         .map(|(j, t)| Row {
                             target: self.active.input.id,
                             words: t.words.clone(),
-                            source: Source::Offline(j),
+                            source: Source::Offline(repo, d.address, j),
                             marked: true,
                         })
                         .collect();
-                    extra.extend(self.kept.lines(rows, l, false, false))
+                    extra.extend(self.kept.lines(rows, "", l, false, false))
                 }
             }
+            let full = |id: [u8; 32]| id.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            extra.push((
+                m::details(l).into(),
+                button(Button::Details(
+                    std::iter::once(full(repo.0))
+                        .chain(
+                            list.documents
+                                .iter()
+                                .filter(|d| d.repo == repo && !d.open)
+                                .map(|d| full(d.address.doc.0)),
+                        )
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                )),
+            ));
             for r in list.rejected.iter().filter(|r| r.repo == repo) {
                 let name = r.node.map_or_else(
                     || "—".into(),
@@ -523,7 +771,16 @@ impl Shell {
                     },
                 );
                 let reason = deve_i18n::error(r.code.name(), l).unwrap_or(r.code.name());
-                detail(&mut extra, &m::record(l, r.method.name(), &name, reason));
+                extra.push((name, None));
+                detail(
+                    &mut extra,
+                    if r.method.name() == "doc.edit" {
+                        m::edit_failed(l)
+                    } else {
+                        m::operation_failed(l)
+                    },
+                );
+                detail(&mut extra, reason);
                 extra.push((
                     m::dismiss(l).into(),
                     button(Button::Dismiss(r.record.path().into())),
@@ -549,9 +806,40 @@ impl Shell {
         }
         lines.extend(extra)
     }
-    fn kept_press(&mut self, i: usize) {
+    pub(super) fn subject(&self, i: usize) -> Option<String> {
+        let hit = self.kept.current.get(i)?;
+        if hit.button == Button::Expand {
+            return None;
+        }
+        let row = hit.row.as_ref()?;
+        let index = self.kept.current[..=i]
+            .chunk_by(|a, b| a.row == b.row)
+            .filter(|part| part[0].row.is_some())
+            .count();
+        let text = row
+            .words
+            .iter()
+            .flat_map(|w| [&w.come, &w.gone])
+            .find(|s| !s.is_empty())?;
+        Some(format!(
+            "{} {index} · {}",
+            m::kept(self.language()),
+            printable(&text.chars().take(48).collect::<String>())
+        ))
+    }
+    pub(super) fn question_text(&self, i: usize) -> bool {
+        self.kept.current.get(i).is_some_and(|h| {
+            h.button == Button::Expand
+                && self.kept.question.as_ref().is_some_and(|q| q.row == h.row)
+        })
+    }
+    pub(super) fn kept_press(&mut self, i: usize) {
+        if self.question_text(i) {
+            return;
+        }
         let d = &mut self.kept;
         let question = d.question.take();
+        d.layout = None;
         d.changed = false;
         let Some(hit) = d.shown.get(i).cloned() else {
             d.changed = true;
@@ -581,6 +869,10 @@ impl Shell {
                     self.offline.requested = Some(Scan::Dismiss(path));
                     return;
                 }
+                Button::Details(text) => {
+                    d.copy(&mut self.active.effect, hit, text);
+                    return;
+                }
                 Button::Refresh => {
                     self.offline.requested = Some(Scan::Refresh);
                     return;
@@ -599,13 +891,15 @@ impl Shell {
             }
             match hit.button {
                 Button::Retry => self.active.handle(self.active.now, Event::Close),
-                Button::CopyAll => {
-                    self.active.effect = Some(Effect::Write(
-                        Ticket(Default::default()),
-                        row.words[0].come.clone(),
-                    ))
+                Button::CopyAll => d.copy(
+                    &mut self.active.effect,
+                    hit.clone(),
+                    row.words[0].come.clone(),
+                ),
+                Button::Give if !hit.confirm => {
+                    d.expanded = hit.row.clone();
+                    d.question = Some(hit)
                 }
-                Button::Give if !hit.confirm => d.question = Some(hit),
                 Button::Give
                     if question
                         == Some(Hit {
@@ -622,7 +916,7 @@ impl Shell {
             }
             return;
         }
-        if !matches!(row.source, Source::Offline(_)) && !self.active.kept_rows().contains(row) {
+        if !matches!(row.source, Source::Offline(..)) && !self.active.kept_rows().contains(row) {
             d.changed = true;
             return;
         }
@@ -646,9 +940,7 @@ impl Shell {
                 } else {
                     raw
                 };
-                if self.active.effect.is_none() {
-                    self.active.effect = Some(Effect::Write(Ticket(std::sync::Arc::new(())), raw))
-                }
+                d.copy(&mut self.active.effect, hit, raw);
             }
             Button::Put | Button::Discard => {
                 if self.active.leaving()
@@ -683,23 +975,63 @@ impl Shell {
             _ => unreachable!(),
         }
     }
+    pub(super) fn covered(&self, x: f32, y: f32) -> bool {
+        (self.kept.open || self.page.start)
+            && self.active.panel.layers[PanelId::Recovery as usize]
+                .frame
+                .is_some_and(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+    }
     pub(super) fn kept_event(&mut self, e: &Event) -> bool {
-        if !self.kept.open || self.actions.edit.is_some() || self.picker.is_some() {
+        if let Event::Taken(ticket, ok) = e
+            && self.kept.copying.as_ref().is_some_and(|(t, _)| t == ticket)
+        {
+            let (_, hit) = self.kept.copying.take().unwrap();
+            self.kept.failed_copy = (!ok).then_some(hit);
+            return true;
+        }
+        if !self.kept.open || self.picker.is_some() {
             return false;
+        }
+        match *e {
+            Event::LinkDown(x, y, _) | Event::CommandPress(x, y) | Event::Middle(x, y)
+                if self.covered(x, y) =>
+            {
+                return true;
+            }
+            Event::Press(x, y, ..) if self.actions.edit.is_some() => return self.covered(x, y),
+            _ if self.actions.edit.is_some() => return false,
+            Event::Press(x, y, 1, _) | Event::LinkDown(x, y, _) | Event::CommandPress(x, y)
+                if !self.covered(x, y) || self.page.start =>
+            {
+                self.kept.focus = None
+            }
+            _ => {}
         }
         let d = &mut self.kept;
         let p = &self.active.panel;
         match *e {
             Event::Key(KeyPress::Escape) => self.drawer(false),
+            Event::Insert(_) if d.focus.is_some() => self.missed(self.active.now),
             Event::Key(KeyPress::Tab(back)) => {
                 let n = d.current.len().max(1);
-                d.focus = (d.focus + if back { n - 1 } else { 1 }) % n;
+                let i = d.focus.unwrap_or(0);
+                d.focus = Some((i + if back { n - 1 } else { 1 }) % n);
             }
             Event::Key(KeyPress::Enter) => {
-                let i = d.focus;
+                let Some(i) = d.focus else { return false };
                 self.kept_press(i)
             }
-            Event::Press(x, y, ..) if x >= p.width() - 320. && y >= 38. && y < p.height() - 30. => {
+            Event::Press(x, y, count, _)
+                if p.layers[PanelId::Recovery as usize].frame.is_some_and(|r| {
+                    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+                }) && (!self.page.start
+                    || p.widgets
+                        .iter()
+                        .any(|w| matches!(w.action, Action::Line(_)) && w.hit(x, y))) =>
+            {
+                if count > 1 {
+                    return true;
+                }
                 if let Some(Action::Line(i)) = p
                     .widgets
                     .iter()
@@ -707,14 +1039,17 @@ impl Shell {
                     .find(|w| w.hit(x, y))
                     .map(|w| w.action)
                 {
+                    d.focus = Some(i);
                     self.kept_press(i)
                 }
             }
-            Event::Wheel(x, _, dy) if x >= p.width() - 320. => {
-                d.first = d.first.saturating_add_signed(if dy > 0. { 1 } else { -1 })
+            Event::Wheel(x, _, dy) if self.page.start || x >= p.width() - 320. => {
+                d.first =
+                    d.first
+                        .saturating_add_signed(if dy > 0. { isize::from(d.more) } else { -1 })
             }
-            Event::Key(KeyPress::Up) => d.first = d.first.saturating_sub(1),
-            Event::Key(KeyPress::Down) => d.first += 1,
+            Event::Key(KeyPress::Up) if d.focus.is_some() => d.first = d.first.saturating_sub(1),
+            Event::Key(KeyPress::Down) if d.focus.is_some() => d.first += usize::from(d.more),
             _ => {
                 if matches!(
                     e,
@@ -839,6 +1174,682 @@ pub(super) fn history(s: &mut Shell, seed: u32) {
     s.drawer(false);
 }
 
+#[test]
+fn ax_value_requires_the_whole_editable_document() {
+    for case in ["drawer", "composition", "partial"] {
+        fixture::window(|s| {
+            let original = if case == "partial" {
+                "line\n".repeat(1000)
+            } else {
+                "mine".into()
+            };
+            fixture::load(s, &original);
+            if case == "drawer" {
+                s.drawer(true);
+                show(s);
+            }
+            if case == "composition" {
+                s.input(0, s.target(), Call::Key);
+                s.input(0, s.target(), Call::Mark("ni".into(), 2..2, None));
+                assert!(s.active.composing());
+            }
+            let before = s.active.editor.as_ref().unwrap().selection();
+            s.accessible_action(
+                1,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::SetValue,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: s.active.panel.area,
+                    data: Some(accesskit::ActionData::Value("wrong".into())),
+                },
+            );
+            let e = s.active.editor.as_ref().unwrap();
+            assert_eq!(e.view().to_string(), original, "{case}");
+            assert_eq!(e.selection(), before, "{case}");
+            assert_eq!(s.active.composing(), case == "composition");
+        })
+    }
+}
+
+#[test]
+fn return_twice_stops_on_the_text() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("keep".into());
+        s.drawer(true);
+        show(s);
+        let i = s
+            .kept
+            .shown
+            .iter()
+            .position(|h| h.button == Button::Discard)
+            .unwrap();
+        s.kept.focus = Some(i);
+        show(s);
+        s.handle(0, Event::Key(KeyPress::Enter));
+        show(s);
+        let tree = s.accessibility();
+        let focused = &tree
+            .nodes
+            .iter()
+            .find(|(id, _)| *id == tree.focus)
+            .unwrap()
+            .1;
+        assert_eq!(focused.role(), Role::Label);
+        assert_eq!(focused.label(), Some("keep"));
+        assert!(!focused.supports_action(accesskit::Action::Click));
+        s.handle(0, Event::Key(KeyPress::Enter));
+        assert!(s.kept.question.is_some());
+        assert_eq!(s.active.count_kept(), 1);
+        let names = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .map(|(id, n)| (id, n.label().map(str::to_owned)))
+                .collect::<Vec<_>>()
+        };
+        s.handle(0, Event::Insert("late".into()));
+        assert_eq!(s.active.notice, Some(m::edit_failed(s.language())));
+        assert_eq!(fixture::poll(s, 0), Some(Effect::Beep));
+        assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
+        let before = names(s);
+        s.handle(0, Event::Key(KeyPress::Tab(false)));
+        show(s);
+        assert_eq!(names(s), before);
+    })
+}
+#[test]
+fn ax_palette_owns_covered_rows() {
+    fixture::window(|s| {
+        s.handle(0, Event::Resize(760., 560., 1.));
+        s.handle(0, Event::Invoke(MenuAction::Palette(true)));
+        for id in [PanelId::Sidebar, PanelId::Picker] {
+            fixture::present(s, id);
+        }
+        let tree = s.accessibility();
+        let mut count = 0;
+        for (id, n) in &tree.nodes {
+            if n.role() != Role::TreeItem {
+                continue;
+            }
+            count += 1;
+            s.accessible_action(
+                1,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                },
+            );
+            assert!(s.picker.is_some());
+            assert!(!n.supports_action(accesskit::Action::Click));
+        }
+        assert!(count > 0);
+        s.handle(2, Event::Insert("toggle-sidebar".into()));
+        fixture::present(s, PanelId::Picker);
+        let tree = s.accessibility();
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Toggle Sidebar") && n.role() == Role::ListBoxOption)
+            .unwrap();
+        let visible = s.side.visible;
+        s.accessible_action(
+            2,
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            },
+        );
+        assert_ne!(s.side.visible, visible);
+    })
+}
+
+#[test]
+fn ax_identity_is_never_a_slot() {
+    fixture::window(|s| {
+        let p = &mut s.active.panel;
+        for make in [Action::Row, Action::Tab, Action::Close] {
+            let widget =
+                |n| Widget::new(make(Id([n; 32])), Role::Button, "same", [0., 0., 100., 30.]);
+            p.widgets(vec![widget(1)], true, String::new());
+            let tree = p.tree(None);
+            let old = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.label() == Some("same"))
+                .unwrap()
+                .0;
+            p.widgets(vec![widget(2)], true, String::new());
+            assert!(p.widget(old.0).is_none());
+            p.widgets(vec![widget(1)], true, String::new());
+            assert!(p.widget(old.0).is_none());
+        }
+        s.active
+            .input
+            .refused
+            .push_back(format!("{}a", "x".repeat(200)));
+        s.drawer(true);
+        show(s);
+        let copy = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.label().is_some_and(|l| l.starts_with("Copy ·")))
+                .unwrap()
+                .0
+        };
+        let old = copy(s);
+        s.active.input.refused[0].push('b');
+        show(s);
+        assert_ne!(copy(s), old);
+    });
+}
+#[test]
+fn ax_value_belongs_to_one_opening() {
+    fixture::window(|s| {
+        fixture::load(s, "first");
+        let area = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.role() == Role::MultilineTextInput)
+                .unwrap()
+                .0
+        };
+        let old = area(s);
+        s.active = Opening::new(None, s.active.panel.resources.clone(), EN);
+        s.doc = Id([3; 32]);
+        fixture::load(s, "second");
+        let current = area(s);
+        let set = |target_node| accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node,
+            data: Some(accesskit::ActionData::Value("changed".into())),
+        };
+        s.accessible_action(1, set(old));
+        assert_eq!(
+            s.active.editor.as_ref().unwrap().view().to_string(),
+            "second"
+        );
+        assert_ne!(current, old);
+        s.accessible_action(2, set(current));
+        assert_eq!(
+            s.active.editor.as_ref().unwrap().view().to_string(),
+            "changed"
+        );
+    })
+}
+#[test]
+fn ax_copy_names_its_text() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .extend(["first".into(), "second".into()]);
+        s.drawer(true);
+        show(s);
+        let tree = s.accessibility();
+        let (id, node) = tree
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.label().is_some_and(|s| s.starts_with("Copy · ")))
+            .nth(1)
+            .unwrap();
+        assert!(node.label().unwrap().contains("second"));
+        s.accessible_action(
+            0,
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            },
+        );
+        assert!(matches!(s.active.effect.take(),Some(Effect::Write(_,text))if text=="second"));
+    });
+}
+#[test]
+fn ax_value_respects_preview() {
+    fixture::window(|s| {
+        fixture::load(s, "original");
+        let target_node = s.active.panel.area;
+        let change = || accesskit::ActionRequest {
+            action: accesskit::Action::SetValue,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node,
+            data: Some(accesskit::ActionData::Value("changed".into())),
+        };
+        s.handle(0, Event::Mode(Mode::Preview));
+        let before = s.active.editor.as_ref().unwrap().selection();
+        s.accessible_action(0, change());
+        let editor = s.active.editor.as_ref().unwrap();
+        assert_eq!(editor.view().to_string(), "original");
+        assert_eq!(editor.selection(), before);
+        s.handle(0, Event::Mode(Mode::Source));
+        s.accessible_action(0, change());
+        assert_eq!(
+            s.active.editor.as_ref().unwrap().view().to_string(),
+            "changed"
+        );
+    })
+}
+#[test]
+fn ax_old_discard_cannot_confirm() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("keep me".into());
+        s.drawer(true);
+        show(s);
+        let discard = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .iter()
+                .find(|(_, n)| {
+                    n.label()
+                        .is_some_and(|name| name.starts_with(m::discard(EN)))
+                })
+                .unwrap()
+                .0
+        };
+        let click = |s: &mut Shell, target_node| {
+            s.accessible_action(
+                0,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node,
+                    data: None,
+                },
+            );
+            show(s);
+        };
+        let original = discard(s);
+        click(s, original);
+        assert!(s.kept.question.is_some());
+        click(s, original);
+        assert_eq!(s.active.count_kept(), 1);
+        let confirmation = discard(s);
+        click(s, confirmation);
+        assert_eq!(s.active.count_kept(), 0);
+    })
+}
+#[test]
+fn recovery_leaves_status_bar_clickable() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("draft".into());
+        s.drawer(true);
+        show(s);
+        let r = s.panels()[PanelId::Recovery as usize].frame.unwrap();
+        let press = |y| Event::Press(r.x + 10., y, 1, false);
+        assert!(!s.kept_event(&press(r.y + r.height)));
+        assert!(s.kept_event(&press(r.y + r.height - 1.)));
+    })
+}
+
+#[test]
+fn question_requires_same_list_and_placement() {
+    for change in 0..5 {
+        fixture::window(|s| {
+            s.active
+                .input
+                .refused
+                .extend(["first".into(), "second".into(), "third".into()]);
+            s.drawer(true);
+            press(s, Button::Discard, 0);
+            show(s);
+            let copy = s
+                .active
+                .panel
+                .widgets
+                .iter()
+                .filter(|w| w.name == m::copy(EN))
+                .nth(1)
+                .unwrap()
+                .rect;
+            match change {
+                0 => {
+                    let e = s.active.editor.as_mut().unwrap();
+                    e.insert(0, "draft").unwrap();
+                    e.give_up(0);
+                }
+                1 => s.active.input.refused.swap(1, 2),
+                2 => s.active.input.refused.push_back("last".into()),
+                3 => s.kept.first = 1,
+                _ => s.handle(0, Event::Resize(900., 600., 1.)),
+            }
+            show(s);
+            s.handle(0, Event::Press(copy.x + 10., copy.y + 10., 1, false));
+            assert!(s.active.refused().any(|w| w == "first"), "{change}");
+            assert!(!s.kept.shown.iter().any(|h| h.confirm), "{change}");
+        })
+    }
+}
+#[test]
+fn confirmation_needs_a_new_frame() {
+    for disk in [false, true] {
+        fixture::window(|s| {
+            s.active.retry = disk;
+            s.active.input.refused.push_back("first".into());
+            s.drawer(true);
+            press(s, if disk { Button::Give } else { Button::Discard }, 0);
+            let i = s.kept.current.iter().position(|h| h.confirm).unwrap();
+            s.kept_press(i);
+            assert!(!s.active.stopped);
+            assert_eq!(s.active.count_kept(), 1);
+            assert!(s.kept.question.is_none());
+        })
+    }
+}
+#[test]
+fn recovery_second_discard() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active
+            .input
+            .refused
+            .extend(["left".into(), "right".into()]);
+        let saved = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let log = saved.clone();
+        s.active.observe_handoff(move |r| {
+            if let Request::Backup(b) = r {
+                log.replace(Some(b.clone()));
+            }
+        });
+        s.drawer(true);
+        press(s, Button::Discard, 1);
+        press(s, Button::Discard, 1);
+        assert_eq!(s.active.refused().collect::<Vec<_>>(), ["left"]);
+        let b = saved.take().expect("immediate replacement backup");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].words[0].come, "left");
+    })
+}
+#[test]
+fn recovery_put_once() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active.input.refused.push_back("placed".into());
+        s.drawer(true);
+        press(s, Button::Put, 0);
+        assert!(
+            s.active
+                .editor
+                .as_ref()
+                .unwrap()
+                .view()
+                .to_string()
+                .contains("placed")
+        );
+        assert_eq!(s.active.count_kept(), 0);
+    })
+}
+#[test]
+fn recovery_question_follows_tail() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .push_back("1\n2\n3\n4\n5\n6\ntail".into());
+        s.drawer(true);
+        press(s, Button::Discard, 0);
+        let names = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>();
+        let tail = names.iter().position(|&n| n == "tail").expect("last line");
+        assert!(names[tail + 1..].contains(&m::forever(EN)));
+    })
+}
+#[test]
+fn drawer_copy_feedback() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .extend(["first".into(), "second".into()]);
+        s.drawer(true);
+        press(s, Button::Copy, 1);
+        let Some(Effect::Write(ticket, text)) = s.active.effect.take() else {
+            panic!()
+        };
+        assert_eq!(text, "second");
+        s.handle(0, Event::Taken(ticket, false));
+        let names = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>();
+        let second = names.iter().position(|&n| n == "second").unwrap();
+        assert!(names[second + 1..].contains(&"Copy failed. Try again."));
+        assert_eq!(s.active.count_kept(), 2);
+        press(s, Button::Copy, 1);
+        let Some(Effect::Write(ticket, _)) = s.active.effect.take() else {
+            panic!()
+        };
+        s.handle(1, Event::Taken(ticket, true));
+        assert!(
+            !s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.name == "Copy failed. Try again.")
+        );
+    })
+}
+#[test]
+fn drawer_copy_and_give_apart() {
+    fixture::window(|s| {
+        s.active.retry = true;
+        s.offer_kept();
+        show(s);
+        let rect = |name: &str| {
+            s.active
+                .panel
+                .widgets
+                .iter()
+                .find(|w| w.name == name)
+                .unwrap()
+                .rect
+        };
+        let (copy, give) = (rect(m::copy_all(EN)), rect(m::give(EN)));
+        assert!(give.x >= copy.x + copy.width);
+        press(s, Button::CopyAll, 0);
+        let Some(Effect::Write(ticket, _)) = s.active.effect.take() else {
+            panic!()
+        };
+        s.handle(0, Event::Taken(ticket, false));
+        assert!(
+            s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.name == "Copy failed. Try again.")
+        );
+        assert!(
+            !s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.name == m::give(EN) && w.focus)
+        );
+    })
+}
+#[test]
+fn drawer_keys_follow_focus() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("example".into());
+        s.drawer(true);
+        s.focus_control(Some(Action::Sidebar));
+        show(s);
+        let visible = s.side.visible;
+        s.handle(0, s.binding("↵", false).unwrap());
+        assert_ne!(s.side.visible, visible);
+        assert!(s.kept.open);
+        s.handle(0, Event::Key(KeyPress::Tab(false)));
+        show(s);
+        assert!(s.navigating());
+        assert!(matches!(s.binding("↵", true), Some(Event::Wake)));
+        s.handle(0, s.binding("↵", false).unwrap());
+        assert!(s.kept.expanded.is_some());
+        s.handle(0, Event::Key(KeyPress::Escape));
+        assert!(!s.kept.open);
+    })
+}
+#[test]
+fn drawer_from_tree() {
+    fixture::window(|s| {
+        let id = Id([3; 32]);
+        s.side.chosen = Some(id);
+        s.focus_control(Some(Action::Row(id)));
+        s.active.input.refused.push_back("note".into());
+        s.drawer(true);
+        show(s);
+        s.handle(0, Event::Key(KeyPress::Tab(false)));
+        show(s);
+        let enter = s.binding("↵", false).unwrap();
+        assert!(matches!(enter, Event::Key(KeyPress::Enter)));
+        s.handle(0, enter);
+        assert!(s.kept.expanded.is_some());
+        assert!(s.kept.open);
+    })
+}
+#[test]
+fn drawer_after_put_repeat() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active.input.refused.push_back("note".into());
+        s.drawer(true);
+        show(s);
+        let i = s
+            .kept
+            .shown
+            .iter()
+            .position(|h| h.button == Button::Put)
+            .unwrap();
+        s.kept.focus = Some(i);
+        s.handle(0, s.binding("↵", false).unwrap());
+        assert_eq!(s.active.count_kept(), 0);
+        assert!(matches!(s.binding("↵", true), Some(Event::Wake)));
+    })
+}
+#[test]
+fn drawer_focused_field() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("Discard".into());
+        s.drawer(true);
+        show(s);
+        let w = s.active.panel.widgets.iter().find(|w| w.field_bg).unwrap();
+        let r = w.rect;
+        s.handle(0, Event::Press(r.x + 1., r.y + 1., 1, false));
+        let w = s.active.panel.widgets.iter().find(|w| w.field_bg).unwrap();
+        assert!(w.focus);
+        assert_eq!(w.role, Role::Label);
+        let frame = s.panels()[PanelId::Recovery as usize].frame.unwrap();
+        let mut pixels = vec![0; 4 * frame.width as usize * frame.height as usize];
+        s.draw(PanelId::Recovery, &mut pixels, frame.width as u32)
+            .unwrap();
+        let offset =
+            ((r.y - frame.y + 2.) as usize * frame.width as usize + (r.x - frame.x) as usize) * 4;
+        assert_eq!(pixels[offset..offset + 4], s.active.panel.theme.body.accent);
+        assert_eq!(pixels[offset + 8..offset + 12], s.active.panel.theme.bar);
+    })
+}
+#[test]
+fn drawer_click_series() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active
+            .input
+            .refused
+            .extend(["first".into(), "second".into()]);
+        s.drawer(true);
+        show(s);
+        let r = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .find(|w| w.name == m::put(EN))
+            .unwrap()
+            .rect;
+        let click = |n| Event::Press(r.x + 3., r.y + 3., n, false);
+        s.handle(0, click(1));
+        // The fixture has no running driver. Model a successful handoff.
+        s.active.failed = false;
+        s.sync_ui();
+        s.handle(0, click(1));
+        assert_eq!(s.active.count_kept(), 1);
+        show(s);
+        s.handle(1, click(2));
+        assert_eq!(s.active.count_kept(), 1);
+        show(s);
+        s.handle(2, click(1));
+        assert_eq!(s.active.count_kept(), 0);
+    });
+}
+#[test]
+fn drawer_start_series() {
+    let mut s = Fonts::new(vec![]).unwrap().start_page(EN, str::cmp);
+    s.welcome(vec![], false);
+    let r = s
+        .active
+        .panel
+        .widgets
+        .iter()
+        .find(|w| w.action == Action::Page(0))
+        .unwrap()
+        .rect;
+    for n in 1..=3 {
+        s.handle(0, Event::Press(r.x + 1., r.y + 1., n, false));
+        assert_eq!(
+            s.desktop_action(),
+            (n == 1).then_some(DesktopAction::Folder)
+        );
+    }
+}
+#[test]
+fn double_press_keeps_text() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("keep me".into());
+        s.drawer(true);
+        show(s);
+        let rect = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .find(|w| w.name == m::discard(EN))
+            .unwrap()
+            .rect;
+        for _ in 0..2 {
+            s.handle(0, Event::Press(rect.x + 8., rect.y + 6., 1, false));
+            show(s);
+            for w in &s.active.panel.widgets {
+                if let Action::Line(_) = w.action {
+                    assert_eq!(
+                        s.active
+                            .panel
+                            .widgets
+                            .iter()
+                            .filter(|v| matches!(v.action, Action::Line(_))
+                                && v.hit(w.rect.x + 1., w.rect.y + 1.))
+                            .count(),
+                        1
+                    );
+                }
+            }
+        }
+        assert_eq!(s.active.count_kept(), 1);
+    })
+}
 #[test]
 fn each_half() {
     for half in 0..2 {
@@ -971,6 +1982,13 @@ pub(super) fn crash_walk(windows: &mut [&mut Shell; 2], seed: u32) {
         let mut just_discarded = None;
         if rows.is_empty() || pick(4) == 0 {
             let c = char::from_u32(0x5000 + seed * 20 + step).unwrap();
+            // A confirmation now transfers focus to a non-editable line.
+            // Leave the drawer before recording the next editor input.
+            if w.kept.focus.is_some() {
+                assert!(w.navigating());
+                w.handle(now, Event::Key(KeyPress::Escape));
+                assert!(!w.navigating());
+            }
             written[i].push(c);
             w.handle(now, Event::Insert(c.to_string()));
             w.active.editor.as_mut().unwrap().end_step(now);
@@ -992,6 +2010,7 @@ pub(super) fn crash_walk(windows: &mut [&mut Shell; 2], seed: u32) {
                         .position(|h| h.button == action && h.row.as_deref() == Some(row))
                     {
                         w.kept_press(i);
+                        w.sync_ui();
                         return;
                     }
                     w.kept.first += 5;

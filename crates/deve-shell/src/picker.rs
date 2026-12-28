@@ -14,6 +14,7 @@ pub(super) struct Picker {
     focus: Option<Action>,
     query: String,
     version: Option<u64>,
+    results: TargetId,
     rows: Vec<Choice>,
     total: usize,
     index: usize,
@@ -64,6 +65,7 @@ impl Picker {
         let q = lower(self.query.strip_prefix('>').unwrap_or(&self.query).trim());
         let words: Vec<_> = q.split_whitespace().collect();
         let mut by_rank: [Vec<Choice>; 4] = Default::default();
+        self.results = TargetId::new();
         self.rows.clear();
         self.total = 0;
         if commands {
@@ -128,6 +130,7 @@ impl Shell {
             focus: self.focus,
             query: String::new(),
             version: None,
+            results: TargetId::new(),
             rows: vec![],
             total: 0,
             index: 0,
@@ -160,6 +163,14 @@ impl Shell {
             Choice::Command(i) => self.available(MENU[i].action),
             Choice::Doc(id) if self.side.live(id) && !self.active.leaving() => Ok(()),
             _ => Err(msg::problem::item_missing(self.language()).into()),
+        }
+    }
+    pub(super) fn choose_result(&mut self, i: usize) {
+        if let Some(p) = &mut self.picker
+            && p.entry.field.field.marked().is_none()
+        {
+            p.index = i;
+            self.choose(false);
         }
     }
     fn choose(&mut self, new: bool) {
@@ -300,6 +311,7 @@ impl Shell {
                 title,
                 [x + 6., 86. + (i - first) as f32 * 30., 628., 30.],
             );
+            w.owner = Some(p.results);
             w.overlay = Some(PanelId::Picker);
             w.selected = p.index == i;
             w.hint = hint;

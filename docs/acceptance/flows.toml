@@ -8625,7 +8625,7 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_saved" }]
 
 [[flows]]
 id = "desktop_leave"
-outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning. Only a presented status bar counts as warning of an unconfirmed undo or redo."
+outcome = "Closing or quitting right after a key has the text in the document if the host answers within a second, and otherwise ends without waiting longer and keeps every character. An unsettled undo or redo stops the first close and prompts before leaving. If the disk refuses, the document stays open for copying and retry, with a warning. Only a presented status bar counts as warning of an unconfirmed undo or redo. Busy logout names the text or command in the refusing window."
 surface = "desktop"
 due = "6b-2"
 spec = "docs/work/6b-platform.md#Rows"
@@ -8633,7 +8633,7 @@ quote = "Closing or quitting right after a key has the text in the document if t
 covers = ["desktop_leave"]
 state = "required"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }]
+tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }, { binary = "deve::desktop_app", test = "two_windows_vote" }, { binary = "deve::desktop_app", test = "two_windows_write" }, { binary = "deve::desktop_app", test = "desktop_logout_busy" }]
 
 [[flows]]
 id = "desktop_text_client_trace"
@@ -8745,11 +8745,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_theme" }]
 
 [[flows]]
 id = "desktop_link"
-outcome = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret."
+outcome = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. The address takes precedence until Command is released. Covered links cannot open."
 surface = "desktop"
 due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret."
+quote = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. The address takes precedence until Command is released. Covered links cannot open."
 covers = ["desktop_link"]
 state = "required"
 lane = "macos"
@@ -8793,11 +8793,11 @@ lane = "macos"
 
 [[flows]]
 id = "desktop_connection"
-outcome = "While the host is away the text stays readable and says so, and what was typed arrives after it is back."
+outcome = "While the host is away the text stays readable and says so, and what was typed arrives after it is back. A stalled connection does not delay another repository."
 surface = "desktop"
 due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "While the host is away the text stays readable and says so, and what was typed arrives after it is back."
+quote = "While the host is away the text stays readable and says so, and what was typed arrives after it is back. A stalled connection does not delay another repository."
 covers = ["desktop_connection"]
 state = "required"
 lane = "macos"
@@ -8805,11 +8805,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_connection" }]
 
 [[flows]]
 id = "desktop_drafts"
-outcome = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document."
+outcome = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation. Return twice keeps the text."
 surface = "desktop"
 due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document."
+quote = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. Reading survives an unrelated refresh. A changed list or layout cancels confirmation. Return twice keeps the text."
 covers = ["desktop_drafts"]
 state = "required"
 lane = "macos"
@@ -8817,15 +8817,15 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_drafts" }]
 
 [[flows]]
 id = "desktop_layout"
-outcome = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
+outcome = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched."
 surface = "desktop"
 due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
+quote = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. A newer layout opens the start page and is left untouched."
 covers = ["desktop_layout"]
 state = "required"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }]
+tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }, { binary = "deve::desktop_app", test = "two_windows_duplicate" }, { binary = "deve::desktop_app", test = "desktop_newer_layout" }]
 
 [[flows]]
 id = "desktop_one_process"
@@ -8841,11 +8841,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_one_process" }]
 
 [[flows]]
 id = "desktop_version"
-outcome = "A host of another protocol version gives a message that says what to do, and no text is lost."
+outcome = "A host of another protocol version gives a message that says what to do, and no text is lost. Retry keeps the window appearance."
 surface = "desktop"
 due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "A host of another protocol version gives a message that says what to do, and no text is lost."
+quote = "A host of another protocol version gives a message that says what to do, and no text is lost. Retry keeps the window appearance."
 covers = ["desktop_version"]
 state = "required"
 lane = "macos"
@@ -8853,39 +8853,39 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_version" }]
 
 [[flows]]
 id = "desktop_remote_image"
-outcome = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over http and https, and a redirect to another host waits for another click."
+outcome = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over http and https, and a redirect to another host waits for another click. Load requires an uncut host and port. An image failure explains whether another try is possible."
 surface = "desktop"
 due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click."
+quote = "Opening a document makes no request. A click on \"load\" asks only the host that was shown, over `http` and `https`, and a redirect to another host waits for another click. Load requires an uncut host and port. An image failure explains whether another try is possible."
 covers = ["desktop_remote_image"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_remote_image" }]
 
 [[flows]]
 id = "desktop_drop"
-outcome = "A folder dropped on the window opens as a repository, and anything else is refused before the drop."
+outcome = "A folder dropped on the window opens as a repository, and anything else is refused before the drop. Two folders are refused together."
 surface = "desktop"
 due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "A folder dropped on the window opens as a repository, and anything else is refused before the drop."
+quote = "A folder dropped on the window opens as a repository, and anything else is refused before the drop. Two folders are refused together."
 covers = ["desktop_drop"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_drop" }]
 
 [[flows]]
 id = "desktop_accessibility"
-outcome = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
+outcome = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer. A stale action cannot target a replacement."
 surface = "desktop"
 due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
+quote = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer. A stale action cannot target a replacement."
 covers = ["desktop_accessibility"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_accessibility" }]
 
 [[flows]]
 id = "desktop_vm_window"

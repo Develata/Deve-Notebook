@@ -21,6 +21,7 @@ deve-render = { path = "../deve-render" }
 thiserror.workspace = true
 accesskit.workspace = true
 tiny-skia.workspace = true
+image.workspace = true
 
 [lints]
 workspace = true

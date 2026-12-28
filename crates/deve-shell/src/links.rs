@@ -22,11 +22,8 @@ pub(super) struct Links {
     fragment: Option<(Id, String)>,
 }
 impl Links {
-    pub fn hint(&self, o: &Opening) -> Option<(String, Action, &'static str)> {
-        if o.confirming() || o.retry || o.lost_on_close || !o.input.refused.is_empty() {
-            return None;
-        }
-        Some((self.hover.clone()?, Action::Label, ""))
+    pub fn hint(&self) -> Option<&str> {
+        self.hover.as_deref()
     }
 }
 fn decode(s: &str) -> Option<String> {
@@ -80,7 +77,7 @@ impl Shell {
         self.links.hover.is_some()
     }
     fn hit_link(&mut self, x: f32, y: f32) -> Option<Hit> {
-        if self.side.visible && x < 264. || self.active.panel.inside(x, y) {
+        if self.side.visible && x < 264. || self.active.panel.inside(x, y) || self.covered(x, y) {
             return None;
         }
         let target = self.target();
@@ -382,6 +379,55 @@ mod jumps {
     }
     const TEXT: &str = "start of text\n\n[go](#part)\n\n[other](n03)\n\n# Part\n\nend";
 
+    #[test]
+    fn link_over_retry() {
+        window(|s| {
+            load(s, TEXT);
+            s.page.terminal = true;
+            s.page.paused = Some("ConnectionLimit".into());
+            s.sync_ui();
+            let (x, y) = link_at(s, 0);
+            s.handle(0, Event::Hover(x, y, true));
+            assert!(
+                s.active
+                    .panel
+                    .widgets
+                    .iter()
+                    .any(|w| w.status && w.name == "#part")
+            );
+            s.handle(0, Event::Hover(x, y, false));
+            assert!(
+                s.active
+                    .panel
+                    .widgets
+                    .iter()
+                    .any(|w| w.action == Action::Retry)
+            );
+        })
+    }
+    #[test]
+    fn link_under_drawer() {
+        window(|s| {
+            load(
+                s,
+                "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx [go](#part)",
+            );
+            s.handle(0, Event::Resize(640., 500., 1.));
+            s.handle(0, Event::Key(KeyPress::Sidebar));
+            let (x, y) = link_at(s, 0);
+            assert!(x >= 320.);
+            s.drawer(true);
+            s.sync_ui();
+            s.handle(0, Event::Hover(x, y, true));
+            assert!(!s.pointing());
+            assert!(s.kept_event(&Event::LinkDown(x, y, false)));
+            assert!(s.kept_event(&Event::Press(x, y, 1, false)));
+            s.begin_name(Some(NodeKind::Doc));
+            assert!(s.naming());
+            assert!(s.kept_event(&Event::LinkDown(x, y, false)));
+            assert!(s.kept_event(&Event::Press(x, y, 1, false)));
+        })
+    }
     /// Where does a composed word land after a jump inside of the document?
     #[test]
     fn composition_and_jump() {

@@ -21,6 +21,7 @@ mod fixture;
 mod frames;
 mod outline;
 mod panel;
+pub use panel::images::{BODY_LIMIT, ImageFailure, ImageRequest};
 mod picker;
 mod place;
 #[cfg(test)]
@@ -159,6 +160,7 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
+    image_address: Option<fn(&str) -> Option<String>>,
     offline: offline::Offline,
     kept: kept::Drawer,
     page: page::Page,
@@ -171,6 +173,7 @@ pub struct Shell {
     tree: Option<deve_client::Tree>,
     side: sidebar::Sidebar,
     focus: Option<Action>,
+    previous_focus: Option<Action>,
     links: links::Links,
     outline: outline::Outline,
     picker: Option<picker::Picker>,
@@ -302,6 +305,7 @@ impl Fonts {
         let branch = deve_model::BranchId::MAIN;
         let document = None;
         Shell {
+            image_address: None,
             offline: Default::default(),
             kept: Default::default(),
             page: Default::default(),
@@ -313,6 +317,7 @@ impl Fonts {
             tabs: tabs::Tabs::new(doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
+            previous_focus: None,
             links: Default::default(),
             outline: Default::default(),
             picker: None,
@@ -344,6 +349,9 @@ impl Shell {
             && !self.leave_name(x, y)
         {
             self.sync_ui();
+            return;
+        }
+        if self.image_event(&event) {
             return;
         }
         if self.outline_event(&event) {
@@ -432,12 +440,15 @@ impl Shell {
             let Some(Poll::Ready(Some(event))) = self.tree.as_mut().map(|t| t.poll_next(cx)) else {
                 break;
             };
-            self.offline.dirty = true;
+            use deve_client::TreeEvent::*;
+            self.offline.dirty |=
+                matches!(&event, Given(_) | Abandoned(_) | Ended(_) | Failed { .. });
             self.news(event);
             if i == 255 {
                 cx.waker().wake_by_ref();
             }
         }
+        self.poll_image(cx.waker());
         self.outline_tick(now);
         self.drag_tick(now);
         self.open_created();
@@ -501,7 +512,10 @@ impl Shell {
     /// Whether navigation keys belong to a control.
     pub fn navigating(&self) -> bool {
         self.picker.is_none()
-            && (self.focus.is_some() || self.outline.focus || self.doc == Id::ROOT)
+            && (self.kept.focus.is_some()
+                || self.focus.is_some()
+                || self.outline.focus
+                || self.doc == Id::ROOT)
             && self.actions.edit.is_none()
     }
     /// A name field receives Return, Escape and ordinary text.
@@ -517,7 +531,10 @@ impl Shell {
         if let Some(e) = &self.actions.edit {
             return e.entry.enabled(c);
         }
-        !self.outline.focus && self.focus.is_none() && self.active.enabled(c)
+        !self.outline.focus
+            && self.focus.is_none()
+            && self.kept.focus.is_none()
+            && self.active.enabled(c)
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
@@ -542,6 +559,8 @@ impl Shell {
         self.active.refused()
     }
     fn missed(&mut self, now: u64) {
+        self.active.notice = Some(msg::desktop::edit_failed(self.language()));
+        self.active.say();
         self.actions.beep |= self
             .actions
             .last_beep
@@ -570,7 +589,7 @@ impl Shell {
             self.active.now = now;
             return self.name_input(call);
         }
-        if self.focus.is_some() || self.outline.focus {
+        if self.focus.is_some() || self.outline.focus || self.kept.focus.is_some() {
             return Answer::None;
         }
         let was_empty = self.active.input.refused.is_empty();
@@ -636,9 +655,139 @@ impl Shell {
     pub fn offset(&self) -> Option<(f32, f32)> {
         self.active.offset()
     }
+    // The same modal boundary governs publication and late delivery.
+    fn reachable(&self, action: Action) -> bool {
+        if self.picker.is_some() {
+            return matches!(action, Action::Field | Action::Result(_));
+        }
+        if self.actions.edit.is_some() {
+            return action == Action::Field;
+        }
+        if self.kept.asking() || self.active.retry {
+            return matches!(action, Action::Line(_));
+        }
+        if self.actions.asking() || self.active.confirming() {
+            return matches!(action, Action::Dismiss | Action::Cancel);
+        }
+        if self.page.start {
+            return matches!(action, Action::Line(_) | Action::Page(_));
+        }
+        true
+    }
+    fn accessible_document(&self) -> bool {
+        self.reachable(Action::Label)
+            && self.focus.is_none()
+            && !self.outline.focus
+            && !self.kept.open
+            && !self.active.composing()
+    }
+    fn accessible_press(&mut self, action: Action) {
+        match action {
+            Action::Label | Action::Field => return,
+            Action::Line(i) => {
+                self.kept.focus = Some(i);
+                self.kept_press(i);
+            }
+            Action::Page(i) => self.choose_page(i),
+            Action::Result(i) => self.choose_result(i),
+            Action::Pin => self.invoke(MenuAction::Pin),
+            Action::Heading(i) => self.go_heading(i),
+            Action::Mark(_) => self.show_outline(true),
+            _ => {
+                self.focus_control(Some(action));
+                self.press_control(action);
+            }
+        }
+        self.sync_ui();
+    }
     /// A window, its visible lines and its status.
     pub fn accessibility(&mut self) -> TreeUpdate {
-        self.active.accessibility()
+        let mut tree = self.active.accessibility();
+        for (id, node) in &mut tree.nodes {
+            if id.0 >= panel::WIDGET
+                && let Some(w) = self.active.panel.widget(id.0)
+            {
+                if let Action::Line(index) = w.action
+                    && let Some(subject) = self.subject(index)
+                {
+                    node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
+                }
+                if let Action::Line(i) = w.action
+                    && self.question_text(i)
+                {
+                    node.clear_actions();
+                }
+                if w.disabled || !self.reachable(w.action) {
+                    node.set_disabled();
+                    node.clear_actions();
+                }
+            } else if node.role() == Role::MultilineTextInput && !self.accessible_document() {
+                node.set_read_only();
+                node.set_disabled();
+                node.clear_actions();
+            } else if node.role() == Role::Button
+                && (!self.reachable(Action::Label) || self.kept.open)
+            {
+                node.set_disabled();
+                node.clear_actions();
+            }
+        }
+        tree
+    }
+    /// Only dispatch an action against the same presented controls and text.
+    pub fn accessible_action(&mut self, now: u64, request: accesskit::ActionRequest) {
+        use accesskit::{Action as A, ActionData as D};
+        if request.target_tree != accesskit::TreeId::ROOT {
+            return;
+        }
+        self.active.now = now;
+        match (request.action, request.target_node.0, request.data) {
+            (A::Click, id, _) if (panel::images::IMAGE..panel::WIDGET - 1).contains(&id) => {
+                if self.reachable(Action::Label) && !self.kept.open {
+                    self.image_click(id)
+                }
+            }
+            (A::Click, id, _) if id >= panel::WIDGET => {
+                let p = &self.active.panel;
+                let Some(w) = p.widget(id) else {
+                    return;
+                };
+                if w.disabled || !self.reachable(w.action) || p.layers[w.layer() as usize].dirty {
+                    return;
+                }
+                self.accessible_press(w.action);
+            }
+            (A::SetValue, id, Some(D::Value(text)))
+                if id >= panel::WIDGET
+                    && self.active.panel.widget(id).is_some_and(|w| {
+                        w.action == Action::Field
+                            && !w.disabled
+                            && self.reachable(w.action)
+                            && !self.active.panel.layers[w.layer() as usize].dirty
+                    })
+                    && !self.marked_text()
+                    && (self.actions.edit.is_some() || self.picker.is_some()) =>
+            {
+                self.handle(now, Event::Command(Command::SelectAll));
+                self.handle(now, Event::Insert(text.into()));
+            }
+            (A::SetValue, target, Some(D::Value(text)))
+                if target == self.active.panel.area.0
+                    && self.active.gate().is_ok()
+                    && self.accessible_document()
+                    && !text.is_empty()
+                    && self
+                        .active
+                        .accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(id, n)| id.0 == target && n.supports_action(A::SetValue)) =>
+            {
+                self.handle(now, Event::Command(Command::SelectAll));
+                self.handle(now, Event::Insert(text.into()));
+            }
+            _ => {}
+        }
     }
     /// Text on screen for platform font fallback.
     pub fn lines(&mut self) -> impl Iterator<Item = &str> {
@@ -662,7 +811,12 @@ impl Shell {
         pixels: &mut [u8],
         width: u32,
     ) -> Result<(), raster::Error> {
+        self.active.panel.images.address = self.image_address;
         self.active.draw(id, pixels, width)
+    }
+    /// Use the transport parser to obtain the ASCII address before drawing.
+    pub fn image_addresses(&mut self, parse: fn(&str) -> Option<String>) {
+        self.image_address = Some(parse);
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
@@ -947,6 +1101,9 @@ impl Opening {
                 self.finish(result)
             }
             Event::Front(front) => {
+                if !front {
+                    self.panel.images.hidden();
+                }
                 self.front = front;
                 if !front {
                     self.release();
@@ -1115,6 +1272,7 @@ impl Opening {
                         return None;
                     };
                     self.editor = Some(editor);
+                    self.inventory_changed = true;
                     changed = true;
                 }
             }
@@ -1135,12 +1293,21 @@ impl Opening {
                     return None;
                 }
                 match document.poll_next(cx) {
-                    Poll::Ready(event) => event,
+                    Poll::Ready(event) => {
+                        self.inventory_changed |= matches!(
+                            &event,
+                            Some(
+                                HostEvent::Refused { .. }
+                                    | HostEvent::Unknown { .. }
+                                    | HostEvent::Closed { .. }
+                            )
+                        );
+                        event
+                    }
                     Poll::Pending => None,
                 }
             },
         );
-        self.inventory_changed |= changed || news;
         if changed || news {
             let scroll = if let Some(place) = self.restore.take() {
                 place.restore(editor, now)

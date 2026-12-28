@@ -232,6 +232,9 @@ impl Actions {
             p.waived = true;
         }
     }
+    pub(super) fn asking(&self) -> bool {
+        self.notices.front().is_some_and(|n| n.asking)
+    }
     pub(super) fn confirm_quit(&mut self) {
         if self
             .notices
@@ -517,7 +520,10 @@ impl Shell {
     }
     pub(super) fn acknowledge(&mut self, layer: PanelId) {
         if layer == PanelId::Status {
-            self.link_presented()
+            self.link_presented();
+            if self.pointing() {
+                return;
+            }
         }
         let Some(tree) = &mut self.tree else { return };
         let a = &mut self.actions;
@@ -844,6 +850,28 @@ impl Shell {
         }
         true
     }
+    /// Identify the outstanding work when logout arrives during another close.
+    pub fn logout_refused(&mut self) {
+        let lang = self.language();
+        let name = if let Some((_, p)) = self.actions.pending.iter().find(|(_, p)| p.writing()) {
+            let (verb, name) = description(&p.cmd, lang, &self.side);
+            format!("{verb} · {name}")
+        } else {
+            let id = self
+                .tabs
+                .background
+                .iter()
+                .find(|(_, o)| o.waiting())
+                .map_or(self.doc, |(id, _)| *id);
+            if id == Id::ROOT {
+                msg::desktop::waiting(lang).into()
+            } else {
+                self.side.title(id)
+            }
+        };
+        self.actions.local = Some(msg::desktop::logout(lang, &name));
+        self.sync_ui();
+    }
     pub(super) fn tree_widgets(&mut self, list: &mut Vec<Widget>) {
         if self.actions.expires.is_some_and(|t| t <= self.active.now) {
             self.actions.end_offer()
@@ -934,18 +962,26 @@ impl Shell {
                 list.push(w);
             }
         }
-        let message = a
-            .bar(&self.active, self.tree.as_ref())
-            .or_else(|| self.links.hint(&self.active))
-            .or_else(|| {
-                (!self.side.visible
-                    && !a.ready.is_empty()
-                    && !self.active.confirming()
-                    && !self.active.retry
-                    && !self.active.lost_on_close
-                    && self.active.input.refused.is_empty())
-                .then(|| (m::done(l).to_owned(), Action::Label, ""))
-            });
+        if let Some(url) = self.links.hint() {
+            let mut hint = Widget::new(
+                Action::Label,
+                Role::Label,
+                url,
+                [0., panel.height() - 30., panel.width(), 30.],
+            );
+            hint.status = true;
+            list.push(hint);
+            return;
+        }
+        let message = a.bar(&self.active, self.tree.as_ref()).or_else(|| {
+            (!self.side.visible
+                && !a.ready.is_empty()
+                && !self.active.confirming()
+                && !self.active.retry
+                && !self.active.lost_on_close
+                && self.active.input.refused.is_empty())
+            .then(|| (m::done(l).to_owned(), Action::Label, ""))
+        });
         let message = if self.page.terminal || self.page.inventory {
             self.connection_message().or(message)
         } else {

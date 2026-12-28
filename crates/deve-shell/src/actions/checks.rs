@@ -47,7 +47,7 @@ fn focus_and_identity() {
         assert_eq!(s.focus, None);
         s.focus_control(Some(Action::Dismiss));
         s.sync_ui();
-        assert_eq!(s.focus, Some(Action::Sidebar));
+        assert_eq!(s.focus, None);
     });
 }
 #[test]
