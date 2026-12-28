@@ -71,13 +71,21 @@ impl Application {
     }
     /// Enter, hover and drop, using a private pasteboard without a dragging session.
     pub fn drop_path(&self, path: &Path) -> [bool; 3] {
+        self.drop_paths(&[path])
+    }
+    /// Deliver all URLs in one private dragging pasteboard.
+    pub fn drop_paths(&self, paths: &[&Path]) -> [bool; 3] {
         let board = NSPasteboard::pasteboardWithUniqueName();
-        let url = NSURL::from_file_path(path)
-            .unwrap()
-            .absoluteString()
-            .unwrap();
-        // SAFETY: immutable AppKit constant.
-        assert!(board.setString_forType(&url, unsafe { NSPasteboardTypeFileURL }));
+        let urls = paths
+            .iter()
+            .map(|path| NSURL::from_file_path(path).unwrap())
+            .collect::<Vec<_>>();
+        let items: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = urls
+            .iter()
+            .map(|url| ProtocolObject::from_ref(&**url))
+            .collect();
+        assert!(board.writeObjects(&NSArray::from_slice(&items)));
+        assert_eq!(board.pasteboardItems().unwrap().len(), paths.len());
         let drag = Drag::alloc(MainThreadMarker::new().unwrap()).set_ivars(board);
         // SAFETY: inherited NSObject initialization.
         let drag: Retained<Drag> = unsafe { msg_send![super(drag), init] };

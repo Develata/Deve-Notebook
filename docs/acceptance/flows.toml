@@ -8862,11 +8862,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_remote_image" }]
 
 [[flows]]
 id = "desktop_drop"
-outcome = "A folder dropped on the window opens as a repository, and anything else is refused before the drop."
+outcome = "A folder dropped on the window opens as a repository, and anything else is refused before the drop. Two folders are refused together."
 surface = "desktop"
 due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "A folder dropped on the window opens as a repository, and anything else is refused before the drop."
+quote = "A folder dropped on the window opens as a repository, and anything else is refused before the drop. Two folders are refused together."
 covers = ["desktop_drop"]
 state = "required"
 lane = "macos"

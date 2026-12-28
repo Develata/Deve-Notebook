@@ -1094,6 +1094,7 @@ mod cases {
         let file = f.base.path().join("not a folder.md");
         fs::write(&file, "text").unwrap();
         assert_eq!(app.drop_path(&file), [false; 3]);
+        assert_eq!(app.drop_paths(&[&f.store, &other.store]), [false; 3]);
         assert_eq!(app.drop_path(&f.store), [true; 3]);
         assert_eq!(app.windows().len(), 1);
         assert_eq!(app.drop_path(&other.store), [true; 3]);
