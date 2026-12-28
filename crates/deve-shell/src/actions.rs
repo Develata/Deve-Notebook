@@ -140,6 +140,7 @@ pub(super) struct Actions {
     ready: Vec<RequestId>,
     pub discard: Option<TargetId>,
     trash: Option<(Id, Id)>,
+    expires: Option<u64>,
     destination: Option<Id>,
     pub local: Option<String>,
     offline: bool,
@@ -150,6 +151,7 @@ fn valid(s: &str) -> bool {
     (1..=255).contains(&s.len()) && !s.contains(['/', '\0']) && !matches!(s, "." | "..")
 }
 impl Actions {
+    fn end_offer(&mut self){self.trash=None;self.expires=None;}
     fn busy(&self, node: Id) -> bool {
         self.pending
             .iter()
@@ -166,6 +168,7 @@ impl Actions {
         let drag = self.drag.as_ref();
         [
             abandon,
+            self.expires,
             drag.and_then(|d| d.expand),
             drag.and_then(|d| d.edge),
         ]
@@ -357,6 +360,7 @@ impl Shell {
                     TreeState::Done(node) => {
                         match row.command {
                             Cmd::Delete { .. } => {
+                                a.expires=Some(now.saturating_add(10000));
                                 a.trash =
                                     Some((node, pending.and_then(|p| p.parent).unwrap_or(Id::ROOT)))
                             }
@@ -507,6 +511,7 @@ impl Shell {
         match t.submit(cmd.clone()) {
             Ok(id) => {
                 self.actions.local = None;
+                self.actions.end_offer();
                 self.actions.pending.push_back((
                     id,
                     Pending {
@@ -528,6 +533,7 @@ impl Shell {
         }
     }
     fn begin_name(&mut self, kind: Option<NodeKind>) {
+        self.actions.end_offer();
         let chosen = self.side.chosen.unwrap_or(Id::ROOT);
         let Some(t) = &self.tree else { return };
         let n = t.node(chosen);
@@ -631,6 +637,7 @@ impl Shell {
                     self.active.panel.damage(PanelId::Status)
                 }
             }
+            Action::EndOffer=> self.actions.end_offer(),
             Action::Clear => self.actions.local = None,
             Action::Abandon(id) => {
                 if let Some(tree) = &mut self.tree
@@ -725,6 +732,7 @@ impl Shell {
         true
     }
     pub(super) fn tree_widgets(&mut self, list: &mut Vec<Widget>) {
+        if self.actions.expires.is_some_and(|t| t<=self.active.now){self.actions.end_offer()}
         let l = self.language();
         let a = &self.actions;
         let panel = &mut self.active.panel;
@@ -900,11 +908,21 @@ fn status_widgets(
         let x = if visible { 264. } else { 0. };
         let y = panel.height() - 30.;
         let button = if title.is_empty() { 0. } else { 132. };
+        let extra = matches!(action, Action::Restore|Action::Root);
+        let button = if extra { 108. } else {button};
+        let end=panel.width()-if extra{30.}else{0.};
+        if extra {
+            let mut w=Widget::new(Action::EndOffer,Role::Button,m::dismiss(panel.lang),[end,y,30.,30.]);w.status=true;list.push(w);
+        }
+        let space=end-x-button;
+        let state=panel.status_width(space);
+        let mut w=Widget::new(Action::Label,Role::Label,panel.status.as_str(),[x,y,state,30.]);
+        w.status=true;list.push(w);
         let mut label = Widget::new(
             Action::Label,
             Role::Label,
             text,
-            [x, y, panel.width() - x - button, 30.],
+            [x+state, y, space-state, 30.],
         );
         label.status = true;
         list.push(label);
@@ -913,7 +931,7 @@ fn status_widgets(
                 action,
                 Role::Button,
                 title,
-                [panel.width() - button, y, button, 30.],
+                [end - button, y, button, 30.],
             );
             w.status = true;
             list.push(w)

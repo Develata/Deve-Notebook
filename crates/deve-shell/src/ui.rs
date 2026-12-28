@@ -40,6 +40,7 @@ pub(super) enum Action {
     New(NodeKind),
     Dismiss,
     Clear,
+    EndOffer,
     Restore,
     Root,
     Abandon([u8; 16]),

@@ -114,6 +114,26 @@ fn tree_field_and_drag() {
         close(&mut s, task).await;
     })
 }
+
+#[test]
+fn offer_preserves_status_and_expires() {
+ run(async {
+ let f=Fixture::initialized();let host=f.start(); let (mut p,_)=host.client().await;
+ let (doc,last)=make_doc(&f,&mut p,"body").await;
+ make(&f,&mut p,9,NodeKind::Doc,NodeId::ROOT,"z",&[last]).await;
+ let (app,task)=connected(&f);let mut s=Shell::new(app,at(doc),vec![]).unwrap();
+ settled(&mut s,"z").await; until(&mut s,|_,m|m=="Saved").await;
+ focus_row(&mut s,"z");key(&mut s,K::Delete);
+ widget(&mut s,Role::Button,"Put Back").await;key(&mut s,K::Escape);
+ let bar=|s:&mut Shell|{
+ let r=s.panels()[PanelId::Status as usize].frame.unwrap();
+ let mut b=vec![0;r.width as usize*r.height as usize*4];s.draw(PanelId::Status,&mut b,r.width as u32).unwrap();b};
+ let before=bar(&mut s);s.handle(0,Event::Insert("b".into()));assert!(bar(&mut s)!=before);
+ s.handle(9999,Event::Wake); assert!(has(&mut s,Role::Button,"Put Back"));
+ s.handle(10000,Event::Wake); assert!(!has(&mut s,Role::Button,"Put Back"));
+ close(&mut s,task).await;
+ });
+}
 fn records(f: &Fixture) -> usize {
     Files::open(f.base.path().join("client"))
         .unwrap()
