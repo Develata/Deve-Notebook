@@ -316,3 +316,40 @@ by fixed dimensions. Bound queues explicitly or use depth-first traversal.
 Use the timeouts and single-threaded settings above. Report dimensions,
 counts, old cases, mutations, residual debt and owner choices with results.
 No product, format or signed decision changes.
+
+## Smaller manual cut · plan before code
+
+Compare a new Promise candidate to Manual at the same boundary, leaving the
+latter available as a fallback. Attack two proposed reductions first.
+
+* Can a writer promise once for C₀, report a closed Wᵢ and keep publishing?
+  Try a delayed control reaching into C₀ **with** C₀ in its replay past,
+  an omitted relayed input and an excluded or lying origin. Try shrinking
+  C₀ to C after an intent crosses that boundary. A provisional horizon
+  could mask the very crossing that needs to be tested. For all admissible
+  C ⊆ C₀ in W = ⋃ Wᵢ compare the effects before and after deciding.
+  Try keeping the old signing semantics until installation. Let a promised
+  device take a new event only with irrevocable coverage in W or when the
+  event itself passes the conservative checks for every possible decision.
+  Test the same conditions on retries, local actions and transfers. Ask
+  separately what an additional vote would do to progress after disconnect.
+* Can the ID set, replay heads and a visible chain suffice? Try asking for
+  the authority of an interior target of a mixed Revert, a frozen audit
+  pair, a rule number and a grant reached through a non-head. Compute
+  suffix ranks over both relations. Compare duplicates and returning work.
+  Keep the Manual facts wherever needed, try a narrower authenticated
+  representation of those facts, and load without any old frame. Charge
+  per-row costs separately from dictionaries, controls, names and side data.
+
+For every finite successful installation compare every prefix of the same
+deliveries on full and rebuilt arms under the **same** revised ingress.
+Check the raw judge, stable effects and delete victims, including actions
+before knowledge of M, an in-flight tail at switch, joins and second cuts.
+Require witnesses against each removed guard or field. Do not claim a
+safety failure for a redundant vote. The protocol product must independently
+check coverage of actually shown work, retire vs issue, evidence, continued
+editing, recovery and one dishonest signer. Use the assumptions and bounds
+above per product, also for omission runs. Exhaust small two- and three-party
+star and peer schedules with two attempts and restart from each durable state.
+Follow the small products with fixed-seed histories. No composition theorem,
+storage measurement or authorization to change v1 is implied.
