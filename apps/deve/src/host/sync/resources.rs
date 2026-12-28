@@ -13,6 +13,7 @@ use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
 use deve_protocol::server::Admission;
 use std::{io, path::Path, rc::Rc};
 
+pub(in crate::host) mod early;
 mod gate;
 mod rights;
 pub(in crate::host) use gate::{Authority, Lease};
@@ -92,6 +93,7 @@ impl Resources {
         self.authority = Some(a.clone());
         a
     }
+    #[cfg(test)]
     pub(super) fn open(
         &self,
         worker: &Worker,
@@ -101,6 +103,17 @@ impl Resources {
         report: impl Fn(bool, &Progress) + 'static,
     ) -> Result<Session, Abort> {
         let follower = self.places.enter().ok_or(Abort::Busy)?;
+        self.session(worker, binding, local, retry, report, follower)
+    }
+    fn session(
+        &self,
+        worker: &Worker,
+        binding: Binding,
+        local: EndPoint,
+        retry: Rc<Retry>,
+        report: impl Fn(bool, &Progress) + 'static,
+        follower: Arc<super::places::Follower>,
+    ) -> Result<Session, Abort> {
         Ok(Session {
             #[cfg(test)]
             handoff: Box::new(|_| true),

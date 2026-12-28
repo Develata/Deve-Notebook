@@ -37,7 +37,7 @@ impl Binding {
     }
 }
 #[derive(Default, Clone, Debug)]
-pub(super) struct Progress {
+pub(in crate::host) struct Progress {
     pub scan: Option<Position>,
     pub covered: Option<Position>,
     pub gap: bool,
@@ -55,7 +55,7 @@ impl Progress {
     }
 }
 #[derive(Default)]
-pub(super) struct Retry(Cell<u32>);
+pub(in crate::host) struct Retry(Cell<u32>);
 impl Retry {
     pub(super) fn next(&self) -> std::time::Duration {
         let n = self.0.get();

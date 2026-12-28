@@ -590,6 +590,16 @@ impl Host {
         scope: Option<crate::host::EngineScope>,
         delivery: deve_ledger::store::DeliveryBudget,
     ) -> Self {
+        Self::timed(names, limit, root, scope, delivery, Arc::new(|| Some(42)))
+    }
+    fn timed(
+        names: &[&str],
+        limit: Option<u64>,
+        root: Option<std::path::PathBuf>,
+        scope: Option<crate::host::EngineScope>,
+        delivery: deve_ledger::store::DeliveryBudget,
+        clock: crate::host::engine::HostClock,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = root.as_deref().unwrap_or(dir.path());
         let path = root.join("store");
@@ -643,7 +653,7 @@ impl Host {
             &cfg,
             path.as_os_str().as_encoded_bytes(),
             Services {
-                clock: Arc::new(|| Some(42)),
+                clock,
                 hooks: Arc::new(()),
                 log: None,
                 scope,
