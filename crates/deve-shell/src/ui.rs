@@ -139,6 +139,7 @@ impl Shell {
         }
     }
     pub(super) fn sync_ui(&mut self) {
+        let had_control = self.focus.is_some() || self.outline.focus;
         let lang = self.language();
         let mut list = vec![Widget::new(
             Action::Sidebar,
@@ -177,6 +178,9 @@ impl Shell {
         self.picker_widgets(&mut list);
         self.page_widgets(&mut list);
         self.kept_widgets(&mut list);
+        if had_control && self.focus.is_none() && !self.outline.focus {
+            self.focus_lost_at = Some(self.active.now);
+        }
         for w in &mut list {
             if matches!(w.action, Action::Field) {
                 w.owner = Some(self.target())
@@ -372,7 +376,6 @@ impl Shell {
                 }
                 self.tabs.command_click = false;
             }
-            Event::Insert(_) | Event::Command(_) if self.focus.is_some() => {}
             _ => return false,
         }
         true

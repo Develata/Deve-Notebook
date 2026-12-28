@@ -56,6 +56,8 @@ pub(super) struct Drawer {
     first: usize,
     more: bool,
     pub focus: Option<usize>,
+    resting: bool,
+    contents: Vec<Hit>,
     question: Option<Hit>,
     layout: Option<Layout>,
     expanded: Option<std::rc::Rc<Row>>,
@@ -67,6 +69,35 @@ pub(super) struct Drawer {
     failed_copy: Option<Hit>,
 }
 impl Drawer {
+    pub(super) fn select(&mut self, index: Option<usize>) {
+        self.focus = index;
+        self.resting = false;
+    }
+    // A refresh may change every button at once. Keep the ordinal of the
+    // block being read, never the ordinal of a destructive action.
+    fn reconcile_focus(&mut self, hits: &[Hit], changed: bool, opening: bool) {
+        if opening || self.focus.is_some() && (changed || self.current != hits) {
+            let end = (self.focus.unwrap_or(0) + 1).min(self.current.len());
+            let ordinal = self.current[..end]
+                .chunk_by(|a, b| a.row == b.row)
+                .filter(|part| part[0].row.is_some())
+                .count()
+                .saturating_sub(1);
+            let mut texts = hits
+                .iter()
+                .enumerate()
+                .filter(|(i, h)| h.button == Button::Expand && (*i == 0 || hits[*i - 1] != **h));
+            let index = if opening {
+                texts.find(|(_, h)| self.question.as_ref().is_some_and(|q| q.row == h.row))
+            } else {
+                texts.take(ordinal + 1).last()
+            };
+            // Slot zero is the close button. At rest it denotes the
+            // adjacent heading instead, until an explicit Tab or click.
+            self.focus = Some(index.map_or(0, |(i, _)| i));
+            self.resting = true;
+        }
+    }
     fn copy(&mut self, slot: &mut Option<Effect>, hit: Hit, text: String) {
         if slot.is_some() {
             return;
@@ -332,8 +363,11 @@ impl Shell {
         if !open {
             self.offline.close()
         }
+        let retain = open && self.kept.focus.is_some();
         self.kept = Drawer {
             open,
+            focus: retain.then_some(0),
+            resting: retain,
             offered: Some(self.active.input.id),
             ..Default::default()
         };
@@ -466,7 +500,6 @@ impl Shell {
                 if previous != &layout {
                     // Rebuild without a confirmation before publishing any hits.
                     d.question = None;
-                    d.focus = None;
                     return self.kept_widgets(list);
                 }
             } else {
@@ -475,6 +508,12 @@ impl Shell {
         } else {
             d.layout = None;
         }
+        // Compare hidden blocks as well, sharing continuation lines.
+        let contents: Vec<_> = lines
+            .chunk_by(|a, b| a.1 == b.1)
+            .filter_map(|part| part[0].1.clone())
+            .collect();
+        let head = list.len();
         let mut hits = vec![];
         let mut add = |name: String, hit: Option<Hit>, rect: [f32; 4], heading: bool| {
             let action = if let Some(hit) = hit {
@@ -500,22 +539,28 @@ impl Shell {
                 }
                 w.field_bg = text;
                 w.selected = !text && !heading;
-                w.focus = Some(i) == d.focus;
                 w.bold = heading || hits[i].confirm;
             } else {
-                w.secondary = true
+                w.bold = heading;
+                w.secondary = !heading;
             }
             w.overlay = Some(PanelId::Recovery);
             list.push(w)
         };
         add(
-            format!("×   {}", if d.changed { m::changed(l) } else { m::kept(l) }),
+            if d.changed { m::changed(l) } else { m::kept(l) }.into(),
+            None,
+            [x + 26., top, width - 26., 26.],
+            true,
+        );
+        add(
+            "×".into(),
             Some(Hit {
                 button: Button::Close,
                 row: None,
                 confirm: false,
             }),
-            [x, top, width, 26.],
+            [x, top, 26., 26.],
             true,
         );
         let mut y = top + 32.;
@@ -600,36 +645,23 @@ impl Shell {
             };
         }
         if index <= d.first && d.first > 0 {
-            d.first = index.saturating_sub(1);
+            d.first = 0;
+            list.truncate(head);
+            return self.kept_widgets(list);
         }
-        // An index can now name a different text, or even Give up.
+        d.reconcile_focus(&hits, d.contents != contents, opening);
+        d.contents = contents;
         if let Some(i) = d.focus
-            && d.current.get(i) != hits.get(i)
+            && self.picker.is_none()
+            && self.actions.edit.is_none()
         {
-            d.focus = None;
-            for w in list
-                .iter_mut()
-                .filter(|w| matches!(w.action, Action::Line(_)))
-            {
-                w.focus = false;
-            }
-        }
-        if opening {
-            d.focus = hits.iter().position(|h| {
-                h.button == Button::Expand && d.question.as_ref().is_some_and(|q| q.row == h.row)
-            });
-            for w in list.iter_mut() {
-                if let Action::Line(i) = w.action {
-                    w.focus = Some(i) == d.focus;
-                }
-            }
-        }
-        if d.focus.is_some() {
-            for w in list
-                .iter_mut()
-                .filter(|w| !matches!(w.action, Action::Line(_)))
-            {
-                w.focus = false;
+            let heading = i == 0 && d.resting;
+            for (j, w) in list.iter_mut().enumerate() {
+                w.focus = if heading {
+                    j == head
+                } else {
+                    w.action == Action::Line(i)
+                };
             }
         }
         if d.current != hits {
@@ -808,6 +840,9 @@ impl Shell {
     }
     pub(super) fn subject(&self, i: usize) -> Option<String> {
         let hit = self.kept.current.get(i)?;
+        if hit.button == Button::Close {
+            return Some(msg::tab::close(self.language()).into());
+        }
         if hit.button == Button::Expand {
             return None;
         }
@@ -827,7 +862,10 @@ impl Shell {
             printable(&text.chars().take(48).collect::<String>())
         ))
     }
-    pub(super) fn question_text(&self, i: usize) -> bool {
+    pub(super) fn inert_text(&self, i: usize) -> bool {
+        self.question_text(i) || i != 0 && self.kept.resting && self.kept.focus == Some(i)
+    }
+    fn question_text(&self, i: usize) -> bool {
         self.kept.current.get(i).is_some_and(|h| {
             h.button == Button::Expand
                 && self.kept.question.as_ref().is_some_and(|q| q.row == h.row)
@@ -1003,7 +1041,7 @@ impl Shell {
             Event::Press(x, y, 1, _) | Event::LinkDown(x, y, _) | Event::CommandPress(x, y)
                 if !self.covered(x, y) || self.page.start =>
             {
-                self.kept.focus = None
+                self.kept.select(None)
             }
             _ => {}
         }
@@ -1015,11 +1053,13 @@ impl Shell {
             Event::Key(KeyPress::Tab(back)) => {
                 let n = d.current.len().max(1);
                 let i = d.focus.unwrap_or(0);
-                d.focus = Some((i + if back { n - 1 } else { 1 }) % n);
+                d.select(Some((i + if back { n - 1 } else { 1 }) % n));
             }
             Event::Key(KeyPress::Enter) => {
                 let Some(i) = d.focus else { return false };
-                self.kept_press(i)
+                if !d.resting {
+                    self.kept_press(i)
+                }
             }
             Event::Press(x, y, count, _)
                 if p.layers[PanelId::Recovery as usize].frame.is_some_and(|r| {
@@ -1039,7 +1079,7 @@ impl Shell {
                     .find(|w| w.hit(x, y))
                     .map(|w| w.action)
                 {
-                    d.focus = Some(i);
+                    d.select(Some(i));
                     self.kept_press(i)
                 }
             }
@@ -1719,6 +1759,102 @@ fn drawer_from_tree() {
         s.handle(0, enter);
         assert!(s.kept.expanded.is_some());
         assert!(s.kept.open);
+    })
+}
+#[test]
+fn drawer_survives_discard_and_return() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.handle(0, Event::Command(Command::SelectAll));
+        s.active.input.refused.push_back("note".into());
+        s.drawer(true);
+        press(s, Button::Discard, 0);
+        show(s);
+        s.kept.select(s.kept.current.iter().position(|h| h.confirm));
+        s.handle(1, Event::Key(KeyPress::Enter));
+        assert_eq!(s.active.count_kept(), 0);
+        show(s);
+        if let Some(key) = s.binding("↵", false) {
+            s.handle(2, key);
+        } else {
+            s.input(2, s.target(), Call::Command("insertNewline:".into()));
+        }
+        assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
+        assert!(s.kept.open && s.navigating());
+        s.handle(3, Event::Key(KeyPress::Escape));
+        assert!(!s.kept.open && !s.navigating());
+    })
+}
+#[test]
+fn drawer_returns_to_block_then_last_then_head() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .extend(["a".into(), "b".into(), "c".into()]);
+        s.drawer(true);
+        show(s);
+        s.kept.select(
+            s.kept
+                .current
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| h.button == Button::Copy)
+                .nth(1)
+                .map(|(i, _)| i),
+        );
+        for (remove, expected) in [(1, "c"), (1, "a"), (0, m::kept(EN))] {
+            s.active.input.refused.remove(remove);
+            show(s);
+            let tree = s.accessibility();
+            let (_, n) = tree.nodes.iter().find(|(id, _)| *id == tree.focus).unwrap();
+            assert_eq!(n.label(), Some(expected));
+            assert!(!n.supports_action(accesskit::Action::Click));
+            s.handle(0, Event::Key(KeyPress::Enter));
+            assert!(s.kept.open && s.kept.expanded.is_none());
+        }
+    })
+}
+#[test]
+fn drawer_survives_external_changes() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.drawer(true);
+        s.active
+            .input
+            .refused
+            .extend(["a".into(), "b".into(), "c".into()]);
+        show(s);
+        s.kept.focus = s
+            .kept
+            .current
+            .iter()
+            .rposition(|h| h.button == Button::Copy);
+        let mut seed = 39u32;
+        for now in 1..=512 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let rows = &mut s.active.input.refused;
+            match seed >> 29 {
+                0 if !rows.is_empty() => {
+                    rows.pop_back();
+                }
+                1 => rows.clear(),
+                2 => rows.push_front(format!("first {now}")),
+                _ => rows.push_back(format!("last {now}")),
+            }
+            s.sync_ui();
+            match (seed >> 16) % 5 {
+                0 => s.handle(now, Event::Key(KeyPress::Enter)),
+                1 => s.handle(now, Event::Command(Command::Enter)),
+                2 => s.handle(now, Event::Insert("x".into())),
+                3 => {
+                    s.input(now, s.target(), Call::Command("insertNewline:".into()));
+                }
+                _ => s.handle(now, Event::Key(KeyPress::Down)),
+            }
+            assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
+            assert!(s.kept.open && s.navigating(), "step {now}");
+        }
     })
 }
 #[test]
