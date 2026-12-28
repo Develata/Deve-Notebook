@@ -202,6 +202,44 @@ impl Tape for Checked {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_create() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        const VAR: &str = "DEVE_SYNC_TEST_CREATE";
+        if let Some(p) = std::env::var_os(VAR) {
+            let files = Files::sweep(Path::new(&p)).unwrap();
+            let _open = files.create().unwrap();
+            println!("created");
+            io::stdout().flush().unwrap();
+            let _ = io::stdin().read(&mut [0]);
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("private");
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "host::sync::scratch::tests::interrupted_create",
+                "--nocapture",
+            ])
+            .env(VAR, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ready = io::BufReader::new(child.stdout.take().unwrap())
+            .lines()
+            .take(12)
+            .any(|s| s.unwrap().ends_with("created"));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert!(ready);
+        assert_eq!(fs::read_dir(&path).unwrap().count(), 1);
+        Files::sweep(&path).unwrap();
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    }
     #[test]
     fn private_sweep_and_corruption() {
         let root = tempfile::tempdir().unwrap();

@@ -347,3 +347,165 @@ fn whole_rows_or_retry() {
         Err(Error::Store(StoreError::StoreStopped))
     ));
 }
+
+#[test]
+fn every_scratch_access_or_cancel() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    #[derive(Clone)]
+    struct Fail(Arc<AtomicUsize>, usize);
+    impl Fail {
+        fn step(&self) -> Result<()> {
+            if self.0.fetch_add(1, Relaxed) == self.1 {
+                return Err(std::io::Error::other("injected").into());
+            }
+            Ok(())
+        }
+    }
+    struct Data(Fail, Vec<Block>);
+    impl Spill for Fail {
+        fn open(&self) -> Result<Box<dyn Tape>> {
+            self.step()?;
+            Ok(Box::new(Data(self.clone(), vec![])))
+        }
+    }
+    impl Tape for Data {
+        fn read(&self, i: usize) -> Result<Block> {
+            self.0.step()?;
+            Ok(self.1[i])
+        }
+        fn append(&mut self, b: &Block) -> Result<()> {
+            self.0.step()?;
+            self.1.push(*b);
+            Ok(())
+        }
+    }
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    put(&mut b, &w, &["g1", "c0"]);
+    let run = |pool: &Scratch, stop: usize| -> Result<bool> {
+        let x = Arc::new(Frozen::capture(&a.reader(), pool, &false.into())?);
+        let y = Arc::new(Frozen::capture(&b.reader(), pool, &false.into())?);
+        let (mut rx, diff) = Receiver::start(y.clone(), &x.cut())?;
+        let (mut tx, dir) = Source::start(x, &y.cut(), diff.as_ref(), 1)?;
+        let mut answer = rx.answer(&dir)?;
+        for n in 0..24 {
+            if n == stop {
+                return Ok(false);
+            }
+            let msg = tx.advance(answer.as_ref())?;
+            if matches!(msg, Body::Boundary { .. }) {
+                let hint = rx.boundary(&msg)?;
+                let mut offers = tx.plan(&hint, &versions(&b.reader()), 1, 2 << 20)?;
+                for i in 0..=2 {
+                    if n + 1 + i == stop {
+                        return Ok(false);
+                    }
+                    match offers.page()? {
+                        Body::Page { .. } => assert!(offers.part(None, 0)?.is_some()),
+                        Body::End { slots: 2, .. } => return Ok(true),
+                        _ => panic!("wrong offer"),
+                    }
+                }
+                break;
+            }
+            answer = rx.answer(&msg)?;
+        }
+        panic!("no checked end")
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let good = Scratch::new(0, 1 << 22, Fail(count.clone(), usize::MAX));
+    assert!(run(&good, usize::MAX).unwrap());
+    let steps = count.load(Relaxed);
+    assert!((1..2048).contains(&steps));
+    for fail in 0..steps {
+        let pool = Scratch::new(0, 1 << 22, Fail(Arc::default(), fail));
+        assert!(
+            matches!(run(&pool, usize::MAX), Err(Error::Io(_))),
+            "failure {fail}"
+        );
+        assert_eq!(pool.usage(), (0, 0, 0));
+    }
+    for n in 0..12 {
+        if run(&good, n).unwrap() {
+            break;
+        }
+        assert_eq!(good.usage(), (0, 0, 0));
+    }
+    assert!(run(&good, usize::MAX).unwrap());
+}
+#[test]
+fn invalid_pages_and_directory_are_terminal() {
+    let w = World::build();
+    let (_a, mut a) = create(Default::default());
+    let (_b, b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0"]);
+    let s = Scratch::new(4096, 1 << 20, Memory);
+    let x = freeze(&a, &s);
+    let y = freeze(&b, &s);
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), None, 1).unwrap();
+    rx.answer(&dir).unwrap();
+    let mut page = tx.advance(None).unwrap();
+    let Body::Heads { offset, .. } = &mut page else {
+        unreachable!()
+    };
+    *offset = 1;
+    assert!(matches!(rx.answer(&page), Err(Error::Invalid)));
+    assert!(matches!(
+        tx.advance(Some(&Body::Have {
+            mask: Bytes(vec![128])
+        })),
+        Err(Error::Invalid)
+    ));
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    assert!(matches!(
+        rx.answer(&Body::Dir {
+            targets: 0,
+            heads: 0
+        }),
+        Err(Error::Invalid)
+    ));
+    let (mut rx, _) = Receiver::start(y, &x.cut()).unwrap();
+    assert!(matches!(
+        rx.boundary(&Body::Boundary {
+            rounds: 0,
+            probes: 0
+        }),
+        Err(Error::Invalid)
+    ));
+}
+
+#[test]
+fn round_damage_reaches_stop_gate() {
+    let w = World::build();
+    let (_a, mut a) = create(Default::default());
+    let (_b, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    put(&mut b, &w, &["g1", "c0", "t0"]);
+    let s = Scratch::new(72, 1 << 20, Memory);
+    let x = freeze(&a, &s);
+    let y = freeze(&b, &s);
+    let (mut rx, _) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut tx, dir) = Source::start(x, &y.cut(), None, 1).unwrap();
+    let mut reply = rx.answer(&dir).unwrap();
+    for _ in 0..8 {
+        let msg = tx.advance(reply.as_ref()).unwrap();
+        if matches!(msg, Body::Probe { .. }) {
+            b.test_edit_raw_row("ops", &w.id("t0").0, Some(&[0]))
+                .unwrap();
+            assert!(matches!(
+                rx.answer(&msg),
+                Err(Error::Store(StoreError::StoreCorrupt(_)))
+            ));
+            assert!(matches!(
+                y.contains(w.id("g1")),
+                Err(Error::Store(StoreError::StoreStopped))
+            ));
+            return;
+        }
+        reply = rx.answer(&msg).unwrap();
+    }
+    panic!("no probe")
+}
