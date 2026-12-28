@@ -1,5 +1,16 @@
 # Peer messages after Open
 
+## Host ownership (5-4)
+
+| Owner | Lifetime and release |
+|---|---|
+| Engine thread | Sole writer, local ring and one sync turn. Drain arrivals and cancellations before returning that turn behind ready locals. Rotate peers then lanes. A visit owns one bounded read or one slice through publication. Only consumed slots advance intake. A store failure stops the host. |
+| Host | One preparation under the open store lock, one memory account including writer reservations, one bounded comparison worker on demand. No peer means no worker or timer. |
+| Places | Proof and follower reservations, idle order, and one receive FIFO. Identify an attempt independently of its key. Cancel waiting tickets on exit. The final user of a grant or follower returns it by drop, including work already dispatched. Sending takes no place. |
+| Session | One binding, both protocol lanes and their credit, tip subscription before capture, deadlines, scan, covered prefix and sticky gap per direction. Recheck before parking. One exit cancels both lanes and drops their work. A new connection starts empty. Only retry delay belongs to the dialler. |
+| Comparison | Both halves share one frozen cut and one follower scratch account. Jobs own their inputs until reply or cancellation. Keep offers through End and advance follow only after its checked reply. |
+| Ledger | Pending counts and committed originals. A withheld slot leaves a gap even for a waiting root revocation. Authority and product load approval remain prerequisites for product intake. |
+
 [Phase 5 §7](../work/5-sync.md) defines the exchange. [Vectors](../../experiments/sync-model/wire.jsonl)
 fix the JSON spellings. Run `python3 -B experiments/sync-model/wire.py` to reproduce them.
 One text push names the method as in §7. Data parameters include the binding, source lane,
