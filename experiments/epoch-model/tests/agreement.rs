@@ -261,3 +261,52 @@ fn oracle_detects_corruption() {
     h.rows.get_mut(&1).unwrap().targets.clear();
     assert_ne!(h.observe(3, 0), expected);
 }
+
+#[test]
+fn every_id_order_for_three_multiscalar_inserts() {
+    for a in 0..3 {
+        for b in 0..3 {
+            if b == a {
+                continue;
+            }
+            let ranks = [a, b, 3 - a - b];
+            let mut h = Hot::default();
+            let mut log = vec![];
+            let mut reference = ReferenceText::default();
+            for (slot, s) in ["xλ", "pq", "🦀z"].into_iter().enumerate() {
+                let mut op = Op::new(Ins(usize::from(slot > 0), s), Set::from(slot > 0));
+                op.rank = Some(ranks[slot]);
+                let event = TextEvent {
+                    id: id(op.order(slot)),
+                    text_parents: ids(op.parents).map(|i| id(ranks[i].into())).collect(),
+                    auth_deps: Frontier::root(),
+                    author: actor(1),
+                    intent: IntentId::from_u64(1),
+                    op: TextOp::Insert {
+                        pos: u32::from(slot > 0),
+                        text: s.into(),
+                    },
+                };
+                reference.apply(&event).unwrap();
+                log.push(op);
+                h.push(op).unwrap();
+                let view = judge::observe(&log, h.all, h.all, 0);
+                assert_eq!(h.observe(h.all, 0), view);
+                let expected: Vec<_> = view
+                    .main
+                    .text
+                    .iter()
+                    .map(|&((i, k), value, a)| VisibleChar {
+                        id: CharId {
+                            op: id(log[i].order(i)),
+                            offset: k as u32,
+                        },
+                        value,
+                        author: actor(a),
+                    })
+                    .collect();
+                assert_eq!(reference.visible(), expected);
+            }
+        }
+    }
+}

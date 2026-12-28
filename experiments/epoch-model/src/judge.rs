@@ -89,7 +89,7 @@ impl Full {
             })
             .collect()
     }
-    fn traverse(&self, parent: Option<Char>, out: &mut Vec<Char>) {
+    fn traverse(&self, log: &[Op], parent: Option<Char>, out: &mut Vec<Char>) {
         for side in [true, false] {
             if !side && let Some(id) = parent {
                 out.push(id)
@@ -99,6 +99,7 @@ impl Full {
                 .iter()
                 .filter(|(_, e)| e.0 == parent && e.1 == side)
                 .collect();
+            children.sort_by_key(|(id, _)| (log[id.0].order(id.0), id.1));
             if !side {
                 children.sort_by_key(|(_, e)| {
                     std::cmp::Reverse(e.2.map_or(usize::MAX, |r| {
@@ -107,7 +108,7 @@ impl Full {
                 });
             }
             for (&id, _) in children {
-                self.traverse(Some(id), out)
+                self.traverse(log, Some(id), out)
             }
         }
     }
@@ -157,7 +158,7 @@ impl Full {
                         parent = Some((i, offset));
                     }
                     let mut order = vec![];
-                    f.traverse(None, &mut order);
+                    f.traverse(log, None, &mut order);
                     f.list = order;
                 }
                 _ => unreachable!(),
@@ -174,8 +175,10 @@ impl Full {
             v.text
                 .push(((i, k), t.chars().nth(k).unwrap(), log[i].author))
         }
+        let mut ordered: Vec<_> = ids(s).collect();
+        ordered.sort_by_key(|&i| log[i].order(i));
         for h in 1..=self.depths.iter().max().copied().unwrap_or(0) {
-            for i in ids(s) {
+            for &i in &ordered {
                 let Move(child, p, name) = log[i].kind else {
                     continue;
                 };

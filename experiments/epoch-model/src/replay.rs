@@ -121,7 +121,7 @@ impl Hot {
         let mut moves: Vec<_> = ids(s)
             .filter(|i| matches!(self.rows[i].op.kind, Move(..)) && !out.undone.contains_key(i))
             .collect();
-        moves.sort_by_key(|i| (self.rows[i].height, *i));
+        moves.sort_by_key(|i| (self.rows[i].height, self.rows[i].op.order(*i)));
         for i in moves {
             let Move(n, p, label) = self.rows[&i].op.kind else {
                 unreachable!()
@@ -299,7 +299,7 @@ impl Hot {
                 let right = base.get(gap).map(|c| c.id);
                 let as_left = base.iter().any(|c| !c.left && c.parent == left);
                 let parent = if as_left { Some(right.unwrap()) } else { left };
-                let k = self.slot(parent, as_left, right, i);
+                let k = self.slot(parent, as_left, right, op.order(i));
                 self.order.splice(
                     k..k,
                     text.chars().enumerate().map(|(offset, value)| Cell {
@@ -377,7 +377,8 @@ impl Hot {
             .iter()
             .filter(|c| c.parent == parent && c.left == left)
         {
-            if (left && c.id.0 > i) || (!left && (rank(c.right), c.id.0) > (rank(right), i)) {
+            let sibling = self.rows[&c.id.0].op.order(c.id.0);
+            if (left && sibling > i) || (!left && (rank(c.right), sibling) > (rank(right), i)) {
                 return self.order.iter().position(|x| below(x.id, c.id)).unwrap();
             }
             if !left {

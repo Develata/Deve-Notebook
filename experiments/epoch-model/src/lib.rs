@@ -1,4 +1,5 @@
-//! Finite histories. IDs are topological slots. Network order is independent.
+//! Finite histories. Sets index topological slots. ID and delivery order
+//! can vary independently.
 pub mod delivery;
 pub mod durable;
 pub mod epoch;
@@ -64,6 +65,8 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Op {
     pub kind: Kind,
+    // The raw ID's rank for tie breaking. Legacy fixtures use slot order.
+    pub rank: Option<u8>,
     pub dag: Dag,
     pub parents: Set,
     pub auth: Set,
@@ -96,6 +99,7 @@ impl Op {
         };
         Self {
             kind,
+            rank: None,
             dag,
             parents: if repo { 0 } else { base },
             auth: if repo { base } else { 0 },
@@ -116,6 +120,9 @@ impl Op {
             grant: None,
             votes: 0,
         }
+    }
+    pub fn order(self, slot: Id) -> Id {
+        self.rank.map_or(slot, Id::from)
     }
     pub fn by(mut self, a: u8, k: u8) -> Self {
         self.author = a;

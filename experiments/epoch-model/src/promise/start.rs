@@ -17,12 +17,14 @@ struct Fact {
     version: u8,
     author: u8,
     payload: Payload,
+    rank: Option<u8>,
 }
 
 impl Fact {
     fn capture(o: Op) -> Self {
         Self {
             parents: o.parents,
+            rank: o.rank,
             auth: o.auth,
             version: o.version,
             author: o.author,
@@ -46,6 +48,7 @@ impl Fact {
             .with(self.auth)
             .by(self.author, key);
         op.version = self.version;
+        op.rank = self.rank;
         match self.payload {
             Payload::Primary(_) => h.frozen_primary(i, op),
             _ => h.add(i, op),
