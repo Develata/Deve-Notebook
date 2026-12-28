@@ -1,7 +1,10 @@
 //! Finite histories. IDs are topological slots. Network order is independent.
 pub mod delivery;
+pub mod durable;
+pub mod epoch;
 pub mod judge;
 pub mod replay;
+pub mod scenario;
 
 use std::collections::BTreeMap;
 pub type Id = usize;

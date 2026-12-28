@@ -56,6 +56,9 @@ pub struct Replica {
     pub hot: Option<Hot>,
     pub states: BTreeMap<Id, State>,
     pub limited: Set,
+    pub rule: epoch::Rule,
+    pub epoch: epoch::Epoch,
+    pub fault: epoch::Fault,
 }
 impl Default for Replica {
     fn default() -> Self {
@@ -67,6 +70,9 @@ impl Default for Replica {
             hot: Some(Hot::default()),
             states: BTreeMap::new(),
             limited: 0,
+            rule: epoch::Rule::Unsealed,
+            epoch: epoch::Epoch::default(),
+            fault: epoch::Fault::None,
         }
     }
 }
@@ -183,7 +189,20 @@ impl Replica {
                 Pending
             } else {
                 let h = self.hot.as_mut().unwrap();
-                if self.limited & bit(i) != 0 {
+                if matches!(op.kind, Kind::Seal { .. }) {
+                    let mut next = h.clone();
+                    match next
+                        .add(i, op)
+                        .and_then(|()| self.epoch.advance(&next, i, self.rule, self.fault))
+                    {
+                        Ok(e) => {
+                            self.epoch = e;
+                            *h = next;
+                            Applied
+                        }
+                        Err(e) => Rejected(e),
+                    }
+                } else if self.limited & bit(i) != 0 {
                     match h.clone().add(i, op) {
                         Ok(()) => Held,
                         Err(e) => Rejected(e),
@@ -197,5 +216,6 @@ impl Replica {
             };
             self.states.insert(i, new);
         }
+        self.classify();
     }
 }
