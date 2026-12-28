@@ -2,6 +2,7 @@
 mod frontier;
 
 mod folder;
+mod pool;
 
 use super::harness::{Rng, forged, frame, insert, node, signed, text_op};
 use super::support::{Signed, World, branch};
