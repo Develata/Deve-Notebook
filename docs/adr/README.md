@@ -64,7 +64,7 @@ documents say.
 | [0016](./0016-rebuild-on-a-new-core.md) | Rebuild on a new core; replace the legacy implementation | Accepted |
 | [0017](./0017-signed-op-dag-ledger-with-published-crdts.md) | Signed op-DAG ledger with published CRDT algorithms | Accepted |
 | [0018](./0018-agents-as-first-class-actors.md) | Agents as first-class actors | Accepted |
-| [0019](./0019-peer-symmetric-sync-and-sealed-compaction.md) | Peer-symmetric sync, sealed compaction epochs, cold archive | Accepted |
+| [0019](./0019-peer-symmetric-sync-and-sealed-compaction.md) | Peer-symmetric sync, sealed compaction epochs, cold archive | Accepted; the parts on epochs and the archive superseded by 0028 |
 | [0020](./0020-self-drawn-native-clients.md) | Self-drawn native clients, RaTeX, all-Rust Android target | Accepted; supersedes 0004, 0006 |
 | [0021](./0021-live-render-editor-mode.md) | Live rendering (WYSIWYG) as the default editor mode | Accepted |
 | [0022](./0022-projection-dialect-and-byte-fidelity.md) | Projection dialect: standard Markdown, byte-faithful files | Accepted |
@@ -73,3 +73,4 @@ documents say.
 | [0025](./0025-op-v1.md) | Op v1: rules version 1, frozen | Accepted (D42) |
 | [0026](./0026-embeddable-editor-and-renderer.md) | An independent project with an embeddable editor and renderer | Accepted (D57) |
 | [0027](./0027-embedding-the-whole-notebook.md) | Another application can embed the whole notebook | Proposed |
+| [0028](./0028-deleting-old-history.md) | A person deletes a document's old history | Accepted (D162, D164, D166) |

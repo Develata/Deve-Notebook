@@ -1,6 +1,6 @@
 # 0019. Peer-symmetric sync, sealed compaction epochs, cold archive
 
-- Status: Accepted
+- Status: Accepted. The parts on epochs, the cold archive and compaction between named versions are superseded by [ADR 0028](0028-deleting-old-history.md) (2026-12-29).
 - Date: 2026-11-18
 
 ## Context

@@ -361,6 +361,8 @@ These are the gate for the B3 implementation, in `ReferenceText`, `EgWalkerText`
 
 ## 8. Interplay with compaction
 
+> **Changed by D162 and D166 (ADR 0028).** The first release has no horizon and no archive. A person can delete a document's old history, and [5b-cut.md](5b-cut.md) says what an undo may still reach then and what is kept. Of the list below, which control op acted on what in the deleted part is not kept. The rest of this section describes the older design.
+
 [1b-compaction.md](1b-compaction.md) owns:
 
 - where the horizon lies and when it is reclaimed;

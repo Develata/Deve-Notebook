@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "epoch-model"
+default-run = "explore"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dev-dependencies]
+deve-crdt = { path = "../../crates/deve-crdt", features = ["testkit"] }
+deve-model = { path = "../../crates/deve-model" }
+
+[profile.dev]
+opt-level = 1
+
+[lints.rust]
+unsafe_code = "forbid"
