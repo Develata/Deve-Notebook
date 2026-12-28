@@ -338,3 +338,20 @@ fn count_one_paper_layout() {
     // No saving guarantee even before anchors or requests.
     assert!(kept + 5 * one > old + 5);
 }
+
+#[test]
+fn a_name_outside_its_past_never_depends_on_local_arrival() {
+    let mut p = Pair::default();
+    p.push(Op::new(Ins(0, "a"), 0));
+    p.cut(1);
+    p.trace.log.extend([
+        Op::new(Ins(1, "b"), 1).with(2).v2(),
+        Op::new(Anchor(4, None), 1),
+    ]);
+    let mut reverse = p.clone();
+    assert_eq!(reverse.deliver(3), New(Rejected(Error::Anchor)));
+    reverse.deliver(2);
+    p.deliver(2);
+    assert_eq!(p.deliver(3), New(Rejected(Error::Anchor)));
+    assert_eq!(p.full.states, reverse.full.states);
+}

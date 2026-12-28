@@ -23,12 +23,15 @@ pub fn critical(h: &Hot, c: Set) -> bool {
 /// unverified input stays parked, even through a non-text dependency.
 pub(crate) fn needs_recovery(h: &Hot, epoch: Epoch, o: Op) -> bool {
     let Some(m) = epoch.last else { return false };
-    let unaware = h.close(o.deps()) & bit(m) == 0;
+    let past = h.close(o.deps());
+    let unaware = past & bit(m) == 0;
     if o.dag == Dag::Text {
         let base = ids(o.parents).fold(o.parents, |s, j| s | h.rows[&j].replay);
         return unaware || epoch.horizon & !base != 0;
     }
-    matches!(o.kind, Anchor(f, _) if unaware && f & !h.all == 0
+    // A frontier outside the anchor's own past is invalid regardless
+    // of whether another delivery has made those IDs locally available.
+    matches!(o.kind, Anchor(f, _) if unaware && f & !past == 0
         && h.in_dag(h.close(f), Dag::Text) != 0)
 }
 
