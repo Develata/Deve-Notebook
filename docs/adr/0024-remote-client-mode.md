@@ -142,6 +142,7 @@ Alternatives considered:
      - **Stolen keys (a stated product limit of rules v1, D31).**
        - Ops are accepted when the revocation is not in their ledger past, so ops concurrent with it are valid. No receiver can tell an op signed before the revocation from one that a holder of a stolen key signs later, on old parents.
        - Under rules v1 no rule of validity bounds this: such ops stay acceptable for ever. What bounds it is who may deliver them: a host that knows the revocation takes nothing from the revoked key, in sync (D153 (4)) and in remote mode (D163). What a member that did not know yet has taken over stays.
+       - **Unresolved release condition.** ADR 0028 excludes seals from the first release. The following D31 requirement has no replacement bound here.
        - Rules v2 adds a bound, and is a gate before the first release. Stating that bound precisely is an input to [epochs-v2.md](../work/epochs-v2.md).
        - The device-management screen states the limit.
      - **Account and device are separate.** Revoking a device does not revoke the account's password. Disabling account read access is a separate owner action.
@@ -209,7 +210,7 @@ Alternatives considered:
      - The same request ID with different content returns a stable error.
      - The guarantee covers restores from a backup that includes the transaction.
      - **`unknown`:** the host has no record, for example a request committed after the restore point. The device may resend the original bytes.
-     - **`forgotten`:** an honest rules v1 host never returns it. A device that receives it keeps the entry. Local deletion is scoped to one device (ADR 0028).
+     - **`forgotten`:** an honest rules v1 host never returns it. A device that receives it keeps the entry. Its meaning is deferred until `forget` is enabled. Local deletion is scoped to one device (ADR 0028).
    - **Limits.**
      - The outbox has a byte limit with a reserve for one composition commit.
      - It does not make remote mode offline-editable.

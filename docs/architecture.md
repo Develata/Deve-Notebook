@@ -6,7 +6,7 @@
 
 ## 1. 产品
 
-自托管的协作 Markdown 笔记本。多个人和多个 AI agent 可以几乎同时编辑同一批文档；默认保留完整历史，删历史只影响本机；设备之间点对点同步，部署以服务器优先。【定 D1–D5】
+自托管的协作 Markdown 笔记本。多个人和多个 AI agent 可以几乎同时编辑同一批文档；默认保留完整历史，删历史只影响本机；设备之间点对点同步，部署以服务器优先。【定 D1–D5、D167】
 
 - 平台：Windows、macOS、Linux、Android 原生客户端；iOS/iPadOS 客户端（Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，见 §9）；服务器部署后可从外网浏览器访问；Docker Compose 部署。【定 D14、D58、D111】
 - 独立项目：Deve 以自己的笔记本为首个消费者。`deve-editor`、`deve-render` 也可以被外部宿主直接链接（§5，ADR 0026）。外部宿主是候选使用方，依赖只从它指向 Deve。【定 D57】
@@ -21,7 +21,7 @@
 5. **协议对等**；服务器是多几项职责的常在线 peer。【定 D5】
 6. **历史只在本机删除，而且只有这一种删法**：一台设备删掉自己存的一篇文档某个版本之前的历史，不改变别的设备存了什么，也不改变任何操作的含义。删过的文档由起点加其后的操作重建。【定 D162、D167，ADR 0028】
 7. **磁盘上出现过的正文不会因投影而丢失**：投影覆盖文件前，未入账的磁盘内容先被保全。【定，来自验收不变量 A1】
-8. **一份命令目录**，UI、CLI、MCP、插件都是它的适配层，适配层不含业务判断。【定 D43 Q1：类型化目录与手写适配器。自动生成留到 Phase 4】
+8. **一份命令目录**。`deve-model` 提供类型化目录，适配器手写【定 D43 Q1】。UI、CLI、MCP、插件都作适配层，不含业务判断【议 L1】。首版 MCP 的八个工具手写映射【定 D150】。
 9. **逻辑与平台无关**，平台壳只做适配；core 是库，可在每台设备上进程内运行。【议】
 10. **投影文件只含正文，逐字节忠实**：发布把文件换到位的那一刻，文件字节等于该 Frontier 的文档正文；不写入机器状态，不做任何规范化（换行、BOM、Unicode 形式、结尾换行都原样保留）。【定 ADR 0022、D129】
 
@@ -105,15 +105,15 @@ deve-editor          平台无关的编辑器模型：文本视图、选区、�
 deve-render          Markdown（comrak 1.4.0，须保持 ADR 0022 的用例数，D127）+ 数学（RaTeX）→ 显示列表；cosmic-text 排版，tiny-skia 光栅
 ```
 
-**独占打开**：一个仓库同一时刻只由一个 **host 进程**打开（redb 5.0.0 默认的 `ExclusiveWriter` 模式在文件上分几段加字节范围锁：Linux 与 macOS 用 `fcntl(F_OFD_SETLK)` 的 OFD 锁，Windows 用 `LockFileEx`；锁冲突映射为 `DatabaseAlreadyOpen`。Linux 上另有一次短暂的 `File::try_lock` 探测，用来识别旧版 redb。若文件系统两种锁都不支持，源码允许无锁打开，所以“同一时刻只有一个 host”只在支持锁的文件系统上成立。OFD 锁归打开的文件描述所有，所以同一进程里再打开、再关闭同一文件，不会像 POSIX 记录锁那样连带释放锁。字节范围锁返回不支持时，才退回 `File::try_lock` 锁整个文件（见其 CHANGELOG 的“File locking changes”，以及源码 `file_backend/range_lock.rs`、`optimized.rs`）。第二个进程打开时返回 `DatabaseAlreadyOpen`，macOS 上由两进程测试 `crates/deve-proto-bench/tests/redb_lock.rs` 验证，Linux 在 B6 主机上复测）。
+**独占打开**：同一仓库同时只有一个写入者。打开前在数据文件上探测 redb 的锁，已被占用报 `StoreLocked`，探测或解锁出错报 `LocksUnsupported`。锁的范围、回退与检查顺序见 [S1 §1](work/2-s1.md#1-files-opening-and-isolation)。
 
 **进程模型**：Phase 2 按每仓库一个 host 验收。Phase 5 每台设备一个进程管全部仓库。进程崩溃时所有仓库一起关闭，已经确认的内容保留。本机连接、窗口进程、仓库开关时机和内存分配仍在研究（[ADR 0029](adr/0029-one-process-per-device.md)，D171）。
 
-host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。【议】启动规则：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。
+host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动方案【议】：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。
 
 原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 
-- **CLI 是 host 的客户端**，用 `deve-protocol` 的客户端会话，没有第二条进入账本的路；只有 `deve recover` 和 `deve check` 在没有 host 时自己打开账本【定 D100，`docs/work/2-p7.md`】。
+- **CLI 是 host 的客户端**，用 `deve-protocol` 的客户端会话，没有第二条进入账本的路；离线时 `deve recover` 打开原库，`deve check` 锁住源文件并打开私有副本（D135）【定 D100，`docs/work/2-p7.md`】。
   - 它自己保存的都在状态根 `~/.deve` 下：设备密钥、各仓库的可信配置、请求日志、被拒绝的请求和草稿。
   - 每个写入先进请求日志再发送。结果不明时重跑同一条命令，会先结清日志里的那个请求，不会重复生效【定 D100、D101】。
   - 根密钥只在 CLI 进程里解锁和签名，不交给 host；不带 `owner` 特性的构建没有这些命令。
@@ -180,7 +180,7 @@ host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通
 - **Android**：NativeActivity + Rust 构建步骤生成的小 dex 输入法桥，`InMemoryDexClassLoader`（API 26+）加载；dex 版本 039 要求 Android 9+，最低 API 与 dex 版本由真机 spike 定。尽量不用 Gradle 打包。真机行为未验证。【定方向 D16】
 - **iOS/iPadOS**：Phase 8 与 Android 同期交付，首版就在本机运行完整引擎，不需要服务器；远程模式按仓库可选。iOS 不允许常驻 host 进程，所以引擎在 App 进程内运行，App 自己就是这个仓库的 host；也不能下载执行本地原生插件。App 被挂起、被杀或设备锁定时，已打开的账本会怎样、占多少内存、重新打开要多久，要先在 iPad 真机上试过，才能依赖它【开】。这项试验和输入探针一起做，在 6a 固定组字接口之前完成。设备密钥：CryptoKit 的 Secure Enclave 接口没有 Ed25519 密钥，而 Op v1 用 Ed25519；密钥存在哪里、备份恢复后怎样，由 iOS 真机 spike 定【开】。【定 D58、D111】
 - **浏览器**：外网浏览器访问是硬需求；客户端形态【开 O2】，见 roadmap。
-- **远程模式**：桌面、Android 与 iOS/iPadOS 可按仓库选择只连服务器、不跑本地 host；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。设备被吊销后，未送出的旧编辑也要等重新授权才能交付【定 ADR 0024，D163】。
+- **远程模式**：桌面、Android 与 iOS/iPadOS 可按仓库选择只连服务器、不跑本地 host；设备密钥仍在本机签名，账号密码只用于登记会话（可读、可提交登记请求，不能写），登记由所有者根密钥批准并核对指纹。设备被吊销后，未送出的旧编辑也要等重新授权才能交付【定 ADR 0024，D38、D163】。
 - **组字协议**：`deve-editor` 定义一套与平台无关的组字语义（组字区间、提交、取消、设置选区、组字期间的远端修改），语义接近 Android `InputConnection`；各平台只写桥接。接口在桌面、浏览器、Android、iPad 的输入探针都完成后才固定。【议】
 
 ## 10. 验收不变量

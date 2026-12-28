@@ -18,7 +18,7 @@ A primary use case is AI agents and humans editing the same notebook at nearly t
 
 - Actor identity and capability scoping are core concerns, not UI features.
 - Until proposal merge is available, the first local MCP writes to `main` by default (D150). The host signs with each agent's own key. The owner can undo changes afterwards. This gives attribution only. A process with shell access under the same OS user can run the CLI as the person.
-- A proposal branch by default remains a proposal for later (L2). One typed catalog in `deve-model` serves hand-written adapters. Generation is Phase 4 work (D43 Q1).
+- A proposal branch by default remains a proposal for later (L2). One typed catalog in `deve-model` serves hand-written adapters. Phase 4 decides whether to generate them (D43 Q1). The [local MCP](../work/4-mcp.md) maps its eight tools by hand (D150).
 - The AI chat plugin is an extension delivered after the core and agent surfaces (`docs/roadmap.md` Phase 9).
 
 ## References

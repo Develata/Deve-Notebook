@@ -1,6 +1,6 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Op v1 is frozen as rules version 1 (ADR 0025, D42).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history by default and peer-to-peer sync. Op v1 is frozen as rules version 1 (ADR 0025, D42). See the [roadmap](docs/roadmap.md#原则) before integrating a phase.
 
 ## Read first
 
