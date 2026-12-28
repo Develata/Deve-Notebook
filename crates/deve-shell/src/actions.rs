@@ -165,7 +165,7 @@ impl Actions {
         self.trash = None;
         self.expires = None;
     }
-    fn busy(&self, node: Id) -> bool {
+    pub(super) fn busy(&self, node: Id) -> bool {
         self.pending
             .iter()
             .any(|(_, p)| p.cmd.target() == Some(node))
@@ -594,7 +594,7 @@ impl Shell {
             }
         }
     }
-    fn begin_name(&mut self, kind: Option<NodeKind>) {
+    pub(super) fn begin_name(&mut self, kind: Option<NodeKind>) {
         self.actions.end_offer();
         self.actions.cancel_destination();
         let chosen = self.side.chosen.unwrap_or(Id::ROOT);

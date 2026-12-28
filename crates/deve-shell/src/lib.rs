@@ -1,8 +1,10 @@
 //! One window, a tree and document tabs. The application owns time and presentation.
 #![forbid(unsafe_code)]
 mod commands;
+pub use commands::Command;
 use commands::send;
-pub use commands::{Command, MENU, MenuAction, MenuItem};
+mod catalogue;
+pub use catalogue::{MENU, MenuAction, MenuItem, Scope};
 pub use deve_editor::{Direction, Motion, Unit};
 mod field;
 mod ime;
@@ -53,6 +55,8 @@ pub enum Event {
     Wheel(f32, f32, f32),
     /// Window shortcut.
     Key(KeyPress),
+    /// Catalogue identity, revalidated on receipt.
+    Invoke(MenuAction),
     /// Change the presentation of this opening.
     Mode(Mode),
     /// Press at a window point with click count and shift state.
@@ -246,6 +250,11 @@ impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if let Event::Invoke(action) = event {
+            self.invoke(action);
+            self.sync_ui();
+            return;
+        }
         if matches!(
             event,
             Event::Key(_)
@@ -380,23 +389,6 @@ impl Shell {
             return e.enabled(c);
         }
         self.focus.is_none() && self.active.enabled(c)
-    }
-    /// Validation and action dispatch use the same availability.
-    pub fn menu(&self, index: usize) -> Option<Event> {
-        if matches!(MENU.get(index)?.3, MenuAction::Close) {
-            return Some(if self.doc == Id::ROOT {
-                Event::Close
-            } else {
-                Event::Key(KeyPress::Close)
-            });
-        }
-        if let MenuAction::Edit(c) = MENU.get(index)?.3 {
-            return self.enabled(c).then_some(Event::Command(c));
-        }
-        if self.naming() && !matches!(MENU.get(index)?.3, MenuAction::Quit) {
-            return None;
-        }
-        self.active.menu(index)
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
@@ -748,7 +740,9 @@ impl Opening {
                 self.panel.resize(w, h, s);
                 Scroll::Keep
             }
-            Event::Key(_) | Event::Middle(..) | Event::CommandPress(..) => return,
+            Event::Invoke(_) | Event::Key(_) | Event::Middle(..) | Event::CommandPress(..) => {
+                return;
+            }
             Event::Wheel(_, _, y) => Scroll::By(Delta::new(0., y).unwrap_or_default()),
             Event::Scroll(x, y) => {
                 let Some(delta) = Delta::new(x, y) else {

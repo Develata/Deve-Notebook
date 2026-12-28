@@ -43,6 +43,11 @@
 "status.draft_unknown" = "Not saved. Your text is in a local draft."
 
 # The application menu and commands. Key bindings are displayed separately.
+"command.unavailable" = "This command is unavailable here."
+"command.choose" = "Select an item in Files first."
+"command.end_offer" = "Dismiss Offer"
+"command.clear" = "Dismiss Message"
+"command.created" = "Open Created Document"
 "menu.app" = "Deve"
 "menu.file" = "File"
 "menu.edit" = "Edit"

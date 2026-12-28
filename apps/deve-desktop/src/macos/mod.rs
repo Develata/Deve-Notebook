@@ -4,7 +4,7 @@ mod fonts;
 mod input;
 #[cfg(any(feature = "trace", feature = "testkit"))]
 mod trace;
-use deve_shell::{Call, KeyPress, Lang, Locale, Platform};
+use deve_shell::{Call, Lang, Locale, Platform};
 fn compare(a: &str, b: &str) -> std::cmp::Ordering {
     NSString::from_str(a)
         .localizedStandardCompare(&NSString::from_str(b))
@@ -155,7 +155,7 @@ define_class!(
             let id=item.tag() as usize;
             let event=self.ivars().borrow().as_ref().and_then(|s|s.shell.menu(id));
             if let Some(event)=event{
-                match MENU[id].3{
+                match MENU[id].action{
                     MenuAction::Quit=>{NSApplication::sharedApplication(self.mtm()).terminate(None);}
                     MenuAction::Close if matches!(event,Event::Close)=>self.request(false),
                     _=>self.drive(Some(event))
@@ -213,7 +213,9 @@ define_class!(
     unsafe impl NSMenuItemValidation for View{
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self,item:&NSMenuItem)->bool{
-            self.ivars().borrow().as_ref().is_some_and(|s|s.shell.menu(item.tag() as usize).is_some())
+            let i=item.tag() as usize;
+            let validation=self.ivars().borrow().as_ref().and_then(|s|Some(((MENU.get(i)?.title)(s.shell.language()),s.shell.menu(i).is_some())));
+            validation.is_some_and(|(title,enabled)|{item.setTitle(&NSString::from_str(title));enabled})
         }
     }
 
@@ -249,49 +251,57 @@ define_class!(
 
 impl View {
     fn bound(&self, event: &NSEvent) -> bool {
-        use KeyPress::*;
-        let (nav, name, marked) = {
+        let flags = event.modifierFlags();
+        let mut chord = String::new();
+        for (modifier, symbol) in [
+            (NSEventModifierFlags::Control, '⌃'),
+            (NSEventModifierFlags::Option, '⌥'),
+            (NSEventModifierFlags::Shift, '⇧'),
+            (NSEventModifierFlags::Command, '⌘'),
+        ] {
+            if flags.contains(modifier) {
+                chord.push(symbol)
+            }
+        }
+        let chars = event
+            .charactersIgnoringModifiers()
+            .map(|s| s.to_string().to_uppercase())
+            .unwrap_or_default();
+        chord.push_str(match event.keyCode() {
+            53 => "Esc",
+            48 => "⇥",
+            36 | 76 => "↵",
+            51 => "⌫",
+            125 => "↓",
+            126 => "↑",
+            123 => "←",
+            124 => "→",
+            1 if chars.is_empty() => "S",
+            _ => &chars,
+        });
+        let input = {
             let state = self.ivars().borrow();
             let Some(s) = state.as_ref() else {
                 return false;
             };
-            (
-                s.shell.navigating(),
-                s.shell.naming(),
-                s.shell.marked_text(),
-            )
-        };
-        if marked {
-            return false;
-        }
-        let flags = event.modifierFlags();
-        let shift = flags.contains(NSEventModifierFlags::Shift);
-        let cmd = flags.contains(NSEventModifierFlags::Command);
-        let ctrl = flags.contains(NSEventModifierFlags::Control);
-        let key = match event.keyCode() {
-            53 => Escape,
-            1 if ctrl && cmd => Sidebar,
-            48 if ctrl => Cycle(shift),
-            48 => Tab(shift),
-            36 | 76 if nav && cmd => Open(true),
-            36 | 76 if nav || name => Enter,
-            51 if nav && cmd => Delete,
-            125 if nav && cmd => Open(false),
-            125 if nav => Down,
-            126 if nav => Up,
-            123 if nav => Left,
-            124 if nav => Right,
-            _ => {
-                if nav && !cmd && !ctrl && event.characters().is_some_and(|s| !s.is_empty()) {
-                    self.drive(Some(Event::Insert(String::new())));
+            if s.shell.marked_text() {
+                return false;
+            }
+            if let Some(input) = s.shell.binding(&chord, event.isARepeat()) {
+                input
+            } else if s.shell.navigating() {
+                if chars.is_empty()
+                    || flags
+                        .intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control)
+                {
+                    return true;
                 }
-                return nav;
+                Event::Insert(String::new())
+            } else {
+                return false;
             }
         };
-        if event.isARepeat() && !matches!(key, Up | Down | Left | Right) {
-            return true;
-        }
-        self.drive(Some(Event::Key(key)));
+        self.drive(Some(input));
         true
     }
     fn request(&self, quit: bool) {
@@ -711,7 +721,7 @@ impl Application {
     /// Validate and perform a menu item in a hidden window.
     pub fn perform(&self, action: MenuAction) -> bool {
         assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
-        let Some(i) = MENU.iter().position(|e| e.3 == action) else {
+        let Some(i) = MENU.iter().position(|e| e.action == action) else {
             return false;
         };
         for n in 0..self.bar.numberOfItems() {

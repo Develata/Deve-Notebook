@@ -43,6 +43,11 @@
 "status.draft_unknown" = "尚未保存。文字留在本地草稿中。"
 
 # 应用菜单和命令。快捷键另行显示。
+"command.unavailable" = "当前无法执行此命令。"
+"command.choose" = "请先选择文件或文件夹。"
+"command.end_offer" = "关闭操作提示"
+"command.clear" = "关闭消息"
+"command.created" = "打开新建的文档"
 "menu.app" = "Deve"
 "menu.file" = "文件"
 "menu.edit" = "编辑"

@@ -178,7 +178,7 @@ impl Shell {
         self.active.panel.outside = action.is_some();
         self.active.refresh(Scroll::Keep, false);
     }
-    fn activate(&mut self, a: Action) {
+    pub(super) fn activate(&mut self, a: Action) {
         if !matches!(a, Action::Root | Action::Dismiss)
             && !matches!(a,Action::Row(id) if self.side.folder(id)&&self.restoring())
         {
@@ -208,7 +208,7 @@ impl Shell {
             other => self.action(other),
         }
     }
-    fn key(&mut self, k: KeyPress) {
+    pub(super) fn key(&mut self, k: KeyPress) {
         match k {
             KeyPress::Sidebar => self.activate(Action::Sidebar),
             KeyPress::Cycle(back) => self.cycle(back),
@@ -248,7 +248,7 @@ impl Shell {
             }
             KeyPress::Enter => {
                 if let Some(a) = self.focus {
-                    self.activate(a)
+                    self.press_control(a)
                 }
             }
             _ if self.side.visible => {
@@ -295,7 +295,7 @@ impl Shell {
             Event::Release if self.held.is_some() => {
                 let a = self.held.take().unwrap();
                 if !matches!(a,Action::Row(id) if !self.side.live(id)) {
-                    self.activate(a);
+                    self.press_control(a);
                 }
                 self.tabs.command_click = false;
             }
