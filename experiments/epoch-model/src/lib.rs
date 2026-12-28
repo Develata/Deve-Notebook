@@ -5,6 +5,7 @@ pub mod epoch;
 pub mod judge;
 pub mod replay;
 pub mod scenario;
+pub mod writer;
 
 use std::collections::BTreeMap;
 pub type Id = usize;
