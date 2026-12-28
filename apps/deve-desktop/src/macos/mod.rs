@@ -2,6 +2,7 @@
 mod access;
 mod client;
 mod desktop;
+mod drop;
 mod inventory;
 use desktop::Desktop;
 use std::rc::{Rc, Weak};
@@ -248,6 +249,14 @@ define_class!(
         }
         #[unsafe(method(deveContrast:))]
         fn contrast(&self,_:&NSNotification){self.appearance_changed();}
+        #[unsafe(method(draggingEntered:))]
+        fn entered(&self,sender:&AnyObject)->NSDragOperation{self.drag_operation(sender)}
+        #[unsafe(method(draggingUpdated:))]
+        fn updated(&self,sender:&AnyObject)->NSDragOperation{self.drag_operation(sender)}
+        #[unsafe(method(performDragOperation:))]
+        fn dropped(&self,sender:&AnyObject)->bool{
+            self.folder_from(sender).is_some_and(|p|self.desktop().is_some_and(|d|d.folder(self,p)))
+        }
         #[unsafe(method(mouseMoved:))]
         fn moved(&self,event:&NSEvent){self.hover(event);}
         #[unsafe(method(flagsChanged:))]

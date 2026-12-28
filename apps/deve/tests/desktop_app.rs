@@ -63,6 +63,10 @@ mod cases {
                 desktop_remote_image();
                 Ok(())
             }),
+            Trial::test("desktop_drop", || {
+                desktop_drop();
+                Ok(())
+            }),
             Trial::test("desktop_drafts", || {
                 desktop_drafts();
                 Ok(())
@@ -901,6 +905,22 @@ mod cases {
         });
         assert!(!visible(&dest));
         close(app)
+    }
+    fn desktop_drop() {
+        let (f, p, doc, _) = page();
+        let other = Fixture::of_another_repository();
+        configure(&f, &other.store, &other.repo.0);
+        let app = start(options(&f, &p, doc), &Rc::default());
+        let file = f.base.path().join("not a folder.md");
+        fs::write(&file, "text").unwrap();
+        assert_eq!(app.drop_path(&file), [false; 3]);
+        assert_eq!(app.drop_path(&f.store), [true; 3]);
+        assert_eq!(app.windows().len(), 1);
+        assert_eq!(app.drop_path(&other.store), [true; 3]);
+        until(&app, || app.windows().len() == 2 && app.inventoried());
+        assert_eq!(body(&app), "中文");
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|w| w.1));
     }
     fn desktop_link() {
         let (f, p, doc, _) = page_with("中文\n\n[Example](https://example.org)");

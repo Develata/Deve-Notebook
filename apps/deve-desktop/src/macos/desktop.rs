@@ -241,6 +241,8 @@ impl Desktop {
         window.setContentMinSize(NSSize::new(640., 400.));
         window.setContentView(Some(&view));
         view.setWantsLayer(true);
+        // SAFETY: immutable system pasteboard type.
+        view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
 
         view.ivars().replace(Some(State {
             ax: access::Access::new(&view),
@@ -670,6 +672,23 @@ impl Desktop {
         }
         self.snapshot(false)
     }
+    pub(super) fn folder(self: &Rc<Self>, v: &View, path: PathBuf) -> bool {
+        let Some(id) = v
+            .ivars()
+            .borrow()
+            .as_ref()
+            .filter(|s| !s.done && !s.quitting)
+            .map(|s| s.id)
+        else {
+            return false;
+        };
+        if self.quitting.get() || !path.is_dir() {
+            return false;
+        }
+        self.choose(v, id, path, None);
+        self.snapshot(false);
+        true
+    }
     fn choose(self: &Rc<Self>, v: &View, id: u64, p: PathBuf, expected: Option<RepoId>) {
         let found = self.network.borrow().as_ref().unwrap().identify(&p);
         let mut conflict = None;
@@ -693,7 +712,10 @@ impl Desktop {
             };
             if ok {
                 self.remember(repo, &path);
-                self.remove(id);
+                // A live repository must go through the normal leave gate.
+                if self.live().iter().any(|w| w.id == id && w.repo.is_none()) {
+                    self.remove(id);
+                }
                 return;
             }
         }
