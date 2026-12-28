@@ -232,6 +232,9 @@ impl Actions {
             p.waived = true;
         }
     }
+    pub(super) fn asking(&self) -> bool {
+        self.notices.front().is_some_and(|n| n.asking)
+    }
     pub(super) fn confirm_quit(&mut self) {
         if self
             .notices

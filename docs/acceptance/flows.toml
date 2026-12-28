@@ -8874,11 +8874,11 @@ tests = [{ binary = "deve::desktop_app", test = "desktop_drop" }]
 
 [[flows]]
 id = "desktop_accessibility"
-outcome = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
+outcome = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer."
 surface = "desktop"
 due = "6b-8"
 spec = "docs/work/6b-platform.md#Rows"
-quote = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could."
+quote = "The accessibility interface reads the text, the selection and each control, can press every button, and changes only what a key could. Only controls in the active layer answer."
 covers = ["desktop_accessibility"]
 state = "required"
 lane = "macos"

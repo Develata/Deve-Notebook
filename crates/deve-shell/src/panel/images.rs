@@ -326,16 +326,18 @@ impl Shell {
     pub fn image_request(&mut self) -> Option<ImageRequest> {
         self.active.panel.images.request.take()
     }
-    pub(crate) fn image_click(&mut self, now: u64, id: u64) {
-        let index = (id & SLOT_MASK) as usize;
+    pub(crate) fn image_click(&mut self, id: u64) {
         let p = &self.active.panel;
+        let index = (id & SLOT_MASK) as usize;
         if let Some(b) = p.images.buttons.iter().flatten().nth(index)
             && control_id(IMAGE, b.generation, index).0 == id
-            && p.image_at(b.rect.x + 4., b.rect.y + 4.).as_ref() == Some(b)
+            && !p.layers[b.layer].dirty
+            && p.layers[b.layer].generation == b.generation
+            && p.layers[b.layer].frame.is_some()
+            && (!self.side.visible || b.rect.x >= 264.)
+            && !p.inside(b.rect.x, b.rect.y)
         {
-            let (x, y) = (b.rect.x + 4., b.rect.y + 4.);
-            self.handle(now, Event::Press(x, y, 1, false));
-            self.handle(now, Event::LinkUp(x, y, false));
+            self.request_image(b.clone());
         }
     }
     pub(crate) fn image_event(&mut self, e: &Event) -> bool {
@@ -362,8 +364,14 @@ impl Shell {
         }
         if let Some(b) = p.images.down.take()
             && Some(&b) == button.as_ref()
-            && p.images.pending.is_none()
         {
+            self.request_image(b);
+        }
+        true
+    }
+    fn request_image(&mut self, b: Button) {
+        let p = &mut self.active.panel;
+        if p.images.pending.is_none() {
             let (send, recv) = mpsc::channel();
             p.images.pending = Some((b.id, recv));
             p.images.request = Some(ImageRequest {
@@ -374,7 +382,6 @@ impl Shell {
             p.damage(PanelId::Body);
             p.damage(PanelId::Right);
         }
-        true
     }
     pub(crate) fn poll_image(&mut self) {
         let p = &mut self.active.panel;

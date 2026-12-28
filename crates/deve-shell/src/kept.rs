@@ -74,6 +74,9 @@ impl Drawer {
         self.copying = Some((ticket.clone(), hit));
         *slot = Some(Effect::Write(ticket, text));
     }
+    pub(super) fn asking(&self) -> bool {
+        self.question.is_some()
+    }
     pub fn present(&mut self) {
         self.shown.clone_from(&self.current)
     }
@@ -790,7 +793,7 @@ impl Shell {
             printable(&text.chars().take(48).collect::<String>())
         ))
     }
-    fn kept_press(&mut self, i: usize) {
+    pub(super) fn kept_press(&mut self, i: usize) {
         let d = &mut self.kept;
         let question = d.question.take();
         d.layout = None;
@@ -1128,6 +1131,55 @@ pub(super) fn history(s: &mut Shell, seed: u32) {
     s.drawer(false);
 }
 
+#[test]
+fn ax_palette_owns_covered_rows() {
+    fixture::window(|s| {
+        s.handle(0, Event::Resize(760., 560., 1.));
+        s.handle(0, Event::Invoke(MenuAction::Palette(true)));
+        for id in [PanelId::Sidebar, PanelId::Picker] {
+            fixture::present(s, id);
+        }
+        let tree = s.accessibility();
+        let mut count = 0;
+        for (id, n) in &tree.nodes {
+            if n.role() != Role::TreeItem {
+                continue;
+            }
+            count += 1;
+            s.accessible_action(
+                1,
+                accesskit::ActionRequest {
+                    action: accesskit::Action::Click,
+                    target_tree: accesskit::TreeId::ROOT,
+                    target_node: *id,
+                    data: None,
+                },
+            );
+            assert!(s.picker.is_some());
+            assert!(!n.supports_action(accesskit::Action::Click));
+        }
+        assert!(count > 0);
+        s.handle(2, Event::Insert("toggle-sidebar".into()));
+        fixture::present(s, PanelId::Picker);
+        let tree = s.accessibility();
+        let (id, _) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some("Toggle Sidebar") && n.role() == Role::ListBoxOption)
+            .unwrap();
+        let visible = s.side.visible;
+        s.accessible_action(
+            2,
+            accesskit::ActionRequest {
+                action: accesskit::Action::Click,
+                target_tree: accesskit::TreeId::ROOT,
+                target_node: *id,
+                data: None,
+            },
+        );
+        assert_ne!(s.side.visible, visible);
+    })
+}
 #[test]
 fn ax_copy_names_its_text() {
     fixture::window(|s| {

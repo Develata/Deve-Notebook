@@ -205,6 +205,10 @@ impl Shell {
             Event::Insert(_) | Event::Key(_) | Event::Command(_) => return true,
             _ => return false,
         };
+        self.choose_page(i);
+        true
+    }
+    pub(super) fn choose_page(&mut self, i: usize) {
         self.page.focus = i;
         self.page.request = if i == 0 {
             Some(DesktopAction::Folder)
@@ -214,7 +218,6 @@ impl Shell {
                 .get(i - 1)
                 .map(|(p, id)| DesktopAction::Recent(p.clone(), *id))
         };
-        true
     }
 }
 

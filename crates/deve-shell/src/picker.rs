@@ -162,6 +162,14 @@ impl Shell {
             _ => Err(msg::problem::item_missing(self.language()).into()),
         }
     }
+    pub(super) fn choose_result(&mut self, i: usize) {
+        if let Some(p) = &mut self.picker
+            && p.entry.field.field.marked().is_none()
+        {
+            p.index = i;
+            self.choose(false);
+        }
+    }
     fn choose(&mut self, new: bool) {
         let Some(p) = &self.picker else { return };
         let Some(&c) = p.rows.get(p.index) else {

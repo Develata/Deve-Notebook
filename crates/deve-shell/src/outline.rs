@@ -87,7 +87,7 @@ impl Shell {
         self.hide_outline();
         self.active.refresh(Scroll::Keep, false);
     }
-    fn go_heading(&mut self, i: usize) {
+    pub(super) fn go_heading(&mut self, i: usize) {
         if !self.finish_name(false) {
             return;
         }

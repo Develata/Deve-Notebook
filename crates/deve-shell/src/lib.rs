@@ -653,16 +653,76 @@ impl Shell {
     pub fn offset(&self) -> Option<(f32, f32)> {
         self.active.offset()
     }
+    // The same modal boundary governs publication and late delivery.
+    fn reachable(&self, action: Action) -> bool {
+        if self.picker.is_some() {
+            return matches!(action, Action::Field | Action::Result(_));
+        }
+        if self.actions.edit.is_some() {
+            return action == Action::Field;
+        }
+        if self.kept.asking() || self.active.retry {
+            return matches!(action, Action::Line(_));
+        }
+        if self.actions.asking() || self.active.confirming() {
+            return matches!(action, Action::Dismiss | Action::Cancel);
+        }
+        if self.page.start {
+            return matches!(action, Action::Line(_) | Action::Page(_));
+        }
+        true
+    }
+    fn accessible_document(&self) -> bool {
+        self.reachable(Action::Label)
+            && self.focus.is_none()
+            && !self.outline.focus
+            && !self.kept.open
+            && !self.active.composing()
+    }
+    fn accessible_press(&mut self, action: Action) {
+        match action {
+            Action::Label | Action::Field => return,
+            Action::Line(i) => {
+                self.kept.focus = Some(i);
+                self.kept_press(i);
+            }
+            Action::Page(i) => self.choose_page(i),
+            Action::Result(i) => self.choose_result(i),
+            Action::Pin => self.invoke(MenuAction::Pin),
+            Action::Heading(i) => self.go_heading(i),
+            Action::Mark(_) => self.show_outline(true),
+            _ => {
+                self.focus_control(Some(action));
+                self.press_control(action);
+            }
+        }
+        self.sync_ui();
+    }
     /// A window, its visible lines and its status.
     pub fn accessibility(&mut self) -> TreeUpdate {
         let mut tree = self.active.accessibility();
         for (id, node) in &mut tree.nodes {
             if id.0 >= panel::WIDGET
                 && let Some(w) = self.active.panel.widget(id.0)
-                && let Action::Line(index) = w.action
-                && let Some(subject) = self.subject(index)
             {
-                node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
+                if let Action::Line(index) = w.action
+                    && let Some(subject) = self.subject(index)
+                {
+                    node.set_label(format!("{} · {subject}", node.label().unwrap_or_default()));
+                }
+                if w.disabled || !self.reachable(w.action) {
+                    node.set_disabled();
+                    node.clear_actions();
+                }
+            } else if node.role() == Role::MultilineTextInput && !self.accessible_document() {
+                node.set_read_only();
+                node.set_disabled();
+                node.clear_actions();
+            } else if node.role() == Role::Button
+                && (!self.reachable(Action::Label) || self.kept.open)
+            {
+                node.set_disabled();
+                node.clear_actions();
             }
         }
         tree
@@ -673,32 +733,32 @@ impl Shell {
         if request.target_tree != accesskit::TreeId::ROOT {
             return;
         }
+        self.active.now = now;
         match (request.action, request.target_node.0, request.data) {
             (A::Click, id, _) if (panel::images::IMAGE..panel::WIDGET - 1).contains(&id) => {
-                self.image_click(now, id)
+                if self.reachable(Action::Label) && !self.kept.open {
+                    self.image_click(id)
+                }
             }
             (A::Click, id, _) if id >= panel::WIDGET => {
                 let p = &self.active.panel;
                 let Some(w) = p.widget(id) else {
                     return;
                 };
-                if w.disabled || w.action == Action::Label || p.layers[w.layer() as usize].dirty {
+                if w.disabled || !self.reachable(w.action) || p.layers[w.layer() as usize].dirty {
                     return;
                 }
-                let r = w.rect;
-                self.handle(
-                    now,
-                    Event::Press(r.x + r.width / 2., r.y + r.height / 2., 1, false),
-                );
-                self.handle(now, Event::Release);
+                self.accessible_press(w.action);
             }
             (A::SetValue, id, Some(D::Value(text)))
                 if id >= panel::WIDGET
-                    && self
-                        .active
-                        .panel
-                        .widget(id)
-                        .is_some_and(|w| w.action == Action::Field && !w.disabled)
+                    && self.active.panel.widget(id).is_some_and(|w| {
+                        w.action == Action::Field
+                            && !w.disabled
+                            && self.reachable(w.action)
+                            && !self.active.panel.layers[w.layer() as usize].dirty
+                    })
+                    && !self.marked_text()
                     && (self.actions.edit.is_some() || self.picker.is_some()) =>
             {
                 self.handle(now, Event::Command(Command::SelectAll));
@@ -706,11 +766,7 @@ impl Shell {
             }
             (A::SetValue, 1, Some(D::Value(text)))
                 if self.active.gate().is_ok()
-                    && self.focus.is_none()
-                    && !self.kept.open
-                    && self.picker.is_none()
-                    && self.actions.edit.is_none()
-                    && !self.active.composing()
+                    && self.accessible_document()
                     && !text.is_empty()
                     && self
                         .active

@@ -93,7 +93,7 @@ impl Panel {
             if matches!(w.role, Role::TreeItem | Role::Tab | Role::ListBoxOption) {
                 n.set_selected(w.selected)
             }
-            if w.action != Action::Label {
+            if !matches!(w.action, Action::Label | Action::Field) {
                 n.add_action(accesskit::Action::Click)
             }
             if !w.hint.is_empty() {
