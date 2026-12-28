@@ -15,6 +15,7 @@ mod stream;
 /// Disposable comparison storage.
 pub mod sync {
     pub mod scratch;
+    mod intake;
     #[cfg(all(test, feature = "testkit"))]
     mod harness;
 }

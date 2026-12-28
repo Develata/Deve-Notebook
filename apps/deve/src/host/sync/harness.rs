@@ -30,6 +30,55 @@ mod common;
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
 
+#[test]
+fn consumed_prefix_publishes_only_admissions() {
+    use crate::host::engine::turns::Attempt;
+    use deve_ledger::store::{DeliverySliceLimits, PeerFrame, Pending};
+    run(async {
+        let host = Host::new(&[]);
+        let peer = Arc::new(Attempt::default());
+        let mut tip = host.worker.tip.clone();
+        let world = support::World::build();
+        let wires = ["c0", "g1", "g1"].map(|name| {
+            let x = world.get(name);
+            deve_ledger::encode_frame(&x.body, &x.signature)
+        });
+        let mut page = super::intake::Intake::new(9, vec![1, 4, 8]);
+        for (i, advanced) in [false, true, false].into_iter().enumerate() {
+            let data = wires.clone();
+            page = host
+                .worker
+                .queue
+                .visit(&peer, true, move |engine| {
+                    let input = data.each_ref().map(|wire| PeerFrame {
+                        wire,
+                        received: None,
+                    });
+                    page.slice(
+                        engine,
+                        &input[page.consumed..],
+                        Pending::default(),
+                        DeliverySliceLimits {
+                            frames: 1,
+                            ..Default::default()
+                        },
+                    )?
+                    .unwrap();
+                    Ok(page)
+                })
+                .await
+                .unwrap();
+            assert_eq!(page.consumed, i + 1);
+            assert_eq!(tip.has_changed().unwrap(), advanced);
+            tip.borrow_and_update();
+        }
+        assert!(page.complete());
+        assert_eq!(page.withheld.0, [2, 0]);
+        assert_eq!(*tip.borrow(), 1);
+        host.close();
+    });
+}
+
 fn run(f: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
