@@ -14,7 +14,7 @@ use deve_protocol::{
     limits::HostLimits,
 };
 
-async fn connect(f: &Fixture) -> Peer {
+pub(super) async fn connect(f: &Fixture) -> Peer {
     let sock = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
     let mut client = Client::connect(sock, &HostLimits::default(), f.repo, f.instance())
         .await

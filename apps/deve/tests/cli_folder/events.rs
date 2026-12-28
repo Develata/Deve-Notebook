@@ -67,15 +67,19 @@ fn real_event_updates_an_idle_host_without_a_scan_request() {
     let host = root(&f);
     scan(&f);
     assert!(status(&f).contains("watcher: true"));
-    fs::write(notes(&f).join("a.md"), "file was saved").unwrap();
-    // An actual product event must complete before the first periodic scan.
-    let until = Instant::now() + WAIT;
-    for _ in 0..256 {
-        if text(&f, "/a.md") == "file was saved" {
-            break;
-        }
-        assert!(Instant::now() < until, "{}", status(&f));
-    }
+    // The CLI can finish 256 checkouts before the quiet interval ends.
+    // Subscribe before the save. WAIT is shorter than a periodic scan.
+    common::async_test_within(WAIT, async {
+        use deve_model::{NodeId, wire::Scope};
+        let mut peer = super::ipc::connect(&f).await;
+        let docs = common::writes::listing(&mut peer, NodeId::ROOT).await;
+        assert_eq!(docs.len(), 1);
+        let mut reader = common::streams::Follower::open(peer, Scope::Doc(docs[0].2)).await;
+        assert_eq!(reader.held.string(), "begin\nend\n");
+        fs::write(notes(&f).join("a.md"), "file was saved").unwrap();
+        reader.commit().await;
+        assert_eq!(reader.held.string(), "file was saved");
+    });
     both(&f, "a.md", "file was saved");
     stop(host);
     let host = root(&f);
