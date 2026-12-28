@@ -221,13 +221,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             }
             let auth = self.auth.clone();
             let deadline = self.deadline;
+            let runtime = tokio::runtime::Handle::current();
             let peer = self.peer.ok_or(Abort::Protocol)?;
             let shown = self.shown.clone();
             self.worker
                 .queue
                 .visit(&self.place.attempt, false, move |engine| {
                     let _ticket = ticket;
-                    if Instant::now() >= deadline {
+                    let expired = {
+                        let _clock = runtime.enter();
+                        Instant::now() >= deadline
+                    };
+                    if expired {
                         return Ok(Err(Abort::Timeout));
                     }
                     if auth.inspect(|r, t| r.trust(peer, &shown, t) == Trust::Stranger) {

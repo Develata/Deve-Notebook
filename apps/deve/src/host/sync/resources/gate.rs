@@ -24,6 +24,8 @@ pub(in crate::host) struct Authority {
 struct Published {
     rights: Rights,
     blocked_at: Option<u64>,
+    tried: std::collections::BTreeSet<deve_model::OpId>,
+    awaiting_grant: bool,
     sessions: Vec<(SignerKey, Weak<Attempt>)>,
 }
 pub(in crate::host) struct Lease {
@@ -42,6 +44,8 @@ impl Authority {
             state: Mutex::new(Published {
                 rights: Rights::default(),
                 blocked_at: None,
+                tried: Default::default(),
+                awaiting_grant: false,
                 sessions: Vec::new(),
             }),
         }
@@ -75,6 +79,9 @@ impl Authority {
     }
     fn retire(&self, state: &mut Published) {
         let now = (self.clock)();
+        if !state.tried.is_empty() && state.rights.live_ids(self.me, now).next().is_none() {
+            state.awaiting_grant = true;
+        }
         state.sessions.retain(|(key, attempt)| {
             let Some(a) = attempt.upgrade() else {
                 return false;
@@ -85,6 +92,24 @@ impl Authority {
             !a.cancelled()
         });
         self.changes.send_replace(());
+    }
+    // Keep attempt history only. A dial still needs a fresh ledger verdict.
+    pub(in crate::host) fn begin_dial(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let now = (self.clock)();
+        let grants: Vec<_> = state.rights.live_ids(self.me, now).collect();
+        if grants.is_empty() && !state.tried.is_empty() {
+            state.awaiting_grant = true
+        }
+        if state.rights.unavailable
+            || state.rights.pending.bytes >= RESERVE
+            || (state.awaiting_grant && grants.iter().all(|id| state.tried.contains(id)))
+        {
+            return false;
+        }
+        state.awaiting_grant = false;
+        state.tried.extend(grants);
+        true
     }
     pub(super) fn inspect<T>(&self, f: impl FnOnce(&Rights, Option<u64>) -> T) -> T {
         let state = self.state.lock().unwrap();
@@ -130,14 +155,17 @@ impl Attempt {
             return Ok(action());
         };
         let auth = &lease.authority;
-        auth.inspect(|rights, now| {
-            if self.cancelled() || rights.verdict(auth.me, lease.peer, now) != Verdict::Yes {
-                self.cancel();
-                Err(Abort::Authority)
-            } else {
-                Ok(action())
-            }
-        })
+        let mut state = auth.state.lock().unwrap();
+        let verdict = state.rights.verdict(auth.me, lease.peer, (auth.clock)());
+        if verdict == Verdict::NoLocalGrant {
+            state.awaiting_grant = true
+        }
+        if self.cancelled() || verdict != Verdict::Yes {
+            self.cancel();
+            Err(Abort::Authority)
+        } else {
+            Ok(action())
+        }
     }
     // Split an Open page at a root original. The reserve can never
     // be used by the next ordinary slot in this visit.

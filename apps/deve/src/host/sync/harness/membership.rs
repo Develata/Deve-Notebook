@@ -360,17 +360,112 @@ fn clock_renewal_and_idle() {
         let (_, replacement) = grant(me, 3, 45);
         a.append(replacement).await;
         a.append(revoke(id, id).1).await;
+        assert!(auth.begin_dial());
         now.store(43, Ordering::Release);
         assert!(attempt.allowed(|| ()).is_ok());
         now.store(45, Ordering::Release);
         assert!(attempt.allowed(|| ()).is_err());
         now.store(42, Ordering::Release);
         assert!(attempt.allowed(|| ()).is_err());
+        assert!(!auth.begin_dial());
+        a.append(grant(me, 4, 0).1).await;
+        assert!(auth.begin_dial());
         drop(session);
         a.close();
         b.close()
     })
 }
+#[test]
+fn root_deadline_and_idle_loss() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    run(async {
+        for stall in [true, false] {
+            let now = Arc::new(AtomicU64::new(42));
+            let tick = now.clone();
+            let a = Host::timed(
+                &[],
+                None,
+                None,
+                None,
+                Default::default(),
+                Arc::new(move || Some(tick.load(Ordering::Acquire))),
+            );
+            let b = Host::new(&[]);
+            let ka = device(&a);
+            let kb = device(&b);
+            let (id, g) = grant(kb.public_key(), 100, 50);
+            a.append(grant(ka.public_key(), 101, 0).1).await;
+            b.append(g).await;
+            {
+                let [x, y] = Link::pair();
+                let gate = y.1.clone();
+                let blocked = std::cell::Cell::new(false);
+                let stop = |_: bool, m: &Msg| {
+                    if stall && matches!(m, Msg::RootPart { .. }) {
+                        gate.set(0, false);
+                        blocked.set(true)
+                    }
+                    true
+                };
+                let done = Rc::new(std::cell::Cell::new(0u8));
+                let status = done.clone();
+                let mut dial = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
+                    &a.worker,
+                    x,
+                    Contact {
+                        key: &ka,
+                        expected: Some(kb.public_key()),
+                        channel: Channel::Direct([1; 32]),
+                        trace: &|_, _| true
+                    },
+                    a.retry.clone(),
+                    move |out, p| if p.covered.is_some() {
+                        status.set(status.get() | 1 << u8::from(out))
+                    }
+                ));
+                let mut listen = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
+                    &b.worker,
+                    y,
+                    Contact {
+                        key: &kb,
+                        expected: None,
+                        channel: Channel::Direct([1; 32]),
+                        trace: &stop
+                    },
+                    b.retry.clone(),
+                    |_, _| {}
+                ));
+                let mut polls = 0;
+                poll_fn(|cx| {
+                    polls += 1;
+                    assert!(polls < 10000);
+                    assert!(dial.as_mut().poll(cx).is_pending());
+                    assert!(listen.as_mut().poll(cx).is_pending());
+                    if blocked.get() || done.get() == 3 {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
+                tokio::time::pause();
+                now.store(50, Ordering::Release);
+                tokio::time::advance(Duration::from_secs(if stall { 31 } else { 1 })).await;
+                if stall {
+                    assert_eq!(dial.as_mut().await, Err(Abort::Timeout));
+                    assert_eq!(state(&a, id), None);
+                } else {
+                    assert_eq!(dial.as_mut().await, Err(Abort::Authority));
+                    assert_eq!(state(&a, id), Some(State::Admitted));
+                }
+                tokio::time::resume()
+            }
+            a.close();
+            b.close()
+        }
+    })
+}
+
 #[test]
 fn proof_timeout() {
     run(async {
@@ -721,6 +816,68 @@ fn renewed_apart() {
     })
 }
 
+#[test]
+fn full_pool_still_takes_root() {
+    use deve_ledger::store::{PeerFrame, Pending};
+    run(async {
+        let h = Host::new(&[]);
+        let peer = support::key("D1");
+        let (id, g) = grant(peer, 2, 0);
+        h.append(grant(device(&h).public_key(), 1, 0).1).await;
+        h.append(g).await;
+        let (s, _) = h.session(EndPoint::Dialler, 1);
+        let attempt = &s.follower.attempt;
+        let auth = h.worker.sync.as_ref().unwrap().authority.as_ref().unwrap();
+        auth.attach(attempt, peer).unwrap();
+        let (rev, r) = revoke(id, OpId([111; 32]));
+        let check = attempt.clone();
+        let answer = h.worker.queue.visit(attempt, true, move |e| {
+            let world = support::World::build();
+            let ordinary = frame(world.get("t0"));
+            let raw = [r.as_slice(), ordinary.as_slice()].map(|wire| PeerFrame {
+                wire,
+                received: Some(0),
+            });
+            let (cap, frames) = check.intake_limits(&raw, Pending::default()).unwrap();
+            assert_eq!(frames, 1);
+            let answer = e.deliver_peer_slice(
+                &raw,
+                cap,
+                deve_ledger::store::DeliverySliceLimits {
+                    frames,
+                    ..Default::default()
+                },
+            )?;
+            assert_eq!(answer.consumed, 1);
+            Ok(())
+        });
+        assert!(answer.await.is_err());
+        assert_eq!(state(&h, rev), Some(State::Parked));
+        assert_eq!(
+            h.reader.at_cut(|cut| cut.original_received(rev)).unwrap(),
+            Some(0)
+        );
+        assert!(attempt.cancelled());
+        drop(s);
+        h.close()
+    })
+}
+
+#[test]
+fn cloned_key_closes_before_dial_proof() {
+    run(async {
+        let h = Host::new(&[]);
+        let log = RefCell::new(Vec::new());
+        let result = traced(&h, &h, 1, |_, _| panic!(), &|_, m| {
+            log.borrow_mut().push(m.clone());
+            true
+        })
+        .await;
+        assert_eq!(result, Err(Abort::Authority));
+        assert!(matches!(log.borrow().as_slice(), [Msg::Challenge { .. }]));
+        h.close()
+    })
+}
 #[test]
 fn waiting_withdrawal() {
     run(async {

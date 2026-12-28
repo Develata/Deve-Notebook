@@ -695,7 +695,7 @@ store_trial_first_cause required
 sync_adoption planned
 sync_agreement planned
 sync_credit required
-sync_grants planned
+sync_grants required
 sync_hint planned
 sync_join planned
 sync_load planned
@@ -707,7 +707,7 @@ sync_session required
 sync_tls planned
 sync_upgrade planned
 sync_wire required
-sync_withdraw planned
+sync_withdraw required
 test_bench_wire required
 workspace_without_similar required
 workspace_without_similar_parsed required

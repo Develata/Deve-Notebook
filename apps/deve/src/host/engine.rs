@@ -157,7 +157,7 @@ pub(super) struct Services {
 pub(super) type Opening = Result<Session, ErrorCode>;
 
 pub(super) struct Worker {
-    #[cfg_attr(not(test),allow(dead_code,reason="listener in 5-5b"))]
+    #[cfg_attr(not(test), allow(dead_code, reason = "listener in 5-5b"))]
     pub sync: Option<super::sync::resources::Resources>,
     pub queue: Queue,
     /// Carries the code of the cause that stops the host.

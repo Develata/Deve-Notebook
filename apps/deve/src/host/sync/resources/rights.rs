@@ -88,7 +88,7 @@ impl Rights {
                 let Some(kind) = Kind::of(&d.op.payload) else {
                     return Ok(true);
                 };
-                if state != State::Admitted {
+                if state.is_pending() {
                     rights.pending.rows += 1;
                     rights.pending.bytes += len as u64;
                 }
@@ -148,6 +148,12 @@ impl Rights {
             && !self.revoked.contains(&id)
             && !self.rejected.contains(&id)
     }
+    pub fn live_ids(&self, key: SignerKey, now: Option<u64>) -> impl Iterator<Item = OpId> + '_ {
+        self.records
+            .values()
+            .filter(move |r| self.live(r.slot.id, r.kind, key, now))
+            .map(|r| r.slot.id)
+    }
     pub fn own(&self, key: SignerKey, now: Option<u64>) -> Vec<Slot> {
         let mut slots: Vec<_> = self
             .records
@@ -176,7 +182,7 @@ impl Rights {
             })
             .collect()
     }
-    pub fn trust(&self, peer: SignerKey, shown: &Shown, now: Option<u64>) -> Trust {
+    pub fn trust(&self, peer: SignerKey, shown: &[(OpId, Kind)], now: Option<u64>) -> Trust {
         if self
             .records
             .values()
@@ -262,11 +268,11 @@ mod tests {
         let peer = SignerKey([2; 32]);
         let id = OpId([2; 32]);
         r.records.insert(OpId([1; 32]), grant(1, me, 0, false));
-        assert_eq!(r.trust(peer, &vec![], Some(1)), Trust::Stranger);
+        assert_eq!(r.trust(peer, &[], Some(1)), Trust::Stranger);
         let g = grant(2, peer, 5, false);
-        assert_eq!(r.trust(peer, &vec![(id, g.kind)], Some(1)), Trust::All);
+        assert_eq!(r.trust(peer, &[(id, g.kind)], Some(1)), Trust::All);
         r.rejected.insert(id);
-        assert_eq!(r.trust(peer, &vec![(id, g.kind)], Some(1)), Trust::Stranger);
+        assert_eq!(r.trust(peer, &[(id, g.kind)], Some(1)), Trust::Stranger);
         r.rejected.clear();
         r.records.insert(id, g);
         assert_eq!(r.verdict(me, peer, Some(4)), Verdict::NoPeerGrant);
@@ -274,11 +280,19 @@ mod tests {
         for (t, yes) in [(Some(5), false), (None, false), (Some(4), true)] {
             assert_eq!(r.verdict(me, peer, t) == Verdict::Yes, yes);
         }
+        let mut proposal = grant(9, peer, 0, true);
+        proposal.kind = Kind::Grant {
+            key: peer,
+            main: false,
+            end: 0,
+        };
+        r.records.insert(proposal.slot.id, proposal);
+        assert_eq!(r.verdict(me, peer, None), Verdict::NoPeerGrant);
         r.pending.bytes = RESERVE;
         assert_eq!(r.verdict(me, peer, Some(4)), Verdict::Full);
         r.pending.bytes = 0;
         r.revoked.insert(id);
-        assert_eq!(r.trust(peer, &vec![], Some(1)), Trust::Former);
+        assert_eq!(r.trust(peer, &[], Some(1)), Trust::Former);
         let mut rev = grant(3, peer, 0, false);
         rev.kind = Kind::Revoke(id);
         rev.past.push(id);

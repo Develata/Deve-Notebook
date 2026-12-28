@@ -74,6 +74,9 @@ impl Resources {
             return Err(Abort::Authority);
         }
         let place = self.places.proof().ok_or(Abort::Busy)?;
+        if contact.expected.is_some() && !auth.begin_dial() {
+            return Err(Abort::Authority);
+        }
         let guard = Cancel(place.clone());
         let listener = contact.expected.is_none();
         let last = Cell::new(Instant::now());
@@ -202,6 +205,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
         self.write(msg, |_, _, _| true).await
     }
     async fn read(&mut self) -> Result<Msg> {
+        if Instant::now() >= self.deadline {
+            return Err(Abort::Timeout);
+        }
         poll_fn(|cx| self.socket.poll_before(cx))
             .await
             .map_err(|e| match e {
