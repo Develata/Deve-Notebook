@@ -1,5 +1,7 @@
-//! Three finite products. No queue grows with the number of schedules.
+//! Finite products. No queue grows with the number of schedules.
 use crate::{Kind::*, delivery::*, epoch::*, scenario::Trace, *};
+
+pub mod revoked;
 
 #[derive(Default, Debug)]
 pub struct Counts {
