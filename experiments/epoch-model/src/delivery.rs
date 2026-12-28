@@ -58,6 +58,7 @@ pub struct Replica {
     pub limited: Set,
     pub fork: Set,
     pub rule: epoch::Rule,
+    pub promise: Option<promise::Promise>,
     pub epoch: epoch::Epoch,
     pub fault: epoch::Fault,
 }
@@ -73,6 +74,7 @@ impl Default for Replica {
             limited: 0,
             fork: 0,
             rule: epoch::Rule::Unsealed,
+            promise: None,
             epoch: epoch::Epoch::default(),
             fault: epoch::Fault::None,
         }
@@ -220,9 +222,11 @@ impl Replica {
                         }
                         Err(e) => Rejected(e),
                     }
-                } else if self.rule == epoch::Rule::Manual
-                    && manual::needs_recovery(h, self.epoch, op)
-                {
+                } else if match self.rule {
+                    epoch::Rule::Manual => manual::needs_recovery(h, self.epoch, op),
+                    epoch::Rule::Promise => promise::wait(h, self.epoch, self.promise, i, op),
+                    _ => false,
+                } {
                     // Keep the submitted copy. Its old position may be
                     // unverifiable, so do not report validated Late.
                     Pending

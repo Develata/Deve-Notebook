@@ -236,7 +236,10 @@ fn main_line(log: &[Op], s: Set) -> Set {
 }
 
 pub fn eligible(log: &[Op], s: Set, f: Set, rule: epoch::Rule) -> Set {
-    if matches!(rule, epoch::Rule::Unsealed | epoch::Rule::Manual) {
+    if matches!(
+        rule,
+        epoch::Rule::Unsealed | epoch::Rule::Manual | epoch::Rule::Promise
+    ) {
         return s;
     }
     if rule == epoch::Rule::Main {
