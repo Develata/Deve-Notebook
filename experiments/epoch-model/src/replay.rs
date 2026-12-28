@@ -26,6 +26,9 @@ pub struct Hot {
     pub rows: BTreeMap<Id, Row>,
     pub order: Vec<Cell>,
     pub all: Set,
+    // A manual cut can pass a permanent name. Only these historical
+    // views may be served below the new start, including through aliases.
+    pub(crate) saved: BTreeMap<Id, View>,
 }
 impl Hot {
     pub fn close(&self, s: Set) -> Set {
@@ -143,8 +146,13 @@ impl Hot {
         let mut anchors = BTreeMap::new();
         for i in ids(eligible) {
             let op = self.rows[&i].op;
-            if let Anchor(heads, _) = op.kind {
-                anchors.insert(i, self.view(self.project(self.close(heads), op.proposal)));
+            if let Anchor(heads, alias) = op.kind {
+                let view = self
+                    .saved
+                    .get(&alias.unwrap_or(i))
+                    .cloned()
+                    .unwrap_or_else(|| self.view(self.project(self.close(heads), op.proposal)));
+                anchors.insert(i, view);
             }
         }
         Obs {
@@ -317,6 +325,23 @@ impl Hot {
         );
         self.all |= bit(i);
         Ok(())
+    }
+
+    // D162 probe. Start with a chain, independent of the old origins
+    // and tombstones. Preserve even noncontiguous offsets in one insert.
+    pub(crate) fn chain(&mut self, text: &[(Char, char, u8)]) {
+        let mut parent = None;
+        self.order.clear();
+        for &(id, value, _) in text {
+            self.order.push(Cell {
+                id,
+                value: Some(value),
+                parent,
+                left: false,
+                right: None,
+            });
+            parent = Some(id);
+        }
     }
 
     // Jump whole sibling subtrees, including their invisible left children.

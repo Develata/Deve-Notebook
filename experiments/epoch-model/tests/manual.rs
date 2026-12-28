@@ -1,4 +1,11 @@
-use epoch_model::{Kind::*, manual::*, replay::Hot, *};
+use epoch_model::{
+    Kind::*,
+    delivery::{Reply::*, State::*},
+    manual::*,
+    replay::Hot,
+    search::manual::Pair,
+    *,
+};
 
 fn history(ops: &[Op]) -> Hot {
     let mut h = Hot::default();
@@ -6,6 +13,116 @@ fn history(ops: &[Op]) -> Hot {
         h.push(op).unwrap();
     }
     h
+}
+
+#[test]
+fn reload_without_originals_or_hidden_cells() {
+    // Histories 1 and 9. The old name pins b. A newer name and the
+    // suffix must work even though the start has no cell for b.
+    let mut p = Pair::default();
+    p.push(Op::new(Ins(0, "abλ"), 0).by(2, 1));
+    p.push(Op::new(Anchor(1, None), 1));
+    p.push(Op::new(Del(1, 1), 1));
+    p.push(Op::new(Ins(1, "c"), 4).by(1, 2));
+    p.push(Op::new(Grant(1, false), 1)); // auth can depend on C
+    p.push(Op::new(Move(None, ROOT, "doc"), 0).with(16).under(4));
+    let first = p.cut(5);
+    assert_eq!(first.image.order.len(), 2);
+    assert_eq!(first.image.order[1].id, (0, 2));
+    assert!(first.image.rows[&2].targets.is_empty());
+    assert_eq!(p.trace.h().view(13).string(), "acλ");
+    let frames = &p.trace.replica.local;
+    assert!(first.join(7, &first.image, frames).is_none());
+    let mut corrupt = first.image.clone();
+    corrupt.order[0].value = Some('z');
+    assert_eq!(corrupt.view(5).string(), "zλ");
+    assert!(first.join(6, &corrupt, frames).is_none());
+    corrupt = first.image.clone();
+    corrupt.rows.get_mut(&0).unwrap().op.author = 1;
+    assert_eq!(corrupt.view(5).string(), "aλ");
+    assert!(first.join(6, &corrupt, frames).is_none());
+    let mut missing = frames.clone();
+    missing.remove(&3);
+    assert!(first.join(6, &first.image, &missing).is_none());
+    let mut bad = frames.clone();
+    bad.get_mut(&4).unwrap().sig = 0;
+    assert!(first.join(6, &first.image, &bad).is_none());
+    let alias = p.push(Op::new(Anchor(1, Some(1)), 64));
+    assert_eq!(
+        p.offer(Op::new(Anchor(1, None), 64).v2()),
+        New(Rejected(Error::Anchor))
+    );
+    assert_eq!(p.offer(Op::new(Anchor(1, None), 1)), New(Pending));
+    assert_eq!(
+        p.offer(Op::new(Anchor(1, Some(alias)), 192)),
+        New(Rejected(Error::Anchor))
+    );
+    assert_eq!(
+        p.offer(Op::new(Undo(1, 1), 8).with(64).v2()),
+        New(Rejected(Error::EmptyUndo))
+    );
+    let edit = p.push(Op::new(Ins(3, "!"), 9).with(64).under(4).v2());
+    let second = p.cut(13 | bit(edit));
+    let obs = p.trace.replica.read().unwrap();
+    assert_eq!(obs.main.string(), "acλ!");
+    assert_eq!(obs.anchors[&alias].string(), "abλ");
+    assert_eq!(obs.main.tree[&5].1, "doc");
+    assert!(!first.install(&mut p.trace.replica, true));
+    assert_eq!(second.image.view(second.image.all).string(), "acλ!");
+}
+
+#[test]
+fn late_work_is_quarantined_even_through_auth() {
+    // History 2. Preserve the denied copy and all dependents, including
+    // through another grant. A text cut does not seal the tree.
+    let mut p = Pair::default();
+    p.push(Op::new(Grant(1, false), 0));
+    p.push(Op::new(Ins(0, "x"), 0).with(1).under(0));
+    p.push(Op::new(Revoke(0), 1));
+    p.push(Op::new(Grant(1, true), 4));
+    p.cut(2);
+    let old = Op::new(Ins(1, "s"), 2).under(0);
+    assert_eq!(p.offer(old), New(Pending));
+    assert_eq!(p.deliver(5), Duplicate(Pending));
+    assert_eq!(p.offer(Op::new(Ins(0, "z"), 2).with(48).v2()), New(Parked));
+    assert_eq!(p.offer(Op::new(Ins(0, "s"), 0).with(16).v2()), New(Pending));
+    assert_eq!(
+        p.offer(old.with(16).v2()),
+        New(Rejected(Error::Unauthorized))
+    );
+    assert_eq!(p.offer(old.with(16)), New(Rejected(Error::Version)));
+    p.push(Op::new(Ins(1, "y"), 2).with(16).under(3).v2());
+    p.push(Op::new(Move(None, ROOT, "ok"), 0).with(1).under(0));
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "xy");
+    p.cut(2 | bit(10));
+    assert_eq!(p.deliver(6), Duplicate(Parked));
+    assert_eq!(p.trace.replica.fetch(5).unwrap().op, old);
+}
+
+#[test]
+fn mixed_rights_and_frozen_chain() {
+    let mut p = Pair::default();
+    p.push(Op::new(Grant(1, false), 0));
+    p.push(Op::new(Ins(0, "x"), 0));
+    p.push(Op::new(Undo(1, 1), 2).by(2, 1));
+    p.cut(6);
+    assert_eq!(
+        p.offer(Op::new(Revert(4), 4).with(8).v2()),
+        New(Rejected(Error::InvalidRevert))
+    );
+    p.push(Op::new(Ins(0, "y"), 4).with(8).v2());
+    p.push(Op::new(Undo(1, 1), 32).v2());
+    assert_eq!(p.trace.h().rows[&6].reach, 32);
+    let both = Op::new(Revert(4 | 64), 64).v2();
+    assert_eq!(p.offer(both.under(0)), New(Rejected(Error::Unauthorized)));
+    p.push(both);
+    assert!(p.trace.h().rows[&8].any);
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "y");
+    let cancel = Op::new(Revert(256), 256).v2();
+    assert_eq!(p.offer(cancel.under(0)), New(Rejected(Error::Unauthorized)));
+    p.push(cancel);
+    assert_eq!(p.trace.replica.read().unwrap().main.string(), "");
+    p.cut(p.trace.h().in_dag(p.trace.main(), Dag::Text));
 }
 
 #[test]

@@ -220,6 +220,12 @@ impl Replica {
                         }
                         Err(e) => Rejected(e),
                     }
+                } else if self.rule == epoch::Rule::Manual
+                    && manual::needs_recovery(h, self.epoch, op)
+                {
+                    // Keep the submitted copy. Its old position may be
+                    // unverifiable, so do not report validated Late.
+                    Pending
                 } else if self.limited & bit(i) != 0 {
                     match h.clone().add(i, op) {
                         Ok(()) => Held,

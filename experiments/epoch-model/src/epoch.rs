@@ -14,6 +14,9 @@ pub enum Rule {
     Dual,
     Ledger,
     Main,
+    // Manual guards the entrance before interpreting positions. Its
+    // decision is installed from the agreed inventory, never as a frame.
+    Manual,
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Epoch {
@@ -43,7 +46,7 @@ pub enum Fault {
 pub const ARCHIVIST: u8 = 7;
 
 pub fn eligible(h: &Hot, f: Set, rule: Rule, fault: Fault) -> Set {
-    if rule == Rule::Unsealed || fault == Fault::ApplyLate {
+    if matches!(rule, Rule::Unsealed | Rule::Manual) || fault == Fault::ApplyLate {
         return h.all;
     }
     if rule == Rule::Main {
@@ -228,7 +231,7 @@ impl Replica {
     // This is their successful refinement on real model rows.
     pub fn compact(&mut self, pins: Set) -> bool {
         let cut = self.epoch.cut;
-        if self.fork != 0 {
+        if self.fork != 0 || self.rule == Rule::Manual {
             return false;
         }
         let remove = select(cut, |i| {
