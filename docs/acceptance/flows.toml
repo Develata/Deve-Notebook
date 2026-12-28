@@ -8630,7 +8630,7 @@ quote = "Closing or quitting right after a key has the text in the document if t
 covers = ["desktop_leave"]
 state = "required"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }]
+tests = [{ binary = "deve::desktop_app", test = "desktop_leave" }, { binary = "deve::desktop_app", test = "two_windows_vote" }, { binary = "deve::desktop_app", test = "two_windows_write" }]
 
 [[flows]]
 id = "desktop_text_client_trace"
@@ -8822,7 +8822,7 @@ quote = "The next start opens the same windows, tabs and modes, and a broken lay
 covers = ["desktop_layout"]
 state = "required"
 lane = "macos"
-tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }]
+tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }, { binary = "deve::desktop_app", test = "two_windows_duplicate" }]
 
 [[flows]]
 id = "desktop_one_process"

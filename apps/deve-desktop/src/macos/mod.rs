@@ -1073,6 +1073,19 @@ impl Application {
     pub fn inventoried(&self) -> bool {
         self.desktop.inventoried()
     }
+    /// Direct subsequent hidden test calls to another window without ordering it in.
+    pub fn pick(&mut self, index: usize) {
+        (self.window, self.view) = self.desktop.hidden(index);
+        self.bar = input::menu(&self.view);
+    }
+    /// Identity of the current text client in the hidden test.
+    pub fn opening(&self) -> deve_shell::TargetId {
+        self.view.ivars().borrow().as_ref().unwrap().shell.target()
+    }
+    /// Include attempts that failed before they could install a view.
+    pub fn window_attempts(&self) -> u64 {
+        self.desktop.next.get() - 1
+    }
     /// Per hidden window, dispatch count and whether it has finished closing.
     pub fn windows(&self) -> Vec<(usize, bool)> {
         self.desktop.progress()

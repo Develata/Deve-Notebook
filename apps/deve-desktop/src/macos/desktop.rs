@@ -34,7 +34,7 @@ pub(super) struct Desktop {
     network: RefCell<Option<Network>>,
     reader: RefCell<Option<inventory::Reader>>,
     windows: RefCell<Vec<Native>>,
-    next: Cell<u64>,
+    pub(super) next: Cell<u64>,
     shown: bool,
     clock: Rc<dyn Fn() -> u64>,
     faces: Rc<RefCell<fonts::Faces>>,
@@ -125,6 +125,12 @@ impl Desktop {
         let windows = self.windows.borrow();
         (windows[0].window.clone(), windows[0].view.clone())
     }
+    #[cfg(feature = "testkit")]
+    pub(super) fn hidden(&self, index: usize) -> (Retained<NSWindow>, Retained<View>) {
+        assert!(!self.shown);
+        let windows = self.windows.borrow();
+        (windows[index].window.clone(), windows[index].view.clone())
+    }
     fn live(&self) -> Vec<Native> {
         self.windows.borrow().clone()
     }
@@ -195,7 +201,10 @@ impl Desktop {
                     language(shown),
                     compare,
                 )
-                .map_err(|_| "Cannot open document.")?;
+                .map_err(|_| {
+                    client.shutdown();
+                    "Cannot open document."
+                })?;
             if let Some(saved) = saved {
                 shell.restore_workspace(&saved.workspace())
             }

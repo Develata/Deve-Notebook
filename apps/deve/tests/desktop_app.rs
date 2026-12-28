@@ -55,6 +55,18 @@ mod cases {
 
     pub fn trials() -> Vec<Trial> {
         vec![
+            Trial::test("two_windows_vote", || {
+                two_windows("vote");
+                Ok(())
+            }),
+            Trial::test("two_windows_write", || {
+                two_windows("write");
+                Ok(())
+            }),
+            Trial::test("two_windows_duplicate", || {
+                two_windows("duplicate");
+                Ok(())
+            }),
             Trial::test("desktop_accessibility", || {
                 desktop_accessibility();
                 Ok(())
@@ -410,6 +422,103 @@ mod cases {
         assert_eq!(before, app.windows());
         menu(&app, Quit);
         until(&app, || app.windows().iter().all(|x| x.1));
+    }
+    fn two_windows(case: &str) {
+        let (f, p, doc, _) = page();
+        let mut other = Fixture::of_another_repository();
+        other.device = root(&f).join("device");
+        other.grant_in(other.open());
+        configure(&f, &other.store, &other.repo.0);
+        let now = Rc::new(Cell::new(0));
+        let opts = options(&f, &p, doc);
+        let home = opts.root.join("desktop/client");
+        let mut app = start(opts, &now);
+        app.finder_path(&other.store);
+        until(&app, || app.windows().len() == 2 && app.inventoried());
+        app.pick(1);
+        app.visibility(true, true, 1.);
+        app.display();
+        create(&app, true, "second");
+        settled(&app, "second");
+        wait(&app, Role::Tab, "second");
+        wait(&app, Role::Status, "Saved");
+        app.insert("sibling", None);
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        app.front(true);
+        let opening = app.opening();
+        if case == "duplicate" {
+            let attempts = app.window_attempts();
+            app.finder_path(&f.store);
+            assert_eq!(app.window_attempts(), attempts, "another window attempted");
+            assert_eq!(app.windows().len(), 2, "one window per repository");
+            let text = body(&app);
+            menu(&app, Quit);
+            until(&app, || app.windows().iter().all(|w| w.1));
+            assert_eq!(text, "sibling");
+            return;
+        }
+        app.pick(0);
+        app.insert("edit", None);
+        app.front(false);
+        wait(&app, Role::Status, "Saved");
+        app.front(true);
+        let parked = f.base.path().join("parked");
+        fs::rename(&p.exe, &parked).unwrap();
+        // No dispatch between stopping the host and submitting Undo.
+        p.end();
+        if case == "vote" {
+            menu(&app, Edit(Undo));
+        } else {
+            app.insert("pending", None);
+            common::mode(&home, 0o500);
+        }
+        wait(&app, Role::Button, "Try now");
+        app.pick(1);
+        wait(&app, Role::Button, "Try now");
+        app.pick(0);
+        menu(&app, Quit);
+        now.set(1100);
+        app.tick();
+        until(&app, || {
+            status(&app).contains(if case == "vote" {
+                "Undo"
+            } else {
+                "Backup failed"
+            })
+        });
+        common::mode(&home, 0o700);
+        fs::rename(parked, &p.exe).unwrap();
+        app.pick(1);
+        if case == "write" {
+            until(&app, || {
+                assert_eq!(app.windows().len(), 2, "lost the sibling");
+                !app.done() && app.opening() != opening
+            });
+        } else {
+            assert!(!app.done());
+            assert_eq!(app.opening(), opening);
+            assert_ne!(status(&app), "Closing…");
+        }
+        app.display();
+        if app
+            .tree()
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label() == Some("Try now"))
+        {
+            press(&app, "Try now");
+        }
+        wait(&app, Role::Status, "Saved");
+        app.click(430., 120., 1);
+        app.key();
+        app.insert("again", None);
+        assert!(body(&app).contains("again"));
+        assert!(body(&app).contains("sibling"));
+        app.pick(0);
+        app.display();
+        menu(&app, Quit);
+        until(&app, || app.windows().iter().all(|w| w.1));
     }
     fn desktop_version() {
         use common::relay::{self, Fate};
