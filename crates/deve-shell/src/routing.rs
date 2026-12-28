@@ -109,6 +109,19 @@ fn disappearing_control_does_not_deliver_same_turn_input() {
         s.handle(0, Event::Command(Command::Enter));
         s.input(0, s.target(), Call::Insert("x".into(), None));
         assert_eq!(s.active.editor.as_ref().unwrap().view().to_string(), "abc");
+        s.handle(0, Event::Press(430., 120., 1, false));
+        s.handle(0, Event::Release);
+        s.input(0, s.target(), Call::Key);
+        s.input(0, s.target(), Call::Insert("again".into(), None));
+        assert!(
+            s.active
+                .editor
+                .as_ref()
+                .unwrap()
+                .view()
+                .to_string()
+                .contains("again")
+        );
         s.handle(1, Event::Insert("x".into()));
         assert!(
             s.active

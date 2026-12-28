@@ -413,6 +413,9 @@ impl Shell {
                     self.held = Some(w.action);
                     self.focus_control(Some(w.action));
                 } else if y >= 38. && (!self.side.visible || x >= 264.) {
+                    // An explicit return to the document supersedes a lost
+                    // control even if the host clock has not advanced.
+                    self.focus_lost_at = None;
                     if self.focus.is_some() {
                         self.focus_control(None)
                     }
