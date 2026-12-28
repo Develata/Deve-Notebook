@@ -35,6 +35,9 @@ pub(super) struct Progress {
     pub scan: Option<Position>,
     pub covered: Option<Position>,
     pub gap: bool,
+    pub states: u8,
+    pub head_gap: Option<bool>,
+    pub skipped: Option<Bytes>,
 }
 impl Progress {
     fn finish(&mut self, p: Position) {
@@ -248,9 +251,16 @@ impl Session {
         progress: &mut Progress,
     ) -> Result<deve_core::sync::Follow> {
         let declaration = plan.declaration().map_err(|e| self.failure(e))?;
-        let Body::Plan { pages, bytes, .. } = declaration else {
+        let Body::Plan {
+            pages,
+            bytes,
+            ref skipped_versions,
+            ..
+        } = declaration
+        else {
             return Err(Abort::Protocol);
         };
+        progress.skipped = Some(skipped_versions.clone());
         port.send(declaration, None).await?;
         for _ in 0..pages {
             if bytes > PART as u64 {
@@ -305,7 +315,20 @@ impl Session {
         port.release(&self.pool);
         let follow = plan.follow().map_err(|e| self.failure(e))?;
         let position = match port.recv().await?.1 {
-            Body::Done { position, .. } | Body::Incomplete { position } => position,
+            Body::Done {
+                position,
+                states,
+                head_gap,
+            } => {
+                progress.states = states.0[0];
+                progress.head_gap = head_gap;
+                position
+            }
+            Body::Incomplete { position } => {
+                progress.states = 0;
+                progress.head_gap = None;
+                position
+            }
             _ => return Err(Abort::Protocol),
         };
         progress.finish(position);
@@ -407,6 +430,9 @@ impl Session {
             } else {
                 None
             };
+            progress.skipped = Some(skipped_versions);
+            progress.states = states;
+            progress.head_gap = head_gap;
             let reply = if progress.gap {
                 Body::Incomplete {
                     position: position.clone(),

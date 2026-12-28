@@ -42,6 +42,61 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
 #[test]
+fn waiting_root_reoffer_and_local_delivery() {
+    use deve_ledger::store::{PeerFrame, Pending};
+    run(async {
+        let w = support::World::build();
+        let host = Host::new(&[]);
+        let revocation = frame(w.get("rv1"));
+        for _ in 0..2 {
+            let data = revocation.clone();
+            let mask = host
+                .worker
+                .queue
+                .visit(&Default::default(), true, move |engine| {
+                    let mut page = super::intake::Intake::new(1, vec![0]);
+                    page.slice(
+                        engine,
+                        &[PeerFrame {
+                            wire: &data,
+                            received: None,
+                        }],
+                        Pending::default(),
+                        Default::default(),
+                    )?
+                    .unwrap();
+                    Ok(page.withheld)
+                })
+                .await
+                .unwrap();
+            assert_eq!(mask.0, [1]);
+            assert_eq!(
+                host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
+                None
+            );
+        }
+        host.worker
+            .queue
+            .visit(&Default::default(), false, move |engine| {
+                engine.deliver_product_slice(&[&revocation], Default::default(), &|| None)?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
+            Some(deve_ledger::State::Parked)
+        );
+        assert_eq!(*host.worker.tip.borrow(), 0);
+        host.append(frame(w.get("g1"))).await;
+        assert_eq!(
+            host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
+            Some(deve_ledger::State::Admitted)
+        );
+        host.close();
+    })
+}
+#[test]
 fn paused_hello_deadline() {
     run(async {
         let a = Host::new(&[]);
