@@ -1,14 +1,13 @@
 # Deve-Notebook — agent guide
 
-Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Phases 0, 1a and 1b are done. Op v1 is frozen as rules version 1 (ADR 0025, D42). Phase 2, the ledger, engine and host process, is written and merged. Its measurements run when there is need for them (D157), and the rest of its exit is still owed (`docs/work/2-p8.md`). The code of the next phases is on branches of its own, and none of it enters `main` before Phase 2 is accepted (D149).
+Deve-Notebook is being rebuilt from scratch: a self-hosted collaborative Markdown notebook where humans and AI agents edit the same documents concurrently, with full history and peer-to-peer sync. Op v1 is frozen as rules version 1 (ADR 0025, D42).
 
 ## Read first
 
-- `docs/architecture.md` — target architecture, invariants, concept table. Keep it short.
-- `docs/roadmap.md` — phases, acceptance gates, docs track, and the table of legacy code worth porting.
-- `docs/adr/0016`–`0020` — the decisions; `docs/research/` — the evidence behind them.
+- [Document map](docs/README.md) — where to find contracts, plans and evidence.
+- [Architecture](docs/architecture.md) — invariants and concepts. Keep it short. Use the [ADR index](docs/adr/README.md) from 0016 onward.
+- [Roadmap](docs/roadmap.md) — phase gates, docs track and legacy ports. Find the current item in the [work index](docs/work/README.md).
 - The legacy implementation lives on branch `legacy/v0`. Read it with `git show legacy/v0:<path>` and port logic deliberately, with tests; never bulk-copy.
-- Legacy docs still under `docs/plan/`, `docs/features/`, `docs/acceptance-cases/` and `docs/registry/` describe the legacy system. Treat them as an inventory of behaviour to carry over, not as the current contract.
 
 ## Work items
 
