@@ -246,3 +246,82 @@ A child arriving before the decision exposed an error in the comparison itself. 
 Review also exposed a malformed anchor that went to recovery only if its unrelated target arrived first. Checking the frontier against the anchor's own past restores rejection in both orders.
 The protocol graph assumes its payloads are admissible and a safe boundary exists. The semantic product assumes the agreed inventory and a trusted, scope-bound issuance.
 They do not test composition, real clients, files, signature algorithms, sizing of evidence, release of branch pins, full request recovery or the cost of compacting a live database.
+
+## Smaller manual cut
+
+[Decision study and proof debt](../../docs/research/2026-12-28-epoch-model/manual-cut.md) · [semantic driver](src/search/promise.rs) · [durable graph](src/promise/rounds.rs) · [cold image](src/promise/start.rs).
+Both proposed shortcuts are rejected. No counterexample to the **repaired** checks within the products below. The equivalence argument remains plausible_but_unaccepted.
+
+From the root, with the same load settings as Manual, use these commands for the combined 95 tests and the longer Promise run.
+
+```sh
+export CARGO_BUILD_JOBS=3 CARGO_INCREMENTAL=0 RUST_TEST_THREADS=1 RAYON_NUM_THREADS=1
+p=experiments/epoch-model/Cargo.toml
+nice -n 10 gtimeout -k 5s 150s cargo test --locked --manifest-path "$p" -- --nocapture
+nice -n 10 gtimeout -k 5s 520s cargo run --locked -q --manifest-path "$p" --bin promise
+```
+
+| Continuing participants | Star states / edges | Peer states / edges |
+|---|---:|---:|
+| 1 plus excluded input | 127 / 222 | 127 / 222 |
+| 2 plus excluded input | 1,603 / 4,260 | 1,777 / 4,670 |
+| 3 plus excluded input | 6,859 / 23,412 | 8,023 / 26,556 |
+
+* Two attempts. One issuer. Each starts at a common prefix with a → b to cut, one closed contribution per participant, one relayed contribution and one lost ACK.
+  Device zero is the accepting host. A star holds all clients' bytes there. Peers contribute their own payloads. Transfer all reports so far at any time.
+  Interleave durable settlement, promises, sending answers, one disconnect after complete transfer, issue, return, staging, verification, publication and trim.
+  Retirement can win before first issue. Factor out completed baselines and custody on retirement. One joined terminal record per row and topology.
+* Also interleave one portable edit at zero from its promise onward, an excluded fork after a and, for n ≥ 2, an undo of b from the last signer breaking its promise.
+  Zero includes hostile arrivals before its own promise. After it, the graph models keeping them aside. A report containing either requires retreat to a.
+  The semantic product checks actual retries, including newly admissible work after retreat. The abstract graph stops at protection of the received originals.
+* Crash before and after every edge. Reconstruct from every distinct durable state, count one restart per state, check every transition before merging.
+  Check shown versus frozen and transferred sets, decision, linked tail, switch order, an enabled edit through prepare, issue without recontact and quiet forward progress.
+  Steps and flags advance within each attempt. The disconnected signer returns only after issue. No unbounded scheduling or loss of durable writes is simulated.
+* Per run (including each omission) at most 300,000 states and 3,000,000 edges, fixed records below 32 bytes, one set and a traversal stack.
+  Each semantic product has separate caps of 2 million counted prefixes and 20 million offers, a 128-slot universe and the 512 MiB structural model budget above.
+  No history queue. Depth six for permutations, at most 90 slots for seeds. At most 32 simultaneous replicas or images with at most 128 views of at most 512 cells each.
+  Counts omit setup, decisions, loads, duplicate checks and retries. A budget assertion fails a test even for a mutant.
+
+### Comparing deliveries across the switch
+
+* Start with a → b of one author, same or distinct intents. Another answer adds nothing, a fork after a, or an undo of b. Same-intent undo covers both and refuses progress.
+  For each other case try two more actions on all direct parent subsets, stale and redundant included. Continue only an admitted first action.
+  Offer c at every gap, unit deletes at every position, Undo of any of three intents, or a singleton Revert where the base has a control.
+  The first action in this alphabet can only admit an insert or delete. Revert chains and mixed targets use dedicated tests.
+  Compare immediate submission before issue with reversed delivery after installation. Compare all retained R-closed views after those actions.
+  **3,110 forward prefixes, 9,070 offers, 2,980 pairs including 1,788 retreats, 16,994 retained views** (cap 200,000), **2,980 second cuts**.
+* For each of two and three grant slots install twice, revoking the first grant at the second start. Permute a portable insert and its child delete, a breaking undo, an excluded insert,
+  a grant depending on the breaking undo and an aware undo of the portable insert. 1,957 prefixes, 1,956 offers and 720 orders each. Assert exact outcomes including immediate duplicates.
+* Seeds 1–2 in the suite and 1–128 in the long run start with three grants, two text operations and a tree creation.
+  Four batches each with ten attempted actions after reporting and ten after deciding. Force a portable edit at the start of each and substitute forks on one draw in five thereafter.
+  Generate from both arms, comparing their actions and victims. In a second pair install first, shuffle the twenty submissions and compare the batch result.
+  The longer command prints
+
+```text
+Promise 1..=128, four batches of 10+10, two orders Counts { prefixes: 20480, deliveries: 20480, leaves: 128 }
+```
+
+Both arms use the same admission rules. The independent raw judge keeps the signed-past horizon. Every admitted unaware control misses the floor already.
+Check original dependencies, both ranks, reconstructed coverage, rights, suffix victims, reply and state equality, observation equality and fresh join after transferring the same admissions.
+A new member consumes a trusted decision token, the image and retained frames. It cannot certify freshness by itself. The start tests mutate image fields behind authentication to expose semantic dependencies.
+
+### Controls and failures
+
+| Change | Witness |
+|---|---|
+| [Only check replay coverage](tests/promise_attacks.rs) | A late undo restores λ and a child deletes that very ID. The empty start cannot answer. |
+| Filter an undo under the provisional C₀ | The same undo hides b after retreat. Blanket refusal of mixed Revert loses a valid own batch, guessing own admits a forbidden one. |
+| [Skip settlement, wait, relay or transfer](tests/promise_rounds.rs) | Outstanding ACK at promise, missing participant, missing displayed third-party work or missing bytes at issue respectively |
+| Lift local undo guard, admit stale base or admit crossing | An unreported undo, fork or broken promise reaches the display |
+| Skip retreat, or release on timeout | Incompatible start or cancellation alongside an issued decision |
+| Skip verification, switch or tail linkage | Unchecked publication, trim before switch or lost portable edit |
+| Require a second ballot | Lost issue opportunity after all answers and a disconnect. This breaks progress only. All 13 protocol controls ran in both topologies with three participants. |
+| [Remove ID membership](src/promise/start/omissions.rs) | False first delivery and old frame retained again. Removing a map row prevents boot. |
+| Lose version, authorization edge or parent | Accept a downgrade, lose a grant and change ledger height 5 → 4, or change replay height 4 → 1 and lose a suffix base |
+| Lose author, intent, control type, target key or target list | Inherited level changes, missed crossing, invalid Revert, empty Undo or wrong effective pairs. Dropping the Revert can stop reload altogether. |
+| Lose partial name, value or offset | xy becomes y, yz becomes qz, or a delete hits offset zero instead of one |
+| [Old restore, incomplete C₀](tests/promise.rs) | Both passed the original installation or issuance checks in error. Reproduced with two failing tests. Recheck every actual tail at switch and require the whole request closed before choosing a smaller answer. |
+| Missing or bad frame, stale tip, uncovered report or changed blocked grants | Refuse join or installation. Preserve local originals. |
+
+The earlier Manual crosswalk and all earlier fixtures run in the same package. No Cartesian product of protocol and text, independent verifier, cryptographic or file model,
+live clients, dynamic roster implementation, new acceptance flow, performance measurement or spike 3. Storage estimates concern one possible encoding only.

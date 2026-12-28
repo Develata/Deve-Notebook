@@ -7,8 +7,8 @@
 - **Before step 2 (D162, owner, 2026-12-29):** reclaiming is in the first release, as a command that a person gives: delete what a document's history holds before version x.
   Agents get the same command, a reminder comes past a large limit, and a setting that is off by default reclaims half.
   [The proposal to leave it out](../research/2026-12-28-epoch-model/without-epochs.md) was not taken, and C1 and C2 are not built as written.
-  [Manual cut study](../research/2026-12-28-epoch-model/manual-cut.md) ready for independent review. Criticality alone fails on an existing undo.
-  Owner choices, spec and both spike 3 runs remain open. The goal and method below predate D162.
+  [Manual cut study](../research/2026-12-28-epoch-model/manual-cut.md) now compares a fence with selective promises. Replay coverage alone misses crossing undo. IDs alone lose validation facts.
+  Independent review, owner choices, spec and both spike 3 runs remain open. The goal and method below predate D162.
 - **Decision:** D31 (owner, 2026-11-22). Op v1 freezes without the epoch protocol. Rules v2 introduces it and is a gate before the first release.
 - **Docs it updates:**
   - this file;
