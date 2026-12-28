@@ -16,6 +16,7 @@ mod stream;
 pub mod sync {
     pub mod scratch;
     mod intake;
+    mod session;
     #[cfg(all(test, feature = "testkit"))]
     mod harness;
 }

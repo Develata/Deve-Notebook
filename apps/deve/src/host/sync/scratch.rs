@@ -182,6 +182,14 @@ pub struct Witness {
     ids: std::sync::Mutex<IdSet>,
 }
 impl Witness {
+    pub(super) fn following(pool: &Scratch) -> Self {
+        Self {
+            cut: Weak::new(),
+            pool: pool.clone(),
+            plan: None,
+            ids: std::sync::Mutex::new(IdSet::new(pool)),
+        }
+    }
     /// Share the follower's allowance with its comparison workers.
     pub fn new(cut: &Arc<Frozen>, pool: &Scratch) -> Self {
         Self {

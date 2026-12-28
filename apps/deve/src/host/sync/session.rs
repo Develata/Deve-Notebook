@@ -1,0 +1,412 @@
+//! One Open, two independent flows. A borrowed future owns the entire
+//! connection so dropping it also drops partial input and pending replies.
+mod io;
+use self::io::Port;
+use super::{intake::Intake, scratch::Witness};
+use crate::host::engine::{Queue, turns::Attempt};
+use deve_core::sync::{Error, Frozen, Offers, Receiver, Scratch, Source, want};
+use deve_ledger::{
+    State,
+    store::{PeerFrame, Pending, Reader},
+};
+use deve_model::wire::{Bytes, Digest, sync::*};
+use deve_protocol::{
+    server::Reservation,
+    sync::{Assembly, Socket},
+};
+use std::{cell::Cell, future::poll_fn, sync::Arc, task::Poll};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::watch,
+};
+
+type Result<T> = std::result::Result<T, Abort>;
+
+pub(super) struct Binding(Digest);
+#[cfg(all(test, feature = "testkit"))]
+impl Binding {
+    pub fn fixture(n: u8) -> Self {
+        Self([n; 32])
+    }
+}
+#[derive(Default, Clone, Debug)]
+pub(super) struct Progress {
+    pub scan: Option<Position>,
+    pub covered: Option<Position>,
+    pub gap: bool,
+}
+impl Progress {
+    fn finish(&mut self, p: Position) {
+        if !self.gap {
+            self.covered = Some(p.clone())
+        }
+        self.scan = Some(p)
+    }
+}
+pub(super) struct Session {
+    pub binding: Binding,
+    pub local: EndPoint,
+    pub queue: Queue,
+    pub tip: watch::Receiver<u64>,
+    pub reader: Reader,
+    pub attempt: Arc<Attempt>,
+    pub pool: Scratch,
+    pub permit: Reservation,
+    pub caps: Pending,
+    pub slots: usize,
+    pub report: Box<dyn Fn(bool, &Progress)>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.attempt.cancel();
+        self.pool.cancel();
+    }
+}
+
+impl Session {
+    fn failure(&self, e: Error) -> Abort {
+        match e {
+            Error::Store(e) => {
+                self.queue.send(crate::host::engine::Job::FolderFailed(e));
+                Abort::Store
+            }
+            Error::Limit => Abort::Limit,
+            Error::Invalid => Abort::Protocol,
+            _ => Abort::Reset,
+        }
+    }
+    pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, mut socket: Socket<S>) -> Result<()> {
+        let remote = match self.local {
+            EndPoint::Dialler => EndPoint::Acceptor,
+            EndPoint::Acceptor => EndPoint::Dialler,
+        };
+        let ports =
+            [self.local.clone(), remote].map(|e| Port::new(self.binding.0, e, self.queue.repo));
+        io::pump(&mut socket, &ports, self.exchange(&ports)).await
+    }
+    async fn exchange(&self, [tx, rx]: &[Port; 2]) -> Result<()> {
+        let mut supported = Bytes(vec![0; 8192]);
+        for &v in self.reader.supported_versions() {
+            supported.0[v as usize / 8] |= 1 << (v % 8)
+        }
+        tx.send(
+            Body::Hello {
+                repo: self.queue.repo,
+                versions: supported.clone(),
+                message: MESSAGE as u32,
+                part: PART as u32,
+                window: WINDOW as u32,
+                items: ITEMS as u32,
+            },
+            None,
+        )
+        .await?;
+        let (_, Body::Hello { versions, .. }) = rx.recv().await else {
+            return Err(Abort::Protocol);
+        };
+        let tip = self.tip.clone();
+        let cut = Arc::new(Frozen::capture(&self.reader, &self.pool).map_err(|e| self.failure(e))?);
+        for port in [tx, rx] {
+            port.attach(&cut, &self.pool)
+        }
+        tx.send(cut.cut(), None).await?;
+        let (m, peer) = rx.recv().await;
+        let incoming = Progress::default();
+        (self.report)(false, &incoming);
+        let mut sending = std::pin::pin!(self.source(tx, cut.clone(), peer.clone(), versions, tip));
+        let mut receiving = std::pin::pin!(self.receive(rx, cut, peer, m, supported, incoming));
+        poll_fn(|cx| {
+            if let Poll::Ready(r) = sending.as_mut().poll(cx) {
+                return Poll::Ready(r);
+            }
+            receiving.as_mut().poll(cx)
+        })
+        .await
+    }
+    async fn source(
+        &self,
+        port: &Port,
+        cut: Arc<Frozen>,
+        peer: Body,
+        versions: Bytes,
+        _tip: watch::Receiver<u64>,
+    ) -> Result<()> {
+        let diff = if matches!(
+            cut.cut(),
+            Body::Cut {
+                digests: Some(_),
+                ..
+            }
+        ) {
+            Some(port.recv().await.1)
+        } else {
+            None
+        };
+        let (mut source, dir) =
+            Source::start(cut, &peer, diff.as_ref(), self.slots).map_err(|e| self.failure(e))?;
+        port.send(dir, None).await?;
+        let mut reply = None;
+        let hint = loop {
+            let body = source
+                .advance(reply.as_ref())
+                .map_err(|e| self.failure(e))?;
+            let last = matches!(body, Body::Boundary { .. });
+            port.send(body, None).await?;
+            let answer = port.recv().await.1;
+            if last {
+                break answer;
+            }
+            reply = Some(answer);
+        };
+        let plan = source
+            .plan(&hint, &versions, self.slots, WINDOW)
+            .map_err(|e| self.failure(e))?;
+        let mut progress = Progress::default();
+        self.offer(port, plan, &mut progress).await?;
+        std::future::pending().await
+    }
+    async fn offer(
+        &self,
+        port: &Port,
+        mut plan: Offers,
+        progress: &mut Progress,
+    ) -> Result<deve_core::sync::Follow> {
+        let declaration = plan.declaration().map_err(|e| self.failure(e))?;
+        let Body::Plan { pages, bytes, .. } = declaration else {
+            return Err(Abort::Protocol);
+        };
+        port.send(declaration, None).await?;
+        for _ in 0..pages {
+            if bytes > PART as u64 {
+                let mut ready = port.recv().await.1;
+                if matches!(ready, Body::Queued { .. }) {
+                    ready = port.recv().await.1
+                }
+                if !matches!(ready, Body::Ready { .. }) {
+                    return Err(Abort::Protocol);
+                }
+            }
+            let page = plan.page().map_err(|e| self.failure(e))?;
+            let exact = matches!(
+                page,
+                Body::Page {
+                    mode: Mode::Exact,
+                    ..
+                }
+            );
+            port.send(page, None).await?;
+            let selection = if exact {
+                Some(port.recv().await.1)
+            } else {
+                None
+            };
+            for i in 0..(WINDOW / PART) as u64 {
+                let Some(part) = plan
+                    .part(selection.as_ref(), i)
+                    .map_err(|e| self.failure(e))?
+                else {
+                    break;
+                };
+                port.send(part, None).await?;
+            }
+            if matches!(port.recv().await.1, Body::Deferred { .. }) {
+                progress.gap = true
+            }
+        }
+        port.send(plan.page().map_err(|e| self.failure(e))?, None)
+            .await?;
+        port.release(&self.pool);
+        let follow = plan.follow().map_err(|e| self.failure(e))?;
+        let position = match port.recv().await.1 {
+            Body::Done { position, .. } | Body::Incomplete { position } => position,
+            _ => return Err(Abort::Protocol),
+        };
+        progress.finish(position);
+        (self.report)(true, progress);
+        Ok(follow)
+    }
+
+    async fn receive(
+        &self,
+        port: &Port,
+        cut: Arc<Frozen>,
+        peer: Body,
+        m: u64,
+        supported: Bytes,
+        mut progress: Progress,
+    ) -> Result<()> {
+        let (mut receiver, diff) = Receiver::start(cut, &peer).map_err(|e| self.failure(e))?;
+        if let Some(diff) = diff {
+            port.send(diff, Some(m)).await?
+        }
+        loop {
+            let (m, b) = port.recv().await;
+            if matches!(b, Body::Boundary { .. }) {
+                port.send(receiver.boundary(&b).map_err(|e| self.failure(e))?, Some(m))
+                    .await?;
+                break;
+            }
+            if let Some(answer) = receiver.answer(&b).map_err(|e| self.failure(e))? {
+                port.send(answer, Some(m)).await?
+            }
+        }
+        let mut initial = Some(receiver);
+        loop {
+            let (
+                plan,
+                Body::Plan {
+                    pages,
+                    bytes,
+                    position,
+                    skipped_versions,
+                    ..
+                },
+            ) = port.recv().await
+            else {
+                return Err(Abort::Protocol);
+            };
+            if skipped_versions
+                .0
+                .iter()
+                .zip(&supported.0)
+                .any(|(a, b)| a & b != 0)
+            {
+                return Err(Abort::Protocol);
+            }
+            let mut states = 0;
+            for index in 0..pages {
+                if bytes > PART as u64 {
+                    port.send(Body::Ready { index }, Some(plan)).await?
+                }
+                let (m, page) = port.recv().await;
+                let (mask, seen) = self.page(port, m, page).await?;
+                states |= seen;
+                let receipt = if mask.0.iter().any(|&b| b != 0) {
+                    progress.gap = true;
+                    Body::Deferred { page: index, mask }
+                } else {
+                    Body::Recorded { page: index }
+                };
+                port.send(receipt, Some(m)).await?;
+            }
+            let (end, Body::End { .. }) = port.recv().await else {
+                return Err(Abort::Protocol);
+            };
+            port.release(&self.pool);
+            let head_gap = initial
+                .take()
+                .map(|r| r.head_gap())
+                .transpose()
+                .map_err(|e| self.failure(e))?;
+            let reply = if progress.gap {
+                Body::Incomplete {
+                    position: position.clone(),
+                }
+            } else {
+                Body::Done {
+                    position: position.clone(),
+                    states: Bytes(vec![states]),
+                    head_gap,
+                }
+            };
+            port.send(reply, Some(end)).await?;
+            progress.finish(position);
+            (self.report)(false, &progress);
+        }
+    }
+
+    async fn page(&self, port: &Port, m: u64, page: Body) -> Result<(Bytes, u8)> {
+        let Body::Page { mode, slots, .. } = &page else {
+            return Err(Abort::Protocol);
+        };
+        let mut selected: Vec<_> = (0..slots.len()).collect();
+        if *mode == Mode::Exact {
+            let reader = self.reader.clone();
+            let request = page.clone();
+            let selection = self
+                .queue
+                .visit(&self.attempt, true, move |_| {
+                    match want(&reader, &request) {
+                        Err(Error::Store(e)) => Err(e),
+                        r => Ok(r),
+                    }
+                })
+                .await
+                .map_err(|_| Abort::Reset)?
+                .map_err(|e| self.failure(e))?;
+            let Body::Want { mask } = &selection else {
+                return Err(Abort::Protocol);
+            };
+            selected.retain(|&i| mask.0[i / 8] & (1 << (i % 8)) != 0);
+            port.send(selection, Some(m)).await?;
+        }
+        let size = selected
+            .iter()
+            .map(|&i| slots[i].length as usize)
+            .sum::<usize>();
+        let mut page_state = Intake::new(slots.len(), selected);
+        if size > 0 {
+            let mut assembly = port.assemble(&self.permit)?;
+            for _ in 0..size.div_ceil(PART) {
+                assembly.stage(&port.recv().await.1, 0)?;
+            }
+            let mut frames = assembly.finish(|b| {
+                deve_ledger::parse_frame(b)
+                    .map(|f| deve_ledger::op_id(f.body))
+                    .map_err(|_| Abort::Copy)
+            })?;
+            let caps = self.caps;
+            for _ in 0..slots.len() {
+                let result = self
+                    .queue
+                    .visit(&self.attempt, true, move |engine| {
+                        let input: Vec<_> = frames
+                            .iter()
+                            .skip(page_state.consumed)
+                            .map(|(s, wire)| PeerFrame {
+                                wire,
+                                received: s.received,
+                            })
+                            .collect();
+                        let answer = page_state.slice(engine, &input, caps, Default::default())?;
+                        Ok((answer, page_state, frames))
+                    })
+                    .await
+                    .map_err(|_| Abort::Reset)?;
+                result.0?;
+                (page_state, frames) = (result.1, result.2);
+                if page_state.complete() {
+                    break;
+                }
+            }
+            if !page_state.complete() {
+                return Err(Abort::Limit);
+            }
+        }
+        let reader = self.reader.clone();
+        let ids: Vec<_> = slots.iter().map(|s| s.id).collect();
+        let mask = page_state.withheld;
+        self.queue
+            .visit(&self.attempt, true, move |_| {
+                reader.at_cut(|view| {
+                    let mut states = 0;
+                    for (i, id) in ids.into_iter().enumerate() {
+                        if mask.0[i / 8] & (1 << (i % 8)) != 0 {
+                            continue;
+                        }
+                        states |= match view.record_state(id)? {
+                            Some(State::Admitted) => 1,
+                            Some(State::Parked) => 2,
+                            Some(State::Held(_)) => 4,
+                            Some(State::Rejected(_)) => 8,
+                            None => return Ok(Err(Abort::Copy)),
+                        }
+                    }
+                    Ok(Ok((mask, states)))
+                })
+            })
+            .await
+            .map_err(|_| Abort::Reset)?
+    }
+}

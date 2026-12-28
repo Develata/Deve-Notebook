@@ -29,6 +29,91 @@ use tokio::{
 mod common;
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
 mod support;
+use super::session::{Binding, Progress, Session};
+use deve_core::sync::MemoryShare;
+use deve_model::wire::sync::EndPoint;
+use deve_protocol::{server::Admission, sync::Socket};
+use tokio::sync::mpsc;
+type Reports = mpsc::UnboundedReceiver<(bool, Progress)>;
+impl Host {
+    fn session(&self, local: EndPoint, n: u8) -> (Session, Reports) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let files = self.files.clone();
+        (
+            Session {
+                binding: Binding::fixture(n),
+                local,
+                queue: self.worker.queue.clone(),
+                tip: self.worker.tip.clone(),
+                reader: self.reader.clone(),
+                attempt: Default::default(),
+                pool: MemoryShare::new(4096).follower(1 << 24, files),
+                permit: Admission::new(Default::default())
+                    .unwrap()
+                    .reserve()
+                    .unwrap(),
+                caps: deve_ledger::store::Pending::PEER_LIMITS,
+                slots: 1,
+                report: Box::new(move |out, p| {
+                    let _ = tx.send((out, p.clone()));
+                }),
+            },
+            rx,
+        )
+    }
+}
+fn start(
+    session: Session,
+    link: Link,
+    server: bool,
+) -> tokio::task::JoinHandle<Result<(), deve_model::wire::sync::Abort>> {
+    tokio::task::spawn_local(async move {
+        let socket = Socket::upgrade(link, server, "ws://localhost/sync")
+            .await
+            .unwrap();
+        session.run(socket).await
+    })
+}
+#[test]
+fn two_cuts_and_reconnect() {
+    run(async {
+        let a = Host::new(&["g1", "c0", "t0"]);
+        let b = Host::new(&["g1", "tX"]);
+        for n in 1..=2 {
+            let (x, mut left) = a.session(EndPoint::Dialler, n);
+            let (y, mut right) = b.session(EndPoint::Acceptor, n);
+            let pool = x.pool.clone();
+            let [tx, rx] = Link::pair();
+            let first = start(x, tx, false);
+            let second = start(y, rx, true);
+            for reports in [&mut left, &mut right] {
+                let (_, initial) = reports.recv().await.unwrap();
+                assert!(initial.scan.is_none() && initial.covered.is_none());
+                for _ in 0..2 {
+                    let (_, p) = reports.recv().await.unwrap();
+                    assert!(p.covered.is_some());
+                    assert_eq!(p.scan, p.covered);
+                }
+            }
+            first.abort();
+            assert!(first.await.is_err());
+            assert!(second.await.unwrap().is_err());
+            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
+            assert!(deve_core::sync::Frozen::capture(&a.reader, &pool).is_err());
+        }
+        let w = support::World::build();
+        for name in ["g1", "c0", "t0", "tX"] {
+            for h in [&a, &b] {
+                assert_eq!(
+                    h.reader.at_cut(|v| v.record_state(w.id(name))).unwrap(),
+                    Some(deve_ledger::State::Admitted)
+                );
+            }
+        }
+        a.close();
+        b.close();
+    });
+}
 
 #[test]
 fn consumed_prefix_publishes_only_admissions() {
@@ -93,6 +178,7 @@ fn run(f: impl Future<Output = ()>) {
 
 struct Host {
     worker: Worker,
+    files: super::scratch::Files,
     reader: Reader,
     dir: tempfile::TempDir,
 }
@@ -126,6 +212,8 @@ impl Host {
                 .unwrap();
         }
         let reader = store.reader();
+        let files =
+            super::scratch::Files::prepare(&store, &dir.path().join("runs"), 0, |_| {}).unwrap();
         let engine =
             Engine::new(store, &path, 1 << 20, Box::new(key), Box::new(|| Some(42))).unwrap();
         let session = engine.open_session(host).unwrap();
@@ -145,6 +233,7 @@ impl Host {
         .unwrap();
         Self {
             worker,
+            files,
             reader,
             dir,
         }
