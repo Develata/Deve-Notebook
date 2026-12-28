@@ -4,6 +4,7 @@
 - **Step 1, 2026-12-28:** [bounded protocol study](../research/2026-12-28-epoch-model/README.md)
   and [executable results](../../experiments/epoch-model/RESULTS.md) ready for independent review.
   C2 is a recommendation. Owner choices, the spec and both spike 3 runs remain open.
+- **Before step 2:** [does the first release need epochs?](../research/2026-12-28-epoch-model/without-epochs.md) recommends no. Open with the owner.
 - **Decision:** D31 (owner, 2026-11-22). Op v1 freezes without the epoch protocol. Rules v2 introduces it and is a gate before the first release.
 - **Docs it updates:**
   - this file;
