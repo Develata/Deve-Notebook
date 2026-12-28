@@ -115,7 +115,12 @@ impl Decision {
     pub fn issue(r: &Replica, id: Id, asked: Set) -> Option<Self> {
         let h = r.hot.as_ref()?;
         let w = h.all;
-        if r.rule != Rule::Promise || r.fork != 0 || w >= bit(id) || r.states.contains_key(&id) {
+        if r.rule != Rule::Promise
+            || r.fork != 0
+            || w >= bit(id)
+            || r.states.contains_key(&id)
+            || !complete(h, asked)
+        {
             return None;
         }
         let c = manual::latest(h, r.epoch.horizon, asked)?;
@@ -180,6 +185,9 @@ impl Decision {
         let w = self.epoch.cut;
         if !self.matches(r)
             || w & !h.all != 0
+            // Recheck actual tail inputs. Equal pixels cannot detect an
+            // old writer that bypassed the promise and undid the start.
+            || ids(h.all & !w).any(|i| unsafe_at(h, self.text_cut(), self.blocked, h.rows[&i].op))
             || self.image != Image::capture(h, w, self.text_cut())
         {
             return None;

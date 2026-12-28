@@ -1,7 +1,7 @@
 //! Manual cut with selective intake. Ordinary validity still interprets
 //! every control at its signed past. We never speculate on a new horizon.
-mod start;
 pub mod rounds;
+mod start;
 pub use start::Decision;
 
 use crate::{
@@ -20,6 +20,10 @@ pub struct Promise {
     covered: Set,
 }
 
+fn complete(h: &Hot, asked: Set) -> bool {
+    asked & !h.in_dag(h.all, Dag::Text) == 0 && ids(asked).all(|i| h.rows[&i].replay & !asked == 0)
+}
+
 impl Promise {
     /// Model the durable transaction with a fixed roster and complete
     /// client settlement. An excluded grant must be blocked from the ask.
@@ -30,8 +34,7 @@ impl Promise {
             || r.fork != 0
             || asked == r.epoch.horizon
             || r.epoch.horizon & !asked != 0
-            || asked & !h.in_dag(h.all, Dag::Text) != 0
-            || ids(asked).any(|i| h.rows[&i].replay & !asked != 0)
+            || !complete(h, asked)
         {
             return None;
         }

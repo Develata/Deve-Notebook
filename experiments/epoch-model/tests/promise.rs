@@ -129,3 +129,29 @@ fn old_grants_redundant_parents_and_permanent_names() {
     assert_eq!(r.receive(13, alias.into()), New(Applied));
     assert_eq!(r.read().unwrap().anchors[&13].string(), "ab");
 }
+
+#[test]
+fn restore_cannot_publish_a_tail_that_bypassed_the_promise() {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Ins(0, "a"), 0));
+    let d = Decision::issue(&t.replica, 2, 1).unwrap();
+    let r = &mut t.replica;
+    Promise::begin(r, 1, 0).unwrap();
+    // A stale writer has the originals, but missed the durable promise.
+    let guard = r.promise.take();
+    assert_eq!(r.receive(1, Op::new(Undo(1, 1), 1).into()), New(Applied));
+    r.promise = guard;
+    // Even a matching reloaded view (both empty) cannot authorize this.
+    assert!(d.install(r, true).is_none());
+    assert!(r.fetch(0).is_some() && r.fetch(1).is_some());
+}
+
+#[test]
+fn an_incomplete_ask_is_not_a_shorter_valid_request() {
+    let mut t = Trace::new(Rule::Promise);
+    t.push(Op::new(Ins(0, "a"), 0));
+    assert!(Decision::issue(&t.replica, 3, 3).is_none());
+    t.push(Op::new(Ins(1, "b"), 1));
+    t.push(Op::new(Ins(2, "c"), 2));
+    assert!(Decision::issue(&t.replica, 3, 5).is_none());
+}
