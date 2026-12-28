@@ -32,11 +32,14 @@ impl Pair {
             for i in ids(self.full.valid() & !c) {
                 if log[i].dag == Dag::Text {
                     assert_eq!(c & !judge::ancestors(log, log[i].parents, true), 0);
-                    if w & bit(i) == 0 {
+                    if self.full.rule == Rule::Manual && w & bit(i) == 0 {
                         assert_ne!(judge::ancestors(log, log[i].deps(), false) & bit(m), 0);
                     }
                 }
             }
+        }
+        if self.full.rule == Rule::Promise {
+            super::promise::check(self);
         }
         assert_eq!(self.full.states, self.trace.replica.states);
         assert_eq!(self.full.read(), self.trace.replica.read());

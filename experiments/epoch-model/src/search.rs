@@ -2,6 +2,7 @@
 use crate::{Kind::*, delivery::*, epoch::*, scenario::Trace, *};
 
 pub mod manual;
+pub mod promise;
 pub mod revoked;
 
 #[derive(Default, Debug)]

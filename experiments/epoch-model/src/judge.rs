@@ -268,7 +268,7 @@ pub fn eligible(log: &[Op], s: Set, f: Set, rule: epoch::Rule) -> Set {
 // including ones that are not ledger cuts (auth edges need not be parents).
 pub(crate) fn retained_versions(log: &[Op], h: &replay::Hot, c: Set) -> usize {
     let text = select(h.all, |i| log[i].dag == Dag::Text);
-    assert!(log.len() <= 5 && text.count_ones() <= 4);
+    assert!(log.len() <= 6 && text.count_ones() <= 5);
     let oracle = Full::build(log, h.all);
     let mut checked = 0;
     for s in 0..bit(log.len()) {
