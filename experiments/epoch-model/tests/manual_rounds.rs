@@ -122,3 +122,72 @@ fn racing_intentions_require_a_common_inventory() {
     other.uncertain = true;
     assert_eq!(other.issue(Some(4), 5), None);
 }
+
+// One excluded source action per review, with a single durable authority.
+// A replacement and its disposition commit together. This intentionally
+// uses OpId, not the (possibly different) request IDs of two relays.
+#[derive(Clone, Default)]
+struct Review {
+    pair: Pair,
+    settled: std::collections::BTreeMap<Id, Option<Id>>,
+}
+
+impl Review {
+    fn decide(&mut self, input: Rejoin<'_>, replacement: Option<Op>) -> Option<Id> {
+        let Rejoin::Review { source, .. } = input else {
+            return None;
+        };
+        if let Some(&answer) = self.settled.get(&source) {
+            return answer;
+        }
+        // Even a lost ACK can be reconciled for a pruned ID. Missing,
+        // parked and ambiguous requests cannot be promoted by this path.
+        let result = match self.pair.full.states.get(&source)? {
+            Applied => Some(source),
+            Pending => replacement.map(|o| self.pair.push(o)),
+            _ => return None,
+        };
+        self.settled.insert(source, result);
+        result
+    }
+}
+
+#[test]
+fn excluded_work_is_not_a_second_edit() {
+    let mut review = Review::default();
+    review.pair.push(Op::new(Ins(0, "a"), 0));
+    review.pair.cut(1);
+    let old = Op::new(Ins(0, "x"), 0);
+    assert_eq!(review.pair.offer(old), New(Pending));
+    let propose = || rejoin(2, false, Some(("", "x")));
+    let edit = Op::new(Ins(1, "x"), 1).with(2).v2();
+    assert_eq!(review.decide(rejoin(2, false, None), Some(edit)), None);
+    assert!(review.settled.is_empty());
+    assert_eq!(
+        review.decide(rejoin(0, false, Some(("", "a"))), Some(edit)),
+        Some(0)
+    );
+    let mut dropped = review.clone();
+    assert_eq!(dropped.decide(propose(), None), None);
+    assert_eq!(dropped.decide(propose(), Some(edit)), None);
+    assert_eq!(
+        dropped.pair.trace.replica.read().unwrap().main.string(),
+        "a"
+    );
+    assert_eq!(review.decide(propose(), Some(edit)), Some(3));
+    let mut restart = review.clone();
+    let again = Op::new(Ins(2, "x"), 8).v2();
+    assert_eq!(restart.decide(propose(), Some(again)), Some(3));
+    assert_eq!(restart.pair.deliver(2), Duplicate(Pending));
+    assert_eq!(
+        restart.pair.trace.replica.read().unwrap().main.string(),
+        "ax"
+    );
+    // Independent authorizers or a rolled-back disposition apply it twice.
+    restart.settled.remove(&2);
+    assert_eq!(restart.decide(propose(), Some(again)), Some(4));
+    assert_eq!(
+        restart.pair.trace.replica.read().unwrap().main.string(),
+        "axx"
+    );
+}
