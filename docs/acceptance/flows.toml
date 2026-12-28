@@ -2366,7 +2366,7 @@ external = { artifact = "evidence/{source_sha}/p5-6/product_features_empty_inver
 
 [[flows]]
 id = "product_features_deve"
-outcome = "For default and no-default deve features the product check exits 0 with deve's own testkit, the test seams of host::Env, absent on normal and build edges."
+outcome = "For default and no-default deve features the product check exits 0 with deve's own testkit, the test seams of host::Env, absent on normal and build edges. The deve tests also type-check without default features."
 surface = "external"
 due = "P6"
 spec = "docs/work/2-p6.md#Part 5a, the test seams of Env behind testkit (2026-12-21)"
@@ -8421,9 +8421,13 @@ tests = [
   { binary = "deve::mcp", test = "authority::the_owner_changes_authority_during_a_call" },
   { binary = "deve::mcp", test = "host_key_cannot_be_an_agent" },
   { binary = "deve::ipc_writes", test = "agents::only_the_matching_private_key_in_a_named_directory_can_sign" },
+  { binary = "deve::ipc_writes", test = "agents::a_damaged_key_reports_each_reason_once_without_changing_the_reply" },
+  { binary = "deve::ipc_writes", test = "agents::the_host_reports_a_bad_agents_directory_once" },
+  { binary = "deve::ipc_writes", test = "agents::bad_entries_do_not_hide_an_available_agent" },
   { binary = "deve::ipc_writes", test = "agents::revocation_or_a_person_grant_beats_a_queued_write" },
   { binary = "deve-core::commands", test = "agent::the_agent_signs_its_own_command_and_never_an_alias" },
   { binary = "deve-core::commands", test = "agent::every_grant_including_a_revoked_grant_to_another_key_counts_for_kind" },
+  { binary = "deve-core::commands", test = "agent::random_grants_rebinds_and_delayed_commands_match_the_plain_model" },
   { binary = "deve::mcp", test = "recovery::next_call_rebinds_but_never_under_a_replacement_key" },
 ]
 

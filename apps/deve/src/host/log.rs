@@ -1,4 +1,5 @@
 //! A bounded, single-write event log. No user-supplied strings.
+use crate::device::agent;
 use deve_local::{
     endpoint::{CheckedDirectory, SocketName},
     key_file::uid,
@@ -6,6 +7,7 @@ use deve_local::{
 
 use deve_model::wire::RequestId;
 use std::{
+    collections::BTreeSet,
     ffi::CString,
     fs::{File, Permissions},
     io::{self, Seek, Write},
@@ -18,6 +20,9 @@ const BOUND: usize = 256 * 1024;
 struct Sink {
     file: File,
     bytes: usize,
+    // Only failures already written in this log. Clearing on rollover
+    // bounds this set by the same 256 KiB of lines, even under name churn.
+    agents: BTreeSet<agent::Failure>,
 }
 #[derive(Clone)]
 pub(super) struct Log(Arc<Mutex<Sink>>);
@@ -50,6 +55,7 @@ pub(super) enum Event {
     Ready,
     Peer(u32),
     Credentials,
+    AgentKey(agent::Failure),
     Accept(i32),
     Connected(u64),
     Draining,
@@ -81,7 +87,7 @@ impl Log {
     pub(super) fn scratch() -> (Self, File) {
         let file = tempfile::tempfile().unwrap();
         let reader = file.try_clone().unwrap();
-        (Self(Arc::new(Mutex::new(Sink { file, bytes: 0 }))), reader)
+        (Self(Arc::new(Mutex::new(Sink::new(file)))), reader)
     }
 
     pub(super) fn open(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
@@ -106,7 +112,7 @@ impl Log {
             file.set_len(0)?;
         }
         file.set_permissions(Permissions::from_mode(0o600))?;
-        let log = Self(Arc::new(Mutex::new(Sink { file, bytes: 0 })));
+        let log = Self(Arc::new(Mutex::new(Sink::new(file))));
         if let Some(target) = PANIC_LOG.get() {
             let _ = target.set(Arc::downgrade(&log.0));
         }
@@ -140,6 +146,7 @@ impl Log {
             Ready => sink.line(format_args!("ready")),
             Peer(id) => sink.line(format_args!("peer_refused uid={id}")),
             Credentials => sink.line(format_args!("credentials_failed")),
+            AgentKey(failure) => sink.agent_key(failure),
             Accept(errno) => sink.line(format_args!("accept_failed errno={errno}")),
             Connected(id) => sink.line(format_args!("connected id={id}")),
             Draining => sink.line(format_args!("draining")),
@@ -158,6 +165,34 @@ impl Log {
 }
 
 impl Sink {
+    fn new(file: File) -> Self {
+        Self {
+            file,
+            bytes: 0,
+            agents: BTreeSet::new(),
+        }
+    }
+
+    fn agent_key(&mut self, failure: agent::Failure) -> io::Result<()> {
+        if self.agents.contains(&failure) {
+            return Ok(());
+        }
+        let entry = match failure.entry {
+            Some(id) => Hex(&id).to_string(),
+            None => "directory".to_owned(),
+        };
+        let io = failure
+            .io
+            .map(|kind| format!(" io={kind:?}"))
+            .unwrap_or_default();
+        self.line(format_args!(
+            "agent_key_failed entry={entry} cause={}{}",
+            failure.code, io
+        ))?;
+        self.agents.insert(failure);
+        Ok(())
+    }
+
     fn line(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
         let mut buf = [0; 256];
         let mut dst = &mut buf[..];
@@ -167,6 +202,7 @@ impl Sink {
             self.file.set_len(0)?;
             self.file.rewind()?;
             self.bytes = 0;
+            self.agents.clear();
             self.write(b"restarted\n")?;
         }
         self.write(&buf[..len])
@@ -187,11 +223,31 @@ mod tests {
     use std::io::Read;
 
     #[test]
+    fn agent_reports_follow_the_bounded_log() {
+        let (log, mut reader) = Log::scratch();
+        let problem = agent::Failure {
+            entry: None,
+            code: "DeviceKeyInsecureDirectory",
+            io: None,
+        };
+        log.event(Event::AgentKey(problem));
+        log.0.lock().unwrap().bytes = BOUND;
+        log.event(Event::Ready);
+        for _ in 0..2 {
+            log.event(Event::AgentKey(problem));
+        }
+        reader.rewind().unwrap();
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        assert_eq!(
+            text,
+            "restarted\nready\nagent_key_failed entry=directory cause=DeviceKeyInsecureDirectory\n"
+        );
+    }
+
+    #[test]
     fn bounded_lines_and_nonblocking_panic() {
-        let log = Mutex::new(Sink {
-            file: tempfile::tempfile().unwrap(),
-            bytes: 0,
-        });
+        let log = Mutex::new(Sink::new(tempfile::tempfile().unwrap()));
         let mut sink = log.lock().unwrap();
         panic_line(&log, "private.rs", 123);
         assert_eq!(sink.bytes, 0);

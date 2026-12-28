@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Also check the desktop and its shared libraries in the default run.
+# The deve product selection checks that the tests type-check without
+# owner. Cargo check shares the target directory and links no test suite.
 # Fails closed unless the product build of `deve` has `deve-local`, `deve-core`, `deve-model` and
 # `deve-protocol` without `testkit`, and `deve` itself without its own `testkit`
 # (the test seams of `host::Env`). `deve`'s `--all-features` selection is not
@@ -139,6 +141,13 @@ else
     # `--all-features` turns `deve`'s own `testkit` on.
     [ "$crate" = deve ] || check -p deve --all-features
   done
+  if [ -z "${CRATE:-}" ] || [ "${CRATE:-}" = deve ]; then
+    # Keep check output off the product evidence stream.
+    "${CARGO:-cargo}" check --locked -p deve --tests --no-default-features >&2 || {
+      printf '%s\n' 'FAIL(2): deve tests without owner did not compile' >&2
+      exit 2
+    }
+  fi
   if [ -z "${CRATE:-}" ]; then
     for crate in deve-desktop deve-shell deve-local deve-model deve-protocol; do
       check -p deve-desktop

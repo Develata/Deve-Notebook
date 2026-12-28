@@ -451,17 +451,10 @@ impl Failure {
 
 impl From<DeviceKeyError> for Failure {
     fn from(error: DeviceKeyError) -> Self {
-        let code = match &error {
-            DeviceKeyError::InsecureDirectory => "DeviceKeyInsecureDirectory",
-            DeviceKeyError::InsecureFile => "DeviceKeyInsecureFile",
-            DeviceKeyError::InvalidKey => "DeviceKeyInvalid",
-            DeviceKeyError::Encode => "DeviceKeyEncodeFailed",
-            DeviceKeyError::Random => "RandomUnavailable",
-            DeviceKeyError::PathRefused(_) => "KeyPathRefused",
-            DeviceKeyError::Deadline => return Self::deadline(),
-            DeviceKeyError::Io(_) => "KeyFileIo",
-        };
-        Self::new(code, error.to_string())
+        if matches!(error, DeviceKeyError::Deadline) {
+            return Self::deadline();
+        }
+        Self::new(error.code(), error.to_string())
     }
 }
 
