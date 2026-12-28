@@ -1,10 +1,37 @@
 //! AppKit owns the event loop. No callbacks reach the connection thread.
 mod client;
+mod desktop;
+mod inventory;
+use desktop::Desktop;
+use std::rc::{Rc, Weak};
 mod fonts;
 mod input;
 #[cfg(any(feature = "trace", feature = "testkit"))]
 mod trace;
-use deve_shell::{Call, KeyPress, Lang, Locale, Platform};
+use deve_shell::{Call, Lang, Locale, Platform};
+fn after_close(result: &Effect, restore: impl FnOnce(), front: impl FnOnce()) {
+    if *result == Effect::Stay {
+        restore();
+        front();
+    }
+}
+pub(super) fn join_worker(waived: bool, finished: bool) -> bool {
+    !waived || finished
+}
+#[test]
+fn stay_restores_and_waiver_never_blocks() {
+    let order = std::cell::RefCell::new(String::new());
+    for e in [Effect::Stay, Effect::Quit] {
+        after_close(
+            &e,
+            || order.borrow_mut().push('r'),
+            || order.borrow_mut().push('f'),
+        );
+    }
+    assert_eq!(*order.borrow(), "rf");
+    assert!(!join_worker(true, false));
+    assert!(join_worker(false, false));
+}
 fn compare(a: &str, b: &str) -> std::cmp::Ordering {
     NSString::from_str(a)
         .localizedStandardCompare(&NSString::from_str(b))
@@ -29,7 +56,7 @@ use deve_shell::{MENU, MenuAction};
 use input::{missing, plain};
 mod surface;
 mod wake;
-use crate::{Options, connector::Connection};
+use crate::{Options, connector::Network};
 #[cfg(feature = "testkit")]
 use deve_shell::TreeUpdate;
 use deve_shell::{Effect, Event, Shell};
@@ -45,11 +72,46 @@ use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::*;
 use std::{
     cell::RefCell, ffi::CString, os::unix::ffi::OsStrExt, path::Path, ptr::NonNull, task::Context,
-    thread::JoinHandle,
 };
 use surface::Surfaces;
 use wake::Events;
 
+fn open_url(raw: &str, launch: impl FnOnce(&NSURL) -> bool) -> bool {
+    if raw.contains('\\') || deve_shell::printable(raw) != raw {
+        return false;
+    }
+    let Some(url) = NSURL::URLWithString(&NSString::from_str(raw)) else {
+        return false;
+    };
+    let Some(s) = url.scheme() else { return false };
+    matches!(
+        s.to_string().to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto"
+    ) && launch(&url)
+}
+#[test]
+fn check_native_scheme() {
+    for address in [
+        "file:///tmp/n",
+        "javascript:void(0)",
+        "//host",
+        "https://a\\b",
+        "http://x\u{202e}",
+        "data:text/plain,x",
+    ] {
+        assert!(!open_url(address, |_| panic!(
+            "unexpected dispatch {address}"
+        )))
+    }
+    for address in [
+        "Https://example.org",
+        "http://example.org",
+        "mailto:a@example.org",
+    ] {
+        assert!(open_url(address, |_| true));
+        assert!(!open_url(address, |_| false));
+    }
+}
 fn directory_url(path: &Path) -> Result<Retained<NSURL>, ()> {
     let mut bytes = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| ())?
@@ -88,11 +150,13 @@ struct State {
     notifications: (usize, usize),
     board: Retained<NSPasteboard>,
     #[cfg(feature = "testkit")]
+    opened: Vec<String>,
+    #[cfg(feature = "testkit")]
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
-    fonts: fonts::Faces,
+    fonts: Rc<RefCell<fonts::Faces>>,
     events: Events,
-    surfaces: [Surfaces; 8],
-    clock: Box<dyn Fn() -> u64>,
+    surfaces: [Surfaces; 10],
+    clock: Rc<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
     scale: f64,
@@ -100,7 +164,11 @@ struct State {
     done: bool,
     #[cfg(feature = "testkit")]
     calls: usize,
-    worker: Option<JoinHandle<()>>,
+    desktop: Weak<Desktop>,
+    id: u64,
+    client: Option<deve_client::Client>,
+    drained: Option<tokio::sync::oneshot::Receiver<()>>,
+    restart: Option<deve_shell::Workspace>,
 }
 impl State {
     fn schedule(&mut self, view: &View, now: u64) {
@@ -110,7 +178,9 @@ impl State {
             .into_iter()
             .chain(self.surfaces.iter().filter_map(|s| s.retry))
             .min();
-        self.events.schedule(view, now, next);
+        if let Some(d) = self.desktop.upgrade() {
+            d.schedule(self.id, view, now, next)
+        }
     }
 }
 
@@ -151,23 +221,45 @@ define_class!(
         fn insert_plain(&self,string:&AnyObject){if let Some(text)=plain(string) && let Some(c)=self.client(){c.call(Call::Insert(text,None));}}
         #[unsafe(method(deveAction:))]
         fn action(&self,item:&NSMenuItem){
+            if NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|e| e.r#type()==NSEventType::KeyDown && e.isARepeat()){return}
             let id=item.tag() as usize;
             let event=self.ivars().borrow().as_ref().and_then(|s|s.shell.menu(id));
             if let Some(event)=event{
-                match MENU[id].3{
+                match MENU[id].action{
                     MenuAction::Quit=>{NSApplication::sharedApplication(self.mtm()).terminate(None);}
                     MenuAction::Close if matches!(event,Event::Close)=>self.request(false),
                     _=>self.drive(Some(event))
                 }
             }
         }
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn new_appearance(&self){
+            // SAFETY: forward this NSView notification to the superclass.
+            unsafe{let _:()=msg_send![super(self),viewDidChangeEffectiveAppearance];}
+            self.appearance_changed();
+        }
+        #[unsafe(method(deveWake:))]
+        fn wake_connection(&self,_:&NSNotification){
+            if let Some(s)=self.ivars().borrow_mut().as_mut(){s.shell.try_now(false)}
+            self.drive(None)
+        }
+        #[unsafe(method(deveContrast:))]
+        fn contrast(&self,_:&NSNotification){self.appearance_changed();}
+        #[unsafe(method(mouseMoved:))]
+        fn moved(&self,event:&NSEvent){self.hover(event);}
+        #[unsafe(method(flagsChanged:))]
+        fn flags(&self,event:&NSEvent){self.hover(event);}
         #[unsafe(method(mouseDragged:))]
         fn drag(&self,event:&NSEvent){
             let p=self.convertPoint_fromView(event.locationInWindow(),None);
             self.drive(Some(Event::Drag(p.x as f32,p.y as f32)));
         }
         #[unsafe(method(mouseUp:))]
-        fn up(&self,_:&NSEvent){self.drive(Some(Event::Release));}
+        fn up(&self,event:&NSEvent){
+ let p=self.convertPoint_fromView(event.locationInWindow(),None);
+ self.drive(Some(Event::LinkUp(p.x as f32,p.y as f32,event.modifierFlags().contains(NSEventModifierFlags::Command))));
+ self.drive(Some(Event::Release));
+}
         #[unsafe(method(rightMouseDown:))]
         fn right(&self,_:&NSEvent){self.drive(Some(Event::Release));}
         #[unsafe(method(otherMouseDown:))]
@@ -184,6 +276,9 @@ define_class!(
                 if event.modifierFlags().contains(NSEventModifierFlags::Command)&&point.x<264.&&point.y>=38.&&self.ivars().borrow().as_ref().is_some_and(|s|s.shell.control_at(point.x as f32,point.y as f32)){
                     self.drive(Some(Event::CommandPress(point.x as f32,point.y as f32)));return
                 }
+                if event.modifierFlags().contains(NSEventModifierFlags::Command)&&point.y>=38.{
+ self.drive(Some(Event::LinkDown(point.x as f32,point.y as f32,event.modifierFlags().contains(NSEventModifierFlags::Shift))));return
+ }
                 self.drive(Some(Event::Press(point.x as f32,point.y as f32,event.clickCount().clamp(1,3) as u8,event.modifierFlags().contains(NSEventModifierFlags::Shift))));
                 return;
             }
@@ -203,7 +298,7 @@ define_class!(
             let p=self.convertPoint_fromView(event.locationInWindow(),None);
             let (x,y)=(p.x as f32,p.y as f32);
             let (dx,dy)=((-unit*event.scrollingDeltaX()) as f32,(-unit*event.scrollingDeltaY()) as f32);
-            if y<38.||x<264.&&self.ivars().borrow().as_ref().is_some_and(|s|s.shell.panels()[7].frame.is_some()){
+            if y<38.||self.ivars().borrow().as_ref().is_some_and(|s|[7,9].iter().any(|&i|s.shell.panels()[i].frame.is_some_and(|r|x>=r.x&&x<r.x+r.width&&y>=r.y&&y<r.y+r.height))){
                 self.drive(Some(Event::Wheel(x,y,if y<38.&&dx!=0.{dx}else{dy})))
             }else{self.drive(Some(Event::Scroll(dx,dy)))}
         }
@@ -212,18 +307,22 @@ define_class!(
     unsafe impl NSMenuItemValidation for View{
         #[unsafe(method(validateMenuItem:))]
         fn validate(&self,item:&NSMenuItem)->bool{
-            self.ivars().borrow().as_ref().is_some_and(|s|s.shell.menu(item.tag() as usize).is_some())
+            let i=item.tag() as usize;
+            let validation=self.ivars().borrow().as_ref().and_then(|s|Some(((MENU.get(i)?.title)(s.shell.language()),s.shell.menu(i).is_some())));
+            validation.is_some_and(|(title,enabled)|{item.setTitle(&NSString::from_str(title));enabled})
         }
     }
 
     // SAFETY: AppKit invokes these delegate selectors on the main thread.
     unsafe impl NSWindowDelegate for View {
         #[unsafe(method(windowDidBecomeKey:))]
-        fn became_key(&self,_:&NSNotification){self.drive(Some(Event::Front(true)));}
+        fn became_key(&self,_:&NSNotification){if let Some(d)=self.desktop(){d.front(self)}self.drive(Some(Event::Front(true)));}
         #[unsafe(method(windowDidResignKey:))]
         fn lost_key(&self,_:&NSNotification){self.drive(Some(Event::Front(false)));}
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self,_:&NSWindow)->bool{self.request(false);false}
+        #[unsafe(method(windowDidMove:))]
+        fn moved_window(&self,_:&NSNotification){self.changed();}
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self,_:&NSNotification){self.changed();}
         #[unsafe(method(windowDidChangeBackingProperties:))]
@@ -239,61 +338,116 @@ define_class!(
     unsafe impl NSApplicationDelegate for View {
         #[unsafe(method(applicationShouldTerminate:))]
         fn application_should_terminate(&self,_:&NSApplication)->NSApplicationTerminateReply{
-            if self.ivars().borrow().as_ref().is_none_or(|s|s.done){return NSApplicationTerminateReply::TerminateNow;}
-            self.request(true);
-            NSApplicationTerminateReply::TerminateLater
+            self.desktop().map_or(NSApplicationTerminateReply::TerminateNow,|d|d.terminating())
         }
     }
 );
 
 impl View {
+    fn hover(&self, event: &NSEvent) {
+        let p = self.convertPoint_fromView(event.locationInWindow(), None);
+        self.drive(Some(Event::Hover(
+            p.x as f32,
+            p.y as f32,
+            event
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Command),
+        )));
+        let hand = self
+            .ivars()
+            .borrow()
+            .as_ref()
+            .filter(|s| s.shown)
+            .map(|s| s.shell.pointing());
+        if let Some(hand) = hand {
+            if hand {
+                NSCursor::pointingHandCursor()
+            } else {
+                NSCursor::arrowCursor()
+            }
+            .set()
+        }
+    }
+    fn appearance_changed(&self) {
+        if !self
+            .ivars()
+            .try_borrow()
+            .is_ok_and(|s| s.as_ref().is_some_and(|s| s.shown))
+        {
+            return;
+        }
+        // SAFETY: AppKit exports immutable appearance names on supported macOS.
+        let (light, dark) = unsafe { (NSAppearanceNameAqua, NSAppearanceNameDarkAqua) };
+        let matched = self
+            .effectiveAppearance()
+            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&[light, dark]));
+        let high = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast();
+        self.drive(Some(Event::Appearance(
+            matched.as_deref() == Some(dark),
+            high,
+        )));
+    }
     fn bound(&self, event: &NSEvent) -> bool {
-        use KeyPress::*;
-        let (nav, name, marked) = {
+        let flags = event.modifierFlags();
+        let mut chord = String::new();
+        for (modifier, symbol) in [
+            (NSEventModifierFlags::Control, '⌃'),
+            (NSEventModifierFlags::Option, '⌥'),
+            (NSEventModifierFlags::Shift, '⇧'),
+            (NSEventModifierFlags::Command, '⌘'),
+        ] {
+            if flags.contains(modifier) {
+                chord.push(symbol)
+            }
+        }
+        let chars = event
+            .charactersIgnoringModifiers()
+            .map(|s| s.to_string().to_uppercase())
+            .unwrap_or_default();
+        chord.push_str(match event.keyCode() {
+            53 => "Esc",
+            48 => "⇥",
+            36 | 76 => "↵",
+            51 => "⌫",
+            125 => "↓",
+            126 => "↑",
+            123 => "←",
+            124 => "→",
+            1 if chars.is_empty() => "S",
+            _ => &chars,
+        });
+        let input = {
             let state = self.ivars().borrow();
             let Some(s) = state.as_ref() else {
                 return false;
             };
-            (
-                s.shell.navigating(),
-                s.shell.naming(),
-                s.shell.marked_text(),
-            )
+            if s.shell.marked_text() {
+                return false;
+            }
+            if let Some(input) = s.shell.binding(&chord, event.isARepeat()) {
+                input
+            } else if s.shell.navigating() {
+                if chars.is_empty()
+                    || flags
+                        .intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control)
+                {
+                    return true;
+                }
+                Event::Insert(String::new())
+            } else {
+                return false;
+            }
         };
-        if marked {
-            return false;
-        }
-        let flags = event.modifierFlags();
-        let shift = flags.contains(NSEventModifierFlags::Shift);
-        let cmd = flags.contains(NSEventModifierFlags::Command);
-        let ctrl = flags.contains(NSEventModifierFlags::Control);
-        let key = match event.keyCode() {
-            53 => Escape,
-            1 if ctrl && cmd => Sidebar,
-            48 if ctrl => Cycle(shift),
-            48 => Tab(shift),
-            36 | 76 if nav && cmd => Open(true),
-            36 | 76 if nav || name => Enter,
-            51 if nav && cmd => Delete,
-            125 if nav && cmd => Open(false),
-            125 if nav => Down,
-            126 if nav => Up,
-            123 if nav => Left,
-            124 if nav => Right,
-            _ => return nav,
-        };
-        self.drive(Some(Event::Key(key)));
+        self.drive(Some(input));
         true
     }
     fn request(&self, quit: bool) {
-        if let Some(s) = self.ivars().borrow_mut().as_mut() {
-            s.quitting |= quit;
-            s.shell.handle((s.clock)(), Event::Close);
-            #[cfg(feature = "trace")]
-            s.recorder.action(&s.shell, "quit");
-            // Answer the delegate before a synchronous close can complete.
-            s.events.waker.wake_by_ref();
+        if let Some(d) = self.desktop() {
+            d.request(self, quit)
         }
+    }
+    fn desktop(&self) -> Option<Rc<Desktop>> {
+        self.ivars().borrow().as_ref()?.desktop.upgrade()
     }
     fn changed(&self) {
         if !self.ivars().borrow().as_ref().is_some_and(|s| s.shown) {
@@ -339,6 +493,11 @@ impl View {
     fn dispatch(&self, event: Option<Event>, from_input: bool) {
         #[cfg(feature = "trace")]
         let probe;
+        if let Some(d) = self.desktop()
+            && d.restarting(self)
+        {
+            return;
+        }
         let (redraw, quit, decision, shown, discard, invalidate) = {
             let mut state = self.ivars().borrow_mut();
             let Some(s) = state.as_mut() else { return };
@@ -371,10 +530,13 @@ impl View {
             s.schedule(self, now);
             let quit = s.quitting;
             s.done = result == Some(Effect::Quit);
-            if s.done
-                && let Some(worker) = s.worker.take()
-            {
-                let _ = worker.join();
+            if s.done && s.restart.is_some() {
+                s.client.take();
+                s.events.waker.wake_by_ref();
+                return;
+            }
+            if result == Some(Effect::Stay) {
+                s.restart = None;
             }
             if matches!(result, Some(Effect::Stay | Effect::Quit)) {
                 s.quitting = false;
@@ -456,13 +618,33 @@ impl View {
             self.drive(Some(answer));
             return;
         }
-        if shown && let Some(effect) = decision {
-            let app = NSApplication::sharedApplication(self.mtm());
-            if quit {
-                app.replyToApplicationShouldTerminate(effect == Effect::Quit);
-            } else if effect == Effect::Quit {
-                app.terminate(None);
+        if let Some(Effect::Open(raw)) = &decision {
+            let ok = open_url(raw, |url| {
+                if shown {
+                    return NSWorkspace::sharedWorkspace().openURL(url);
+                }
+                #[cfg(feature = "testkit")]
+                self.ivars()
+                    .borrow_mut()
+                    .as_mut()
+                    .unwrap()
+                    .opened
+                    .push(raw.clone());
+                true
+            });
+            if !ok {
+                self.drive(Some(Event::OpenFailed))
             }
+            return;
+        }
+        if decision == Some(Effect::Beep) {
+            if shown {
+                NSBeep()
+            }
+            return;
+        }
+        if let Some(d) = self.desktop() {
+            d.after(self, decision, quit)
         }
     }
     fn display_panel(&self) {
@@ -477,7 +659,7 @@ impl View {
             s.calls += 1;
         }
         let now = (s.clock)();
-        s.fonts.resolve(&mut s.shell);
+        s.fonts.borrow_mut().resolve(&mut s.shell);
         // Never-shown windows have no display whose refresh rate we can use.
         let hz = if s.shown {
             self.window()
@@ -497,14 +679,15 @@ impl View {
     }
 }
 
-/// The only window and its connection. Create and drop on the main thread.
+/// Window group and the first view used by the hidden harness. Create and drop on the main thread.
 pub struct Application {
     #[cfg(feature = "testkit")]
     bar: Retained<NSMenu>,
     app: Retained<NSApplication>,
+    #[cfg(feature = "testkit")]
     window: Retained<NSWindow>,
     view: Retained<View>,
-    client: deve_client::Client,
+    desktop: Rc<Desktop>,
 }
 
 impl Application {
@@ -514,7 +697,8 @@ impl Application {
         shown: bool,
         clock: impl Fn() -> u64 + 'static,
     ) -> Result<Self, &'static str> {
-        let connection = Connection::prepare(options)?;
+        let network = Network::new(options)?;
+
         let mtm = MainThreadMarker::new().ok_or("The desktop requires the main thread.")?;
         let app = NSApplication::sharedApplication(mtm);
         let policy = if shown {
@@ -526,93 +710,21 @@ impl Application {
         if app.activationPolicy() != policy {
             return Err("Cannot set activation policy.");
         }
-        let client = connection.client.clone();
-        let fonts = fonts::Faces::system();
-        let shell = Shell::repository(
-            client.clone(),
-            deve_model::BranchId::MAIN,
-            connection.doc,
-            fonts.files(),
-            language(shown),
-            compare,
-        )
-        .map_err(|_| "Cannot open document.")?;
-        let size = NSSize::new(960., 640.);
-        let frame = NSRect::new(NSPoint::new(0., 0.), size);
-        let style = NSWindowStyleMask::Titled
-            | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Resizable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::FullSizeContentView;
-        // SAFETY: main thread, valid buffered backing, ownership held by
-        // Application alone across close. Initialize superclass exactly once.
-        let (window, view) = unsafe {
-            let w = NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                frame,
-                style,
-                NSBackingStoreType::Buffered,
-                true,
-            );
-            w.setReleasedWhenClosed(false);
-            let this = View::alloc(mtm).set_ivars(RefCell::new(None));
-            let v: Retained<View> = msg_send![super(this),initWithFrame:frame];
-            (w, v)
-        };
-        window.setTitle(&NSString::from_str("Deve"));
-        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        window.setTitlebarAppearsTransparent(true);
-        window.setContentMinSize(NSSize::new(640., 400.));
-        window.setContentView(Some(&view));
-        view.setWantsLayer(true);
-        let worker = connection.start()?;
-        view.ivars().replace(Some(State {
-            shell,
-            #[cfg(feature = "trace")]
-            recorder: trace::Recorder::default(),
-            bindings: vec![],
-            #[cfg(feature = "testkit")]
-            notifications: (0, 0),
-            #[cfg(feature = "testkit")]
-            before_write: None,
-            board: if shown {
-                NSPasteboard::generalPasteboard()
-            } else {
-                NSPasteboard::pasteboardWithUniqueName()
-            },
-            fonts,
-            events: Events::new(&view),
-            surfaces: std::array::from_fn(|_| Surfaces::new()),
-            clock: Box::new(clock),
-            shown,
-            visible: false,
-            scale: 1.,
-            quitting: false,
-            done: false,
-            #[cfg(feature = "testkit")]
-            calls: 0,
-            worker: Some(worker),
-        }));
-        let id = view.ivars().borrow().as_ref().unwrap().shell.target();
-        view.install(id, shown);
-        window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
-        app.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+
+        let desktop = Desktop::new(network, shown, Rc::new(clock), mtm)?;
+        let (window, view) = desktop.first();
+        #[cfg(not(feature = "testkit"))]
+        drop(window);
+        #[cfg(feature = "testkit")]
         let bar = input::menu(&view);
-        if shown {
-            app.setMainMenu(Some(&bar));
-            window.center();
-            window.makeKeyAndOrderFront(None);
-            window.makeFirstResponder(Some(&view));
-            view.changed();
-        }
-        view.drive(None);
         Ok(Self {
             #[cfg(feature = "testkit")]
             bar,
             app,
+            #[cfg(feature = "testkit")]
             window,
             view,
-            client,
+            desktop,
         })
     }
 
@@ -696,7 +808,7 @@ impl Application {
     /// Validate and perform a menu item in a hidden window.
     pub fn perform(&self, action: MenuAction) -> bool {
         assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
-        let Some(i) = MENU.iter().position(|e| e.3 == action) else {
+        let Some(i) = MENU.iter().position(|e| e.action == action) else {
             return false;
         };
         for n in 0..self.bar.numberOfItems() {
@@ -747,20 +859,43 @@ impl Application {
     }
     /// Exercise the menu directly. Never send a key to the window.
     pub fn shortcut(&self, key: &str, code: u16) -> bool {
+        let mut modifiers = NSEventModifierFlags::Command;
+        if key.starts_with(char::is_uppercase) {
+            modifiers |= NSEventModifierFlags::Shift;
+        }
         assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
         let key = NSString::from_str(key);
         let event=NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-            NSEventType::KeyDown,NSPoint::default(),NSEventModifierFlags::Command,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
+            NSEventType::KeyDown,NSPoint::default(),modifiers,0.,self.window.windowNumber(),None,&key,&key,false,code).unwrap();
         self.bar.performKeyEquivalent(&event)
+    }
+    /// Inject the system appearance edge without changing system preferences.
+    pub fn appearance(&self, dark: bool, high: bool) {
+        assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
+        self.view.drive(Some(Event::Appearance(dark, high)))
+    }
+    /// URLs accepted by the hidden window's private launcher.
+    pub fn opened(&self) -> Vec<String> {
+        self.view.ivars().borrow().as_ref().unwrap().opened.clone()
+    }
+    /// Use the responder and local coordinates without moving a pointer.
+    pub fn command_click(&self, x: f64, y: f64) {
+        self.view
+            .drive(Some(Event::Hover(x as f32, y as f32, true)));
+        self.display();
+        self.gesture(x, y, 1, NSEventModifierFlags::Command);
     }
     /// Send a mouse gesture inside the never-shown test window.
     pub fn click(&self, x: f64, y: f64, count: isize) {
+        self.gesture(x, y, count, NSEventModifierFlags::empty())
+    }
+    fn gesture(&self, x: f64, y: f64, count: isize, flags: NSEventModifierFlags) {
         assert!(!self.view.ivars().borrow().as_ref().unwrap().shown);
         assert!(y >= 38.);
         let point = self.view.convertPoint_toView(NSPoint::new(x, y), None);
         for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
             let event=NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
-                kind,point,NSEventModifierFlags::empty(),0.,self.window.windowNumber(),None,1,count,1.).unwrap();
+                kind,point,flags,0.,self.window.windowNumber(),None,1,count,1.).unwrap();
             let before = self.activity().2;
             self.window.sendEvent(&event);
             // AppKit can ignore a mouse event in an unordered window.
@@ -900,13 +1035,21 @@ impl Application {
     pub fn done(&self) -> bool {
         self.view.ivars().borrow().as_ref().unwrap().done
     }
+    /// True after the initial inventory and queued changes have been delivered.
+    pub fn inventoried(&self) -> bool {
+        self.desktop.inventoried()
+    }
+    /// Per hidden window, dispatch count and whether it has finished closing.
+    pub fn windows(&self) -> Vec<(usize, bool)> {
+        self.desktop.progress()
+    }
     /// Number of main pane surfaces, deadline and application callback count.
     pub fn activity(&self) -> (usize, Option<u64>, usize) {
         let state = self.view.ivars().borrow();
         let s = state.as_ref().unwrap();
         (
             usize::from(s.surfaces[0].front.is_some()) + usize::from(s.surfaces[0].back.is_some()),
-            s.events.deadline(),
+            self.desktop.deadline(),
             s.calls,
         )
     }
@@ -958,12 +1101,7 @@ impl Application {
 }
 impl Drop for Application {
     fn drop(&mut self) {
-        self.window.setDelegate(None);
         self.app.setDelegate(None);
-        let worker = self.view.ivars().take().and_then(|s| s.worker);
-        self.client.shutdown();
-        if let Some(worker) = worker {
-            let _ = worker.join();
-        }
+        self.desktop.stop()
     }
 }

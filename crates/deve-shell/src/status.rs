@@ -9,7 +9,7 @@ pub fn printable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         if c.is_control()
-            || matches!(c,'\u{61c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+            || matches!(c,'\u{61c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2060}'..='\u{206f}'|'\u{feff}')
         {
             out.extend(c.escape_unicode());
         } else {
@@ -19,13 +19,6 @@ pub fn printable(text: &str) -> String {
     out
 }
 
-pub fn refused(l: Lang, text: &str, count: usize) -> String {
-    msg::composition::preview(
-        l,
-        count as u64,
-        &printable(&text.chars().take(512).collect::<String>()),
-    )
-}
 pub fn retry(l: Lang, editor: &Editor) -> String {
     match editor.closed() {
         Some(Reason::Closed(code)) => s::retry_closed(l, code.as_str()),
@@ -43,14 +36,19 @@ pub fn opening(l: Lang, wait: Waiting) -> String {
         Waiting::Host(code) => connection(l, code.as_str()),
     }
 }
-fn connection(l: Lang, code: &str) -> String {
+pub(super) fn connection(l: Lang, code: &str) -> String {
     match code {
         "Connecting" => s::connecting(l),
         "Settling" => s::settling(l),
         "ConnectionLimit" => s::busy(l),
         "ProgramMissing" => s::missing(l),
         "ClientIo" => s::retry_backup(l),
-        _ => return s::paused(l, code),
+        _ => {
+            return match deve_i18n::error(code, l) {
+                Some(reason) => format!("{} {reason}", s::paused(l, code)),
+                None => s::paused(l, code),
+            };
+        }
     }
     .into()
 }
@@ -58,6 +56,7 @@ fn stopped(l: Lang, code: &str) -> String {
     match code {
         "StoreCorrupt" => s::damaged(l, code),
         "ClientWrongHost" => msg::problem::wrong_repo(l).into(),
+        "ConnectionLimit" => s::busy(l).into(),
         "Incompatible" => msg::problem::incompatible(l).into(),
         _ => s::stopped(l, code),
     }
@@ -122,4 +121,11 @@ fn trash_before_and_after_the_client_learns_of_it() {
 #[test]
 fn names_cannot_steer_a_label() {
     assert_eq!(printable("a\u{202e}\n\t"), r"a\u{202e}\u{a}\u{9}");
+}
+#[test]
+fn invisible_separators_are_spelled() {
+    assert_eq!(
+        printable("a\u{200b}\u{2028}\u{2029}b"),
+        r"a\u{200b}\u{2028}\u{2029}b"
+    );
 }

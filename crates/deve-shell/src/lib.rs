@@ -1,27 +1,53 @@
 //! One window, a tree and document tabs. The application owns time and presentation.
 #![forbid(unsafe_code)]
 mod commands;
+#[cfg(test)]
+mod history_tests;
+pub use commands::Command;
 use commands::send;
-pub use commands::{Command, MENU, MenuAction, MenuItem};
+mod catalogue;
+pub use catalogue::{MENU, MenuAction, MenuItem, Scope};
 pub use deve_editor::{Direction, Motion, Unit};
 mod field;
 mod ime;
+mod links;
 #[cfg(feature = "probe")]
 mod probe;
 pub use field::{Answer, Call, Control, TargetId};
 mod actions;
+#[cfg(test)]
+mod fixture;
+#[cfg(test)]
+mod frames;
+mod outline;
 mod panel;
+mod picker;
 mod place;
+#[cfg(test)]
+mod routing;
+pub use place::{Tab, Workspace};
+mod kept;
+mod offline;
+pub use offline::{Inventory, Scan};
+mod page;
 mod pointer;
 mod sidebar;
 mod status;
 mod tabs;
+mod windows;
+pub use page::DesktopAction;
+pub use windows::Fonts;
+mod theme;
 mod ui;
 type Shared = std::rc::Rc<std::cell::RefCell<Resources>>;
 use deve_i18n::msg;
 pub use deve_i18n::{Context as Lang, Locale, Platform};
 use deve_model::{NodeId as Id, NodeKind};
 pub use status::printable;
+/// A connection code for the opening and the status bar.
+pub fn explain_connection(lang: Lang, code: &str) -> String {
+    status::connection(lang, code)
+}
 pub use ui::KeyPress;
 use ui::{Action, Widget};
 const EN: Lang = Lang {
@@ -45,18 +71,30 @@ use std::{
 pub enum Event {
     /// A new viewport and its backing scale.
     Resize(f32, f32, f32),
+    /// Dark appearance and increased contrast.
+    Appearance(bool, bool),
     /// Positive towards the end of the document.
     Scroll(f32, f32),
     /// Vertical wheel delta at a window point.
     Wheel(f32, f32, f32),
     /// Window shortcut.
     Key(KeyPress),
+    /// Catalogue identity, revalidated on receipt.
+    Invoke(MenuAction),
     /// Change the presentation of this opening.
     Mode(Mode),
     /// Press at a window point with click count and shift state.
     Press(f32, f32, u8, bool),
     /// Modified press in the document list.
     CommandPress(f32, f32),
+    /// Pointer and command modifier.
+    Hover(f32, f32, bool),
+    /// Command down in a pane, with Shift.
+    LinkDown(f32, f32, bool),
+    /// Release point and whether Command is still down.
+    LinkUp(f32, f32, bool),
+    /// The system declined a URL.
+    OpenFailed,
     /// Middle button closes a tab.
     Middle(f32, f32),
     /// Continue in the original pane, including outside the window.
@@ -100,6 +138,10 @@ pub enum Effect {
     Quit,
     /// Cancel termination and let the user retry.
     Stay,
+    /// Unclaimed text key.
+    Beep,
+    /// Explicit web or mail gesture.
+    Open(String),
 }
 
 /// Construction failed before any document was opened.
@@ -117,7 +159,10 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
-    client: Client,
+    offline: offline::Offline,
+    kept: kept::Drawer,
+    page: page::Page,
+    client: Option<Client>,
     active: Opening,
     doc: Id,
     branch: deve_model::BranchId,
@@ -126,17 +171,25 @@ pub struct Shell {
     tree: Option<deve_client::Tree>,
     side: sidebar::Sidebar,
     focus: Option<Action>,
+    links: links::Links,
+    outline: outline::Outline,
+    picker: Option<picker::Picker>,
+    recent: Vec<Id>,
     held: Option<Action>,
 }
 
 struct Opening {
+    inventory_changed: bool,
     restore: Option<place::Place>,
     trashed: bool,
     lang: Lang,
     input: ime::Input,
     document: Option<Document>,
     closing: Option<Closing>,
+    hold_close: bool,
     leave_by: Option<u64>,
+    waived: Option<deve_editor::EditId>,
+    more_lost: std::collections::VecDeque<deve_editor::Reason>,
     warned: Option<deve_editor::EditId>,
     warning_shown: bool,
     lost_on_close: bool,
@@ -214,34 +267,121 @@ impl Shell {
         lang: Lang,
         compare: fn(&str, &str) -> std::cmp::Ordering,
     ) -> Result<Self, Error> {
+        Fonts::new(fonts)?.repository(client, branch, doc, lang, compare)
+    }
+}
+impl Fonts {
+    /// Use the same font resources for another repository.
+    pub fn repository(
+        &self,
+        client: Client,
+        branch: deve_model::BranchId,
+        doc: Option<Id>,
+        lang: Lang,
+        compare: fn(&str, &str) -> std::cmp::Ordering,
+    ) -> Result<Shell, Error> {
         let tree = client.tree(branch)?;
-        let resources = Resources::new(fonts, Limits::default())?;
         let document = doc
             .map(|doc| client.open(Address { branch, doc }, true))
             .transpose()?;
         let doc = doc.unwrap_or(Id::ROOT);
-        let mut shell = Self {
-            client,
-            tree: Some(tree),
+        let mut shell = self.start_page(lang, compare);
+        shell.tree = Some(tree);
+        shell.client = Some(client);
+        shell.doc = doc;
+        shell.branch = branch;
+        shell.tabs = tabs::Tabs::new(doc);
+        shell.active = Opening::new(document, self.0.clone(), lang);
+        shell.recent = vec![doc];
+        shell.sync_ui();
+        Ok(shell)
+    }
+    /// A window without a host, tree or document.
+    pub fn start_page(&self, lang: Lang, compare: fn(&str, &str) -> std::cmp::Ordering) -> Shell {
+        let doc = Id::ROOT;
+        let branch = deve_model::BranchId::MAIN;
+        let document = None;
+        Shell {
+            offline: Default::default(),
+            kept: Default::default(),
+            page: Default::default(),
+            client: None,
+            tree: None,
             doc,
             branch,
             actions: Default::default(),
             tabs: tabs::Tabs::new(doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
+            links: Default::default(),
+            outline: Default::default(),
+            picker: None,
+            recent: vec![doc],
             held: None,
-            active: Opening::new(
-                document,
-                std::rc::Rc::new(std::cell::RefCell::new(resources)),
-                lang,
-            ),
-        };
-        shell.sync_ui();
-        Ok(shell)
+            active: Opening::new(document, self.0.clone(), lang),
+        }
     }
+}
+impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if self.kept_event(&event) {
+            self.sync_ui();
+            return;
+        }
+        if self.page_event(&event) {
+            self.sync_ui();
+            return;
+        }
+        if self.picker.is_some() && self.picker_event(&event) {
+            self.sync_ui();
+            return;
+        }
+        // The link and the outline can both move focus or hide the
+        // sidebar before ordinary pointer dispatch reaches the tree.
+        if let Event::LinkDown(x, y, _) = event
+            && !self.leave_name(x, y)
+        {
+            self.sync_ui();
+            return;
+        }
+        if self.outline_event(&event) {
+            self.sync_ui();
+            return;
+        }
+        if self.link_event(&event) {
+            self.sync_ui();
+            return;
+        }
+        if let Event::Appearance(dark, high) = event {
+            if self.active.panel.recolor(theme::Theme::new(dark, high)) {
+                self.active.refresh(Scroll::Keep, false);
+                self.sync_ui()
+            }
+            return;
+        }
+        if let Event::Invoke(action) = event {
+            self.invoke(action);
+            self.sync_ui();
+            return;
+        }
+        if matches!(
+            event,
+            Event::Key(_)
+                | Event::Mode(_)
+                | Event::Command(_)
+                | Event::Insert(_)
+                | Event::Press(..)
+                | Event::Middle(..)
+                | Event::CommandPress(..)
+        ) {
+            self.actions.interacted = true;
+            self.actions.auto_open = None;
+        }
+        if matches!(event, Event::Insert(_)) && self.navigating() {
+            self.missed(now)
+        }
         if matches!(event, Event::Close) {
             self.quit(now);
             self.sync_ui();
@@ -252,7 +392,7 @@ impl Shell {
                 .actions
                 .edit
                 .as_mut()
-                .is_some_and(|e| e.answer(ticket, &event))
+                .is_some_and(|e| e.entry.answer(ticket, &event))
             {
                 self.sync_ui();
                 return;
@@ -289,29 +429,43 @@ impl Shell {
     pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
         self.active.now = now;
         for i in 0..256 {
-            let Poll::Ready(Some(event)) = self.tree.as_mut()?.poll_next(cx) else {
+            let Some(Poll::Ready(Some(event))) = self.tree.as_mut().map(|t| t.poll_next(cx)) else {
                 break;
             };
+            self.offline.dirty = true;
             self.news(event);
             if i == 255 {
                 cx.waker().wake_by_ref();
             }
         }
+        self.outline_tick(now);
         self.drag_tick(now);
         self.open_created();
         let effect = self
             .poll_tabs(now, cx)
-            .or_else(|| self.actions.edit.as_mut()?.effect());
-        // At small widths the sidebar overlays the left part of the bar.
-        if effect == Some(Effect::Stay) && self.active.panel.width() < 900. {
-            self.side.visible = false;
+            .or_else(|| self.actions.edit.as_mut()?.entry.effect())
+            .or_else(|| self.picker.as_mut()?.entry.effect())
+            .or_else(|| self.links.external.take().map(Effect::Open))
+            .or_else(|| std::mem::take(&mut self.actions.beep).then_some(Effect::Beep));
+        self.follow_fragment();
+        for o in
+            std::iter::once(&mut self.active).chain(self.tabs.background.iter_mut().map(|(_, o)| o))
+        {
+            self.offline.dirty |= std::mem::take(&mut o.inventory_changed);
         }
+        self.offer_kept();
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
-            self.client.shutdown();
+            if let Some(client) = self.client.take() {
+                client.shutdown();
+            }
         }
         effect
+    }
+    /// The user has explicitly accepted an outstanding local write.
+    pub fn waived_write(&self) -> bool {
+        self.actions.waived()
     }
     /// Inspect outgoing requests for tests.
     #[cfg(feature = "testkit")]
@@ -334,16 +488,21 @@ impl Shell {
     }
     /// An IME owns keys during marked text.
     pub fn marked_text(&self) -> bool {
-        self.active.composing()
+        self.picker
+            .as_ref()
+            .is_some_and(|p| p.entry.field.field.marked().is_some())
+            || self.active.composing()
             || self
                 .actions
                 .edit
                 .as_ref()
-                .is_some_and(|e| e.field.field.marked().is_some())
+                .is_some_and(|e| e.entry.field.field.marked().is_some())
     }
     /// Whether navigation keys belong to a control.
     pub fn navigating(&self) -> bool {
-        (self.focus.is_some() || self.doc == Id::ROOT) && self.actions.edit.is_none()
+        self.picker.is_none()
+            && (self.focus.is_some() || self.outline.focus || self.doc == Id::ROOT)
+            && self.actions.edit.is_none()
     }
     /// A name field receives Return, Escape and ordinary text.
     pub fn naming(&self) -> bool {
@@ -356,33 +515,19 @@ impl Shell {
     /// Availability for both the menu and execution.
     pub fn enabled(&self, c: Command) -> bool {
         if let Some(e) = &self.actions.edit {
-            return e.enabled(c);
+            return e.entry.enabled(c);
         }
-        self.focus.is_none() && self.active.enabled(c)
-    }
-    /// Validation and action dispatch use the same availability.
-    pub fn menu(&self, index: usize) -> Option<Event> {
-        if matches!(MENU.get(index)?.3, MenuAction::Close) {
-            return Some(if self.doc == Id::ROOT {
-                Event::Close
-            } else {
-                Event::Key(KeyPress::Close)
-            });
-        }
-        if let MenuAction::Edit(c) = MENU.get(index)?.3 {
-            return self.enabled(c).then_some(Event::Command(c));
-        }
-        if self.naming() && !matches!(MENU.get(index)?.3, MenuAction::Quit) {
-            return None;
-        }
-        self.active.menu(index)
+        !self.outline.focus && self.focus.is_none() && self.active.enabled(c)
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
+        if let Some(p) = &self.picker {
+            return p.entry.field.id();
+        }
         self.actions
             .edit
             .as_ref()
-            .map_or_else(|| self.active.target(), |e| e.field.id())
+            .map_or_else(|| self.active.target(), |e| e.entry.field.id())
     }
     /// Take the outstanding instruction to forget preedit.
     pub fn take_discard(&mut self) -> Option<TargetId> {
@@ -396,18 +541,42 @@ impl Shell {
     pub fn refused(&self) -> impl ExactSizeIterator<Item = &str> {
         self.active.refused()
     }
+    fn missed(&mut self, now: u64) {
+        self.actions.beep |= self
+            .actions
+            .last_beep
+            .is_none_or(|t| now.saturating_sub(t) > 400);
+        self.actions.last_beep = Some(now);
+    }
     /// Route an input method call to its original target.
     pub fn input(&mut self, now: u64, id: TargetId, call: Call) -> Answer {
+        if id == self.target()
+            && matches!(
+                call,
+                Call::Key | Call::Mark(..) | Call::Insert(..) | Call::Command(_) | Call::Unmark
+            )
+        {
+            self.actions.interacted = true;
+            self.actions.auto_open = None;
+            if matches!(call, Call::Insert(..)) && self.navigating() {
+                self.missed(now)
+            }
+        }
+        if self.picker.is_some() {
+            self.active.now = now;
+            return self.picker_input(id, call);
+        }
         if self.actions.edit.is_some() && id == self.target() {
             self.active.now = now;
             return self.name_input(call);
         }
-        if self.focus.is_some() {
+        if self.focus.is_some() || self.outline.focus {
             return Answer::None;
         }
         let was_empty = self.active.input.refused.is_empty();
         let answer = self.active.input(now, id, call);
         if was_empty != self.active.input.refused.is_empty() {
+            self.offer_kept();
             self.sync_ui();
         }
         answer
@@ -453,6 +622,12 @@ impl Shell {
     /// Acknowledge exactly the placement drawn or removed by the platform.
     pub fn presented(&mut self, picture: LayerInfo) {
         if self.active.panel.accepted(picture) {
+            if picture.id == PanelId::Recovery {
+                self.kept.present()
+            }
+            if picture.id == PanelId::Outline {
+                self.outline_presented()
+            }
             self.acknowledge(picture.id)
         }
         self.active.presented(picture)
@@ -495,9 +670,12 @@ impl Shell {
             .next_wake()
             .into_iter()
             .chain(self.tabs.wake())
-            .chain(self.tabs.quitting.filter(|_| {
-                self.doc == Id::ROOT && self.tabs.background.is_empty() && self.actions.writing()
-            }))
+            .chain(self.outline.due)
+            .chain(
+                self.tabs
+                    .quitting
+                    .filter(|end| self.actions.writing() && self.active.now < *end),
+            )
             .chain(self.actions.wake(self.active.now))
             .min()
     }
@@ -524,13 +702,17 @@ impl Opening {
         Self {
             lang,
             input: ime::Input::default(),
+            inventory_changed: false,
             restore: None,
             trashed: false,
             document,
             panel,
             editor: None,
             closing: None,
+            hold_close: false,
             leave_by: None,
+            waived: None,
+            more_lost: Default::default(),
             warned: None,
             warning_shown: false,
             lost_on_close: false,
@@ -595,7 +777,7 @@ impl Opening {
     }
     /// Earliest absolute deadline on the caller's millisecond clock.
     pub fn next_wake(&self) -> Option<u64> {
-        if self.closing.is_some() || self.stopped {
+        if self.closing.is_some() || self.stopped || self.hold_close && !self.waiting() {
             return self.idle_at;
         }
         [
@@ -621,12 +803,6 @@ impl Opening {
         if !self.panel.pointer_down {
             self.edge = None;
         }
-        self.panel.refusal_line(
-            self.input
-                .refused
-                .front()
-                .map(|s| status::refused(self.lang, s, self.input.refused.len())),
-        );
         self.panel.selection = f.as_ref().map(|f| f.selection);
         self.panel
             .refresh(f.map(|f| f.document), self.now, scroll, advance);
@@ -708,7 +884,17 @@ impl Opening {
                 self.panel.resize(w, h, s);
                 Scroll::Keep
             }
-            Event::Key(_) | Event::Middle(..) | Event::CommandPress(..) => return,
+            Event::Hover(..)
+            | Event::LinkDown(..)
+            | Event::LinkUp(..)
+            | Event::OpenFailed
+            | Event::Appearance(..)
+            | Event::Invoke(_)
+            | Event::Key(_)
+            | Event::Middle(..)
+            | Event::CommandPress(..) => {
+                return;
+            }
             Event::Wheel(_, _, y) => Scroll::By(Delta::new(0., y).unwrap_or_default()),
             Event::Scroll(x, y) => {
                 let Some(delta) = Delta::new(x, y) else {
@@ -806,14 +992,37 @@ impl Opening {
         self.idle_at = Some(now.saturating_add(10_000));
     }
 
-    fn try_close(&mut self) {
-        let Some(end) = self.leave_by else { return };
-        if self.now < end
+    fn waiting(&self) -> bool {
+        self.leave_by.is_some_and(|end| self.now < end)
             && !self.failed
             && self
                 .editor
                 .as_ref()
                 .is_some_and(|e| e.may_change().is_ok() && e.pending().next().is_some())
+    }
+    fn try_close(&mut self) {
+        if self.leave_by.is_none() || self.waiting() {
+            return;
+        }
+        // Each consent belongs to one command. Edit numbers increase
+        // within this editor, including across retries.
+        if self.warning_shown {
+            if let Some(edit) = self.warned.take() {
+                self.waived = Some(edit);
+            } else if let Some(reason) = self.more_lost.pop_front() {
+                self.lost = Some(reason);
+                self.warn();
+            }
+        }
+        let unseen = self.lost.is_some() && self.warned.is_none() && !self.warning_shown;
+        if self.hold_close
+            && !unseen
+            && !self.lost_on_close
+            && self
+                .editor
+                .as_ref()
+                .and_then(|e| outstanding(e, self.waived))
+                .is_none_or(|p| self.warned == Some(p) && self.warning_shown)
         {
             return;
         }
@@ -829,13 +1038,13 @@ impl Opening {
         };
         // Text backups cannot represent history commands. Require a second
         // close for the same outstanding command, never replay it blindly.
-        let pending = outstanding(editor);
+        let pending = outstanding(editor, self.waived);
         if std::mem::take(&mut self.lost_on_close)
+            || unseen
             || pending.is_some() && (self.warned != pending || !self.warning_shown)
         {
-            self.warned = pending;
-            self.warning_shown = false;
-            self.panel.damage(PanelId::Status);
+            self.warned = pending.filter(|_| !unseen);
+            self.warn();
             self.say();
             self.effect = Some(Effect::Stay);
             return;
@@ -931,6 +1140,7 @@ impl Opening {
                 }
             },
         );
+        self.inventory_changed |= changed || news;
         if changed || news {
             let scroll = if let Some(place) = self.restore.take() {
                 place.restore(editor, now)
@@ -954,12 +1164,15 @@ impl Opening {
     }
 }
 
-fn outstanding(editor: &Editor) -> Option<deve_editor::EditId> {
+fn outstanding(
+    editor: &Editor,
+    waived: Option<deve_editor::EditId>,
+) -> Option<deve_editor::EditId> {
     editor
         .pending()
         .filter(|p| p.changes.is_none())
         .map(|p| p.edit)
-        .last()
+        .find(|id| Some(*id) > waived)
 }
 
 fn frame(editor: &mut Option<Editor>) -> Option<&deve_render::Document> {

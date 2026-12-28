@@ -595,7 +595,15 @@ fn discard_updates_backup() {
         assert_eq!(read(&mut s).0, "body");
         assert_eq!(s.refused().next(), Some("甲"));
         refuse(&mut s, "乙");
-        assert!(s.lines().any(|l| l == "Not in the document (2)  甲"));
+        s.handle(0, Event::Invoke(deve_shell::MenuAction::Kept));
+        for word in ["甲", "乙"] {
+            assert!(
+                s.accessibility()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some(word))
+            );
+        }
         let backups = std::rc::Rc::new(std::cell::Cell::new(0));
         let log = backups.clone();
         s.observe_handoff(move |request| {
@@ -608,7 +616,18 @@ fn discard_updates_backup() {
         });
         s.handle(0, Event::Command(DiscardRefused));
         assert_eq!(backups.get(), 1);
-        assert!(s.lines().any(|l| l == "Not in the document (1)  乙"));
+        assert!(
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("乙"))
+        );
+        assert!(
+            !s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("甲"))
+        );
         close(&mut s, t).await;
     });
 }
@@ -809,8 +828,11 @@ fn composition_survives_empty_mark_in_pause() {
         commit(&mut s, "ignored");
         assert_eq!(s.refused().collect::<Vec<_>>(), ["你"]);
         let body = s.panels()[PanelId::Body as usize].frame.unwrap();
-        let line = s.panels()[PanelId::Refusal as usize].frame.unwrap();
-        assert!(body.y + body.height <= line.y);
+        let drawer = s.panels()[PanelId::Recovery as usize].frame.unwrap();
+        assert_eq!(drawer.width, 320.);
+        if drawer.x + drawer.width >= 900. {
+            assert!(body.x + body.width <= drawer.x)
+        }
         assert!(!s.enabled(PutRefused));
         assert_eq!(
             ime(&mut s, Call::Mark("拒".into(), 0..0, None)),
@@ -1129,14 +1151,20 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
             assert!(!s.enabled(Paste));
             s.handle(0, Event::Insert("more".into()));
             assert_eq!(read(&mut s).0, text);
+            if undo {
+                // Reading accessibility does not present the refused intent.
+                s.handle(2, Event::Close);
+                assert_eq!(decision(&mut s, 2).await, Effect::Stay);
+                display(&mut s);
+            }
             close(&mut s, task).await;
             drop(s);
             if !undo {
-                let saved = Files::open(f.base.path().join("client"))
-                    .unwrap()
-                    .saved(f.repo, at(doc))
-                    .unwrap();
+                let files = Files::open(f.base.path().join("client")).unwrap();
+                let saved = files.saved(f.repo, at(doc)).unwrap();
                 assert_eq!(saved.texts[0].words[0].come, "draft");
+                inventory_picture(&files, "refusal");
+                assert_eq!(files.saved(f.repo, at(doc)).unwrap().texts, saved.texts);
             }
         }
     })
@@ -1553,7 +1581,18 @@ fn leave_warns_before_abandoning_an_undo_or_queued_redo() {
             assert_eq!(decision(&mut s, 2001).await, Effect::Stay);
             display(&mut s);
             s.handle(2002, Event::Close);
-            assert_eq!(decision(&mut s, 3002).await, Effect::Quit);
+            if redo {
+                // The queued redo cannot inherit the undo's consent.
+                assert_eq!(decision(&mut s, 3002).await, Effect::Stay);
+                assert!(read(&mut s).1.contains("Close again"));
+                display(&mut s);
+                s.handle(3003, Event::Close);
+            }
+            assert_eq!(
+                decision(&mut s, if redo { 4003 } else { 3002 }).await,
+                Effect::Quit,
+                "redo={redo}, end={end}"
+            );
             task.await.unwrap();
         }
     })
@@ -1936,7 +1975,7 @@ fn stale_presentation_cannot_cancel_removing_the_preview() {
 // The CLI's output module is private. Compile just its pure conversion
 // functions so the test exercises both implementations without exporting CLI internals.
 #[test]
-fn every_scalar_agrees_with_terminal_except_line_and_tab() {
+fn every_scalar_agrees_with_terminal_except_desktop_invisibles() {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -1972,6 +2011,16 @@ fn every_scalar_agrees_with_terminal_except_line_and_tab() {
         .unwrap()
         .replace('\n', r"\u{a}")
         .replace('\t', r"\u{9}");
+    let mut expected = expected;
+    // Desktop single-line controls and link hints also spell zero-width
+    // characters and Unicode line and paragraph separators.
+    for c in ('\u{200b}'..='\u{200d}')
+        .chain('\u{2028}'..='\u{2029}')
+        .chain('\u{2060}'..='\u{206f}')
+        .chain(['\u{feff}'])
+    {
+        expected = expected.replace(c, &c.escape_unicode().to_string());
+    }
     let all: String = (char::MIN..=char::MAX).collect();
     assert!(deve_shell::printable(&all) == expected);
 }
@@ -2173,3 +2222,122 @@ fn refused_text_pins_a_place_and_wait_can_be_cancelled() {
 
 #[path = "desktop_shell/tree.rs"]
 mod tree;
+#[test]
+fn desktop_drafts_without_layout() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut peer, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut peer, "body").await;
+        let home = f.base.path().join("client");
+        desktop::seed(&f, peer, &home, at(doc)).await;
+        drop(host);
+        let files = Files::open(home).unwrap();
+        let fonts = deve_shell::Fonts::new(vec![]).unwrap();
+        let mut shell = fonts.start_page(
+            deve_shell::Lang {
+                locale: deve_shell::Locale::En,
+                platform: deve_shell::Platform::Macos,
+            },
+            str::cmp,
+        );
+        shell.welcome(vec![], false);
+        for job in [
+            deve_shell::Scan::Refresh,
+            deve_shell::Scan::Read(f.repo, at(doc)),
+        ] {
+            let f = files.clone();
+            let result = tokio::task::spawn_blocking(move || job.run(&f))
+                .await
+                .unwrap();
+            shell.inventory(None, std::sync::Arc::new(result));
+        }
+        let tree = shell.accessibility();
+        for label in ["previous", "Copy", "May be in the document already"] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.label() == Some(label)),
+                "{label}"
+            )
+        }
+        assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Discard")));
+    });
+}
+fn inventory_picture(files: &Files, case: &str) {
+    use deve_shell::{Font, Fonts, Lang, Locale, Platform, Scan};
+    use std::io::Write;
+    let output = std::env::var_os("DEVE_RECOVERY_PICTURES").map(std::path::PathBuf::from);
+    let faces = std::env::var_os("DEVE_SHELL_FONT")
+        .into_iter()
+        .map(|p| Font {
+            data: Arc::new(std::fs::read(p).unwrap()),
+            index: 0,
+        })
+        .collect();
+    let fonts = Fonts::new(faces).unwrap();
+    let snapshot = Arc::new(Scan::Refresh.run(files));
+    for (locale, lang) in [(Locale::En, "en"), (Locale::ZhCn, "zh")] {
+        let mut s = fonts.start_page(
+            Lang {
+                locale,
+                platform: Platform::Macos,
+            },
+            str::cmp,
+        );
+        s.welcome(vec![], false);
+        s.handle(0, Event::Resize(1140., 660., 1.));
+        s.inventory(None, snapshot.clone());
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            s.handle(0, Event::Appearance(dark, false));
+            let p = s.panels()[PanelId::Recovery as usize];
+            let r = p.frame.unwrap();
+            let mut pixels = vec![0; 4 * r.width as usize * r.height as usize];
+            s.draw(p.id, &mut pixels, r.width as u32).unwrap();
+            s.presented(p);
+            if let Some(dir) = &output {
+                let mut out = std::io::BufWriter::new(
+                    std::fs::File::create(dir.join(format!("{lang}-{theme}-{case}.ppm"))).unwrap(),
+                );
+                writeln!(out, "P6\n{} {}\n255", r.width, r.height).unwrap();
+                for pixel in pixels.chunks_exact(4) {
+                    out.write_all(&pixel[..3]).unwrap();
+                }
+            }
+        }
+        if locale == Locale::En {
+            if case == "refusal" {
+                assert!(
+                    s.accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Dismiss"))
+                );
+                let records = files.rejected().unwrap();
+                assert_eq!(records.len(), 1);
+                let r = s
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.label() == Some("Dismiss"))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
+                s.handle(
+                    1,
+                    Event::Press(r.x0 as f32 + 4., r.y0 as f32 + 4., 1, false),
+                );
+                let job = s.scan().unwrap();
+                assert_eq!(job, Scan::Dismiss(records[0].path().into()));
+                job.run(files);
+                assert!(files.rejected().unwrap().is_empty());
+            } else {
+                assert!(
+                    s.accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("once"))
+                );
+            }
+        }
+    }
+}

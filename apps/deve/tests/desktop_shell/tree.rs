@@ -1,5 +1,78 @@
 use super::*;
 use deve_shell::KeyPress as K;
+#[test]
+fn stationary_link_needs_the_presented_address() {
+    run(async {
+        for replace in [false, true] {
+            for pressed in [false, true] {
+                let f = Fixture::initialized();
+                let host = f.start();
+                let (mut peer, _) = host.client().await;
+                let prefix = "[one](https://one.example)\n\n[two](";
+                let (doc, rev) = make_doc(
+                    &f,
+                    &mut peer,
+                    "[one](https://one.example)\n\n[two](https://two.example)\n\nend",
+                )
+                .await;
+                let (mut s, task) = window(&f, doc);
+                until(&mut s, |_, m| m == "Saved").await;
+                s.handle(0, Event::Mode(Mode::Preview));
+                let r = s
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.role() == Role::TextRun && n.value() == Some("two"))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
+                let (x, y) = (r.x0 as f32 + 4., (r.y0 + r.y1) as f32 / 2.);
+                s.handle(0, Event::Hover(x, y, true));
+                assert!(has(&mut s, Role::Label, "https://two.example"));
+                display(&mut s);
+                if pressed {
+                    s.handle(0, Event::LinkDown(x, y, false))
+                }
+                let (span, change, next) = if replace {
+                    (
+                        (prefix.len() as u32, 19),
+                        "https://new.example",
+                        "https://new.example",
+                    )
+                } else {
+                    (
+                        (0, 0),
+                        "[new](https://new.example)\n\n",
+                        "https://one.example",
+                    )
+                };
+                splice(&f, &mut peer, 4, node(doc), rev, span, change).await;
+                widget(&mut s, Role::Label, next).await;
+                if pressed {
+                    display(&mut s)
+                } else {
+                    s.handle(1, Event::LinkDown(x, y, false))
+                }
+                s.handle(2, Event::LinkUp(x, y, true));
+                assert!(!matches!(
+                    s.poll(2, &mut Context::from_waker(Waker::noop())),
+                    Some(Effect::Open(_))
+                ));
+                s.handle(3, Event::Hover(x, y, true));
+                display(&mut s);
+                s.handle(4, Event::LinkDown(x, y, false));
+                s.handle(4, Event::LinkUp(x, y, true));
+                assert_eq!(
+                    s.poll(4, &mut Context::from_waker(Waker::noop())),
+                    Some(Effect::Open(next.into()))
+                );
+                close(&mut s, task).await
+            }
+        }
+    });
+}
+
 fn click(s: &mut Shell, x: f32, y: f32) {
     s.handle(0, Event::Press(x, y, 1, false));
     s.handle(0, Event::Release)
@@ -114,6 +187,237 @@ fn tree_field_and_drag() {
         close(&mut s, task).await;
     })
 }
+
+#[test]
+fn review_delete_requires_choice() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut p, "body").await;
+        make(&f, &mut p, 9, NodeKind::Doc, NodeId::ROOT, "z", &[last]).await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "z").await;
+        focus_row(&mut s, "page.md");
+        key(&mut s, K::Delete);
+        widget(&mut s, Role::Button, "Put Back").await;
+        assert!(!s.enabled(Paste));
+        let chosen = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::TreeItem && n.is_selected() == Some(true))
+        };
+        assert!(!chosen(&mut s));
+        key(&mut s, K::Delete);
+        assert!(has(&mut s, Role::TreeItem, "z"));
+        key(&mut s, K::Down);
+        assert!(chosen(&mut s));
+        close(&mut s, task).await;
+    });
+}
+#[test]
+fn review_small_drag_is_click() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut p, "body").await;
+        make(&f, &mut p, 9, NodeKind::Doc, NodeId::ROOT, "z", &[last]).await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "z").await;
+        s.handle(0, Event::Press(40., 120., 1, false));
+        s.handle(0, Event::Drag(41., 121.));
+        s.handle(0, Event::Release);
+        assert!(!s.navigating());
+        close(&mut s, task).await;
+    });
+}
+#[test]
+fn review_late_create_keeps_target() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        until(&mut s, |_, m| m == "Saved").await;
+        let target = s.target();
+        new(&mut s, true, "new");
+        key(&mut s, K::Escape);
+        mark(&mut s, "ni");
+        settled(&mut s, "new").await;
+        assert!(s.marked_text());
+        assert_eq!(s.target(), target);
+        assert!(has(&mut s, Role::Button, "Open"));
+        close(&mut s, task).await;
+    });
+}
+
+#[test]
+fn offer_preserves_status_and_expires() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut p, "body").await;
+        make(&f, &mut p, 9, NodeKind::Doc, NodeId::ROOT, "z", &[last]).await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "z").await;
+        until(&mut s, |_, m| m == "Saved").await;
+        focus_row(&mut s, "z");
+        key(&mut s, K::Delete);
+        widget(&mut s, Role::Button, "Put Back").await;
+        key(&mut s, K::Escape);
+        let bar = |s: &mut Shell| {
+            let r = s.panels()[PanelId::Status as usize].frame.unwrap();
+            let mut b = vec![0; r.width as usize * r.height as usize * 4];
+            s.draw(PanelId::Status, &mut b, r.width as u32).unwrap();
+            b
+        };
+        let before = bar(&mut s);
+        s.handle(0, Event::Insert("b".into()));
+        assert!(bar(&mut s) != before);
+        s.handle(9999, Event::Wake);
+        assert!(has(&mut s, Role::Button, "Put Back"));
+        s.handle(10000, Event::Wake);
+        assert!(!has(&mut s, Role::Button, "Put Back"));
+        close(&mut s, task).await;
+    });
+}
+#[test]
+fn review_hidden_tree_needs_real_present() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        new(&mut s, false, "folder");
+        widget(&mut s, Role::TreeItem, "folder").await;
+        key(&mut s, K::Sidebar);
+        widget(&mut s, Role::Label, "Done").await;
+        display(&mut s);
+        close(&mut s, task).await;
+        drop(s);
+        assert_eq!(records(&f), 0);
+    })
+}
+#[test]
+fn review_restore_is_explicit() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, base) = make_doc(&f, &mut p, "body").await;
+        let dir = make(&f, &mut p, 3, NodeKind::Dir, NodeId::ROOT, "From", &[base]).await;
+        let item = make(&f, &mut p, 4, NodeKind::Doc, node(dir), "inner", &[dir]).await;
+        make(&f, &mut p, 5, NodeKind::Dir, NodeId::ROOT, "Other", &[item]).await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        let (other, t2) = connect_at(&f, f.base.path().join("observer"));
+        let mut o = Shell::new(other, at(doc), vec![]).unwrap();
+        for w in [&mut s, &mut o] {
+            settled(w, "From").await;
+        }
+        click(&mut s, 40., 92.);
+        focus_row(&mut s, "inner");
+        key(&mut s, K::Delete);
+        widget(&mut s, Role::Button, "Put Back").await;
+        focus_row(&mut o, "From");
+        key(&mut o, K::Delete);
+        widget(&mut o, Role::Button, "Put Back").await;
+        click(&mut s, 892., 625.);
+        widget(&mut s, Role::Button, "Dismiss").await;
+        assert!(s.accessibility().nodes.iter().any(|(_, n)| {
+            n.label()
+                .is_some_and(|l| l.contains("inner") && l.contains("Put Back"))
+        }));
+        display(&mut s);
+        click(&mut s, 890., 625.);
+        assert!(has(
+            &mut s,
+            Role::Label,
+            "Choose another folder for “inner”."
+        ));
+        key(&mut s, K::Escape);
+        click(&mut s, 40., 92.);
+        assert!(!has(
+            &mut s,
+            Role::Label,
+            "Choose another folder for “inner”."
+        ));
+        close(&mut o, t2).await;
+        close(&mut s, task).await;
+    })
+}
+#[test]
+fn review_present_only_tree() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        new(&mut s, false, "folder");
+        widget(&mut s, Role::TreeItem, "folder").await;
+        key(&mut s, K::Sidebar);
+        widget(&mut s, Role::Label, "Done").await;
+        key(&mut s, K::Sidebar);
+        let p = s.panels()[PanelId::Status as usize];
+        let r = p.frame.unwrap();
+        let mut b = vec![0; r.width as usize * r.height as usize * 4];
+        s.draw(p.id, &mut b, r.width as u32).unwrap();
+        s.presented(p);
+        close(&mut s, task).await;
+        drop(s);
+        assert_eq!(records(&f), 1);
+    })
+}
+#[test]
+fn review_steering() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, last) = make_doc(&f, &mut p, "body").await;
+        make(
+            &f,
+            &mut p,
+            3,
+            NodeKind::Doc,
+            NodeId::ROOT,
+            "z\u{202e}a",
+            &[last],
+        )
+        .await;
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        let safe = deve_shell::printable("z\u{202e}a");
+        assert!(has(&mut s, Role::TreeItem, &safe));
+        focus_row(&mut s, &safe);
+        key(&mut s, K::Delete);
+        widget(&mut s, Role::Button, "Put Back").await;
+        assert!(
+            s.accessibility()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Label
+                    && n.label().is_some_and(|l| l.contains(&safe)))
+        );
+        close(&mut s, task).await;
+    })
+}
 fn records(f: &Fixture) -> usize {
     Files::open(f.base.path().join("client"))
         .unwrap()
@@ -121,6 +425,29 @@ fn records(f: &Fixture) -> usize {
         .unwrap()
         .entries
         .len()
+}
+#[test]
+fn stay_keeps_open_tabs() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        let (mut p, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut p, "body").await;
+        let (mut s, t) = window(&f, doc);
+        active_tab(&mut s, "page.md").await;
+        key(&mut s, K::Sidebar);
+        widget(&mut s, Role::TreeItem, "page.md").await;
+        let home = f.base.path().join("client");
+        common::mode(&home, 0o500);
+        new(&mut s, false, "given");
+        s.handle(0, Event::Close);
+        assert_eq!(decision(&mut s, 0).await, Effect::Stay);
+        common::mode(&home, 0o700);
+        assert!(has(&mut s, Role::Tab, "page.md"));
+        assert_eq!(read(&mut s).0, "body");
+        display(&mut s);
+        close(&mut s, t).await;
+    })
 }
 #[test]
 fn quit_names_each_failed_tree_write() {
@@ -180,7 +507,8 @@ fn quit_names_each_failed_tree_write() {
                 s.handle(10000, Event::Close);
                 assert_eq!(decision(&mut s, 10000).await, Effect::Stay);
                 let warning = if abandon { "Do Not Wait" } else { "New" };
-                assert!(s.panels()[PanelId::Sidebar as usize].frame.is_none());
+                let side = s.panels()[PanelId::Sidebar as usize].frame.unwrap();
+                assert!(side.y + side.height <= 610.);
                 assert!(
                     s.accessibility()
                         .nodes
@@ -369,6 +697,9 @@ fn command_crash_boundaries() {
             }
             drop(child);
             assert_eq!(records(&f), 1, "{stage}");
+            if stage == "sent" {
+                inventory_picture(&Files::open(&home).unwrap(), "pending");
+            }
             make(
                 &f,
                 &mut author,
@@ -519,6 +850,52 @@ fn mixed_window_model() {
                         drop(host);
                         until(&mut s, |_, m| m.contains("paused")).await;
                         host = f.start();
+                        active_tab(&mut s, TITLES[i]).await;
+                    }
+                    10 => {
+                        s.handle(0, s.binding("⌘K", false).unwrap());
+                        s.handle(0, Event::Insert(TITLES[i].into()));
+                        assert!(has(&mut s, Role::ListBoxOption, TITLES[i]));
+                        key(&mut s, K::Enter);
+                        active_tab(&mut s, TITLES[i]).await;
+                    }
+                    11 => {
+                        let offset = s.offset();
+                        s.handle(0, Event::Appearance(true, false));
+                        s.handle(0, Event::Appearance(false, true));
+                        assert_eq!(offset, s.offset());
+                    }
+                    12 | 13 => {
+                        s.handle(0, Event::Insert("\n\n# Chapter\n\n[Read](#chapter)".into()));
+                        s.handle(0, Event::Mode(Mode::Preview));
+                        if a == 12 {
+                            s.handle(0, s.binding("⇧⌘O", false).unwrap());
+                            assert!(has(&mut s, Role::ListBoxOption, "Chapter"));
+                            key(&mut s, K::Enter);
+                        } else {
+                            let r = s
+                                .accessibility()
+                                .nodes
+                                .into_iter()
+                                .find(|(_, n)| {
+                                    n.role() == Role::TextRun && n.value() == Some("Read")
+                                })
+                                .unwrap()
+                                .1
+                                .bounds()
+                                .unwrap();
+                            let (x, y) = (r.x0 as f32 + 4., (r.y0 + r.y1) as f32 / 2.);
+                            s.handle(0, Event::Hover(x, y, true));
+                            assert!(s.pointing());
+                            display(&mut s);
+                            s.handle(0, Event::LinkDown(x, y, false));
+                            s.handle(0, Event::LinkUp(x, y, true));
+                            assert!(!s.pointing());
+                        }
+                        s.handle(0, Event::Mode(Mode::Live));
+                        s.handle(0, Event::Command(SelectAll));
+                        s.handle(0, Event::Insert(expected[i].clone()));
+                        s.handle(0, Event::Front(false));
                         active_tab(&mut s, TITLES[i]).await;
                     }
                     5..=9 if order.len() > 1 => {
@@ -751,4 +1128,60 @@ fn only_a_durable_command_can_be_abandoned() {
         .await;
         close(&mut s, task).await;
     })
+}
+#[test]
+fn link_ends_naming_before_sidebar_hides() {
+    run(async {
+        for width in [800., 960.] {
+            let f = Fixture::initialized();
+            let host = f.start();
+            let (mut peer, _) = host.client().await;
+            let (doc,rev)=make_doc(&f,&mut peer,"start of a text that is long enough to pass the sidebar on its way to the [other](other) end\n\nx").await;
+            make(
+                &f,
+                &mut peer,
+                3,
+                NodeKind::Doc,
+                NodeId::ROOT,
+                "other",
+                &[rev],
+            )
+            .await;
+            let (app, task) = connected(&f);
+            let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+            settled(&mut s, "other").await;
+            until(&mut s, |_, m| m == "Saved").await;
+            s.handle(0, Event::Resize(width, 640., 1.));
+            click(&mut s, 192., 55.);
+            s.handle(0, Event::Insert("half".into()));
+            assert!(s.naming());
+            let mut hit = None;
+            'search: for y in (40..400).step_by(5) {
+                for x in (268..width as i32).step_by(5) {
+                    s.handle(0, Event::Hover(x as f32, y as f32, true));
+                    if s.pointing() {
+                        hit = Some((x as f32, y as f32));
+                        break 'search;
+                    }
+                }
+            }
+            let (x, y) = hit.expect("link outside sidebar");
+            display(&mut s);
+            s.handle(1, Event::LinkDown(x, y, false));
+            s.handle(2, Event::LinkUp(x, y, true));
+            until(&mut s, |t, m| t.is_empty() && m == "Saved").await;
+            ime(&mut s, Call::Key);
+            commit(&mut s, " first line");
+            ime(&mut s, Call::Key);
+            key(&mut s, K::Enter);
+            assert!(read(&mut s).0.starts_with(" first line"));
+            assert!(!s.naming());
+            if !has(&mut s, Role::TreeItem, "other") {
+                click(&mut s, 92., 20.)
+            }
+            settled(&mut s, "half").await;
+            assert!(!has(&mut s, Role::TreeItem, "half first line"));
+            close(&mut s, task).await;
+        }
+    });
 }

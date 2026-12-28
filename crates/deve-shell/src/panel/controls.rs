@@ -6,6 +6,16 @@ impl Panel {
         self.size.height()
     }
     pub(super) fn left(&self) -> f32 {
+        self.sidebar_width() + if self.column() { 236. } else { 0. }
+    }
+    pub(crate) fn column(&self) -> bool {
+        !self.drawer
+            && self.pinned
+            && !self.headings.is_empty()
+            && self.width() >= 900.
+            && self.width() - self.sidebar_width() - 236. >= 400.
+    }
+    pub(crate) fn sidebar_width(&self) -> f32 {
         if self.sidebar && self.size.width() >= 900. {
             264.
         } else {
@@ -20,7 +30,14 @@ impl Panel {
             self.layers[2].mark()
         }
         if self.widgets != list {
-            for id in [PanelId::Sidebar, PanelId::Tabs, PanelId::Status] {
+            for id in [
+                PanelId::Sidebar,
+                PanelId::Tabs,
+                PanelId::Status,
+                PanelId::Picker,
+                PanelId::Outline,
+                PanelId::Recovery,
+            ] {
                 let in_layer = |w: &&Widget| w.layer() == id;
                 if self
                     .widgets
@@ -54,7 +71,13 @@ impl Panel {
             if let Some(open) = w.expanded {
                 n.set_expanded(open)
             }
-            if w.role == Role::TreeItem || w.role == Role::Tab {
+            if w.bold {
+                n.set_font_weight(700.)
+            }
+            if w.disabled {
+                n.set_disabled()
+            }
+            if matches!(w.role, Role::TreeItem | Role::Tab | Role::ListBoxOption) {
                 n.set_selected(w.selected)
             }
             if w.action != Action::Label {
@@ -73,6 +96,7 @@ impl Panel {
     }
 }
 pub(super) fn paint(
+    theme: Theme,
     widgets: &[Widget],
     id: PanelId,
     frame: Rect,
@@ -86,15 +110,42 @@ pub(super) fn paint(
         pixels,
         ..
     } = target;
+    if id == PanelId::Picker {
+        for (i, p) in pixels.chunks_exact_mut(4).enumerate() {
+            let x = i % width as usize;
+            let y = i / width as usize;
+            if x == 0 || x + 1 == width as usize || y == 0 || y + 1 == height as usize {
+                p.copy_from_slice(&theme.body.rule)
+            }
+        }
+    }
     if id == PanelId::Sidebar {
         for p in pixels.chunks_exact_mut(4) {
-            p.copy_from_slice(&[241, 238, 231, 255])
+            p.copy_from_slice(&theme.bar)
         }
     }
     for w in widgets.iter().filter(|w| w.layer() == id) {
         let r = w.rect;
         let x = r.x - frame.x;
         let y = r.y - frame.y;
+        if let Action::Mark(level) = w.action {
+            let start = (5. + f32::from(level) * 2.) * scale;
+            let end = (34. - f32::from(level)) * scale;
+            let color = if w.bold {
+                theme.body.accent
+            } else {
+                theme.body.faint
+            };
+            for j in ((y + 2.) * scale) as usize
+                ..(((y + 3.5) * scale).ceil() as usize).min(height as usize)
+            {
+                for i in start as usize..(end as usize).min(width as usize) {
+                    let k = (j * width as usize + i) * 4;
+                    pixels[k..k + 4].copy_from_slice(&color);
+                }
+            }
+            continue;
+        }
         if w.selected || w.focus {
             let bound = |v: f32| (v * scale).round() as usize;
             let (l, t, b, a) = (
@@ -107,19 +158,41 @@ pub(super) fn paint(
                 for i in l..a {
                     let k = (j * width as usize + i) * 4;
                     let ink = if w.focus && (j == t || j + 1 == b || i == l || i + 1 == a) {
-                        [45, 91, 122, 255]
+                        theme.body.accent
                     } else {
-                        [229, 224, 214, 255]
+                        theme.chosen
                     };
                     pixels[k..k + 4].copy_from_slice(&ink);
                 }
             }
         }
+        let icon = icons::draw(
+            w,
+            x,
+            y,
+            theme.body.faint,
+            Target {
+                width,
+                height,
+                scale,
+                pixels,
+                layer: Layer::Content,
+            },
+        );
+        if icon && w.role != Role::TreeItem {
+            continue;
+        }
+        // Reserve the entire closing instruction before truncating a name.
+        let suffix = if w.status && !w.hint.is_empty() {
+            caption(&w.hint, r.width, res).natural_width() + 3.
+        } else {
+            0.
+        };
         let mut write = |text: &str, left: f32, space: f32, ink: Color| {
             if space <= 0. {
                 return Ok(());
             }
-            let label = caption(text, space, res);
+            let label = weighted(text, space, res, if w.bold { 700 } else { 400 });
             raster::label(
                 &label,
                 Point::new(x + left, y + (r.height - 18.) / 2.).unwrap(),
@@ -135,33 +208,46 @@ pub(super) fn paint(
             )
         };
         let mut start = w.indent;
-        if w.role == Role::TreeItem {
-            write(
-                match w.expanded {
-                    Some(true) => "⌄",
-                    Some(false) => "›",
-                    None => "·",
-                },
-                start,
-                15.,
-                SECONDARY,
-            )?;
-            start += 16.;
+        if icon {
+            start += 20.;
         }
         let mut end = r.width - 5.;
         if !w.hint.is_empty() {
-            end -= 68.;
-            write(&w.hint, end, 68., SECONDARY)?;
+            let width = if suffix > 0. {
+                suffix
+            } else if id == PanelId::Picker {
+                286.
+            } else {
+                68.
+            };
+            end -= width;
+            write(
+                &w.hint,
+                end,
+                width,
+                if w.status {
+                    theme.body.text
+                } else {
+                    theme.body.faint
+                },
+            )?;
         }
-        let text = match w.action {
-            Action::New(crate::NodeKind::Doc) => "+",
-            Action::New(crate::NodeKind::Dir) => "⊞",
-            Action::Field => "",
-            Action::Close(_) => "×",
-            Action::Sidebar => "◫",
-            _ => &w.name,
-        };
-        write(text, start, end - start, [45, 42, 37, 255])?;
+        if w.action != Action::Field {
+            write(
+                if w.status {
+                    w.name.strip_suffix(&w.hint).unwrap_or(&w.name)
+                } else {
+                    &w.name
+                },
+                start,
+                end - start,
+                if w.disabled {
+                    theme.body.faint
+                } else {
+                    theme.body.text
+                },
+            )?;
+        }
     }
     Ok(())
 }

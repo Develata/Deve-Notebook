@@ -4,15 +4,24 @@
 #[cfg(target_os = "macos")]
 mod connector;
 #[cfg(target_os = "macos")]
+mod layout;
+#[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::Application;
 
+/// Read the same layout as startup without constructing a native window.
+#[cfg(all(feature = "testkit", target_os = "macos"))]
+pub fn restored_windows(dir: &std::path::Path) -> usize {
+    layout::Layout::read(dir).windows.len()
+}
+
 use deve_model::NodeId;
 use std::{ffi::OsString, path::PathBuf};
 
 /// Locations supplied before starting the window system.
+#[derive(Clone)]
 pub struct Options {
     /// CLI state root.
     pub root: PathBuf,
@@ -60,6 +69,9 @@ pub fn arguments(args: impl IntoIterator<Item = OsString>) -> Option<(PathBuf, O
     if args.next().is_some() {
         return None;
     }
+    if store.is_none() && doc.is_none() {
+        return Some((PathBuf::new(), None));
+    }
     Some((store?, doc))
 }
 
@@ -69,6 +81,7 @@ mod tests {
     #[test]
     fn only_an_id_and_store() {
         let parse = |args: &[&str]| arguments(args.iter().map(OsString::from));
+        assert_eq!(parse(&[]), Some((PathBuf::new(), None)));
         let id = "ab".repeat(32);
         assert_eq!(parse(&["--store", "notes"]), Some(("notes".into(), None)));
         assert_eq!(

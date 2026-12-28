@@ -8,11 +8,12 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-testkit = ["deve-shell/testkit","deve-shell/probe","dep:serde_json"]
-trace = ["deve-shell/probe","dep:serde_json"]
+testkit = ["deve-shell/testkit","deve-shell/probe"]
+trace = ["deve-shell/probe"]
 
 [dependencies]
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
+serde.workspace = true
 deve-shell = { path = "../../crates/deve-shell" }
 deve-client = { path = "../../crates/deve-client" }
 deve-model.workspace = true
@@ -23,7 +24,7 @@ tokio = { workspace = true, features = ["rt", "net", "time", "sync"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 memmap2.workspace = true
 objc2.workspace = true
-objc2-app-kit = { workspace = true, features = ["NSTextInputClient", "NSTextInputContext", "NSPasteboard"] }
+objc2-app-kit = { workspace = true, features = ["NSTextInputClient", "NSTextInputContext", "NSPasteboard", "NSAppearance", "NSCursor", "NSWorkspace", "NSAccessibility", "NSOpenPanel", "NSPanel", "NSSavePanel"] }
 objc2-core-foundation.workspace = true
 objc2-core-graphics.workspace = true
 objc2-core-text.workspace = true

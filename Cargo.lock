@@ -756,6 +756,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-io-surface",
  "objc2-quartz-core",
+ "serde",
  "serde_json",
  "tokio",
 ]
@@ -879,6 +880,7 @@ dependencies = [
  "deve-render",
  "serde",
  "thiserror 2.0.21",
+ "tiny-skia",
 ]
 
 [[package]]

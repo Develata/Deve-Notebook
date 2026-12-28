@@ -32,6 +32,14 @@ pub enum KeyPress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Label,
+    Page(usize),
+    Retry,
+    Kept,
+    Line(usize),
+    Result(usize),
+    Heading(usize),
+    Pin,
+    Mark(u8),
     Sidebar,
     Row(Id),
     Tab(Id),
@@ -40,6 +48,8 @@ pub(super) enum Action {
     New(NodeKind),
     Dismiss,
     Clear,
+    Created(Id),
+    EndOffer,
     Restore,
     Root,
     Abandon([u8; 16]),
@@ -57,6 +67,9 @@ pub(super) struct Widget {
     pub expanded: Option<bool>,
     pub focus: bool,
     pub status: bool,
+    pub overlay: Option<PanelId>,
+    pub disabled: bool,
+    pub bold: bool,
 }
 impl Widget {
     pub fn new(
@@ -81,6 +94,9 @@ impl Widget {
             expanded: None,
             focus: false,
             status: false,
+            overlay: None,
+            disabled: false,
+            bold: false,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
@@ -88,6 +104,9 @@ impl Widget {
         x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
     }
     pub fn layer(&self) -> PanelId {
+        if let Some(id) = self.overlay {
+            return id;
+        }
         if self.status {
             PanelId::Status
         } else if self.rect.y < 38. {
@@ -99,7 +118,7 @@ impl Widget {
 }
 impl Shell {
     pub(super) fn rows(&self) -> usize {
-        ((self.active.panel.height() - 82.) / 26.) as usize
+        ((self.active.panel.height() - 112.) / 26.) as usize
     }
     pub(super) fn check_trash(&mut self) {
         let trashed = self
@@ -132,6 +151,7 @@ impl Shell {
             ));
             list.extend(self.side.widgets(self.rows()));
         }
+        self.refresh_link();
         self.tree_widgets(&mut list);
         // A transient button (e.g. Dismiss) can disappear while focused.
         // Keep keyboard navigation on a visible control in that case.
@@ -143,6 +163,10 @@ impl Shell {
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
         }
+        self.outline_widgets(&mut list);
+        self.picker_widgets(&mut list);
+        self.page_widgets(&mut list);
+        self.kept_widgets(&mut list);
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen
         } else {
@@ -155,11 +179,43 @@ impl Shell {
     }
     pub(super) fn news(&mut self, event: deve_client::TreeEvent) {
         use deve_client::TreeEvent::*;
+        match &event {
+            Access(deve_editor::Access::Paused(c)) => self.page.paused = Some(c.as_str().into()),
+            Access(_) => self.page.paused = None,
+            Closed(c) => {
+                self.page.terminal = true;
+                self.page.paused = Some(c.as_str().into())
+            }
+            Failed { id: None, .. } => self.page.inventory = true,
+            Given(_) | Snapshot => self.page.inventory = false,
+            _ => {}
+        }
         let snapshot = matches!(event, Snapshot);
+        #[cfg(feature = "testkit")]
+        if snapshot {
+            self.page.snapshot = true
+        }
         match event {
             Snapshot => self.side.update(self.tree.as_ref().unwrap(), None),
             Changed(ids) => self.side.update(self.tree.as_ref().unwrap(), Some(&ids)),
             other => return self.command_news(other),
+        }
+        if snapshot && std::mem::take(&mut self.tabs.restoring) {
+            self.tabs
+                .asleep
+                .retain(|id, _| self.side.live(*id) && !self.side.folder(*id));
+            self.tabs.order.retain(|id| {
+                *id == self.doc
+                    || self.tabs.asleep.contains_key(id)
+                    || self.tabs.background.iter().any(|(d, _)| d == id)
+            });
+            if self.doc != Id::ROOT
+                && !self.side.live(self.doc)
+                && self.active.editor.is_none()
+                && self.active.restore.is_some()
+            {
+                self.close_tab(self.doc)
+            }
         }
         self.check_trash();
         self.reconcile(snapshot);
@@ -176,11 +232,18 @@ impl Shell {
         self.active.panel.outside = action.is_some();
         self.active.refresh(Scroll::Keep, false);
     }
-    fn activate(&mut self, a: Action) {
+    pub(super) fn activate(&mut self, a: Action) {
+        if !matches!(a, Action::Root | Action::Dismiss)
+            && !matches!(a,Action::Row(id) if self.side.folder(id)&&self.restoring())
+        {
+            self.actions.cancel_destination();
+        }
         match a {
             Action::Tab(id) => self.open_tab(id, true),
             Action::Close(id) => self.close_tab(id),
             Action::Cancel => self.cancel(),
+            Action::Kept => self.drawer(true),
+            Action::Retry => self.try_now(true),
             Action::Sidebar => {
                 self.side.visible = !self.side.visible;
                 self.active.panel.sidebar = self.side.visible;
@@ -201,7 +264,7 @@ impl Shell {
             other => self.action(other),
         }
     }
-    fn key(&mut self, k: KeyPress) {
+    pub(super) fn key(&mut self, k: KeyPress) {
         match k {
             KeyPress::Sidebar => self.activate(Action::Sidebar),
             KeyPress::Cycle(back) => self.cycle(back),
@@ -224,7 +287,9 @@ impl Shell {
                     .panel
                     .widgets
                     .iter()
-                    .filter_map(|w| (w.action != Action::Label).then_some(w.action))
+                    .filter_map(|w| {
+                        (w.overlay.is_none() && w.action != Action::Label).then_some(w.action)
+                    })
                     .collect();
                 let n = actions.len();
                 let i = actions.iter().position(|&a| Some(a) == self.focus);
@@ -241,7 +306,7 @@ impl Shell {
             }
             KeyPress::Enter => {
                 if let Some(a) = self.focus {
-                    self.activate(a)
+                    self.press_control(a)
                 }
             }
             _ if self.side.visible => {
@@ -288,7 +353,7 @@ impl Shell {
             Event::Release if self.held.is_some() => {
                 let a = self.held.take().unwrap();
                 if !matches!(a,Action::Row(id) if !self.side.live(id)) {
-                    self.activate(a);
+                    self.press_control(a);
                 }
                 self.tabs.command_click = false;
             }

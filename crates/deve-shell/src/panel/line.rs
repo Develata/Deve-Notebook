@@ -6,6 +6,7 @@ pub(super) struct Line {
     pub(super) doc: Document,
     pub(super) page: Page,
     start: usize,
+    control: Option<(Field, Rect)>,
     pub(super) ink: Vec<Rect>,
 }
 
@@ -23,7 +24,18 @@ impl Panel {
     pub(crate) fn place_line(&mut self, field: Option<&Field>, origin: Option<Rect>, tree: bool) {
         let pane = self.layers[0].frame.unwrap();
 
-        let width = if tree { 244. } else { pane.width };
+        if tree
+            && let Some((old, at)) = self.line.as_ref().and_then(|l| l.control.as_ref())
+            && Some(old) == field
+            && Some(*at) == origin
+        {
+            return;
+        }
+        let width = if tree {
+            origin.map_or(244., |r| r.width)
+        } else {
+            pane.width
+        };
         if let Some(old) = self.line.take() {
             self.resources.borrow_mut().forget(old.doc.id());
         }
@@ -37,6 +49,7 @@ impl Panel {
                 .floor_char_boundary((f.head + 4096).min(f.text.len()));
             for _ in 0..15 {
                 let (doc, mut page) = label(
+                    self.theme,
                     f.text[start..end].to_owned(),
                     width,
                     &mut self.resources.borrow_mut(),
@@ -80,6 +93,7 @@ impl Panel {
                     doc,
                     page,
                     start,
+                    control: tree.then(|| (f.clone(), at)),
                     ink,
                 });
                 self.layers[4].place(Some(Rect {
@@ -101,23 +115,6 @@ impl Panel {
             }
         }
     }
-    pub(crate) fn refusal_line(&mut self, refused: Option<String>) {
-        if self.refusal.as_ref().map(|(d, _)| d.text()) != refused.as_deref() {
-            if let Some((d, _)) = self.refusal.take() {
-                self.resources.borrow_mut().forget(d.id());
-            }
-            self.refusal =
-                refused.map(|s| label(s, self.size.width(), &mut self.resources.borrow_mut()));
-            self.layers[5].mark();
-        }
-        self.layers[5].place(self.refusal.as_ref().map(|_| Rect {
-            x: self.left(),
-            y: self.size.height() - BAR * 2.,
-            width: self.size.width() - self.left(),
-            height: BAR,
-        }));
-    }
-
     pub(crate) fn start(&self, doc: &Document) -> Option<Rect> {
         let s = self.selection?;
         let at = if s.anchor.offset < s.head.offset {

@@ -130,8 +130,11 @@ impl Opening {
             Err(status::retry(self.lang, e))
         } else if self.failed {
             Err(msg::status::send(self.lang).into())
-        } else if let Some(why) = &self.lost
-            && status::trashed(why)
+        } else if let Some(why) = self
+            .lost
+            .iter()
+            .chain(&self.more_lost)
+            .find(|r| status::trashed(r))
             && e.may_change().is_ok()
         {
             Err(status::lost(self.lang, why))
@@ -154,22 +157,33 @@ impl Opening {
         }
     }
 
+    pub(super) fn warn(&mut self) {
+        self.warning_shown = false;
+        self.panel.damage(PanelId::Status);
+    }
     pub(super) fn confirming(&self) -> bool {
         self.leave_by.is_none()
             && self.closing.is_none()
             && self.editor.as_ref().is_some_and(|e| {
-                (self.warned.is_some() && self.warned == outstanding(e))
-                    || (e.closed().is_some() && self.lost.is_some() && !self.lost_on_close)
+                (self.warned.is_some() && self.warned == outstanding(e, self.waived))
+                    || (self.lost.is_some()
+                        && !self.lost_on_close
+                        && (!self.warning_shown || e.closed().is_some()))
             })
     }
 
     pub(super) fn say(&mut self) {
         let Some(e) = &mut self.editor else { return };
-        if let Some(reason) = e.lost_undos().pop() {
-            self.lost = Some(reason);
+        let lost = e.lost_undos();
+        if !lost.is_empty() {
+            self.more_lost.extend(lost);
+            if self.lost.is_none() || self.warned.is_some() {
+                self.lost = self.more_lost.pop_front();
+            }
+            self.warned = None;
             let leaving = self.leave_by.take().is_some();
             self.lost_on_close = e.closed().is_some() && !leaving;
-            self.warning_shown = false;
+            self.warn();
             if leaving {
                 self.effect = Some(Effect::Stay);
             }
@@ -177,7 +191,13 @@ impl Opening {
         let gate = self.gate();
         self.panel.writable = gate.is_ok();
         let e = self.editor.as_ref().unwrap();
-        let message = if self.confirming() || self.lost_on_close {
+        let message = if let Some(reason) = &self.lost
+            && self.warned.is_none()
+            && !self.warning_shown
+            && e.closed().is_none()
+        {
+            status::lost(self.lang, reason)
+        } else if self.confirming() || self.lost_on_close {
             match gate {
                 Err(reason) => status::ended(self.lang, &reason),
                 Ok(()) => msg::status::unconfirmed(self.lang).into(),
@@ -200,6 +220,11 @@ impl Opening {
             status::reading(self.lang, e, unreadable)
         };
         self.panel.position(e);
+        let message = match self.warned {
+            Some(id) if self.confirming() => format!("#{} {message}", id.0),
+            _ if !self.more_lost.is_empty() => format!("(+{}) {message}", self.more_lost.len()),
+            _ => message,
+        };
         self.panel.say(message);
     }
 
@@ -327,7 +352,7 @@ impl Opening {
     pub(super) fn finish(&mut self, result: Result<Scroll, VisualError>) -> Scroll {
         self.flush();
         self.notice = None;
-        if !self.lost_on_close && !self.confirming() {
+        if self.more_lost.is_empty() && !self.lost_on_close && !self.confirming() {
             self.lost.take_if(|why| !status::trashed(why));
         }
         result.unwrap_or_else(|err| {
@@ -379,135 +404,5 @@ pub(super) fn send(
             f(&r);
         }
         *failed |= d.send(r).is_err();
-    }
-}
-
-/// Actions addressed by a stable index in MENU.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuAction {
-    /// Ask the application to terminate.
-    Quit,
-    /// Leave the current document.
-    Close,
-    /// Editing action.
-    Edit(Command),
-    /// Presentation choice.
-    View(Mode),
-    /// Switch between rendered and plain source.
-    Toggle,
-}
-/// Submenu, title, command key (uppercase adds Shift), action.
-pub type MenuItem = (
-    fn(Lang) -> &'static str,
-    fn(Lang) -> &'static str,
-    &'static str,
-    MenuAction,
-);
-/// System menus in display order.
-pub const MENU: &[MenuItem] = &[
-    (msg::menu::app, msg::command::quit, "q", MenuAction::Quit),
-    (msg::menu::file, msg::command::close, "w", MenuAction::Close),
-    (
-        msg::menu::edit,
-        msg::command::undo,
-        "z",
-        MenuAction::Edit(Command::Undo),
-    ),
-    (
-        msg::menu::edit,
-        msg::command::redo,
-        "Z",
-        MenuAction::Edit(Command::Redo),
-    ),
-    (
-        msg::menu::edit,
-        msg::command::cut,
-        "x",
-        MenuAction::Edit(Command::Cut),
-    ),
-    (
-        msg::menu::edit,
-        msg::command::copy,
-        "c",
-        MenuAction::Edit(Command::Copy),
-    ),
-    (
-        msg::menu::edit,
-        msg::command::paste,
-        "v",
-        MenuAction::Edit(Command::Paste),
-    ),
-    (
-        msg::menu::edit,
-        msg::command::select_all,
-        "a",
-        MenuAction::Edit(Command::SelectAll),
-    ),
-    (
-        msg::menu::edit,
-        msg::composition::put,
-        "",
-        MenuAction::Edit(Command::PutRefused),
-    ),
-    (
-        msg::menu::edit,
-        msg::composition::copy,
-        "",
-        MenuAction::Edit(Command::CopyRefused),
-    ),
-    (
-        msg::menu::edit,
-        msg::composition::remove,
-        "",
-        MenuAction::Edit(Command::DiscardRefused),
-    ),
-    (
-        msg::menu::view,
-        msg::command::toggle,
-        "/",
-        MenuAction::Toggle,
-    ),
-    (
-        msg::menu::view,
-        msg::command::live,
-        "",
-        MenuAction::View(Mode::Live),
-    ),
-    (
-        msg::menu::view,
-        msg::command::source,
-        "",
-        MenuAction::View(Mode::Source),
-    ),
-    (
-        msg::menu::view,
-        msg::command::preview,
-        "",
-        MenuAction::View(Mode::Preview),
-    ),
-    (
-        msg::menu::view,
-        msg::command::split,
-        "",
-        MenuAction::View(Mode::Split),
-    ),
-];
-
-impl Opening {
-    /// Validation and action dispatch use the same availability.
-    pub fn menu(&self, index: usize) -> Option<Event> {
-        Some(match MENU.get(index)?.3 {
-            MenuAction::Quit | MenuAction::Close => Event::Close,
-            MenuAction::Edit(c) if self.enabled(c) => Event::Command(c),
-            MenuAction::View(mode) if self.editor.is_some() => Event::Mode(mode),
-            MenuAction::Toggle if self.editor.is_some() => {
-                Event::Mode(if self.panel.mode == Mode::Live {
-                    Mode::Source
-                } else {
-                    Mode::Live
-                })
-            }
-            _ => return None,
-        })
     }
 }

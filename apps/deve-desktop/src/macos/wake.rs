@@ -26,15 +26,19 @@ impl Wake for Signal {
 }
 
 unsafe extern "C-unwind" fn perform(info: *mut c_void) {
-    // SAFETY: both sources are main-thread only and invalidated before
-    // Application releases its retained view.
-    let view = unsafe { &*info.cast::<View>() };
+    // SAFETY: registration is invalidated before the last owning window
+    // releases the view on this thread. Dispatch itself may close it.
+    let view = unsafe { objc2::rc::Retained::retain(info.cast::<View>()).unwrap() };
     view.drive(None);
 }
 
 unsafe extern "C-unwind" fn fire(_timer: *mut CFRunLoopTimer, info: *mut c_void) {
-    // SAFETY: the timer uses the very same view context as the source.
-    unsafe { perform(info) }
+    // SAFETY: same registration lifetime as perform, including removal
+    // of the window that supplied this context during the tick.
+    let view = unsafe { objc2::rc::Retained::retain(info.cast::<View>()).unwrap() };
+    if let Some(d) = view.desktop() {
+        d.tick()
+    }
 }
 
 pub(super) struct Events {

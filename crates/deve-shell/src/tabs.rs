@@ -2,16 +2,22 @@ use super::*;
 use place::Place;
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+mod checks;
 const LIVE: usize = 3;
 #[derive(Default)]
 pub(super) struct Tabs {
     pub(super) order: Vec<Id>,
     // Least recently used first. Never more than two inactive openings.
     pub background: Vec<(Id, Opening)>,
-    asleep: BTreeMap<Id, Place>,
+    pub(super) asleep: BTreeMap<Id, Place>,
     pending: Option<Id>,
     replacing: bool,
     pub(super) quitting: Option<u64>,
+    pub group: bool,
+    pub restoring: bool,
+    preserve: Option<Workspace>,
+    pub ready: bool,
     first: usize,
     discard: Option<TargetId>,
     pub command_click: bool,
@@ -23,6 +29,9 @@ impl Tabs {
             t.order.push(doc)
         }
         t
+    }
+    pub fn waiting_for(&self, id: Id) -> bool {
+        self.pending == Some(id)
     }
     pub fn available(&self) -> bool {
         self.quitting.is_none() && self.pending.is_none()
@@ -176,6 +185,9 @@ impl Shell {
         if self.tabs.quitting.is_some() || self.active.leaving() || self.tabs.replacing {
             return;
         }
+        if !self.finish_name(false) {
+            return;
+        }
         if self.active.panel.width() < 900. {
             self.side.visible = false;
             self.active.panel.sidebar = false
@@ -222,7 +234,12 @@ impl Shell {
                 doc: id,
                 branch: self.branch,
             };
-            let doc = match self.client.open(address, true) {
+            let doc = match self
+                .client
+                .as_ref()
+                .expect("repository")
+                .open(address, true)
+            {
                 Ok(d) => d,
                 Err(err) => {
                     self.tabs.pending = None;
@@ -258,10 +275,13 @@ impl Shell {
         let now = self.active.now;
         let front = self.active.front;
         let (w, h, s) = self.active.panel.dimensions();
+        next.panel.drawer = self.kept.open;
         self.active.end_input();
         self.tabs.discard = self.active.take_discard().or(self.tabs.discard);
         self.active.handle(now, Event::Front(false));
+        next.panel.recolor(self.active.panel.theme);
         next.panel.sidebar = self.side.visible;
+        next.panel.pinned = self.outline.pinned;
         next.panel.outside = false;
         next.handle(now, Event::Resize(w, h, s));
         next.handle(now, Event::Front(front));
@@ -271,8 +291,14 @@ impl Shell {
             self.tabs.background.push((self.doc, old))
         }
         self.doc = id;
+        if id != Id::ROOT {
+            self.recent.retain(|i| *i != id);
+            self.recent.insert(0, id);
+            self.recent.truncate(50);
+        }
         self.check_trash();
         self.focus = None;
+        self.renew_picker();
         if let Some(i) = self.tabs.order.iter().position(|&x| x == id) {
             let count = ((w - if self.side.visible { 264. } else { 116. }) / 80.) as usize;
             self.tabs.first = self.tabs.first.clamp((i + 1).saturating_sub(count), i);
@@ -285,6 +311,7 @@ impl Shell {
         if self.tabs.quitting.is_some() {
             return;
         }
+        self.tabs.preserve = Some(self.workspace());
         self.actions.confirm_quit();
         self.tabs.quitting = Some(now.saturating_add(1000));
         self.tabs.pending = None;
@@ -297,12 +324,14 @@ impl Shell {
         }
         for o in self.openings() {
             if !o.leaving() {
+                o.hold_close = true;
                 o.handle(now, Event::Close)
             }
         }
     }
     pub(super) fn poll_tabs(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
         let mut effect = None;
+        self.tabs.ready = false;
         let mut refused = None;
         let mut closed = false;
         {
@@ -323,6 +352,7 @@ impl Shell {
                     if !self.tabs.asleep.contains_key(id) {
                         self.tabs.order.retain(|x| x != id)
                     }
+                    self.offline.dirty = true;
                     self.tabs.background.remove(i);
                 }
                 Some(other) => effect = Some(other),
@@ -330,6 +360,7 @@ impl Shell {
             }
         }
         if closed {
+            self.offline.dirty = true;
             if self.tabs.replacing
                 && let Some(new) = self.tabs.pending
                 && let Some(old) = self.tabs.order.iter_mut().find(|x| **x == self.doc)
@@ -342,7 +373,40 @@ impl Shell {
             let empty = Opening::new(None, self.active.panel.resources.clone(), self.language());
             self.switch(Id::ROOT, empty);
         }
+        // The same second pays for both waits. Keep every opening live until
+        // neither a history command nor a tree write needs a decision.
+        if let Some(deadline) = self.tabs.quitting
+            && refused.is_none()
+            && !self.openings().any(|o| o.waiting())
+        {
+            match self
+                .actions
+                .leave(self.language(), &self.side, now >= deadline)
+            {
+                Some(Effect::Stay) => {
+                    refused = Some(self.doc);
+                    self.active.panel.damage(PanelId::Status);
+                }
+                Some(Effect::Quit) if self.tabs.group => self.tabs.ready = true,
+                Some(Effect::Quit) => {
+                    for o in self.openings().filter(|o| o.hold_close) {
+                        o.hold_close = false;
+                        o.try_close();
+                        cx.waker().wake_by_ref();
+                    }
+                    if self.sub_count() == 0 {
+                        return Some(Effect::Quit);
+                    }
+                }
+                _ => {}
+            }
+        }
         if let Some(id) = refused {
+            for o in self.openings().filter(|o| o.hold_close) {
+                o.hold_close = false;
+                o.leave_by = None;
+                o.say();
+            }
             self.tabs.quitting = None;
             self.tabs.replacing = false;
             self.tabs.pending = None;
@@ -352,21 +416,21 @@ impl Shell {
                 let (_, o) = self.tabs.background.remove(i);
                 self.switch(id, o)
             }
+            // A sibling document can have completed its final disk write
+            // while this one failed. Restore its tab as a sleeping tab.
+            if let Some(w) = self.tabs.preserve.take() {
+                for (i, t) in w.tabs.iter().enumerate() {
+                    let id = Id(t.id);
+                    if !self.tabs.order.contains(&id) {
+                        self.tabs.order.insert(i.min(self.tabs.order.len()), id);
+                        self.tabs.asleep.insert(id, t.place());
+                    }
+                }
+            }
             self.focus_control(None);
             effect = Some(Effect::Stay);
         }
-        if let Some(deadline) = self.tabs.quitting {
-            if self.sub_count() == 0 {
-                let result = self
-                    .actions
-                    .leave(self.language(), &self.side, now >= deadline);
-                if result == Some(Effect::Stay) {
-                    self.tabs.quitting = None;
-                    self.active.panel.damage(PanelId::Status);
-                }
-                return result;
-            }
-        } else {
+        if self.tabs.quitting.is_none() {
             if self.doc == Id::ROOT && self.tabs.pending.is_none() {
                 self.tabs.pending = self
                     .tabs

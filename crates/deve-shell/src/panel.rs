@@ -1,4 +1,6 @@
 mod controls;
+mod icons;
+use crate::theme::Theme;
 mod line;
 use accesskit::{Node, NodeId, Role, TreeId, TreeInfo, TreeUpdate};
 use deve_render::{
@@ -8,40 +10,18 @@ use deve_render::{
 
 const TOP: f32 = 38.;
 const BAR: f32 = 30.;
-const BAR_PAPER: Color = [244, 241, 235, 255];
-const PAPER: Color = [252, 250, 246, 255];
-const SECONDARY: Color = [104, 99, 90, 255];
-
-fn style(mode: Mode, bar: bool) -> Settings {
+fn style(mode: Mode, bar: bool, theme: Theme) -> Settings {
     let length = |x| Length::new(x).unwrap();
     let face = |size, line, weight| Type::new("System", size, line, weight).unwrap();
-    let link = [45, 91, 122, 255];
-    let ink = if bar { SECONDARY } else { [45, 42, 37, 255] };
+    let mut palette = theme.body;
+    if bar {
+        palette.paper = theme.bar;
+    }
     Settings {
         flow: Flow::Scroll,
         mode,
         table: TableSource::Cell,
-        palette: Palette {
-            paper: if bar { BAR_PAPER } else { PAPER },
-            text: ink,
-            faint: SECONDARY,
-            link,
-            code: ink,
-            panel: [242, 239, 233, 255],
-            rule: [215, 211, 204, 255],
-            error: [166, 58, 40, 255],
-            accent: link,
-            alerts: [
-                link,
-                [52, 107, 68, 255],
-                link,
-                [138, 90, 16, 255],
-                [166, 58, 40, 255],
-            ],
-            placeholder: SECONDARY,
-            floating: PAPER,
-            dimmed: 120,
-        },
+        palette,
         metrics: Metrics {
             text: face(16., 26., 400),
             code: if bar {
@@ -97,12 +77,16 @@ pub enum PanelId {
     Caret,
     /// Input field.
     Field,
-    /// Refusal above the status.
-    Refusal,
+    /// Start page and recovery drawer.
+    Recovery,
     /// Tab strip.
     Tabs,
     /// Visible tree.
     Sidebar,
+    /// Document and command results.
+    Picker,
+    /// Heading marks, list or pinned column.
+    Outline,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -133,7 +117,7 @@ impl LayerInfo {
         self.dirty = true;
         self.drawn = false;
     }
-    fn place(&mut self, frame: Option<Rect>) {
+    pub(crate) fn place(&mut self, frame: Option<Rect>) {
         if self.frame != frame {
             self.frame = frame;
             self.mark();
@@ -173,16 +157,27 @@ impl Page {
     }
 }
 
+type SourceLinks = (Stamp, Vec<(std::ops::Range<usize>, TargetClass, String)>);
 pub(super) struct Panel {
     pub resources: super::Shared,
     size: Size,
     scale: f32,
     pub mode: ModeChoice,
+    pub headings: Vec<Heading>,
+    pub current: Option<usize>,
+    pub drawer: bool,
+    pub pinned: bool,
+    pub marks: Vec<usize>,
+    mark_height: usize,
+    #[cfg(test)]
+    pub reads: usize,
+    source_links: Option<SourceLinks>,
+    identity: Option<(DocumentId, TextRevision)>,
+    pub theme: Theme,
     styles: [Settings; 3],
     right: Option<Page>,
     line: Option<line::Line>,
-    refusal: Option<(Document, Page)>,
-    pub layers: [LayerInfo; 8],
+    pub layers: [LayerInfo; 10],
     pub sidebar: bool,
     pub outside: bool,
     pub widgets: Vec<super::Widget>,
@@ -196,7 +191,7 @@ pub(super) struct Panel {
     pub writable: bool,
     body: Option<Page>,
     pub(super) lang: super::Lang,
-    status: String,
+    pub(super) status: String,
     pub(super) path: String,
     position: String,
     location: Option<(u64, deve_editor::Pos)>,
@@ -229,7 +224,10 @@ fn update(
 }
 
 fn caption(text: &str, width: f32, res: &mut Resources) -> Label {
-    let font = Type::new("System", 13., 18., 400).unwrap();
+    weighted(text, width, res, 400)
+}
+fn weighted(text: &str, width: f32, res: &mut Resources, weight: u16) -> Label {
+    let font = Type::new("System", 13., 18., weight).unwrap();
     Label::new(
         &text[..text.floor_char_boundary(8192.min(text.len()))],
         &font,
@@ -238,14 +236,14 @@ fn caption(text: &str, width: f32, res: &mut Resources) -> Label {
     )
     .expect("bounded label")
 }
-fn label(text: String, width: f32, res: &mut Resources) -> (Document, Page) {
+fn label(theme: Theme, text: String, width: f32, res: &mut Resources) -> (Document, Page) {
     let doc = Document::new(text, TextRevision(0)).expect("short status");
     let mut view = View::new(&doc);
     let report = update(
         &mut view,
         &doc,
         res,
-        &style(Mode::Source, true),
+        &style(Mode::Source, true, theme),
         Size::new(width, BAR).unwrap(),
         (0, Scroll::Keep, None, false),
     );
@@ -268,15 +266,26 @@ impl Panel {
     pub fn new(resources: super::Shared, initial: String) -> Self {
         let size = Size::new(960., 640.).unwrap();
 
+        let theme = Theme::new(false, false);
         let mut panel = Self {
+            theme,
             resources,
             size,
             scale: 1.,
             mode: ModeChoice::Live,
-            styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false)),
+            headings: vec![],
+            current: None,
+            drawer: false,
+            pinned: false,
+            marks: vec![],
+            mark_height: 0,
+            #[cfg(test)]
+            reads: 0,
+            source_links: None,
+            identity: None,
+            styles: [Mode::Live, Mode::Source, Mode::Preview].map(|m| style(m, false, theme)),
             right: None,
             line: None,
-            refusal: None,
             sidebar: false,
             outside: false,
             widgets: vec![],
@@ -286,9 +295,11 @@ impl Panel {
                 PanelId::Status,
                 PanelId::Caret,
                 PanelId::Field,
-                PanelId::Refusal,
+                PanelId::Recovery,
                 PanelId::Tabs,
                 PanelId::Sidebar,
+                PanelId::Picker,
+                PanelId::Outline,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -313,8 +324,127 @@ impl Panel {
     pub fn dimensions(&self) -> (f32, f32, f32) {
         (self.width(), self.height(), self.scale)
     }
+    pub(super) fn link<'a>(
+        &'a mut self,
+        doc: &'a Document,
+        x: f32,
+        y: f32,
+    ) -> Option<(bool, Link<'a>)> {
+        for (i, page) in [&self.body, &self.right].into_iter().enumerate() {
+            let Some(r) = self.layers[i].frame else {
+                continue;
+            };
+            if x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height {
+                let layout = page.as_ref()?.layout(doc);
+                let point = Point::new(x - r.x, y - r.y)?;
+                let hit = layout.hit(point);
+                if let Some(link) = hit.link {
+                    return Some((i == 1, link));
+                }
+                if i != 0 || !matches!(self.mode, ModeChoice::Source | ModeChoice::Split) {
+                    return None;
+                }
+                // Literal source has no link cells. Ask the same renderer for
+                // targets, then intersect those source ranges with actual ink.
+                let stamp = &page.as_ref()?.report.stamp;
+                if self
+                    .source_links
+                    .as_ref()
+                    .is_none_or(|(old, _)| old != stamp)
+                {
+                    let mut view = View::new(doc);
+                    let at = Pos {
+                        offset: layout.lines().next()?.range.start,
+                        affinity: Affinity::After,
+                    };
+                    let report = update(
+                        &mut view,
+                        doc,
+                        &mut self.resources.borrow_mut(),
+                        &self.styles[2],
+                        self.viewport(),
+                        (
+                            0,
+                            Scroll::To {
+                                at,
+                                align: Align::Start,
+                            },
+                            None,
+                            false,
+                        ),
+                    );
+                    let targets = view
+                        .layout(doc, &report.stamp)
+                        .ok()?
+                        .links()
+                        .map(|l| (l.range, l.class, l.target.to_owned()))
+                        .collect();
+                    self.source_links = Some((stamp.clone(), targets))
+                }
+                let targets = &self.source_links.as_ref()?.1;
+                let mut rects = vec![];
+                for (range, class, target) in targets {
+                    if !range.contains(&hit.at.offset) && hit.at.offset != range.end {
+                        continue;
+                    }
+                    rects.clear();
+                    if layout.rects(range.clone(), &mut rects).is_err() {
+                        continue;
+                    }
+                    if let Some(&rect) = rects.iter().find(|r| {
+                        point.x() >= r.x
+                            && point.x() < r.x + r.width
+                            && point.y() >= r.y
+                            && point.y() < r.y + r.height
+                    }) {
+                        if targets
+                            .iter()
+                            .any(|(other, _, url)| other == range && url != target)
+                        {
+                            return None;
+                        }
+                        return Some((
+                            false,
+                            Link {
+                                range: range.clone(),
+                                class: *class,
+                                target,
+                                rect,
+                            },
+                        ));
+                    }
+                }
+                return None;
+            }
+        }
+        None
+    }
+    #[cfg(test)]
+    pub fn visible_layouts(&self, doc: &Document) -> Vec<(usize, Vec<Rect>)> {
+        self.body
+            .iter()
+            .chain(&self.right)
+            .map(|page| {
+                (
+                    page.report.remaining,
+                    page.layout(doc).lines().map(|line| line.rect).collect(),
+                )
+            })
+            .collect()
+    }
     pub fn top(&self, d: &Document) -> Option<usize> {
         Some(self.body.as_ref()?.layout(d).lines().next()?.range.start)
+    }
+    pub fn recolor(&mut self, theme: Theme) -> bool {
+        if self.theme == theme {
+            return false;
+        }
+        self.theme = theme;
+        for style in &mut self.styles {
+            style.palette = theme.body;
+        }
+        self.invalidate();
+        true
     }
     pub fn invalidate(&mut self) {
         for layer in &mut self.layers {
@@ -328,7 +458,6 @@ impl Panel {
         {
             self.size = size;
             self.scale = scale;
-            self.refusal_line(None);
             // The platform also resizes on return from occlusion, after
             // dropping the surfaces, even when no point has moved.
             for p in &mut self.layers {
@@ -351,7 +480,7 @@ impl Panel {
             x: 0.,
             y: TOP,
             width: 264.,
-            height: self.size.height() - TOP,
+            height: self.size.height() - TOP - if self.width() < 900. { BAR } else { 0. },
         }));
         let left = self.left();
         let body = Rect {
@@ -365,6 +494,7 @@ impl Panel {
             x: left + v.width(),
             ..body
         }));
+        let left = self.sidebar_width();
         self.layers[2].place(Some(Rect {
             x: left,
             y: self.size.height() - BAR,
@@ -385,6 +515,9 @@ impl Panel {
             layer.dirty = false;
             layer.drawn = false;
         }
+    }
+    pub(super) fn status_width(&self, space: f32) -> f32 {
+        (caption(&self.status, space, &mut self.resources.borrow_mut()).width() + 16.).min(space)
     }
     pub fn say(&mut self, s: String) {
         if self.status != s {
@@ -419,19 +552,19 @@ impl Panel {
     }
     fn viewport(&self) -> Size {
         Size::new(
-            (self.size.width() - self.left())
+            (self.size.width()
+                - self.left()
+                - if self.drawer && self.width() >= 900. {
+                    320.
+                } else {
+                    0.
+                })
                 / if self.mode == ModeChoice::Split {
                     2.
                 } else {
                     1.
                 },
-            self.size.height()
-                - TOP
-                - if self.refusal.is_some() {
-                    2. * BAR
-                } else {
-                    BAR
-                },
+            self.size.height() - TOP - BAR,
         )
         .unwrap()
     }
@@ -447,6 +580,17 @@ impl Panel {
             }
             return;
         };
+        let key = (doc.id().clone(), doc.revision());
+        if self.identity.as_ref() != Some(&key) {
+            self.headings = doc.outline().collect();
+            #[cfg(test)]
+            {
+                self.reads += 1;
+            }
+            self.mark_height = 0;
+            self.place();
+            self.identity = Some(key);
+        }
         let size = self.viewport();
         let mode = match self.mode {
             ModeChoice::Live => Mode::Live,
@@ -562,6 +706,24 @@ impl Panel {
             );
         } else {
             self.right = None;
+        }
+        self.current = self
+            .body
+            .as_ref()
+            .and_then(|p| {
+                p.layout(doc)
+                    .lines()
+                    .find(|l| l.rect.y >= 0. && l.rect.y + l.rect.height <= size.height())
+            })
+            .and_then(|line| {
+                self.headings
+                    .partition_point(|h| h.range.start <= line.range.start)
+                    .checked_sub(1)
+            });
+        let capacity = (size.height() / 6.) as usize;
+        if self.mark_height != capacity {
+            self.mark_height = capacity;
+            self.marks = crate::outline::marks(&self.headings, capacity);
         }
         if let (Some(p), Some(sel)) = (&self.body, source)
             && let Ok(c) = p.layout(doc).caret(sel.head)
@@ -716,14 +878,17 @@ impl Panel {
             .chain(&self.right)
             .filter_map(move |page| doc.map(|d| (d, page)))
             .flat_map(|(doc, page)| page.layout(doc).lines().map(|line| line.text))
-            .chain(self.widgets.iter().map(|w| w.name.as_str()))
+            .chain(
+                self.widgets
+                    .iter()
+                    .flat_map(|w| [w.name.as_str(), w.hint.as_str()]),
+            )
             .chain(self.line.iter().map(|l| l.doc.text()))
             .chain([
                 self.status.as_str(),
                 self.path.as_str(),
                 self.position.as_str(),
             ])
-            .chain(self.refusal.iter().map(|(d, _)| d.text()))
     }
 
     pub fn set_fonts(&mut self, fonts: Vec<Font>) -> Result<(), FontError> {
@@ -733,7 +898,6 @@ impl Panel {
             }
         }
         *self.resources.borrow_mut() = Resources::new(fonts, Limits::default())?;
-        self.refusal_line(None);
         Ok(())
     }
 
@@ -762,11 +926,11 @@ impl Panel {
         }
         for pixel in pixels.chunks_exact_mut(4) {
             pixel.copy_from_slice(if id == PanelId::Caret {
-                &[45, 91, 122, 255]
-            } else if id == PanelId::Status {
-                &BAR_PAPER
+                &self.theme.body.accent
+            } else if matches!(id, PanelId::Status | PanelId::Tabs) {
+                &self.theme.bar
             } else {
-                &PAPER
+                &self.theme.body.paper
             });
         }
         let paint = |page: &Page, pixels: &mut [u8]| {
@@ -780,7 +944,7 @@ impl Panel {
                             for pixel in pixels[start + x(r.x) * 4..start + x(r.x + r.width) * 4]
                                 .chunks_exact_mut(4)
                             {
-                                pixel.copy_from_slice(&[188, 218, 240, 255]);
+                                pixel.copy_from_slice(&self.theme.selection);
                             }
                         }
                     }
@@ -801,6 +965,7 @@ impl Panel {
         };
         match id {
             PanelId::Status if self.widgets.iter().any(|w| w.status) => controls::paint(
+                self.theme,
                 &self.widgets,
                 id,
                 frame,
@@ -813,7 +978,12 @@ impl Panel {
                     layer: Layer::Content,
                 },
             )?,
-            PanelId::Tabs | PanelId::Sidebar => controls::paint(
+            PanelId::Tabs
+            | PanelId::Sidebar
+            | PanelId::Picker
+            | PanelId::Outline
+            | PanelId::Recovery => controls::paint(
+                self.theme,
                 &self.widgets,
                 id,
                 frame,
@@ -839,24 +1009,38 @@ impl Panel {
                         for p in pixels[row * stride + left * 4..row * stride + right * 4]
                             .chunks_exact_mut(4)
                         {
-                            p.copy_from_slice(&[45, 91, 122, 255]);
+                            p.copy_from_slice(&self.theme.body.accent);
                         }
                     }
                 }
             }
-            PanelId::Refusal => paint(&self.refusal.as_ref().unwrap().1, pixels)?,
             PanelId::Status => {
                 let mut right = frame.width - 12.;
-                for text in [&self.status, &self.position, "main"] {
-                    if right <= 24. {
+                let state = caption(&self.status, right - 12., &mut self.resources.borrow_mut());
+                raster::label(
+                    &state,
+                    Point::new(12., 6.).unwrap(),
+                    self.theme.body.faint,
+                    &mut self.resources.borrow_mut(),
+                    Target {
+                        width,
+                        height,
+                        scale,
+                        pixels,
+                        layer: Layer::Content,
+                    },
+                )?;
+                let left = state.width() + 30.;
+                for text in [&self.position, "main"] {
+                    if right <= left {
                         break;
                     }
-                    let label = caption(text, right - 12., &mut self.resources.borrow_mut());
+                    let label = caption(text, right - left, &mut self.resources.borrow_mut());
                     right -= label.width();
                     raster::label(
                         &label,
                         Point::new(right, 6.).unwrap(),
-                        SECONDARY,
+                        self.theme.body.faint,
                         &mut self.resources.borrow_mut(),
                         Target {
                             width,
@@ -868,12 +1052,12 @@ impl Panel {
                     )?;
                     right -= 18.;
                 }
-                if right > 24. {
-                    let path = caption(&self.path, right - 12., &mut self.resources.borrow_mut());
+                if right > left {
+                    let path = caption(&self.path, right - left, &mut self.resources.borrow_mut());
                     raster::label(
                         &path,
-                        Point::new(12., 6.).unwrap(),
-                        SECONDARY,
+                        Point::new(left, 6.).unwrap(),
+                        self.theme.body.faint,
                         &mut self.resources.borrow_mut(),
                         Target {
                             width,

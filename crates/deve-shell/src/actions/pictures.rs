@@ -90,13 +90,36 @@ fn document_warnings_own_the_drawn_bar() {
                 assert!(o.editor.as_mut().unwrap().redo(1).unwrap());
                 o.say();
                 for a in [&notice, &open, &trash] {
-                    assert!(bar(&mut o, a) != bar(&mut o, &clear), "stale warning");
+                    // A queued redo does not supersede the unanswered undo.
+                    assert!(bar(&mut o, a) == warning, "first warning was displaced");
                 }
             }
         }
     }
 }
 
+#[test]
+fn long_name_keeps_close_sentence() {
+    crate::fixture::window(|s| {
+        s.handle(0, Event::Resize(640., 640., 1.));
+        for locale in [Locale::En, Locale::ZhCn] {
+            let l = Lang { locale, ..EN };
+            let o = &mut s.active;
+            o.lang = l;
+            o.panel.lang = l;
+            let mut a = Actions::default();
+            let name = if locale == Locale::En {
+                "W".repeat(255)
+            } else {
+                "名".repeat(85)
+            };
+            a.loss([1; 16], m::uncertain(l, m::menu::create_folder(l), &name));
+            let before = bar(o, &a);
+            a.leave(l, &s.side, true);
+            assert!(bar(o, &a) != before);
+        }
+    });
+}
 #[test]
 fn quit_waits_for_disk_not_the_host() {
     let side = sidebar::Sidebar::new(str::cmp);
@@ -251,4 +274,81 @@ fn tree_and_tabs_in_both_languages() {
             assert!(frames.insert(rgb), "{locale:?} {case}");
         }
     }
+}
+#[test]
+fn stay_preserves_every_tab_and_cancels_the_deadline() {
+    use crate::fixture::*;
+    for waiting in [false, true] {
+        window(|s| {
+            load(s, "abc");
+            let id = s.doc;
+            if waiting {
+                let e = s.active.editor.as_mut().unwrap();
+                e.insert(0, "letter").unwrap();
+                e.end_step(0);
+                let _ = e.requests();
+            }
+            s.open_tab(Id([3; 32]), true);
+            s.actions.loss([2; 16], "given".into());
+            s.handle(0, Event::Close);
+            if waiting {
+                assert!(s.tabs.background[0].1.waiting());
+                assert_eq!(poll(s, 100), None);
+            }
+            assert_eq!(poll(s, 1000), Some(Effect::Stay));
+            assert_eq!(s.tabs.background[0].0, id);
+            for o in [&s.active, &s.tabs.background[0].1] {
+                assert!(!o.leaving() && o.document.is_some());
+            }
+            present(s, PanelId::Status);
+            s.actions.dismiss();
+            poll(s, 2000);
+            assert_eq!(s.tabs.background[0].0, id);
+            assert!(!s.tabs.background[0].1.leaving());
+        });
+    }
+}
+#[test]
+fn pending_row_is_busy() {
+    crate::fixture::window(|s| {
+        let node = Id([3; 32]);
+        s.focus_control(Some(Action::Row(node)));
+        s.actions.pending.push_back((
+            [1; 16],
+            Pending {
+                cmd: Cmd::Rename {
+                    node,
+                    name: "Chapter".into(),
+                },
+                since: 0,
+                durable: true,
+                parent: None,
+                abandoning: false,
+                waived: false,
+                delay: None,
+            },
+        ));
+        assert!(s.available(MenuAction::Key(KeyPress::Delete)).is_err());
+    });
+}
+#[test]
+fn snapshot_does_not_queue_a_missing_document() {
+    crate::fixture::window(|s| {
+        let id = [3; 16];
+        s.actions.loaded = true;
+        s.actions.done.insert(
+            id,
+            (
+                Id([70; 32]),
+                Cmd::Create {
+                    parent: Id::ROOT,
+                    kind: NodeKind::Doc,
+                    name: "gone".into(),
+                },
+            ),
+        );
+        s.reconcile(true);
+        assert!(s.actions.done.is_empty());
+        assert!(s.actions.created.is_empty());
+    });
 }

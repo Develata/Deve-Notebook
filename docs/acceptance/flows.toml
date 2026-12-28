@@ -8715,9 +8715,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "The outline has every heading, shows the current one, and a choice moves the text there."
 covers = ["desktop_outline"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_outline" }]
 
 [[flows]]
 id = "desktop_commands"
@@ -8727,9 +8727,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work."
 covers = ["desktop_commands"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_commands" }]
 
 [[flows]]
 id = "desktop_theme"
@@ -8739,9 +8739,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A change of the system's appearance redraws every panel and changes no text."
 covers = ["desktop_theme"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_theme" }]
 
 [[flows]]
 id = "desktop_link"
@@ -8751,9 +8751,9 @@ due = "6b-5"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A click with ⌘ on a link opens that address or document, and a plain click only moves the caret."
 covers = ["desktop_link"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_link" }]
 
 [[flows]]
 id = "desktop_composition_trace"
@@ -8799,9 +8799,9 @@ due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "While the host is away the text stays readable and says so, and what was typed arrives after it is back."
 covers = ["desktop_connection"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_connection" }]
 
 [[flows]]
 id = "desktop_drafts"
@@ -8811,9 +8811,9 @@ due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document."
 covers = ["desktop_drafts"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_drafts" }]
 
 [[flows]]
 id = "desktop_layout"
@@ -8823,9 +8823,9 @@ due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout."
 covers = ["desktop_layout"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_layout" }]
 
 [[flows]]
 id = "desktop_one_process"
@@ -8835,9 +8835,9 @@ due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A second process on the same state directory says that Deve is running and ends with code 1."
 covers = ["desktop_one_process"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_one_process" }]
 
 [[flows]]
 id = "desktop_version"
@@ -8847,9 +8847,9 @@ due = "6b-7"
 spec = "docs/work/6b-platform.md#Rows"
 quote = "A host of another protocol version gives a message that says what to do, and no text is lost."
 covers = ["desktop_version"]
-state = "planned"
-mode = "automated"
+state = "required"
 lane = "macos"
+tests = [{ binary = "deve::desktop_app", test = "desktop_version" }]
 
 [[flows]]
 id = "desktop_remote_image"

@@ -6,7 +6,7 @@ use deve_local::{
     launch::{self, FinalError, StartError, TimeoutReason},
     state,
 };
-use deve_model::{NodeId, RepoId, wire::Bytes};
+use deve_model::{RepoId, wire::Bytes};
 use std::{os::unix::ffi::OsStrExt, path::PathBuf, sync::Arc, thread, time::Duration};
 use tokio::net::UnixStream;
 
@@ -14,6 +14,7 @@ struct Local {
     options: Options,
     instance: PathBuf,
     device: PathBuf,
+    turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 fn refused(error: StartError, program: &std::path::Path) -> ConnectError {
@@ -33,7 +34,7 @@ fn refused(error: StartError, program: &std::path::Path) -> ConnectError {
         StartError::HostStartTimeout {
             reason: TimeoutReason::ConnectionLimit,
             ..
-        } => Later("ConnectionLimit".into()),
+        } => Final("ConnectionLimit".into()),
         StartError::HostStartTimeout { .. } => Later("StartTimeout".into()),
         StartError::HostDied { .. } => Later("StartFailed".into()),
         StartError::StoreLocked => Later("StoreLocked".into()),
@@ -71,6 +72,7 @@ fn other_missing_paths_do_not_blame_the_program() {
 
 impl Local {
     async fn connect(self: Arc<Self>, repo: RepoId, instance: Bytes) -> Attempt<UnixStream> {
+        let _turn = self.turn.clone().lock_owned().await;
         let mut damaged = false;
         let result = match state::present(&self.options.store, &self.instance) {
             Err(_) => Err(ConnectError::Later("StoreMissing".into())),
@@ -101,25 +103,30 @@ impl Local {
     }
 }
 
-pub(super) struct Connection {
-    pub client: Client,
-    pub doc: Option<NodeId>,
-    driver: Driver,
-    local: Arc<Local>,
+pub(super) struct Network {
+    pub files: Files,
+    pub options: Options,
+    jobs:
+        tokio::sync::mpsc::UnboundedSender<(Driver, Arc<Local>, tokio::sync::oneshot::Sender<()>)>,
+    turn: Arc<tokio::sync::Mutex<()>>,
+    worker: Option<thread::JoinHandle<()>>,
 }
 
-impl Connection {
-    pub fn prepare(options: Options) -> Result<Self, &'static str> {
-        const STATE: &str = "Cannot use private desktop storage.";
-        const STORE: &str = "Cannot find a repository for this store.";
+const STATE: &str = "Cannot use private desktop storage.";
+const STORE: &str = "Cannot find a repository for this store.";
+
+impl Network {
+    pub fn new(options: Options) -> Result<Self, &'static str> {
         if !options.program.is_absolute() {
             return Err("Expected an absolute path to deve.");
         }
         let root = state::root(&options.root).map_err(|_| STATE)?;
-        let instance = state::instance(&options.store).map_err(|_| STORE)?;
-        let repo = state::repository(&root, &instance, None).map_err(|_| STORE)?;
+        if !options.store.as_os_str().is_empty() {
+            let instance = state::instance(&options.store).map_err(|_| STORE)?;
+            state::outside(&root.join("desktop/client"), &instance).map_err(|_| STATE)?;
+        }
         let path = root.join("desktop/client");
-        state::outside(&path, &instance).map_err(|_| STATE)?;
+
         let root = state::StateRoot::open(&root).map_err(|_| STATE)?;
         let desktop = root.directory("desktop").map_err(|_| STATE)?;
         desktop
@@ -131,36 +138,101 @@ impl Connection {
             FileError::Locked => "Deve is running",
             _ => STATE,
         })?;
-        let bytes = Bytes(instance.as_os_str().as_bytes().to_vec());
-        let (client, driver) = client(repo, bytes, files).map_err(|_| STATE)?;
-        let doc = options.doc;
-        let local = Arc::new(Local {
-            options,
-            instance,
-            device: root.path("device"),
-        });
-        Ok(Self {
-            client,
-            doc,
-            driver,
-            local,
-        })
-    }
-
-    pub fn start(self) -> Result<thread::JoinHandle<()>, &'static str> {
-        let failed = "Cannot start the connection thread.";
+        let (jobs, mut rx) = tokio::sync::mpsc::unbounded_channel::<(
+            Driver,
+            Arc<Local>,
+            tokio::sync::oneshot::Sender<()>,
+        )>();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|_| failed)?;
-        thread::Builder::new()
+            .map_err(|_| STATE)?;
+        let worker = thread::Builder::new()
             .name("deve-connection".into())
             .spawn(move || {
-                rt.block_on(
-                    self.driver
-                        .run(move |r, s| self.local.clone().connect(r, s)),
-                )
+                tokio::task::LocalSet::new().block_on(&rt, async move {
+                    let mut tasks = tokio::task::JoinSet::new();
+                    while let Some((driver, local, done)) = rx.recv().await {
+                        while tasks.try_join_next().is_some() {}
+                        tasks.spawn_local(async move {
+                            driver.run(move |r, s| local.clone().connect(r, s)).await;
+                            let _ = done.send(());
+                        });
+                    }
+                    while tasks.join_next().await.is_some() {}
+                });
             })
-            .map_err(|_| failed)
+            .map_err(|_| STATE)?;
+        Ok(Self {
+            options,
+            files,
+            worker: Some(worker),
+            jobs,
+            turn: Default::default(),
+        })
+    }
+    pub fn identify(&self, store: &std::path::Path) -> Result<(RepoId, PathBuf), &'static str> {
+        let root = state::root(&self.options.root).map_err(|_| STATE)?;
+        let instance = state::instance(store).map_err(|_| STORE)?;
+        state::outside(&root.join("desktop/client"), &instance).map_err(|_| STATE)?;
+        let repo = state::repository(&root, &instance, None).map_err(|_| STORE)?;
+        Ok((repo, instance))
+    }
+    pub fn start(
+        &self,
+        repo: RepoId,
+        instance: PathBuf,
+    ) -> Result<(Client, tokio::sync::oneshot::Receiver<()>), &'static str> {
+        let bytes = Bytes(instance.as_os_str().as_bytes().to_vec());
+        let (client, driver) = client(repo, bytes, self.files.clone()).map_err(|_| STATE)?;
+        let local = Arc::new(Local {
+            options: Options {
+                store: instance.clone(),
+                ..self.options.clone()
+            },
+            instance,
+            device: state::root(&self.options.root)
+                .map_err(|_| STATE)?
+                .join("device"),
+            turn: self.turn.clone(),
+        });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.jobs.send((driver, local, tx)).map_err(|_| STATE)?;
+        Ok((client, rx))
+    }
+    pub fn finish(mut self, waived: bool) {
+        drop(self.jobs);
+        if let Some(worker) = self.worker.take()
+            && crate::macos::join_worker(waived, worker.is_finished())
+        {
+            let _ = worker.join();
+        }
+    }
+}
+#[test]
+fn connector_sentences() {
+    use deve_shell::{Lang, Locale, Platform};
+    for locale in [Locale::En, Locale::ZhCn] {
+        let l = Lang {
+            locale,
+            platform: Platform::Macos,
+        };
+        let source = include_str!("connector.rs")
+            .split("fn connector_sentences")
+            .next()
+            .unwrap();
+        for line in source.lines() {
+            for c in
+                line.split('"').skip(1).step_by(2).filter(|c| {
+                    c.starts_with(char::is_uppercase) && c.chars().all(char::is_alphabetic)
+                })
+            {
+                assert_ne!(
+                    deve_shell::explain_connection(l, c),
+                    deve_shell::explain_connection(l, "FutureFailure").replace("FutureFailure", c),
+                    "{c}"
+                )
+            }
+        }
     }
 }
