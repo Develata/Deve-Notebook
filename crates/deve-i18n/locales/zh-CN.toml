@@ -239,6 +239,7 @@
 "desktop.changed" = "列表已变化，请重新核对文字。"
 "desktop.put" = "放回"
 "desktop.anyway" = "仍然放回"
+"desktop.copy_failed" = "复制失败，请重试。"
 "desktop.copy" = "复制"
 "desktop.discard" = "丢弃"
 "desktop.forever" = "永久丢弃"

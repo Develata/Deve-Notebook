@@ -47,14 +47,24 @@ pub(super) struct Drawer {
     offered: Option<TargetId>,
     first: usize,
     more: bool,
-    focus: usize,
+    pub focus: Option<usize>,
     question: Option<Hit>,
     expanded: Option<std::rc::Rc<Row>>,
     current: Vec<Hit>,
     shown: Vec<Hit>,
     changed: bool,
+    copying: Option<(Ticket, Hit)>,
+    failed_copy: Option<Hit>,
 }
 impl Drawer {
+    fn copy(&mut self, slot: &mut Option<Effect>, hit: Hit, text: String) {
+        if slot.is_some() {
+            return;
+        }
+        let ticket = Ticket(Default::default());
+        self.copying = Some((ticket.clone(), hit));
+        *slot = Some(Effect::Write(ticket, text));
+    }
     pub fn present(&mut self) {
         self.shown.clone_from(&self.current)
     }
@@ -306,7 +316,7 @@ impl Shell {
     pub(super) fn drawer(&mut self, open: bool) {
         self.kept = Drawer {
             open,
-            focus: 1,
+
             offered: Some(self.active.input.id),
             ..Default::default()
         };
@@ -380,6 +390,18 @@ impl Shell {
             lines = disk;
         }
         self.offline_lines(&mut lines);
+        if let Some(failed) = &self.kept.failed_copy
+            && let Some(i) = lines.iter().position(|(_, h)| h.as_ref() == Some(failed))
+        {
+            let after = i
+                + 1
+                + usize::from(
+                    lines
+                        .get(i + 1)
+                        .is_some_and(|(_, h)| matches!(h,Some(h) if h.button==Button::Discard)),
+                );
+            lines.insert(after, (m::copy_failed(l).into(), None));
+        }
         if lines.is_empty() {
             lines.push((m::empty(l).into(), None))
         }
@@ -421,9 +443,12 @@ impl Shell {
             );
             if let Action::Line(i) = action {
                 let text = hits[i].button == Button::Expand;
+                if text {
+                    w.role = Role::Label;
+                }
                 w.field_bg = text;
                 w.selected = !text && !heading;
-                w.focus = i == d.focus && !heading;
+                w.focus = Some(i) == d.focus;
                 w.bold = heading || hits[i].confirm;
             } else {
                 w.secondary = true
@@ -501,7 +526,7 @@ impl Shell {
                             + 18.)
                             .min(width),
                     };
-                    if t.button == Button::Copy && confirming {
+                    if t.button == Button::Give || t.button == Button::Copy && confirming {
                         left = x + width - len;
                     }
                     if t.button == Button::Discard {
@@ -525,7 +550,26 @@ impl Shell {
         if index <= d.first && d.first > 0 {
             d.first = index.saturating_sub(1);
         }
-        d.focus = d.focus.min(hits.len().saturating_sub(1));
+        // An index can now name a different text, or even Give up.
+        if let Some(i) = d.focus
+            && d.current.get(i) != hits.get(i)
+        {
+            d.focus = None;
+            for w in list
+                .iter_mut()
+                .filter(|w| matches!(w.action, Action::Line(_)))
+            {
+                w.focus = false;
+            }
+        }
+        if d.focus.is_some() {
+            for w in list
+                .iter_mut()
+                .filter(|w| !matches!(w.action, Action::Line(_)))
+            {
+                w.focus = false;
+            }
+        }
         if d.current != hits {
             p.damage(PanelId::Recovery);
             d.current = hits
@@ -750,7 +794,7 @@ impl Shell {
                     return;
                 }
                 Button::Details(text) => {
-                    self.active.effect = Some(Effect::Write(Ticket(Default::default()), text));
+                    d.copy(&mut self.active.effect, hit, text);
                     return;
                 }
                 Button::Refresh => {
@@ -771,12 +815,11 @@ impl Shell {
             }
             match hit.button {
                 Button::Retry => self.active.handle(self.active.now, Event::Close),
-                Button::CopyAll => {
-                    self.active.effect = Some(Effect::Write(
-                        Ticket(Default::default()),
-                        row.words[0].come.clone(),
-                    ))
-                }
+                Button::CopyAll => d.copy(
+                    &mut self.active.effect,
+                    hit.clone(),
+                    row.words[0].come.clone(),
+                ),
                 Button::Give if !hit.confirm => d.question = Some(hit),
                 Button::Give
                     if question
@@ -818,9 +861,7 @@ impl Shell {
                 } else {
                     raw
                 };
-                if self.active.effect.is_none() {
-                    self.active.effect = Some(Effect::Write(Ticket(std::sync::Arc::new(())), raw))
-                }
+                d.copy(&mut self.active.effect, hit, raw);
             }
             Button::Put | Button::Discard => {
                 if self.active.leaving()
@@ -855,20 +896,48 @@ impl Shell {
             _ => unreachable!(),
         }
     }
+    pub(super) fn covered(&self, x: f32, y: f32) -> bool {
+        (self.kept.open || self.page.start)
+            && self.active.panel.layers[PanelId::Recovery as usize]
+                .frame
+                .is_some_and(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+    }
     pub(super) fn kept_event(&mut self, e: &Event) -> bool {
+        if let Event::Taken(ticket, ok) = e
+            && self.kept.copying.as_ref().is_some_and(|(t, _)| t == ticket)
+        {
+            let (_, hit) = self.kept.copying.take().unwrap();
+            self.kept.failed_copy = (!ok).then_some(hit);
+            return true;
+        }
         if !self.kept.open || self.actions.edit.is_some() || self.picker.is_some() {
             return false;
+        }
+        match *e {
+            Event::LinkDown(x, y, _) | Event::CommandPress(x, y) | Event::Middle(x, y)
+                if self.covered(x, y) =>
+            {
+                return true;
+            }
+            Event::Press(x, y, 1, _) | Event::LinkDown(x, y, _) | Event::CommandPress(x, y)
+                if !self.covered(x, y) || self.page.start =>
+            {
+                self.kept.focus = None
+            }
+            _ => {}
         }
         let d = &mut self.kept;
         let p = &self.active.panel;
         match *e {
             Event::Key(KeyPress::Escape) => self.drawer(false),
+            Event::Insert(_) if d.focus.is_some() => self.missed(self.active.now),
             Event::Key(KeyPress::Tab(back)) => {
                 let n = d.current.len().max(1);
-                d.focus = (d.focus + if back { n - 1 } else { 1 }) % n;
+                let i = d.focus.unwrap_or(0);
+                d.focus = Some((i + if back { n - 1 } else { 1 }) % n);
             }
             Event::Key(KeyPress::Enter) => {
-                let i = d.focus;
+                let Some(i) = d.focus else { return false };
                 self.kept_press(i)
             }
             Event::Press(x, y, count, _)
@@ -889,7 +958,7 @@ impl Shell {
                     .find(|w| w.hit(x, y))
                     .map(|w| w.action)
                 {
-                    d.focus = i;
+                    d.focus = Some(i);
                     self.kept_press(i)
                 }
             }
@@ -898,8 +967,8 @@ impl Shell {
                     d.first
                         .saturating_add_signed(if dy > 0. { isize::from(d.more) } else { -1 })
             }
-            Event::Key(KeyPress::Up) => d.first = d.first.saturating_sub(1),
-            Event::Key(KeyPress::Down) => d.first += usize::from(d.more),
+            Event::Key(KeyPress::Up) if d.focus.is_some() => d.first = d.first.saturating_sub(1),
+            Event::Key(KeyPress::Down) if d.focus.is_some() => d.first += usize::from(d.more),
             _ => {
                 if matches!(
                     e,
@@ -1189,6 +1258,125 @@ fn recovery_question_follows_tail() {
             .collect::<Vec<_>>();
         let tail = names.iter().position(|&n| n == "tail").expect("last line");
         assert!(names[tail + 1..].contains(&m::forever(EN)));
+    })
+}
+#[test]
+fn drawer_copy_feedback() {
+    fixture::window(|s| {
+        s.active
+            .input
+            .refused
+            .extend(["first".into(), "second".into()]);
+        s.drawer(true);
+        press(s, Button::Copy, 1);
+        let Some(Effect::Write(ticket, text)) = s.active.effect.take() else {
+            panic!()
+        };
+        assert_eq!(text, "second");
+        s.handle(0, Event::Taken(ticket, false));
+        let names = s
+            .active
+            .panel
+            .widgets
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect::<Vec<_>>();
+        let second = names.iter().position(|&n| n == "second").unwrap();
+        assert!(names[second + 1..].contains(&"Copy failed. Try again."));
+        assert_eq!(s.active.count_kept(), 2);
+        press(s, Button::Copy, 1);
+        let Some(Effect::Write(ticket, _)) = s.active.effect.take() else {
+            panic!()
+        };
+        s.handle(1, Event::Taken(ticket, true));
+        assert!(
+            !s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.name == "Copy failed. Try again.")
+        );
+    })
+}
+#[test]
+fn drawer_copy_and_give_apart() {
+    fixture::window(|s| {
+        s.active.retry = true;
+        s.offer_kept();
+        show(s);
+        let rect = |name: &str| {
+            s.active
+                .panel
+                .widgets
+                .iter()
+                .find(|w| w.name == name)
+                .unwrap()
+                .rect
+        };
+        let (copy, give) = (rect(m::copy_all(EN)), rect(m::give(EN)));
+        assert!(give.x >= copy.x + copy.width);
+        press(s, Button::CopyAll, 0);
+        let Some(Effect::Write(ticket, _)) = s.active.effect.take() else {
+            panic!()
+        };
+        s.handle(0, Event::Taken(ticket, false));
+        assert!(
+            s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.name == "Copy failed. Try again.")
+        );
+        assert!(
+            !s.active
+                .panel
+                .widgets
+                .iter()
+                .any(|w| w.name == m::give(EN) && w.focus)
+        );
+    })
+}
+#[test]
+fn drawer_keys_follow_focus() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("example".into());
+        s.drawer(true);
+        s.focus_control(Some(Action::Sidebar));
+        show(s);
+        let visible = s.side.visible;
+        s.handle(0, s.binding("↵", false).unwrap());
+        assert_ne!(s.side.visible, visible);
+        assert!(s.kept.open);
+        s.handle(0, Event::Key(KeyPress::Tab(false)));
+        show(s);
+        assert!(s.navigating());
+        assert!(matches!(s.binding("↵", true), Some(Event::Wake)));
+        s.handle(0, s.binding("↵", false).unwrap());
+        assert!(s.kept.expanded.is_some());
+        s.handle(0, Event::Key(KeyPress::Escape));
+        assert!(!s.kept.open);
+    })
+}
+#[test]
+fn drawer_focused_field() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("Discard".into());
+        s.drawer(true);
+        show(s);
+        let w = s.active.panel.widgets.iter().find(|w| w.field_bg).unwrap();
+        let r = w.rect;
+        s.handle(0, Event::Press(r.x + 1., r.y + 1., 1, false));
+        let w = s.active.panel.widgets.iter().find(|w| w.field_bg).unwrap();
+        assert!(w.focus);
+        assert_eq!(w.role, Role::Label);
+        let frame = s.panels()[PanelId::Recovery as usize].frame.unwrap();
+        let mut pixels = vec![0; 4 * frame.width as usize * frame.height as usize];
+        s.draw(PanelId::Recovery, &mut pixels, frame.width as u32)
+            .unwrap();
+        let offset =
+            ((r.y - frame.y + 2.) as usize * frame.width as usize + (r.x - frame.x) as usize) * 4;
+        assert_eq!(pixels[offset..offset + 4], s.active.panel.theme.body.accent);
+        assert_eq!(pixels[offset + 8..offset + 12], s.active.panel.theme.bar);
     })
 }
 #[test]

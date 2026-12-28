@@ -341,7 +341,7 @@ mod cases {
         );
         assert_eq!(fs::read(dir.join("layout.broken.json")).unwrap(), b"{");
         press(&app, "Read");
-        wait(&app, Role::Button, "unpublished");
+        wait(&app, Role::Label, "unpublished");
         wait(&app, Role::Label, "May be in the document already");
         press(&app, "Copy");
         assert_eq!(app.clipboard().as_deref(), Some("unpublished"));

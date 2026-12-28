@@ -239,6 +239,7 @@
 "desktop.changed" = "The list changed. Check the text again."
 "desktop.put" = "Put back"
 "desktop.anyway" = "Put back anyway"
+"desktop.copy_failed" = "Copy failed. Try again."
 "desktop.copy" = "Copy"
 "desktop.discard" = "Discard"
 "desktop.forever" = "Discard for good"

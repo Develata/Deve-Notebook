@@ -138,7 +138,7 @@ impl Shell {
                 [x, y, if i == Some(0) { 132. } else { 600. }, 26.],
             );
             w.overlay = Some(PanelId::Recovery);
-            w.focus = !self.kept.open && i == Some(self.page.focus);
+            w.focus = self.kept.focus.is_none() && i == Some(self.page.focus);
             w.selected = i == Some(0);
             w.secondary = secondary;
             w.bold = y < 100.;

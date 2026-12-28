@@ -172,6 +172,7 @@ pub struct Shell {
     tree: Option<deve_client::Tree>,
     side: sidebar::Sidebar,
     focus: Option<Action>,
+    previous_focus: Option<Action>,
     links: links::Links,
     outline: outline::Outline,
     picker: Option<picker::Picker>,
@@ -314,6 +315,7 @@ impl Fonts {
             tabs: tabs::Tabs::new(doc),
             side: sidebar::Sidebar::new(compare),
             focus: None,
+            previous_focus: None,
             links: Default::default(),
             outline: Default::default(),
             picker: None,
@@ -506,7 +508,10 @@ impl Shell {
     /// Whether navigation keys belong to a control.
     pub fn navigating(&self) -> bool {
         self.picker.is_none()
-            && (self.focus.is_some() || self.outline.focus || self.doc == Id::ROOT)
+            && (self.kept.focus.is_some()
+                || self.focus.is_some()
+                || self.outline.focus
+                || self.doc == Id::ROOT)
             && self.actions.edit.is_none()
     }
     /// A name field receives Return, Escape and ordinary text.
@@ -522,7 +527,10 @@ impl Shell {
         if let Some(e) = &self.actions.edit {
             return e.entry.enabled(c);
         }
-        !self.outline.focus && self.focus.is_none() && self.active.enabled(c)
+        !self.outline.focus
+            && self.focus.is_none()
+            && self.kept.focus.is_none()
+            && self.active.enabled(c)
     }
     /// Identity for this document opening.
     pub fn target(&self) -> TargetId {
@@ -547,6 +555,8 @@ impl Shell {
         self.active.refused()
     }
     fn missed(&mut self, now: u64) {
+        self.active.notice = Some(msg::desktop::edit_failed(self.language()));
+        self.active.say();
         self.actions.beep |= self
             .actions
             .last_beep
@@ -575,7 +585,7 @@ impl Shell {
             self.active.now = now;
             return self.name_input(call);
         }
-        if self.focus.is_some() || self.outline.focus {
+        if self.focus.is_some() || self.outline.focus || self.kept.focus.is_some() {
             return Answer::None;
         }
         let was_empty = self.active.input.refused.is_empty();

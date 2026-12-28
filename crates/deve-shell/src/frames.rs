@@ -219,6 +219,7 @@ fn recovery_pictures() {
                 init(s);
                 s.active.input.refused.push_back(extra.into());
                 s.drawer(true);
+                s.handle(0, Event::Key(KeyPress::Tab(false)));
                 capture(s, "texts");
                 let r = s
                     .active
@@ -268,7 +269,21 @@ fn recovery_pictures() {
                 s.active.retry = true;
                 s.active.say();
                 s.drawer(true);
-                capture(s, "disk")
+                capture(s, "disk");
+                let r = s
+                    .active
+                    .panel
+                    .widgets
+                    .iter()
+                    .find(|w| w.name == msg::desktop::copy_all(l))
+                    .unwrap()
+                    .rect;
+                s.handle(0, Event::Press(r.x + 2., r.y + 2., 1, false));
+                let Some(Effect::Write(ticket, _)) = s.active.effect.take() else {
+                    panic!()
+                };
+                s.handle(0, Event::Taken(ticket, false));
+                capture(s, "copy-error")
             });
         }
     }

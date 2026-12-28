@@ -183,12 +183,12 @@ They enter `flows.toml` and `row-ids.txt` as `planned` in the first part (D146),
 | `desktop_outline` | F7 | The outline has every heading, shows the current one, and a choice moves the text there. | 6b-5 |
 | `desktop_commands` | F12 | Each command works from the palette, its shortcut and the menu bar, and is disabled where it cannot work. | 6b-5 |
 | `desktop_theme` | F11 | A change of the system's appearance redraws every panel and changes no text. | 6b-5 |
-| `desktop_link` | F8 | A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. | 6b-5 |
+| `desktop_link` | F8 | A click with ⌘ on a link opens that address or document, and a plain click only moves the caret. The address takes precedence until Command is released. Covered links cannot open. | 6b-5 |
 | `desktop_composition_trace` | F6 | Replaying a recorded trace in live mode shows the composition in the text, and only its commit reaches the host. | 6b-6 |
 | `desktop_composition_bound` | F6 | A composition ends once, in the document and at the place where it began, after changes by others, a change of tab or a late call. | 6b-6 |
 | `desktop_vm_pinyin` (`external`) | F6 | Pinyin composes inside the text in live mode, and its candidate window stands at the caret. | 6b-6 |
 | `desktop_connection` | F10 | While the host is away the text stays readable and says so, and what was typed arrives after it is back. | 6b-7 |
-| `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. | 6b-7 |
+| `desktop_drafts` | F9 | Refused text and text left by a crash is found with a broken layout file and without a host. Each part is put back, copied or discarded by itself, with a warning if it may be in the document. A click series acts once. The discard question follows the full text. A failed copy is reported beside its text. | 6b-7 |
 | `desktop_layout` | F1 | The next start opens the same windows, tabs and modes, and a broken layout file loses only the layout. | 6b-7 |
 | `desktop_one_process` | F1 | A second process on the same state directory says that Deve is running and ends with code 1. | 6b-7 |
 | `desktop_version` | F1 | A host of another protocol version gives a message that says what to do, and no text is lost. | 6b-7 |

@@ -158,11 +158,15 @@ impl Shell {
         self.refresh_link();
         self.tree_widgets(&mut list);
         // A transient button (e.g. Dismiss) can disappear while focused.
-        // Keep keyboard navigation on a visible control in that case.
+        // Restore the origin only if it still exists in this window.
         if let Some(action) = self.focus
             && !list.iter().any(|w| w.action == action)
         {
-            self.focus = Some(Action::Sidebar);
+            let prior = self
+                .previous_focus
+                .take()
+                .filter(|a| list.iter().any(|w| w.action == *a));
+            self.focus_control(prior);
         }
         for w in &mut list {
             w.focus = self.focus == Some(w.action)
@@ -231,6 +235,9 @@ impl Shell {
         if action.is_some() {
             self.active.release();
             self.active.end_input();
+        }
+        if action != self.focus {
+            self.previous_focus = self.focus;
         }
         self.focus = action;
         self.active.panel.outside = action.is_some();

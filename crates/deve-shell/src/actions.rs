@@ -517,7 +517,10 @@ impl Shell {
     }
     pub(super) fn acknowledge(&mut self, layer: PanelId) {
         if layer == PanelId::Status {
-            self.link_presented()
+            self.link_presented();
+            if self.pointing() {
+                return;
+            }
         }
         let Some(tree) = &mut self.tree else { return };
         let a = &mut self.actions;
@@ -934,18 +937,26 @@ impl Shell {
                 list.push(w);
             }
         }
-        let message = a
-            .bar(&self.active, self.tree.as_ref())
-            .or_else(|| self.links.hint(&self.active))
-            .or_else(|| {
-                (!self.side.visible
-                    && !a.ready.is_empty()
-                    && !self.active.confirming()
-                    && !self.active.retry
-                    && !self.active.lost_on_close
-                    && self.active.input.refused.is_empty())
-                .then(|| (m::done(l).to_owned(), Action::Label, ""))
-            });
+        if let Some(url) = self.links.hint() {
+            let mut hint = Widget::new(
+                Action::Label,
+                Role::Label,
+                url,
+                [0., panel.height() - 30., panel.width(), 30.],
+            );
+            hint.status = true;
+            list.push(hint);
+            return;
+        }
+        let message = a.bar(&self.active, self.tree.as_ref()).or_else(|| {
+            (!self.side.visible
+                && !a.ready.is_empty()
+                && !self.active.confirming()
+                && !self.active.retry
+                && !self.active.lost_on_close
+                && self.active.input.refused.is_empty())
+            .then(|| (m::done(l).to_owned(), Action::Label, ""))
+        });
         let message = if self.page.terminal || self.page.inventory {
             self.connection_message().or(message)
         } else {

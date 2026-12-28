@@ -181,7 +181,7 @@ pub(super) fn paint(
                     let k = (j * width as usize + i) * 4;
                     let ink = if w.focus && (j == t || j + 1 == b || i == l || i + 1 == a) {
                         theme.body.accent
-                    } else if w.field_bg && !w.selected && !w.focus {
+                    } else if w.field_bg {
                         theme.bar
                     } else {
                         theme.chosen
