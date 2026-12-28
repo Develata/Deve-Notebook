@@ -874,13 +874,12 @@ impl Shell {
                 self.kept_press(i)
             }
             Event::Press(x, y, ..)
-                if (self.page.start || x >= p.width() - 320.)
-                    && y >= 38.
-                    && y < p.height()
-                    && (!self.page.start
-                        || p.widgets
-                            .iter()
-                            .any(|w| matches!(w.action, Action::Line(_)) && w.hit(x, y))) =>
+                if p.layers[PanelId::Recovery as usize].frame.is_some_and(|r| {
+                    x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height
+                }) && (!self.page.start
+                    || p.widgets
+                        .iter()
+                        .any(|w| matches!(w.action, Action::Line(_)) && w.hit(x, y))) =>
             {
                 if let Some(Action::Line(i)) = p
                     .widgets
@@ -1114,6 +1113,18 @@ fn ax_old_discard_cannot_confirm() {
         let confirmation = discard(s);
         click(s, confirmation);
         assert_eq!(s.active.count_kept(), 0);
+    })
+}
+#[test]
+fn recovery_leaves_status_bar_clickable() {
+    fixture::window(|s| {
+        s.active.input.refused.push_back("draft".into());
+        s.drawer(true);
+        show(s);
+        let r = s.panels()[PanelId::Recovery as usize].frame.unwrap();
+        let press = |y| Event::Press(r.x + 10., y, 1, false);
+        assert!(!s.kept_event(&press(r.y + r.height)));
+        assert!(s.kept_event(&press(r.y + r.height - 1.)));
     })
 }
 #[test]
