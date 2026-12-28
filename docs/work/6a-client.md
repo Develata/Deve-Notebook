@@ -213,6 +213,13 @@ paths. One socket turn is still one call. A matched late refusal still gets
 its record turns after the last stream closes. Waiting for an author releases
 the current tree bytes and need not keep an idle connection alive. At shutdown
 finish local publications and leave unresolved files for the next opening.
+There is no shutdown timeout on document backup workers. In
+`src/shell.rs`, `Document::close` waits for the last write and the worker,
+and `Hub::drained` waits for all window permits. The tree follows the same
+rule. In `src/connection.rs` the driver waits for `Commands::stop`, whose
+join in `src/tree/worker.rs` has no timer. Blocked filesystem I/O can
+therefore delay shutdown. The 10-second deadline in
+`src/connection/exchange.rs` applies only to a rejected record.
 
 ### Crash points
 
