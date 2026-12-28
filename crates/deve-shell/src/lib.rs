@@ -302,6 +302,10 @@ impl Shell {
         let effect = self
             .poll_tabs(now, cx)
             .or_else(|| self.actions.edit.as_mut()?.effect());
+        // At small widths the sidebar overlays the left part of the bar.
+        if effect == Some(Effect::Stay) && self.active.panel.width() < 900. {
+            self.side.visible = false;
+        }
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
@@ -491,6 +495,9 @@ impl Shell {
             .next_wake()
             .into_iter()
             .chain(self.tabs.wake())
+            .chain(self.tabs.quitting.filter(|_| {
+                self.doc == Id::ROOT && self.tabs.background.is_empty() && self.actions.writing()
+            }))
             .chain(self.actions.wake(self.active.now))
             .min()
     }

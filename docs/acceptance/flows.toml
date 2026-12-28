@@ -8670,7 +8670,7 @@ tests = [{ binary = "deve::ipc_flows", test = "client::tree::kill::client_tree_c
 
 [[flows]]
 id = "desktop_tree"
-outcome = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it."
+outcome = "Create, rename, move, delete and put back work from the tree, and changes by others appear in it. Quit waits for local publication or abandonment and warns by name before leaving a failed write behind."
 surface = "desktop"
 due = "6b-4"
 spec = "docs/work/6b-platform.md#Rows"

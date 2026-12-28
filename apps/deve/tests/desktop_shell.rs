@@ -1037,6 +1037,7 @@ fn composition_quit_in_both_orders() {
                         late(&mut s);
                     }
                     assert!(s.enabled(Paste));
+                    display(&mut s);
                     s.handle(1001, Event::Close);
                 }
                 assert_eq!(

@@ -11,7 +11,7 @@ pub(super) struct Tabs {
     asleep: BTreeMap<Id, Place>,
     pending: Option<Id>,
     replacing: bool,
-    quitting: bool,
+    pub(super) quitting: Option<u64>,
     first: usize,
     discard: Option<TargetId>,
     pub command_click: bool,
@@ -25,7 +25,7 @@ impl Tabs {
         t
     }
     pub fn available(&self) -> bool {
-        !self.quitting && self.pending.is_none()
+        self.quitting.is_none() && self.pending.is_none()
     }
     pub fn wake(&self) -> Option<u64> {
         self.background
@@ -146,7 +146,7 @@ impl Shell {
         }
     }
     pub(super) fn close_tab(&mut self, id: Id) {
-        if self.tabs.quitting {
+        if self.tabs.quitting.is_some() {
             return;
         }
         if self
@@ -173,7 +173,7 @@ impl Shell {
         }
     }
     pub(super) fn open_tab(&mut self, id: Id, new: bool) {
-        if self.tabs.quitting || self.active.leaving() || self.tabs.replacing {
+        if self.tabs.quitting.is_some() || self.active.leaving() || self.tabs.replacing {
             return;
         }
         if self.active.panel.width() < 900. {
@@ -198,7 +198,7 @@ impl Shell {
     }
     fn try_open(&mut self) {
         let Some(id) = self.tabs.pending else { return };
-        if self.tabs.quitting || self.tabs.replacing || self.active.leaving() {
+        if self.tabs.quitting.is_some() || self.tabs.replacing || self.active.leaving() {
             return;
         }
         let now = self.active.now;
@@ -282,7 +282,11 @@ impl Shell {
         std::iter::once(&mut self.active).chain(self.tabs.background.iter_mut().map(|(_, o)| o))
     }
     pub(super) fn quit(&mut self, now: u64) {
-        self.tabs.quitting = true;
+        if self.tabs.quitting.is_some() {
+            return;
+        }
+        self.actions.confirm_quit();
+        self.tabs.quitting = Some(now.saturating_add(1000));
         self.tabs.pending = None;
         self.tabs.replacing = false;
         // Several waits can expire together. Only the front opening got
@@ -339,7 +343,7 @@ impl Shell {
             self.switch(Id::ROOT, empty);
         }
         if let Some(id) = refused {
-            self.tabs.quitting = false;
+            self.tabs.quitting = None;
             self.tabs.replacing = false;
             self.tabs.pending = None;
             if id != self.doc
@@ -351,9 +355,16 @@ impl Shell {
             self.focus_control(None);
             effect = Some(Effect::Stay);
         }
-        if self.tabs.quitting {
+        if let Some(deadline) = self.tabs.quitting {
             if self.sub_count() == 0 {
-                return Some(Effect::Quit);
+                let result = self
+                    .actions
+                    .leave(self.language(), &self.side, now >= deadline);
+                if result == Some(Effect::Stay) {
+                    self.tabs.quitting = None;
+                    self.active.panel.damage(PanelId::Status);
+                }
+                return result;
             }
         } else {
             if self.doc == Id::ROOT && self.tabs.pending.is_none() {

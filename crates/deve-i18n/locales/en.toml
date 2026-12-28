@@ -203,4 +203,7 @@
 "tree.field" = "Name"
 "tree.root" = "Repository root"
 "tree.issue" = "Check local command files ({code}). The result may be uncertain."
+"tree.not_saved" = "{action} not saved · {name}"
+"tree.uncertain" = "{action} may not be saved · {name}"
+"tree.leave" = "{warning}. Close again to leave."
 "tree.wait_name" = "{name} · {state}"

@@ -11,10 +11,43 @@ struct Pending {
     durable: bool,
     parent: Option<Id>,
     abandoning: bool,
+    waived: bool,
     delay: Option<String>,
+}
+impl Pending {
+    fn writing(&self) -> bool {
+        !self.waived && (!self.durable || self.abandoning)
+    }
+
+    fn warning(&self, l: Lang, side: &sidebar::Sidebar, uncertain: bool) -> String {
+        let (action, name) = match &self.cmd {
+            Cmd::Create {
+                kind: NodeKind::Doc,
+                name,
+                ..
+            } => (m::menu::create_doc(l), printable(name)),
+            Cmd::Create { name, .. } => (m::menu::create_folder(l), printable(name)),
+            Cmd::Rename { name, .. } => (m::menu::rename(l), printable(name)),
+            Cmd::Move { node, .. } => (m::menu::move_to(l), side.title(*node)),
+            Cmd::Delete { node } => (m::menu::delete(l), side.title(*node)),
+            Cmd::Restore { node, .. } => (m::menu::put_back(l), side.title(*node)),
+        };
+        let action = if self.abandoning {
+            m::abandon(l)
+        } else {
+            action
+        };
+        if uncertain {
+            m::uncertain(l, action, &name)
+        } else {
+            m::not_saved(l, action, &name)
+        }
+    }
 }
 struct Notice {
     id: Option<RequestId>,
+    loss: Option<RequestId>,
+    asking: bool,
     text: String,
     presented: bool,
 }
@@ -143,9 +176,39 @@ impl Actions {
     fn notice(&mut self, id: Option<RequestId>, text: String) {
         self.notices.push_back(Notice {
             id,
+            loss: None,
+            asking: false,
             text,
             presented: false,
         })
+    }
+    fn loss(&mut self, id: RequestId, text: String) {
+        self.notices.push_back(Notice {
+            id: None,
+            loss: Some(id),
+            asking: false,
+            text,
+            presented: false,
+        });
+    }
+    fn dismiss(&mut self) {
+        if let Some(id) = self.notices.pop_front().and_then(|n| n.loss)
+            && let Some((_, p)) = self.pending.iter_mut().find(|(key, _)| *key == id)
+        {
+            p.waived = true;
+        }
+    }
+    pub(super) fn confirm_quit(&mut self) {
+        if self
+            .notices
+            .front()
+            .is_some_and(|n| n.asking && n.presented)
+        {
+            self.dismiss();
+        }
+    }
+    pub(super) fn writing(&self) -> bool {
+        self.pending.iter().any(|(_, p)| p.writing())
     }
     fn take(&mut self, id: RequestId) -> Option<Pending> {
         let index = self.pending.iter().position(|(key, _)| *key == id)?;
@@ -175,7 +238,12 @@ impl Actions {
     }
     fn message(&self, l: Lang, now: u64) -> Option<(String, Action, &'static str)> {
         if let Some(n) = self.notices.front() {
-            return Some((n.text.clone(), Action::Dismiss, m::dismiss(l)));
+            let text = if n.asking {
+                m::leave(l, &n.text)
+            } else {
+                n.text.clone()
+            };
+            return Some((text, Action::Dismiss, m::dismiss(l)));
         }
         if let Some(text) = &self.local {
             return Some((text.clone(), Action::Clear, m::dismiss(l)));
@@ -215,6 +283,33 @@ impl Actions {
 fn refusal(l: Lang, code: &str) -> String {
     deve_i18n::error(code, l).map_or_else(|| m::refused(l, code), str::to_owned)
 }
+impl Actions {
+    // Tree::close retires even on error and reports only an aggregate
+    // result. Keep polling the per-request disk events while we can stay.
+    pub(super) fn leave(
+        &mut self,
+        l: Lang,
+        side: &sidebar::Sidebar,
+        expired: bool,
+    ) -> Option<Effect> {
+        if !self.notices.iter().any(|n| n.loss.is_some())
+            && let Some((id, p)) = self.pending.iter().find(|(_, p)| p.writing())
+        {
+            if !expired {
+                return None;
+            }
+            self.loss(*id, p.warning(l, side, true));
+        }
+        let Some(i) = self.notices.iter().position(|n| n.loss.is_some()) else {
+            return Some(Effect::Quit);
+        };
+        let mut notice = self.notices.remove(i).unwrap();
+        notice.asking = true;
+        notice.presented = false;
+        self.notices.push_front(notice);
+        Some(Effect::Stay)
+    }
+}
 impl Shell {
     pub(super) fn command_news(&mut self, event: TreeEvent) {
         let l = self.language();
@@ -225,6 +320,7 @@ impl Shell {
                 a.offline = matches!(access, deve_editor::Access::Paused(_))
             }
             TreeEvent::Given(row) => {
+                a.notices.retain(|n| n.loss != Some(row.id));
                 let delay = if let TreeState::Held(code) = &row.state {
                     Some(m::issue(l, code.as_str()))
                 } else {
@@ -242,16 +338,19 @@ impl Shell {
                             durable: true,
                             parent: None,
                             abandoning: false,
+                            waived: false,
                             delay,
                         },
                     ))
                 }
             }
             TreeEvent::Abandoned(row) => {
+                a.notices.retain(|n| n.loss != Some(row.id));
                 a.take(row.id);
                 a.notice(None, m::stopped(l).into());
             }
             TreeEvent::Ended(row) => {
+                a.notices.retain(|n| n.loss != Some(row.id));
                 let pending = a.take(row.id);
                 let id = Some(row.id);
                 match row.state {
@@ -282,10 +381,15 @@ impl Shell {
                 }
             }
             TreeEvent::Failed { id, code } => {
-                if let Some(id) = id {
-                    a.take(id);
+                if let Some(id) = id
+                    && let Some(p) = a.take(id)
+                    && p.writing()
+                {
+                    a.notices.retain(|n| n.loss != Some(id));
+                    a.loss(id, p.warning(l, &self.side, code.as_str() != "ClientIo"));
+                } else {
+                    a.notice(None, m::issue(l, code.as_str()))
                 }
-                a.notice(None, m::issue(l, code.as_str()))
             }
             TreeEvent::Closed(c) => {
                 a.offline = true;
@@ -411,6 +515,7 @@ impl Shell {
                         parent,
                         durable: false,
                         abandoning: false,
+                        waived: false,
                         delay: None,
                     },
                 ));
@@ -522,7 +627,7 @@ impl Shell {
                     && n.id
                         .is_none_or(|id| self.tree.as_mut().is_some_and(|t| t.shown(id).is_ok()))
                 {
-                    self.actions.notices.pop_front();
+                    self.actions.dismiss();
                     self.active.panel.damage(PanelId::Status)
                 }
             }
@@ -532,7 +637,8 @@ impl Shell {
                     && tree.abandon(id).is_ok()
                     && let Some((_, p)) = self.actions.pending.iter_mut().find(|(x, _)| *x == id)
                 {
-                    p.abandoning = true
+                    p.abandoning = true;
+                    p.waived = false;
                 }
             }
             Action::Restore => {

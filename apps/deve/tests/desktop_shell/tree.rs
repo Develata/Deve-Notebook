@@ -123,6 +123,85 @@ fn records(f: &Fixture) -> usize {
         .len()
 }
 #[test]
+fn quit_names_each_failed_tree_write() {
+    use common::relay::{Fate, behind, method};
+    run(async {
+        for abandon in [false, true] {
+            let mut f = Fixture::initialized();
+            let arrived = Arc::new(tokio::sync::Notify::new());
+            let note = arrived.clone();
+            let (front, _) = behind(&mut f, move |text| {
+                if method(text) == "doc.create" {
+                    note.notify_one();
+                    Fate::Hold
+                } else {
+                    Fate::Pass
+                }
+            });
+            let host = f.start();
+            let (mut p, _) = host.client().await;
+            let _ = make_doc(&f, &mut p, "body").await;
+            let (app, task) = connected(&front);
+            let mut s = Shell::repository(
+                app,
+                BranchId::MAIN,
+                None,
+                vec![],
+                deve_shell::Lang {
+                    locale: deve_shell::Locale::En,
+                    platform: deve_shell::Platform::Macos,
+                },
+                str::cmp,
+            )
+            .unwrap();
+            widget(&mut s, Role::TreeItem, "page.md").await;
+            let home = front.base.path().join("client");
+            if abandon {
+                new(&mut s, true, "held");
+                arrived.notified().await;
+                s.poll(10000, &mut Context::from_waker(Waker::noop()));
+                assert!(has(&mut s, Role::Button, "Do Not Wait"));
+            }
+            common::mode(&home, 0o500);
+            if abandon {
+                s.handle(10000, Event::Press(900., 625., 1, false));
+                s.handle(10000, Event::Release);
+            } else {
+                new(&mut s, true, "given");
+                widget(&mut s, Role::Button, "Dismiss").await;
+                new(&mut s, false, "another");
+            }
+            s.handle(10000, Event::Resize(640., 640., 1.));
+            for name in if abandon {
+                vec!["held"]
+            } else {
+                vec!["given", "another"]
+            } {
+                s.handle(10000, Event::Close);
+                assert_eq!(decision(&mut s, 10000).await, Effect::Stay);
+                let warning = if abandon { "Do Not Wait" } else { "New" };
+                assert!(s.panels()[PanelId::Sidebar as usize].frame.is_none());
+                assert!(
+                    s.accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.role() == Role::Label
+                            && n.label().is_some_and(|m| m.contains(name)
+                                && m.contains(warning)
+                                && m.contains("not saved")))
+                );
+                s.handle(10000, Event::Close);
+                assert_eq!(decision(&mut s, 10000).await, Effect::Stay);
+                display(&mut s);
+            }
+            common::mode(&home, 0o700);
+            close(&mut s, task).await;
+            drop(s);
+            assert_eq!(records(&front), usize::from(abandon));
+        }
+    })
+}
+#[test]
 fn quit_needs_each_tabs_own_frame() {
     use common::relay::{Fate, behind, method};
     run(async {

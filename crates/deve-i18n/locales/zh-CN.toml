@@ -203,4 +203,7 @@
 "tree.field" = "名称"
 "tree.root" = "仓库根目录"
 "tree.issue" = "请检查本地命令文件（{code}），操作结果可能尚未确定。"
+"tree.not_saved" = "“{action}”未保存 · {name}"
+"tree.uncertain" = "“{action}”可能未保存 · {name}"
+"tree.leave" = "{warning}。再次关闭将退出。"
 "tree.wait_name" = "{name} · {state}"

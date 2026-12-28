@@ -38,6 +38,7 @@ fn document_warnings_own_the_drawn_bar() {
                 durable: true,
                 parent: None,
                 abandoning: false,
+                waived: false,
                 delay: None,
             },
         ));
@@ -93,6 +94,43 @@ fn document_warnings_own_the_drawn_bar() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn quit_waits_for_disk_not_the_host() {
+    let side = sidebar::Sidebar::new(str::cmp);
+    for abandoning in [false, true] {
+        let mut a = Actions::default();
+        a.pending.push_back((
+            [3; 16],
+            Pending {
+                cmd: Cmd::Rename {
+                    node: Id([2; 32]),
+                    name: "page".into(),
+                },
+                since: 0,
+                durable: abandoning,
+                parent: None,
+                abandoning,
+                waived: false,
+                delay: None,
+            },
+        ));
+        assert_eq!(a.leave(EN, &side, false), None);
+        assert_eq!(a.leave(EN, &side, true), Some(Effect::Stay));
+        let text = a.message(EN, 1000).unwrap().0;
+        assert!(text.contains("may not be saved") && text.contains("page"));
+        a.confirm_quit();
+        assert!(a.writing());
+        a.notices[0].presented = true;
+        a.confirm_quit();
+        assert_eq!(a.leave(EN, &side, false), Some(Effect::Quit));
+        let p = &mut a.pending[0].1;
+        p.waived = false;
+        p.abandoning = false;
+        p.durable = true;
+        assert_eq!(a.leave(EN, &side, false), Some(Effect::Quit));
     }
 }
 
@@ -164,6 +202,7 @@ fn tree_and_tabs_in_both_languages() {
                         durable: true,
                         parent: Some(parent),
                         abandoning: false,
+                        waived: false,
                         delay: None,
                     },
                 )),
