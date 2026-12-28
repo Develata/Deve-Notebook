@@ -697,6 +697,9 @@ fn command_crash_boundaries() {
             }
             drop(child);
             assert_eq!(records(&f), 1, "{stage}");
+            if stage == "sent" {
+                inventory_picture(&Files::open(&home).unwrap(), "pending");
+            }
             make(
                 &f,
                 &mut author,

@@ -132,6 +132,44 @@ impl Drawer {
         lines
     }
 }
+fn count_texts(l: Lang, n: u64) -> String {
+    if n == 1 {
+        m::one_text(l).into()
+    } else {
+        m::count(l, n)
+    }
+}
+
+// The panel elides overflowing labels. A cause or a file name must
+// remain readable in the 302-point line, including in Chinese.
+fn detail(lines: &mut Vec<(String, Option<Hit>)>, text: &str) {
+    for mut rest in text.lines() {
+        while !rest.is_empty() {
+            let mut width = 0;
+            let mut stop = rest.len();
+            let mut space = None;
+            for (at, c) in rest.char_indices() {
+                width += if c.is_ascii_lowercase() || c.is_ascii_digit() || c == ' ' {
+                    1
+                } else {
+                    2
+                };
+                if c == ' ' {
+                    space = Some(at)
+                }
+                if width > 28 {
+                    stop = space.filter(|&x| x > 0).unwrap_or(at);
+                    break;
+                }
+            }
+            lines.push((rest[..stop].into(), None));
+            rest = &rest[stop..];
+            if let Some(next) = rest.strip_prefix(' ') {
+                rest = next
+            }
+        }
+    }
+}
 impl Opening {
     fn at_risk(&self) -> Option<Row> {
         let e = self
@@ -273,7 +311,7 @@ impl Shell {
             && !self.active.retry
             && !self.active.lost_on_close
             && !self.active.leaving())
-        .then(|| (m::count(l, n as u64), Action::Kept, m::kept(l)))
+        .then(|| (count_texts(l, n as u64), Action::Kept, m::kept(l)))
     }
     pub(super) fn kept_widgets(&mut self, list: &mut Vec<Widget>) {
         if !self.kept.open {
@@ -436,8 +474,8 @@ impl Shell {
                             .as_secs(),
                     )
                 }
-                extra.push((name, None));
-                extra.push((format!("{} · {size} B", m::count(l, count)), None));
+                detail(&mut extra, &name);
+                extra.push((format!("{} · {size} B", count_texts(l, count)), None));
                 if time > 0 {
                     let minutes = data.read_at.saturating_sub(time) / 60;
                     let when = if minutes < 60 {
@@ -485,7 +523,7 @@ impl Shell {
                     },
                 );
                 let reason = deve_i18n::error(r.code.name(), l).unwrap_or(r.code.name());
-                extra.push((m::record(l, r.method.name(), &name, reason), None));
+                detail(&mut extra, &m::record(l, r.method.name(), &name, reason));
                 extra.push((
                     m::dismiss(l).into(),
                     button(Button::Dismiss(r.record.path().into())),
@@ -497,7 +535,9 @@ impl Shell {
                 .filter(|c| c.repo == repo && !c.state.is_end())
             {
                 let (verb, name) = actions::description(&c.command, l, &self.side);
-                extra.push((format!("{} — {verb} {name}", m::waiting(l)), None))
+                detail(&mut extra, m::waiting(l));
+                detail(&mut extra, verb);
+                detail(&mut extra, &name);
             }
         }
         for (p, _) in &list.unreadable {

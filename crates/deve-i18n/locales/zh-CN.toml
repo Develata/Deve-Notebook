@@ -259,3 +259,4 @@
 "desktop.minutes" = "{count} 分钟前保存"
 "desktop.hours" = "{count} 小时前保存"
 "desktop.days" = "{count} 天前保存"
+"desktop.one_text" = "1 段文字不在文档中"

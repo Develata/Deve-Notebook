@@ -1160,11 +1160,11 @@ fn writing_to_trash_reports_the_draft_or_lost_undo() {
             close(&mut s, task).await;
             drop(s);
             if !undo {
-                let saved = Files::open(f.base.path().join("client"))
-                    .unwrap()
-                    .saved(f.repo, at(doc))
-                    .unwrap();
+                let files = Files::open(f.base.path().join("client")).unwrap();
+                let saved = files.saved(f.repo, at(doc)).unwrap();
                 assert_eq!(saved.texts[0].words[0].come, "draft");
+                inventory_picture(&files, "refusal");
+                assert_eq!(files.saved(f.repo, at(doc)).unwrap().texts, saved.texts);
             }
         }
     })
@@ -2261,4 +2261,83 @@ fn desktop_drafts_without_layout() {
         }
         assert!(!tree.nodes.iter().any(|(_, n)| n.label() == Some("Discard")));
     });
+}
+fn inventory_picture(files: &Files, case: &str) {
+    use deve_shell::{Font, Fonts, Lang, Locale, Platform, Scan};
+    use std::io::Write;
+    let output = std::env::var_os("DEVE_RECOVERY_PICTURES").map(std::path::PathBuf::from);
+    let faces = std::env::var_os("DEVE_SHELL_FONT")
+        .into_iter()
+        .map(|p| Font {
+            data: Arc::new(std::fs::read(p).unwrap()),
+            index: 0,
+        })
+        .collect();
+    let fonts = Fonts::new(faces).unwrap();
+    let snapshot = Arc::new(Scan::Refresh.run(files));
+    for (locale, lang) in [(Locale::En, "en"), (Locale::ZhCn, "zh")] {
+        let mut s = fonts.start_page(
+            Lang {
+                locale,
+                platform: Platform::Macos,
+            },
+            str::cmp,
+        );
+        s.welcome(vec![], false);
+        s.handle(0, Event::Resize(1140., 660., 1.));
+        s.inventory(None, snapshot.clone());
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            s.handle(0, Event::Appearance(dark, false));
+            let p = s.panels()[PanelId::Recovery as usize];
+            let r = p.frame.unwrap();
+            let mut pixels = vec![0; 4 * r.width as usize * r.height as usize];
+            s.draw(p.id, &mut pixels, r.width as u32).unwrap();
+            s.presented(p);
+            if let Some(dir) = &output {
+                let mut out = std::io::BufWriter::new(
+                    std::fs::File::create(dir.join(format!("{lang}-{theme}-{case}.ppm"))).unwrap(),
+                );
+                writeln!(out, "P6\n{} {}\n255", r.width, r.height).unwrap();
+                for pixel in pixels.chunks_exact(4) {
+                    out.write_all(&pixel[..3]).unwrap();
+                }
+            }
+        }
+        if locale == Locale::En {
+            if case == "refusal" {
+                assert!(
+                    s.accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("Dismiss"))
+                );
+                let records = files.rejected().unwrap();
+                assert_eq!(records.len(), 1);
+                let r = s
+                    .accessibility()
+                    .nodes
+                    .into_iter()
+                    .find(|(_, n)| n.label() == Some("Dismiss"))
+                    .unwrap()
+                    .1
+                    .bounds()
+                    .unwrap();
+                s.handle(
+                    1,
+                    Event::Press(r.x0 as f32 + 4., r.y0 as f32 + 4., 1, false),
+                );
+                let job = s.scan().unwrap();
+                assert_eq!(job, Scan::Dismiss(records[0].path().into()));
+                job.run(files);
+                assert!(files.rejected().unwrap().is_empty());
+            } else {
+                assert!(
+                    s.accessibility()
+                        .nodes
+                        .iter()
+                        .any(|(_, n)| n.label() == Some("once"))
+                );
+            }
+        }
+    }
 }

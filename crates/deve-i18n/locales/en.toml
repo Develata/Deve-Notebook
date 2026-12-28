@@ -259,3 +259,4 @@
 "desktop.minutes" = "Last saved {count} min ago"
 "desktop.hours" = "Last saved {count} h ago"
 "desktop.days" = "Last saved {count} d ago"
+"desktop.one_text" = "1 text outside the document"

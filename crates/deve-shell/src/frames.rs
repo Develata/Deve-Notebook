@@ -204,7 +204,18 @@ fn recovery_pictures() {
                         gone: String::new(),
                     }],
                 });
-                s.active.editor = Some(Editor::open(start, 0).unwrap());
+                let mut editor = Editor::open(start, 0).unwrap();
+                let (first, second) = if locale == Locale::En {
+                    ("Marsh", "Reeds")
+                } else {
+                    ("沼泽", "芦苇")
+                };
+                editor.insert(0, first).unwrap();
+                editor.end_step(0);
+                let _ = editor.requests();
+                editor.insert(0, second).unwrap();
+                editor.give_up(0);
+                s.active.editor = Some(editor);
                 init(s);
                 s.active.input.refused.push_back(extra.into());
                 s.drawer(true);
