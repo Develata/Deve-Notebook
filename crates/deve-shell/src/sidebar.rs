@@ -46,7 +46,7 @@ pub(super) struct Sidebar {
     cache: Option<(Option<Id>, usize, Vec<Widget>)>,
     pub version: u64,
     rows: BTreeMap<Id, Key>,
-    expanded: BTreeSet<Id>,
+    pub(super) expanded: BTreeSet<Id>,
     pub chosen: Option<Id>,
     gap: [Option<Id>; 2],
     first: Option<Id>,

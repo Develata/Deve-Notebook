@@ -32,6 +32,7 @@ pub enum KeyPress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Label,
+    Page(usize),
     Result(usize),
     Heading(usize),
     Pin,
@@ -160,6 +161,7 @@ impl Shell {
         }
         self.outline_widgets(&mut list);
         self.picker_widgets(&mut list);
+        self.page_widgets(&mut list);
         let id = if matches!(self.focus, Some(Action::Row(_))) {
             self.side.chosen
         } else {

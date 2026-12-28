@@ -6,6 +6,8 @@ fn focus_and_identity() {
     window(|s| {
         s.active.document = Some(
             s.client
+                .as_ref()
+                .unwrap()
                 .open(
                     Address {
                         doc: s.doc,

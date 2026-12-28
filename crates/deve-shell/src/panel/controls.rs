@@ -35,6 +35,7 @@ impl Panel {
                 PanelId::Status,
                 PanelId::Picker,
                 PanelId::Outline,
+                PanelId::Recovery,
             ] {
                 let in_layer = |w: &&Widget| w.layer() == id;
                 if self

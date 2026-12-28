@@ -87,6 +87,8 @@ pub enum PanelId {
     Picker,
     /// Heading marks, list or pinned column.
     Outline,
+    /// Start page and recovery drawer.
+    Recovery,
 }
 /// Placement in window points and outstanding damage.
 #[derive(Clone, Copy)]
@@ -177,7 +179,7 @@ pub(super) struct Panel {
     right: Option<Page>,
     line: Option<line::Line>,
     refusal: Option<(Document, Page)>,
-    pub layers: [LayerInfo; 10],
+    pub layers: [LayerInfo; 11],
     pub sidebar: bool,
     pub outside: bool,
     pub widgets: Vec<super::Widget>,
@@ -300,6 +302,7 @@ impl Panel {
                 PanelId::Sidebar,
                 PanelId::Picker,
                 PanelId::Outline,
+                PanelId::Recovery,
             ]
             .map(LayerInfo::new),
             selection: None,
@@ -982,22 +985,24 @@ impl Panel {
                     layer: Layer::Content,
                 },
             )?,
-            PanelId::Tabs | PanelId::Sidebar | PanelId::Picker | PanelId::Outline => {
-                controls::paint(
-                    self.theme,
-                    &self.widgets,
-                    id,
-                    frame,
-                    &mut self.resources.borrow_mut(),
-                    Target {
-                        width,
-                        height,
-                        scale,
-                        pixels,
-                        layer: Layer::Content,
-                    },
-                )?
-            }
+            PanelId::Tabs
+            | PanelId::Sidebar
+            | PanelId::Picker
+            | PanelId::Outline
+            | PanelId::Recovery => controls::paint(
+                self.theme,
+                &self.widgets,
+                id,
+                frame,
+                &mut self.resources.borrow_mut(),
+                Target {
+                    width,
+                    height,
+                    scale,
+                    pixels,
+                    layer: Layer::Content,
+                },
+            )?,
             PanelId::Caret => {}
             PanelId::Field => {
                 let line = self.line.as_ref().unwrap();

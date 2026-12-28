@@ -109,6 +109,8 @@ fn background() {
         assert!(matches!(poll(s, 1), Some(Effect::Read(_))));
         s.tabs.background[0].1.document = Some(
             s.client
+                .as_ref()
+                .unwrap()
                 .open(
                     Address {
                         branch: s.branch,

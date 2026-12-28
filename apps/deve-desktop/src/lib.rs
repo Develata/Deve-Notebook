@@ -4,6 +4,8 @@
 #[cfg(target_os = "macos")]
 mod connector;
 #[cfg(target_os = "macos")]
+mod layout;
+#[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -61,6 +63,9 @@ pub fn arguments(args: impl IntoIterator<Item = OsString>) -> Option<(PathBuf, O
     if args.next().is_some() {
         return None;
     }
+    if store.is_none() && doc.is_none() {
+        return Some((PathBuf::new(), None));
+    }
     Some((store?, doc))
 }
 
@@ -70,6 +75,7 @@ mod tests {
     #[test]
     fn only_an_id_and_store() {
         let parse = |args: &[&str]| arguments(args.iter().map(OsString::from));
+        assert_eq!(parse(&[]), Some((PathBuf::new(), None)));
         let id = "ab".repeat(32);
         assert_eq!(parse(&["--store", "notes"]), Some(("notes".into(), None)));
         assert_eq!(

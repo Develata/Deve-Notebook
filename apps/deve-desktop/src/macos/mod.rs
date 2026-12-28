@@ -1,5 +1,8 @@
 //! AppKit owns the event loop. No callbacks reach the connection thread.
 mod client;
+mod desktop;
+use desktop::Desktop;
+use std::rc::{Rc, Weak};
 mod fonts;
 mod input;
 #[cfg(any(feature = "trace", feature = "testkit"))]
@@ -149,10 +152,10 @@ struct State {
     opened: Vec<String>,
     #[cfg(feature = "testkit")]
     before_write: Option<Box<dyn FnOnce(TreeUpdate)>>,
-    fonts: fonts::Faces,
+    fonts: Rc<RefCell<fonts::Faces>>,
     events: Events,
-    surfaces: [Surfaces; 10],
-    clock: Box<dyn Fn() -> u64>,
+    surfaces: [Surfaces; 11],
+    clock: Rc<dyn Fn() -> u64>,
     shown: bool,
     visible: bool,
     scale: f64,
@@ -160,7 +163,10 @@ struct State {
     done: bool,
     #[cfg(feature = "testkit")]
     calls: usize,
-    network: Option<Network>,
+    desktop: Weak<Desktop>,
+    id: u64,
+    client: Option<deve_client::Client>,
+    drained: Option<std::sync::mpsc::Receiver<()>>,
 }
 impl State {
     fn schedule(&mut self, view: &View, now: u64) {
@@ -170,7 +176,9 @@ impl State {
             .into_iter()
             .chain(self.surfaces.iter().filter_map(|s| s.retry))
             .min();
-        self.events.schedule(view, now, next);
+        if let Some(d) = self.desktop.upgrade() {
+            d.schedule(self.id, view, now, next)
+        }
     }
 }
 
@@ -301,11 +309,13 @@ define_class!(
     // SAFETY: AppKit invokes these delegate selectors on the main thread.
     unsafe impl NSWindowDelegate for View {
         #[unsafe(method(windowDidBecomeKey:))]
-        fn became_key(&self,_:&NSNotification){self.drive(Some(Event::Front(true)));}
+        fn became_key(&self,_:&NSNotification){if let Some(d)=self.desktop(){d.front(self)}self.drive(Some(Event::Front(true)));}
         #[unsafe(method(windowDidResignKey:))]
         fn lost_key(&self,_:&NSNotification){self.drive(Some(Event::Front(false)));}
         #[unsafe(method(windowShouldClose:))]
         fn window_should_close(&self,_:&NSWindow)->bool{self.request(false);false}
+        #[unsafe(method(windowDidMove:))]
+        fn moved_window(&self,_:&NSNotification){self.changed();}
         #[unsafe(method(windowDidResize:))]
         fn window_did_resize(&self,_:&NSNotification){self.changed();}
         #[unsafe(method(windowDidChangeBackingProperties:))]
@@ -427,14 +437,12 @@ impl View {
         true
     }
     fn request(&self, quit: bool) {
-        if let Some(s) = self.ivars().borrow_mut().as_mut() {
-            s.quitting |= quit;
-            s.shell.handle((s.clock)(), Event::Close);
-            #[cfg(feature = "trace")]
-            s.recorder.action(&s.shell, "quit");
-            // Answer the delegate before a synchronous close can complete.
-            s.events.waker.wake_by_ref();
+        if let Some(d) = self.desktop() {
+            d.request(self, quit)
         }
+    }
+    fn desktop(&self) -> Option<Rc<Desktop>> {
+        self.ivars().borrow().as_ref()?.desktop.upgrade()
     }
     fn changed(&self) {
         if !self.ivars().borrow().as_ref().is_some_and(|s| s.shown) {
@@ -512,11 +520,6 @@ impl View {
             s.schedule(self, now);
             let quit = s.quitting;
             s.done = result == Some(Effect::Quit);
-            if s.done
-                && let Some(n) = s.network.take()
-            {
-                n.finish(s.shell.waived_write());
-            }
             if matches!(result, Some(Effect::Stay | Effect::Quit)) {
                 s.quitting = false;
             }
@@ -622,20 +625,8 @@ impl View {
             }
             return;
         }
-        if shown && let Some(effect) = decision {
-            if let Some(w) = self.window() {
-                after_close(
-                    &effect,
-                    || w.deminiaturize(None),
-                    || w.makeKeyAndOrderFront(None),
-                );
-            }
-            let app = NSApplication::sharedApplication(self.mtm());
-            if quit {
-                app.replyToApplicationShouldTerminate(effect == Effect::Quit);
-            } else if effect == Effect::Quit {
-                app.terminate(None);
-            }
+        if let Some(d) = self.desktop() {
+            d.after(self, decision, quit)
         }
     }
     fn display_panel(&self) {
@@ -650,7 +641,7 @@ impl View {
             s.calls += 1;
         }
         let now = (s.clock)();
-        s.fonts.resolve(&mut s.shell);
+        s.fonts.borrow_mut().resolve(&mut s.shell);
         // Never-shown windows have no display whose refresh rate we can use.
         let hz = if s.shown {
             self.window()
@@ -670,14 +661,15 @@ impl View {
     }
 }
 
-/// The only window and its connection. Create and drop on the main thread.
+/// Window group and the first view used by the hidden harness. Create and drop on the main thread.
 pub struct Application {
     #[cfg(feature = "testkit")]
     bar: Retained<NSMenu>,
     app: Retained<NSApplication>,
+    #[cfg(feature = "testkit")]
     window: Retained<NSWindow>,
     view: Retained<View>,
-    client: deve_client::Client,
+    desktop: Rc<Desktop>,
 }
 
 impl Application {
@@ -688,8 +680,7 @@ impl Application {
         clock: impl Fn() -> u64 + 'static,
     ) -> Result<Self, &'static str> {
         let network = Network::new(options)?;
-        let (repo, path) = network.identify(&network.options.store)?;
-        let (client, _) = network.start(repo, path)?;
+
         let mtm = MainThreadMarker::new().ok_or("The desktop requires the main thread.")?;
         let app = NSApplication::sharedApplication(mtm);
         let policy = if shown {
@@ -702,107 +693,20 @@ impl Application {
             return Err("Cannot set activation policy.");
         }
 
-        let fonts = fonts::Faces::system();
-        let shell = Shell::repository(
-            client.clone(),
-            deve_model::BranchId::MAIN,
-            network.options.doc,
-            fonts.files(),
-            language(shown),
-            compare,
-        )
-        .map_err(|_| "Cannot open document.")?;
-        let size = NSSize::new(960., 640.);
-        let frame = NSRect::new(NSPoint::new(0., 0.), size);
-        let style = NSWindowStyleMask::Titled
-            | NSWindowStyleMask::Closable
-            | NSWindowStyleMask::Resizable
-            | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::FullSizeContentView;
-        // SAFETY: main thread, valid buffered backing, ownership held by
-        // Application alone across close. Initialize superclass exactly once.
-        let (window, view) = unsafe {
-            let w = NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                frame,
-                style,
-                NSBackingStoreType::Buffered,
-                true,
-            );
-            w.setReleasedWhenClosed(false);
-            let this = View::alloc(mtm).set_ivars(RefCell::new(None));
-            let v: Retained<View> = msg_send![super(this),initWithFrame:frame];
-            (w, v)
-        };
-        window.setTitle(&NSString::from_str("Deve"));
-        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        window.setTitlebarAppearsTransparent(true);
-        window.setContentMinSize(NSSize::new(640., 400.));
-        window.setContentView(Some(&view));
-        view.setWantsLayer(true);
-
-        view.ivars().replace(Some(State {
-            shell,
-            #[cfg(feature = "trace")]
-            recorder: trace::Recorder::default(),
-            bindings: vec![],
-            #[cfg(feature = "testkit")]
-            notifications: (0, 0),
-            #[cfg(feature = "testkit")]
-            opened: vec![],
-            #[cfg(feature = "testkit")]
-            before_write: None,
-            board: if shown {
-                NSPasteboard::generalPasteboard()
-            } else {
-                NSPasteboard::pasteboardWithUniqueName()
-            },
-            fonts,
-            events: Events::new(&view),
-            surfaces: std::array::from_fn(|_| Surfaces::new()),
-            clock: Box::new(clock),
-            shown,
-            visible: false,
-            scale: 1.,
-            quitting: false,
-            done: false,
-            #[cfg(feature = "testkit")]
-            calls: 0,
-            network: Some(network),
-        }));
-        let id = view.ivars().borrow().as_ref().unwrap().shell.target();
-        view.install(id, shown);
-        window.setDelegate(Some(ProtocolObject::from_ref(&*view)));
-        app.setDelegate(Some(ProtocolObject::from_ref(&*view)));
+        let desktop = Desktop::new(network, shown, Rc::new(clock), mtm)?;
+        let (window, view) = desktop.first();
+        #[cfg(not(feature = "testkit"))]
+        drop(window);
+        #[cfg(feature = "testkit")]
         let bar = input::menu(&view);
-        if shown {
-            window.setAcceptsMouseMovedEvents(true);
-            // SAFETY: the main-thread observer takes one notification and is removed on drop.
-            unsafe {
-                NSWorkspace::sharedWorkspace()
-                    .notificationCenter()
-                    .addObserver_selector_name_object(
-                        &view,
-                        sel!(deveContrast:),
-                        Some(NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification),
-                        None,
-                    );
-            }
-            view.appearance_changed();
-            app.setMainMenu(Some(&bar));
-            window.center();
-            window.makeKeyAndOrderFront(None);
-            window.makeFirstResponder(Some(&view));
-            view.changed();
-        }
-        view.drive(None);
         Ok(Self {
             #[cfg(feature = "testkit")]
             bar,
             app,
+            #[cfg(feature = "testkit")]
             window,
             view,
-            client,
+            desktop,
         })
     }
 
@@ -1112,7 +1016,7 @@ impl Application {
         let s = state.as_ref().unwrap();
         (
             usize::from(s.surfaces[0].front.is_some()) + usize::from(s.surfaces[0].back.is_some()),
-            s.events.deadline(),
+            self.desktop.deadline(),
             s.calls,
         )
     }
@@ -1164,20 +1068,7 @@ impl Application {
 }
 impl Drop for Application {
     fn drop(&mut self) {
-        if self.view.ivars().borrow().as_ref().is_some_and(|s| s.shown) {
-            // SAFETY: same observer and center as in Application::new.
-            unsafe {
-                NSWorkspace::sharedWorkspace()
-                    .notificationCenter()
-                    .removeObserver(&self.view);
-            }
-        }
-        self.window.setDelegate(None);
         self.app.setDelegate(None);
-        let network = self.view.ivars().take().and_then(|s| s.network);
-        self.client.shutdown();
-        if let Some(n) = network {
-            n.finish(false)
-        }
+        self.desktop.stop()
     }
 }

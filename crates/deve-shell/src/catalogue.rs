@@ -9,6 +9,10 @@ use msg::{command as c, tree as t};
 pub enum MenuAction {
     /// Leave all documents.
     Quit,
+    /// Show the start page.
+    Repository,
+    /// Leave this repository.
+    WindowClose,
     /// Search names, or start with the command prefix.
     Palette(bool),
     /// Focus the heading list.
@@ -85,6 +89,24 @@ macro_rules! item {
 /// Menu order and shortcuts.
 pub const MENU: &[MenuItem] = &[
     item!(app, "app.quit", c::quit, Quit, Window, "⌘Q", "Alt+F4"),
+    item!(
+        file,
+        "repo.open",
+        msg::desktop::repository,
+        Repository,
+        Window,
+        "⌘O",
+        "Ctrl+O"
+    ),
+    item!(
+        file,
+        "window.close",
+        msg::desktop::window,
+        WindowClose,
+        Window,
+        "⇧⌘W",
+        "Ctrl+Shift+W"
+    ),
     item!(
         file,
         "palette.open",
@@ -414,8 +436,11 @@ impl Shell {
         if self.tabs.quitting.is_some() {
             return Err(msg::status::closing(l).into());
         }
-        if a == Quit {
+        if matches!(a, Quit | Repository | WindowClose) {
             return Ok(());
+        }
+        if self.page.start && a != Close {
+            return Err(c::unavailable(l).into());
         }
         let ok = match a {
             Edit(c) => {
@@ -532,6 +557,8 @@ impl Shell {
             Outline => self.show_outline(true),
             Pin => self.pin_outline(),
             Palette(commands) => self.open_picker(commands),
+            Repository => self.page.request = Some(DesktopAction::Start),
+            WindowClose => self.page.request = Some(DesktopAction::Close),
             Quit => self.quit(now),
             Close if self.doc == Id::ROOT => self.quit(now),
             Close => self.close_tab(self.doc),

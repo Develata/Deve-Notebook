@@ -34,7 +34,10 @@ unsafe extern "C-unwind" fn perform(info: *mut c_void) {
 
 unsafe extern "C-unwind" fn fire(_timer: *mut CFRunLoopTimer, info: *mut c_void) {
     // SAFETY: the timer uses the very same view context as the source.
-    unsafe { perform(info) }
+    let view = unsafe { &*info.cast::<View>() };
+    if let Some(d) = view.desktop() {
+        d.tick()
+    }
 }
 
 pub(super) struct Events {

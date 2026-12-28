@@ -23,11 +23,14 @@ mod outline;
 mod panel;
 mod picker;
 mod place;
+pub use place::{Tab, Workspace};
+mod page;
 mod pointer;
 mod sidebar;
 mod status;
 mod tabs;
 mod windows;
+pub use page::DesktopAction;
 pub use windows::Fonts;
 mod theme;
 mod ui;
@@ -147,7 +150,8 @@ type Closing = Pin<Box<dyn Future<Output = (Document, Result<(), ClientError>)>>
 
 /// The application polls on each client wake. Draw only when marked.
 pub struct Shell {
-    client: Client,
+    page: page::Page,
+    client: Option<Client>,
     active: Opening,
     doc: Id,
     branch: deve_model::BranchId,
@@ -267,9 +271,26 @@ impl Fonts {
             .map(|doc| client.open(Address { branch, doc }, true))
             .transpose()?;
         let doc = doc.unwrap_or(Id::ROOT);
-        let mut shell = Shell {
-            client,
-            tree: Some(tree),
+        let mut shell = self.start_page(lang, compare);
+        shell.tree = Some(tree);
+        shell.client = Some(client);
+        shell.doc = doc;
+        shell.branch = branch;
+        shell.tabs = tabs::Tabs::new(doc);
+        shell.active = Opening::new(document, self.0.clone(), lang);
+        shell.recent = vec![doc];
+        shell.sync_ui();
+        Ok(shell)
+    }
+    /// A window without a host, tree or document.
+    pub fn start_page(&self, lang: Lang, compare: fn(&str, &str) -> std::cmp::Ordering) -> Shell {
+        let doc = Id::ROOT;
+        let branch = deve_model::BranchId::MAIN;
+        let document = None;
+        Shell {
+            page: Default::default(),
+            client: None,
+            tree: None,
             doc,
             branch,
             actions: Default::default(),
@@ -282,15 +303,17 @@ impl Fonts {
             recent: vec![doc],
             held: None,
             active: Opening::new(document, self.0.clone(), lang),
-        };
-        shell.sync_ui();
-        Ok(shell)
+        }
     }
 }
 impl Shell {
     /// Apply window input.
     pub fn handle(&mut self, now: u64, event: Event) {
         self.active.now = now;
+        if self.page_event(&event) {
+            self.sync_ui();
+            return;
+        }
         if self.picker.is_some() && self.picker_event(&event) {
             self.sync_ui();
             return;
@@ -378,7 +401,7 @@ impl Shell {
     pub fn poll(&mut self, now: u64, cx: &mut Context<'_>) -> Option<Effect> {
         self.active.now = now;
         for i in 0..256 {
-            let Poll::Ready(Some(event)) = self.tree.as_mut()?.poll_next(cx) else {
+            let Some(Poll::Ready(Some(event))) = self.tree.as_mut().map(|t| t.poll_next(cx)) else {
                 break;
             };
             self.news(event);
@@ -399,7 +422,9 @@ impl Shell {
         self.sync_ui();
         if effect == Some(Effect::Quit) {
             self.tree.take();
-            self.client.shutdown();
+            if let Some(client) = self.client.take() {
+                client.shutdown();
+            }
         }
         effect
     }

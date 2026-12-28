@@ -88,6 +88,11 @@ fn mixed_window_model() {
                     assert_eq!(fixture::poll(windows[1], now + 1000), Some(Effect::Stay));
                     for (i, w) in windows.iter_mut().enumerate() {
                         w.resolve_quit(false);
+                        let layout = w.workspace();
+                        assert_eq!(layout.front, Some(w.doc.0));
+                        assert_eq!(layout.tabs.len(), 1);
+                        w.restore_workspace(&layout);
+                        assert_eq!(layout, w.workspace());
                         assert!(
                             w.active
                                 .editor

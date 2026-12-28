@@ -10,7 +10,7 @@ pub(super) struct Tabs {
     pub(super) order: Vec<Id>,
     // Least recently used first. Never more than two inactive openings.
     pub background: Vec<(Id, Opening)>,
-    asleep: BTreeMap<Id, Place>,
+    pub(super) asleep: BTreeMap<Id, Place>,
     pending: Option<Id>,
     replacing: bool,
     pub(super) quitting: Option<u64>,
@@ -229,7 +229,12 @@ impl Shell {
                 doc: id,
                 branch: self.branch,
             };
-            let doc = match self.client.open(address, true) {
+            let doc = match self
+                .client
+                .as_ref()
+                .expect("repository")
+                .open(address, true)
+            {
                 Ok(d) => d,
                 Err(err) => {
                     self.tabs.pending = None;
