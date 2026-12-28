@@ -213,30 +213,48 @@ impl Shell {
         }
         let o = &mut self.outline;
         let p = &mut self.active.panel;
-        if o.focus
-            && !p.headings.is_empty()
-            && let Some(doc) = frame(&mut self.active.editor)
-        {
+        let Some(doc) = frame(&mut self.active.editor).filter(|_| !p.headings.is_empty()) else {
+            p.layers[9].place(None);
+            return;
+        };
+        let mapped = |rev, span: &std::ops::Range<usize>| {
+            use deve_render::{Affinity, Pos};
+            let start = doc.map(
+                rev,
+                Pos {
+                    offset: span.start,
+                    affinity: Affinity::After,
+                },
+            );
+            let end = doc.map(
+                rev,
+                Pos {
+                    offset: span.end,
+                    affinity: Affinity::Before,
+                },
+            );
+            (start, end)
+        };
+        for w in &mut p.widgets {
+            if let Some(Subject::Heading(rev, span)) = w.owner.as_deref_mut()
+                && *rev != doc.revision()
+            {
+                let (start, end) = mapped(*rev, span);
+                if let (Some(a), Some(b)) = (start, end)
+                    && a.offset < b.offset
+                {
+                    *rev = doc.revision();
+                    *span = a.offset..b.offset;
+                }
+            }
+        }
+        if o.focus {
             // Track both ends. A deletion can leave the next heading at
             // exactly the old offset, even with the same title.
             if let Some((rev, span)) = o.choice.take()
                 && rev != doc.revision()
             {
-                use deve_render::{Affinity, Pos};
-                let start = doc.map(
-                    rev,
-                    Pos {
-                        offset: span.start,
-                        affinity: Affinity::After,
-                    },
-                );
-                let end = doc.map(
-                    rev,
-                    Pos {
-                        offset: span.end,
-                        affinity: Affinity::Before,
-                    },
-                );
+                let (start, end) = mapped(rev, &span);
                 if let Some(start) = start {
                     o.index = p.headings.partition_point(|h| h.range.start < start.offset);
                 }
@@ -250,7 +268,7 @@ impl Shell {
             o.choice = Some((doc.revision(), p.headings[o.index].range.clone()));
         }
         let body = p.layers[0].frame.unwrap();
-        if p.headings.is_empty() || p.sidebar && p.width() < 900. || self.actions.edit.is_some() {
+        if p.sidebar && p.width() < 900. || self.actions.edit.is_some() {
             p.layers[9].place(None);
             o.due = None;
             return;
@@ -287,6 +305,7 @@ impl Shell {
                     printable(&h.title),
                     [x + 4., body.y + 36. + 28. * j as f32, 228., 28.],
                 );
+                w.identify(Subject::Heading(doc.revision(), h.range.clone()));
                 w.indent = 10. * h.level as f32;
                 w.bold = p.current == Some(i);
                 w.focus = o.focus && o.index == i;
@@ -302,6 +321,10 @@ impl Shell {
                     m::open(l),
                     [x, body.y + (j as f32 + 0.5) * step - 3., width, 6.],
                 );
+                w.identify(Subject::Heading(
+                    doc.revision(),
+                    p.headings[i].range.clone(),
+                ));
                 w.bold = Some(i) == p.current;
                 list.push(w)
             }

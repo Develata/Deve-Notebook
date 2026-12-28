@@ -139,6 +139,10 @@ impl Shell {
             );
             w.overlay = Some(PanelId::Recovery);
             w.focus = self.kept.focus.is_none() && i == Some(self.page.focus);
+            if let Some(index) = i.and_then(|i| i.checked_sub(1)) {
+                let (path, pin) = &self.page.recent[index];
+                w.identify(Subject::Recent(path.clone(), *pin));
+            }
             w.selected = i == Some(0);
             w.secondary = secondary;
             w.bold = y < 100.;

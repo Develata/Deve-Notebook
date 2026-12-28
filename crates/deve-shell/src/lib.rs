@@ -50,7 +50,7 @@ pub fn explain_connection(lang: Lang, code: &str) -> String {
     status::connection(lang, code)
 }
 pub use ui::KeyPress;
-use ui::{Action, Widget};
+use ui::{Action, Subject, Widget};
 const EN: Lang = Lang {
     locale: Locale::En,
     platform: Platform::Macos,

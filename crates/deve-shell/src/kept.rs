@@ -36,10 +36,30 @@ enum Button {
     Details(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Hit {
+pub(super) struct Hit {
     row: Option<std::rc::Rc<Row>>,
     button: Button,
     confirm: bool,
+}
+impl Hit {
+    pub(super) fn same_subject(&self, other: &Self) -> bool {
+        if self.button != other.button || self.confirm != other.confirm {
+            return false;
+        }
+        match (&self.row, &other.row) {
+            (Some(a), Some(b)) => {
+                // Input and earlier indices are lookup positions. Removing a
+                // sibling shifts them. Compare all the words, never a preview.
+                let same = matches!(
+                    (a.source, b.source),
+                    (Source::Input(_), Source::Input(_)) | (Source::Earlier(_), Source::Earlier(_))
+                ) || a.source == b.source;
+                same && a.target == b.target && a.marked == b.marked && a.words == b.words
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
 }
 // Bind the question to every line, including those outside the viewport.
 // Hit shares the underlying Row with its other lines.
@@ -61,7 +81,6 @@ pub(super) struct Drawer {
     question: Option<Hit>,
     layout: Option<Layout>,
     expanded: Option<std::rc::Rc<Row>>,
-    identity: Option<TargetId>,
     current: Vec<Hit>,
     shown: Vec<Hit>,
     changed: bool,
@@ -321,6 +340,20 @@ impl Opening {
                 |e| !matches!(e.access(),deve_editor::Access::Paused(c) if c.as_str()=="ClientIo"),
             )
     }
+    // An identical sibling can replace the erased text in the very same
+    // slot. Retire its old controls before matching the surviving rows.
+    fn retire_row(&mut self, source: Source) {
+        for w in &mut self.panel.widgets {
+            if let Some(Subject::Recovery(hit, _)) = w.owner.as_deref()
+                && hit.row.as_ref().is_some_and(|r| r.source == source)
+            {
+                w.owner = None;
+            }
+        }
+    }
+    pub(super) fn retire_front_input(&mut self) {
+        self.retire_row(Source::Input(0));
+    }
     fn recover(&mut self, source: &Source, put: bool) -> Result<(), deve_editor::InputError> {
         let now = self.now;
         let e = self.editor.as_mut().unwrap();
@@ -352,6 +385,7 @@ impl Opening {
                 self.input.refused.remove(i);
             }
         }
+        self.retire_row(*source);
         self.save_list();
         let scroll = commands::bring(self.editor.as_mut().unwrap()).unwrap_or(Scroll::Keep);
         self.refresh(scroll, false);
@@ -515,43 +549,46 @@ impl Shell {
             .collect();
         let head = list.len();
         let mut hits = vec![];
-        let mut add = |name: String, hit: Option<Hit>, rect: [f32; 4], heading: bool| {
-            let action = if let Some(hit) = hit {
-                hits.push(hit);
-                Action::Line(hits.len() - 1)
-            } else {
-                Action::Label
-            };
-            let mut w = Widget::new(
-                action,
-                if action == Action::Label {
-                    Role::Label
+        let mut add =
+            |name: String, hit: Option<Hit>, rect: [f32; 4], heading: bool, part: usize| {
+                let action = if let Some(hit) = hit {
+                    hits.push(hit);
+                    Action::Line(hits.len() - 1)
                 } else {
-                    Role::Button
-                },
-                name,
-                rect,
-            );
-            if let Action::Line(i) = action {
-                let text = hits[i].button == Button::Expand;
-                if text {
-                    w.role = Role::Label;
+                    Action::Label
+                };
+                let mut w = Widget::new(
+                    action,
+                    if action == Action::Label {
+                        Role::Label
+                    } else {
+                        Role::Button
+                    },
+                    name,
+                    rect,
+                );
+                if let Action::Line(i) = action {
+                    w.identify(Subject::Recovery(hits[i].clone(), part));
+                    let text = hits[i].button == Button::Expand;
+                    if text {
+                        w.role = Role::Label;
+                    }
+                    w.field_bg = text;
+                    w.selected = !text && !heading;
+                    w.bold = heading || hits[i].confirm;
+                } else {
+                    w.bold = heading;
+                    w.secondary = !heading;
                 }
-                w.field_bg = text;
-                w.selected = !text && !heading;
-                w.bold = heading || hits[i].confirm;
-            } else {
-                w.bold = heading;
-                w.secondary = !heading;
-            }
-            w.overlay = Some(PanelId::Recovery);
-            list.push(w)
-        };
+                w.overlay = Some(PanelId::Recovery);
+                list.push(w)
+            };
         add(
             if d.changed { m::changed(l) } else { m::kept(l) }.into(),
             None,
             [x + 26., top, width - 26., 26.],
             true,
+            0,
         );
         add(
             "×".into(),
@@ -562,11 +599,13 @@ impl Shell {
             }),
             [x, top, 26., 26.],
             true,
+            0,
         );
         let mut y = top + 32.;
         // Scroll whole lines, keeping the actions in one indivisible row.
         let mut lines = lines.into_iter().peekable();
         let mut index = 0;
+        let mut part = 0;
         d.more = false;
         while let Some((name, hit)) = lines.next() {
             let actions = |h: &Option<Hit>| {
@@ -582,13 +621,14 @@ impl Shell {
                 }
             }
             index += 1;
-            if index <= d.first {
-                continue;
-            }
             let text = items[0]
                 .1
                 .as_ref()
                 .is_some_and(|h| h.button == Button::Expand);
+            part = if text { part + 1 } else { 0 };
+            if index <= d.first {
+                continue;
+            }
             let h = if text {
                 22.
             } else if items[0].1.is_some() {
@@ -631,7 +671,7 @@ impl Shell {
                         left = if t.confirm { x + 86. } else { x + width - len };
                     }
                 }
-                add(name, hit, [left, y, len, h], false);
+                add(name, hit, [left, y, len, h], false, part);
                 left += len + 6.;
             }
             y += h + if group {
@@ -667,13 +707,6 @@ impl Shell {
         if d.current != hits {
             p.damage(PanelId::Recovery);
             d.current = hits;
-            d.identity = Some(TargetId::new());
-        }
-        for w in list
-            .iter_mut()
-            .filter(|w| matches!(w.action, Action::Line(_)))
-        {
-            w.owner = d.identity;
         }
     }
     fn offline_lines(&mut self, lines: &mut Vec<(String, Option<Hit>)>) {
@@ -841,7 +874,7 @@ impl Shell {
     pub(super) fn subject(&self, i: usize) -> Option<String> {
         let hit = self.kept.current.get(i)?;
         if hit.button == Button::Close {
-            return Some(msg::tab::close(self.language()).into());
+            return Some(msg::command::close(self.language()).into());
         }
         if hit.button == Button::Expand {
             return None;
@@ -1347,6 +1380,93 @@ fn ax_palette_owns_covered_rows() {
     })
 }
 
+#[test]
+fn ax_controls_follow_their_subject() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active.input.refused.extend(["one".into(), "two".into()]);
+        s.drawer(true);
+        press(s, Button::Discard, 1);
+        show(s);
+        let ids = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .filter_map(|(id, n)| {
+                    let name = n.label()?;
+                    (n.role() == Role::Button && name.ends_with(" · two")).then_some(id)
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = ids(s);
+        assert_eq!(before.len(), 3);
+        s.side.insert(&deve_model::wire::Node {
+            id: Id([66; 32]),
+            parent: Id::ROOT,
+            kind: NodeKind::Doc,
+            name: "a".into(),
+        });
+        show(s);
+        assert_eq!(ids(s), before);
+        s.active.input.refused.pop_front();
+        show(s);
+        let after = ids(s);
+        assert_eq!(&after[..2], &before[..2]);
+        assert_ne!(after[2], before[2]);
+    })
+}
+#[test]
+fn ax_identical_sibling_retains_its_own_copy_button() {
+    fixture::window(|s| {
+        fixture::load(s, "abc");
+        s.active
+            .input
+            .refused
+            .extend(["same".into(), "same".into()]);
+        s.drawer(true);
+        let copy = |s: &mut Shell| {
+            s.accessibility()
+                .nodes
+                .into_iter()
+                .filter_map(|(id, n)| n.label()?.starts_with("Copy ·").then_some(id))
+                .collect::<Vec<_>>()
+        };
+        show(s);
+        let ids = copy(s);
+        assert_eq!(ids.len(), 2);
+        press(s, Button::Put, 0);
+        show(s);
+        assert_eq!(copy(s), [ids[1]]);
+    })
+}
+#[test]
+fn ax_ids_survive_moves_but_not_absence() {
+    fixture::window(|s| {
+        let p = &mut s.active.panel;
+        let row = |i| {
+            Widget::new(
+                Action::Row(Id([i; 32])),
+                Role::TreeItem,
+                "same",
+                [0., 0., 90., 25.],
+            )
+        };
+        let publish = |p: &mut Panel, list| {
+            p.widgets(list, true, String::new());
+            p.tree(None)
+                .nodes
+                .into_iter()
+                .filter_map(|(id, n)| (n.role() == Role::TreeItem).then_some(id))
+                .collect::<Vec<_>>()
+        };
+        let old = publish(p, vec![row(1), row(2)]);
+        let moved = publish(p, vec![row(2), row(1)]);
+        assert_eq!(moved, [old[1], old[0]]);
+        publish(p, vec![row(1)]);
+        let new = publish(p, vec![row(1), row(2)]);
+        assert_ne!(old[1], new[1]);
+    })
+}
 #[test]
 fn ax_identity_is_never_a_slot() {
     fixture::window(|s| {

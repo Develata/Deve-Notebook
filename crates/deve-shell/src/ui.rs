@@ -55,9 +55,19 @@ pub(super) enum Action {
     Abandon([u8; 16]),
     Field,
 }
+// Only actions whose dispatch argument is transient need an explicit
+// subject. A tree row or tab already carries its immutable node ID.
+#[derive(Clone, PartialEq)]
+pub(super) enum Subject {
+    Target(TargetId),
+    Result(TargetId, picker::Choice),
+    Recent(std::path::PathBuf, [u8; 32]),
+    Recovery(kept::Hit, usize),
+    Heading(deve_render::TextRevision, std::ops::Range<usize>),
+}
 #[derive(Clone, PartialEq)]
 pub(super) struct Widget {
-    pub owner: Option<TargetId>,
+    pub owner: Option<Box<Subject>>,
     pub action: Action,
     pub role: Role,
     pub name: String,
@@ -103,6 +113,27 @@ impl Widget {
             bold: false,
             secondary: false,
             field_bg: false,
+        }
+    }
+    pub fn identify(&mut self, owner: Subject) {
+        self.owner = Some(Box::new(owner));
+    }
+    pub fn same_control(&self, other: &Self) -> bool {
+        use Action::*;
+        if self.layer() != other.layer() {
+            return false;
+        }
+        match (self.action, other.action) {
+            (Line(_), Line(_)) => matches!((self.owner.as_deref(),other.owner.as_deref()),
+                (Some(Subject::Recovery(a,i)),Some(Subject::Recovery(b,j))) if i==j && self.name == other.name && a.same_subject(b)),
+            (Result(_), Result(_))
+            | (Page(_), Page(_))
+            | (Heading(_), Heading(_))
+            | (Mark(_), Mark(_)) => self.owner == other.owner,
+            (Label, Label) | (Clear, Clear) => {
+                self.name == other.name && self.hint == other.hint && self.owner == other.owner
+            }
+            _ => self.action == other.action && self.owner == other.owner,
         }
     }
     pub fn hit(&self, x: f32, y: f32) -> bool {
@@ -183,7 +214,7 @@ impl Shell {
         }
         for w in &mut list {
             if matches!(w.action, Action::Field) {
-                w.owner = Some(self.target())
+                w.identify(Subject::Target(self.target()))
             }
         }
         let id = if matches!(self.focus, Some(Action::Row(_))) {

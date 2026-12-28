@@ -111,6 +111,7 @@ fn choice_tracks_the_heading() {
             s.handle(0, Event::Invoke(MenuAction::Outline));
             s.handle(1, Event::Key(K::Down));
             present(s, PanelId::Outline);
+            let prior = s.accessibility().focus;
             let e = s.active.editor.as_mut().unwrap();
             let mut b = deve_editor::Builder::new(e.view().len());
             if len == 0 {
@@ -144,6 +145,7 @@ fn choice_tracks_the_heading() {
                     .iter()
                     .any(|w| w.focus && w.name == expected)
             );
+            assert_eq!(s.accessibility().focus == prior, at != 7);
             if at == 7 {
                 s.handle(3, Event::Key(K::Enter));
                 assert!(s.outline.focus);
