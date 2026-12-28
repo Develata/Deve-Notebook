@@ -1,5 +1,5 @@
 //! Two real writers and a byte gate at each socket. No account state.
-use super::support;
+use super::scratch::support;
 use crate::{
     device::{DeviceKey, KeyStore},
     host::{

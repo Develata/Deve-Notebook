@@ -232,7 +232,13 @@ impl deve_protocol::sync::Scratch for Witness {
 }
 
 #[cfg(test)]
+#[path = "../../../../../crates/deve-ledger/tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
 mod lanes;
+#[cfg(test)]
+#[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
+pub(super) mod support;
 
 fn storage(e: io::Error) -> Error {
     match e.kind() {
