@@ -595,6 +595,33 @@ fn wide_fork_counts_and_digests() {
     a.deliver(&frames[257], &|| None).unwrap();
     let x = freeze(&a, &pool);
     let mut ids = IdSet::new(&pool);
+    assert!(
+        x.contains(frozen::name(x.heads.get(x.heads.len - 1).unwrap()))
+            .unwrap()
+    );
+    let mut bad = x.cut();
+    let Body::Cut {
+        digests: Some(d), ..
+    } = &mut bad
+    else {
+        unreachable!()
+    };
+    let group = frozen::target(x.heads.get(x.heads.len - 1).unwrap())[1] as usize;
+    d[group][0] ^= 1;
+    let (mut receiver, _) = Receiver::start(y.clone(), &bad).unwrap();
+    let (_, mask) = Receiver::start(y.clone(), &x.cut()).unwrap();
+    let (mut sender, dir) = Source::start(x.clone(), &y.cut(), mask.as_ref(), 256).unwrap();
+    let mut reply = receiver.answer(&dir).unwrap();
+    let mut rejected = false;
+    for _ in 0..16 {
+        let msg = sender.advance(reply.as_ref()).unwrap();
+        if matches!(msg, Body::Boundary { .. }) {
+            rejected = matches!(receiver.boundary(&msg), Err(Error::Invalid));
+            break;
+        }
+        reply = receiver.answer(&msg).unwrap();
+    }
+    assert!(rejected);
     let (digest, n) = x.groups[0];
     let mut wrong = digest;
     wrong[0] ^= 1;
@@ -656,4 +683,113 @@ fn failed_halves_stay_closed() {
     assert!(matches!(rx.answer(&dir), Err(Error::Invalid)));
     assert!(matches!(tx.advance(Some(&dir)), Err(Error::Invalid)));
     assert!(matches!(tx.advance(None), Err(Error::Invalid)));
+}
+
+#[test]
+fn walk_limit_and_parts_cross_authorization_edges() {
+    use deve_ledger::{encode, encode_frame, op_id, sign_op};
+    use deve_model::{IntentId, Payload};
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    put(&mut a, &w, &["g1"]);
+    let g = w.get("g1");
+    let mut frames = vec![encode_frame(&g.body, &g.signature)];
+    let mut last = g.id;
+    for i in 0..64 {
+        let mut op = w.get("AN3").op.clone();
+        op.intent = IntentId::from_u64(999 + i);
+        op.auth_deps = [last].into();
+        let Payload::Anchor(anchor) = &mut op.payload else {
+            unreachable!()
+        };
+        anchor.message = "a".repeat(1024);
+        let body = encode(&op);
+        last = op_id(&body);
+        frames.push(encode_frame(
+            &body,
+            &sign_op(&crate::support::seed("D1"), &body),
+        ));
+    }
+    a.deliver_batch(
+        &frames[1..].iter().map(Vec::as_slice).collect::<Vec<_>>(),
+        &|| None,
+    )
+    .unwrap();
+    let pool = Scratch::new(1 << 20, 1 << 24, Memory);
+    let x = freeze(&a, &pool);
+    let y = freeze(&b, &pool);
+    let (tx, hint, rx) = compare(x.clone(), y, 256);
+    assert!(rx.head_gap().unwrap());
+    let diff = x.difference(&tx.common).unwrap();
+    assert!(x.walk(&diff, 1).unwrap().is_none());
+    assert_eq!(x.walk(&diff, 100).unwrap().unwrap().len, 65);
+    let mut plan = tx
+        .plan(&hint, &versions(&b.reader()), 256, 2 << 20)
+        .unwrap();
+    assert!(matches!(
+        plan.page().unwrap(),
+        Body::Page {
+            mode: WireMode::Direct,
+            ..
+        }
+    ));
+    let mut received = vec![];
+    for i in 0..=2 {
+        if let Some(Body::Part { bytes, .. }) = plan.part(None, i).unwrap() {
+            received.extend(bytes.0)
+        }
+    }
+    assert_eq!(received, frames.concat());
+}
+
+#[test]
+fn positive_probe_and_pending_in_hint() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, mut b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0", "t0", "tX"]);
+    put(&mut b, &w, &["g1", "c0", "t0", "k1"]);
+    let s = Scratch::new(4096, 1 << 24, Memory);
+    let (tx, hint, _) = compare(freeze(&a, &s), freeze(&b, &s), 1);
+    assert!((0..tx.common.len).any(|i| frozen::name(tx.common.get(i).unwrap()) == w.id("t0")));
+    let Body::Hint {
+        summary: Summary::Bloom(h),
+    } = hint
+    else {
+        panic!()
+    };
+    assert_eq!(h.count, 1);
+    assert!(
+        receiver::positions(&h.salt.0, w.id("k1"), h.bitmap.0.len())
+            .all(|i| source::bit(&h.bitmap, i))
+    );
+}
+
+#[test]
+fn empty_peer_and_repeated_heads() {
+    let w = World::build();
+    let (_da, mut a) = create(Default::default());
+    let (_db, b) = create(Default::default());
+    put(&mut a, &w, &["g1", "c0"]);
+    let s = Scratch::new(4096, 1 << 20, Memory);
+    let x = freeze(&a, &s);
+    let y = freeze(&b, &s);
+    let (mut tx, dir) = Source::start(x.clone(), &y.cut(), None, 1).unwrap();
+    let (mut rx, _) = Receiver::start(y, &x.cut()).unwrap();
+    rx.answer(&dir).unwrap();
+    rx.answer(&tx.advance(None).unwrap()).unwrap();
+    assert!(matches!(
+        tx.advance(Some(&Body::Have {
+            mask: Bytes(vec![1])
+        })),
+        Err(Error::Invalid)
+    ));
+    let repeated = Body::Heads {
+        target: Bytes(key(Target::Tree).to_vec()),
+        total: 1,
+        offset: 0,
+        ids: vec![w.id("g1")],
+    };
+    assert!(matches!(rx.answer(&repeated), Err(Error::Invalid)));
 }

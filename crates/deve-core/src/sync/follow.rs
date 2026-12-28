@@ -122,3 +122,53 @@ impl Follow {
         Ok((plan.position != self.at).then_some(plan))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::World;
+    use crate::sync::{
+        scratch::tests::Memory,
+        tests::{create, put},
+    };
+    #[test]
+    fn wrong_row_or_position_never_advances() {
+        let w = World::build();
+        let (_d, mut a) = create(Default::default());
+        let s = Scratch::new(4096, 1 << 26, Memory);
+        let mut v = Bytes(vec![0; 8192]);
+        v.0[0] = 2;
+        let reader = a.reader();
+        let at = |p| Follow {
+            reader: reader.clone(),
+            pool: s.clone(),
+            slots: 256,
+            bytes: 2 << 20,
+            at: p,
+            end: Default::default(),
+        };
+        let start = at(reader.at_cut(|v| v.delivery_position()).unwrap());
+        put(&mut a, &w, &["g1"]);
+        let tip = reader.at_cut(|v| v.delivery_position()).unwrap();
+        let at = |p| at(p).batch(&v);
+        let mut bad = tip;
+        bad.fingerprint[0] ^= 1;
+        assert!(matches!(at(bad), Err(Error::Reset)), "prefix at tip");
+        bad = tip;
+        bad.number += 1;
+        assert!(matches!(at(bad), Err(Error::Reset)), "ahead of tip");
+        bad = tip;
+        bad.generation[0] ^= 1;
+        assert!(matches!(at(bad), Err(Error::Reset)), "generation");
+        // A complete row whose fingerprint does not cover its admissions.
+        let mut row = vec![1, 1];
+        row.extend([0; 33]);
+        row.extend(1u32.to_be_bytes());
+        row.extend(w.id("g1").0);
+        row.extend(0u32.to_be_bytes());
+        a.test_edit_raw_row("delivery", &1u64.to_be_bytes(), Some(&row))
+            .unwrap();
+        // The row's own prefix is the tip's too, so only the recomputation sees it.
+        assert!(matches!(start.batch(&v), Err(Error::Reset)), "row");
+    }
+}
