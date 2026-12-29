@@ -1,0 +1,52 @@
+# 2026-12-30. Selected outputs without build progress. See checks.md for details.
+$ python3 -B check.py
+distinguishable coverage functions [1, 2, 4, 8, 16, 32, 64, 128, 256]
+distinguishable pair tests [2, 16, 512]
+through 0 {'graphs': 1, 'safe': 1, 'images': 1, 'frontiers': 1, 'queries': 1}
+through 1 {'graphs': 4, 'safe': 7, 'images': 7, 'frontiers': 10, 'queries': 13, 'unknown_false': 4}
+through 2 {'graphs': 31, 'safe': 76, 'images': 80, 'frontiers': 179, 'queries': 305, 'unknown_false': 142, 'unknown_true': 4}
+through 3 {'graphs': 822, 'safe': 2104, 'images': 2786, 'frontiers': 9372, 'queries': 21953, 'unknown_false': 13074, 'unknown_true': 674}
+through 4 {'graphs': 85405, 'safe': 202725, 'images': 579337, 'frontiers': 1994701, 'queries': 9246769, 'unknown_false': 7516280, 'unknown_true': 494246}
+
+$ lean -DwarningAsError=true Projection.lean
+'Projection.sound' does not depend on any axioms
+'Projection.stop' does not depend on any axioms
+'Projection.above' does not depend on any axioms
+'Projection.complete' does not depend on any axioms
+'Projection.relay' does not depend on any axioms
+'Projection.namedPast' does not depend on any axioms
+'Projection.windows' does not depend on any axioms
+'Projection.hit' does not depend on any axioms
+'Projection.member' does not depend on any axioms
+'Projection.coverage' does not depend on any axioms
+'Projection.oldRoots' does not depend on any axioms
+'Projection.keyHit' does not depend on any axioms
+
+$ python3 -B signed.py
+running 2 tests
+test knowing_the_ledger_heads_does_not_determine_the_text_base ... L heads equal, P heads differ, insert Rejected(OutOfRange)/Admitted
+ok
+test two_deleted_heads_and_a_late_question ... extended=false normalized facts agree, key docs 1/2, anchor Admitted/Rejected(InvalidAnchor(NotAntichain))
+extended=true normalized facts agree, key docs 1/2, anchor Admitted/Rejected(InvalidAnchor(NotAntichain))
+ok
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+$ python3 -B ../joint/ledger.py
+running 4 tests
+test all_originals_is_not_admission ... ok
+test every_partial_supply ... supplies 512 complete 2
+ok
+test missing_authority_exposes_another_text_dependency ... ok
+test three_partial_batches_and_a_concurrent_branch ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+$ cargo test --offline --locked --test atomic start_cases::boundary -- --nocapture
+running 2 tests
+test start_cases::boundary::a_seen_bit_is_not_encoded_by_the_other_boundary_columns ... ok
+boundary approvals: 256 decisions, 175 allowed, 81 refused
+test start_cases::boundary::only_boundary_records_reach_the_receiver ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 0.05s
+
+$ cargo run --locked --offline -q --manifest-path tools/acceptance/Cargo.toml -- lint
+Acceptance matrix is well-formed: 51 planned, 662 required, 0 conditional. Execution not checked.

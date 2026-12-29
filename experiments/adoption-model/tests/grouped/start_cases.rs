@@ -331,3 +331,6 @@ fn a_joined_summary_and_an_independent_negative_can_resolve_a_frozen_past() {
         ])
     );
 }
+
+#[path = "boundary.rs"]
+mod boundary;

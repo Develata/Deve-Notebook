@@ -10,7 +10,7 @@ ROOT = HERE.parents[3]
 VECTORS = ROOT / "docs/research/2026-11-24-b5-vectors/vectors.json"
 
 
-def run(work):
+def run(work, source=HERE / "ledger.rs"):
     # No new manifest or dependency. Cargo supplies the precise files for this build.
     args = ["cargo", "build", "--offline", "--locked", "-p", "deve-ledger",
             "--features", "testkit", "--target-dir", str(work), "--message-format=json"]
@@ -30,7 +30,7 @@ def run(work):
     flags = ["--edition=2024", "--test", "-Dwarnings", "-L", f"dependency={work}/debug/deps"]
     for name, path in libraries.items():
         flags.extend(["--extern", f"{name}={path}"])
-    flags.append(str(HERE / "ledger.rs"))
+    flags.append(str(source))
     driver = subprocess.check_output(["rustup", "which", "clippy-driver"], text=True).strip()
     subprocess.run([driver, *flags, "--emit=metadata", "-o", str(work / "check.rmeta")],
                    check=True, cwd=work)
