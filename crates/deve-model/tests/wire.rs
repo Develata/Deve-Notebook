@@ -463,6 +463,6 @@ fn wire_method_and_error_tables() {
         assert_eq!(d.assembly, assembly, "{name}");
         count += 1;
     }
-    assert_eq!(count, 61);
+    assert_eq!(count, 62);
     assert!(closes.is_empty());
 }
