@@ -100,6 +100,11 @@ pub(super) enum Job {
     },
     ReplyFree(u64),
     Closed(u64),
+    Trim {
+        views: u64,
+        replicas: u64,
+        done: oneshot::Sender<()>,
+    },
     Drain(oneshot::Sender<()>),
     Shutdown,
 }
@@ -160,6 +165,7 @@ pub(super) struct Worker {
     #[cfg_attr(not(test), allow(dead_code, reason = "listener in 5-5b"))]
     pub sync: Option<super::sync::resources::Resources>,
     pub queue: Queue,
+    pub whole_text: bool,
     /// Carries the code of the cause that stops the host.
     pub stopped: oneshot::Receiver<&'static str>,
     pub binding: Binding,
@@ -254,7 +260,9 @@ impl Worker {
         let store = config.store.clone();
         let sender = tx.clone();
         let listener = hooks.clone();
+        let whole_text = engine.accepts_whole_text();
         let ready: Ready = Box::new(move |cfg, thread| Worker {
+            whole_text,
             sync: sync.and_then(|s| super::sync::resources::Resources::attach(s, cfg)),
             queue: Queue {
                 repo: cfg.repo,
@@ -750,6 +758,14 @@ impl Writer {
                 c.closed = true;
                 c.busy = false;
                 c.jobs.retain(|job| matches!(job, Job::Write { .. }));
+            }
+            Job::Trim {
+                views,
+                replicas,
+                done,
+            } => {
+                self.engine.trim_caches(views, replicas);
+                let _ = done.send(());
             }
             Job::Drain(done) => {
                 self.closing = true;

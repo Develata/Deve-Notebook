@@ -38,13 +38,22 @@ fn host_memory_allowance() {
     assert!(message.contains("at least 128 MB"), "{message}");
     assert!(!f.socket().exists());
 
-    for (args, memory, source, slots) in [
-        (&["host", "--spawned"][..], "512000000", "DEVE_MEMORY", 12),
+    for (args, memory, source, slots, instances, redb) in [
+        (
+            &["host", "--spawned"][..],
+            "512000000",
+            "DEVE_MEMORY",
+            12,
+            2,
+            32 << 20,
+        ),
         (
             &["host", "--spawned", "--memory", "1GB"][..],
             "1000000000",
             "--memory",
             23,
+            4,
+            (125 << 20) / 4,
         ),
     ] {
         let mut cmd = f.command(args);
@@ -55,7 +64,12 @@ fn host_memory_allowance() {
             log.contains(&format!("memory bytes={memory} source={source} ")),
             "{log}"
         );
-        assert!(log.contains(&format!(" connections={slots} ")), "{log}");
+        assert!(
+            log.contains(&format!(
+                " redb={redb} instances={instances} connections={slots} "
+            )),
+            "{log}"
+        );
         async_test(async {
             let mut held = Vec::new();
             for _ in 0..slots {

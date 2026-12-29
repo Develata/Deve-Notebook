@@ -5602,7 +5602,7 @@ tests = [{ binary = "deve::launch", test = "cli_start_after_exit" }]
 
 [[flows]]
 id = "host_memory_allowance"
-outcome = "The host refuses a 13th connection at 512 MB and admits it at 1 GB, with the allowance and its source in the log."
+outcome = "The host refuses a 13th connection at 512 MB and admits it at 1 GB. It logs the allowance, its source, the store count and the redb bytes per store."
 surface = "cli"
 due = "P6"
 spec = "docs/work/2-p6-9.md#4. Defaults"

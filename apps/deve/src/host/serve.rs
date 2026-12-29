@@ -28,6 +28,7 @@ use tokio::{
 pub(super) struct Process {
     pub config: Config,
     pub instance: Instance,
+    pub budgets: std::sync::Arc<super::size::Budgets>,
     pub process_log: Log,
     pub device: crate::device::DeviceKey,
     pub admission: Admission,
@@ -40,6 +41,7 @@ enum Wake {
     Stop,
     Expired,
     Changed,
+    Pressure,
     Accepted(io::Result<UnixStream>),
 }
 
@@ -80,40 +82,48 @@ impl Process {
                 deadline = Some(Instant::now() + self.config.idle);
                 queue.hooks.reached(Point::IdleArmed);
             }
-            let mut timer = pin!(async {
-                if let Some(end) = deadline {
-                    sleep_until(end).await;
-                } else {
-                    pending().await
-                }
-            });
-            let mut retired = pin!(queue.wait_idle());
-            // Poll controls first even under a continuous stream of accepts.
-            let wake = poll_fn(|cx| {
-                if Pin::new(&mut self.stop).poll(cx).is_ready() {
-                    return Poll::Ready(Wake::Stop);
-                }
-                if let Poll::Ready(cause) = Pin::new(&mut self.instance.worker.stopped).poll(cx) {
-                    self.instance
-                        .log
-                        .event(Event::StoreFailed(cause.unwrap_or("?")));
-                    return Poll::Ready(Wake::Stop);
-                }
-                if !empty && let Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {
-                    done.expect("connection task");
-                    return Poll::Ready(Wake::Changed);
-                }
-                if self.config.spawned && empty && !idle && retired.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Wake::Changed);
-                }
-                if timer.as_mut().poll(cx).is_ready() {
-                    return Poll::Ready(Wake::Expired);
-                }
-                listener
-                    .poll_accept(cx)
-                    .map(|r| Wake::Accepted(r.map(|(s, _)| s)))
-            })
-            .await;
+            let wake = {
+                let mut timer = pin!(async {
+                    if let Some(end) = deadline {
+                        sleep_until(end).await;
+                    } else {
+                        pending().await
+                    }
+                });
+                let mut pressure = pin!(self.budgets.pressure.notified());
+                let mut retired = pin!(queue.wait_idle());
+                // Poll controls first even under a continuous stream of accepts.
+                poll_fn(|cx| {
+                    if Pin::new(&mut self.stop).poll(cx).is_ready() {
+                        return Poll::Ready(Wake::Stop);
+                    }
+                    if let Poll::Ready(cause) = Pin::new(&mut self.instance.worker.stopped).poll(cx)
+                    {
+                        self.instance
+                            .log
+                            .event(Event::StoreFailed(cause.unwrap_or("?")));
+                        return Poll::Ready(Wake::Stop);
+                    }
+                    if !empty && let Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {
+                        done.expect("connection task");
+                        return Poll::Ready(Wake::Changed);
+                    }
+                    if self.config.spawned && empty && !idle && retired.as_mut().poll(cx).is_ready()
+                    {
+                        return Poll::Ready(Wake::Changed);
+                    }
+                    if pressure.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Wake::Pressure);
+                    }
+                    if timer.as_mut().poll(cx).is_ready() {
+                        return Poll::Ready(Wake::Expired);
+                    }
+                    listener
+                        .poll_accept(cx)
+                        .map(|r| Wake::Accepted(r.map(|(s, _)| s)))
+                })
+                .await
+            };
             match wake {
                 Wake::Stop => {
                     drop(listener);
@@ -127,6 +137,7 @@ impl Process {
                     break Ok(());
                 }
                 Wake::Changed => continue,
+                Wake::Pressure => self.instance.trim(&self.config, 1),
                 Wake::Accepted(Err(e)) => {
                     self.process_log
                         .event(Event::Accept(e.raw_os_error().unwrap_or(0)));
@@ -152,7 +163,9 @@ impl Process {
                             continue;
                         }
                     }
-                    let Some(reservation) = self.admission.reserve() else {
+                    let Some(reservation) =
+                        self.admission.reserve_for(self.instance.worker.whole_text)
+                    else {
                         reject(stream, self.config.limits.clone(), &*queue.hooks).await;
                         continue;
                     };

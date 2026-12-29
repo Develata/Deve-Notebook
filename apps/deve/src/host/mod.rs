@@ -129,7 +129,7 @@ impl Config {
             reads: ReadLimits::default(),
             view_budget: VIEW_BYTES,
             replica_budget: REPLICA_BYTES,
-            cache_bytes: Options::default().cache_bytes,
+            cache_bytes: Options::default().cache_bytes / 2,
             memory: None,
             spawned: false,
             idle: Duration::from_secs(600),

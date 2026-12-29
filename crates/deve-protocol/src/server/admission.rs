@@ -49,11 +49,17 @@ impl Admission {
             }),
         })
     }
-    /// Call before upgrade. None means HTTP 503 without reading.
+    /// Take one connection place using the default decoder.
     pub fn reserve(&self) -> Option<Reservation> {
+        self.reserve_for(self.budget.limits.whole_text)
+    }
+    /// Only accept whole-text input if the attached engine supports it.
+    /// This does not partition the connection or payload allowances.
+    pub fn reserve_for(&self, whole_text: bool) -> Option<Reservation> {
         take(&self.budget.slots, 1).then(|| {
             Reservation(Arc::new(Permit {
                 budget: self.budget.clone(),
+                whole_text: whole_text && self.budget.limits.whole_text,
             }))
         })
     }
@@ -65,6 +71,7 @@ impl Admission {
 
 struct Permit {
     budget: Arc<Budget>,
+    whole_text: bool,
 }
 impl Drop for Permit {
     fn drop(&mut self) {
@@ -89,6 +96,9 @@ impl Reservation {
     /// Settings shared by the transport and session.
     pub fn limits(&self) -> &HostLimits {
         &self.0.budget.limits
+    }
+    pub(super) fn whole_text(&self) -> bool {
+        self.0.whole_text
     }
     pub(crate) fn charge(&self, n: u64) -> Option<Charge> {
         let budget = &self.0.budget;

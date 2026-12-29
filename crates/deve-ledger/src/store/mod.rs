@@ -694,6 +694,16 @@ impl Store {
         self.io.snapshot()
     }
 
+    /// Start an empty judging cache under the caller's shared allowance.
+    pub fn share_replicas(&mut self, share: Share) {
+        self.hot = hot::Hot::shared(share);
+    }
+
+    /// Give up the oldest judging replicas under pressure from other stores.
+    pub fn trim_replicas(&mut self, bytes: u64) {
+        self.hot.trim(bytes);
+    }
+
     /// Closes redb and releases its lock.
     pub fn close(mut self) -> Result<()> {
         self.hot.clear();

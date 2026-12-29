@@ -174,8 +174,8 @@ impl Log {
             ));
         }
         let _ = sink.line(format_args!(
-            "memory bytes={} source={} views={} replicas={} redb={} connections={} connection_bytes={}",
-            a.bytes, a.source, config.view_budget, config.replica_budget, config.cache_bytes,
+            "memory bytes={} source={} views={} replicas={} redb={} instances={} connections={} connection_bytes={}",
+            a.bytes, a.source, config.view_budget, config.replica_budget, config.cache_bytes, config.instances(),
             config.limits.connections, config.limits.connection_bytes
         ));
         let v = config.reads.versions;

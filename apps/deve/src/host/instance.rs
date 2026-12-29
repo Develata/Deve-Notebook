@@ -19,10 +19,31 @@ pub(super) struct Instance {
     pub context: Context,
     pub worker: Worker,
     pub log: Log,
+    trimming: Option<oneshot::Receiver<()>>,
+}
+
+impl Instance {
+    /// Coalesce pressure while this writer is busy. Its job, not another
+    /// writer or the I/O thread, decides whether there is anything to evict.
+    pub fn trim(&mut self, config: &Config, stores: usize) {
+        if let Some(wait) = &mut self.trimming
+            && matches!(wait.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+        {
+            return;
+        }
+        let (done, wait) = oneshot::channel();
+        self.worker.queue.send(super::engine::Job::Trim {
+            views: config.view_budget / stores as u64,
+            replicas: config.replica_budget / stores as u64,
+            done,
+        });
+        self.trimming = Some(wait);
+    }
 }
 
 pub(super) struct Open {
     pub config: Config,
+    pub budgets: Arc<super::size::Budgets>,
     pub device: DeviceKey,
     pub dir: Arc<CheckedDirectory>,
     pub clock: HostClock,
@@ -71,6 +92,7 @@ impl Open {
         Ok(Instance {
             context,
             worker: ready(&config, thread),
+            trimming: None,
             log,
         })
     }
@@ -102,7 +124,8 @@ impl Open {
         // binding is checked here first: a descriptor of another repository is
         // refused whether or not a store exists.
         let mut options = self.options;
-        options.replica_budget = config.replica_budget;
+        // Recovery and limit raises run before the cache joins its pool.
+        options.replica_budget = 0;
         options.cache_bytes = config.cache_bytes;
         let store = match &config.descriptor {
             Some(descriptor)
@@ -148,11 +171,12 @@ impl Open {
         let mut engine = Engine::new(
             store,
             store_dir,
-            config.view_budget,
+            0,
             signer,
             Box::new(move || command_clock()),
         )
         .map_err(store_failure)?;
+        engine.share_caches(self.budgets.views.share(), self.budgets.replicas.share());
         // The CLI validates this capability before contacting the host.
         debug_assert_eq!(engine.accepts_whole_text(), super::WHOLE_TEXT);
         // For the log's anchor report: two clock reads per check.

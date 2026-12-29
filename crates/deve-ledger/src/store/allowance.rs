@@ -71,6 +71,12 @@ impl Share {
         (self.allowance.pressure)()
     }
 
+    /// Drop the evicted value before making its bytes available elsewhere.
+    pub fn discard<T>(&mut self, bytes: u64, value: T) {
+        drop(value);
+        self.give_back(bytes);
+    }
+
     /// Return the charge after removal or transfer to job-local memory.
     pub fn give_back(&mut self, bytes: u64) {
         self.held = self.held.checked_sub(bytes).expect("resident charge");
@@ -87,6 +93,21 @@ impl Drop for Share {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eviction_finishes_before_the_next_take() {
+        struct LastOwner(Share);
+        impl Drop for LastOwner {
+            fn drop(&mut self) {
+                assert!(!self.0.take(1), "two live owners of the last byte");
+            }
+        }
+        let pool = Allowance::new(1, || ());
+        let mut cache = pool.share();
+        assert!(cache.take(1));
+        cache.discard(1, LastOwner(pool.share()));
+        assert!(pool.share().take(1));
+    }
 
     #[test]
     fn every_interleaving_of_two_caches() {

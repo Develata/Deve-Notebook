@@ -201,7 +201,9 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         .map_err(|e| StartFailure::from(Refusal::io(&path.with_extension("process.log"), e)))?;
     pipe.send(PipeEvent::Opening);
     config.store = store_dir;
+    let budgets = super::size::Budgets::new(&config);
     let open = Open {
+        budgets: budgets.clone(),
         config: config.clone(),
         device: device.clone(),
         dir: dir.clone(),
@@ -270,6 +272,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         return Err(io_failure("before ready", error));
     }
     let mut server = serve::Process {
+        budgets,
         instance,
         device,
         process_log,

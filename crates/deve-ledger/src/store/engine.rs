@@ -695,6 +695,51 @@ pub(super) struct Text {
 }
 
 #[test]
+fn two_judging_caches_share_one_entry() {
+    use super::Allowance;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let pressure = Arc::new(AtomicBool::new(false));
+    let request = pressure.clone();
+    let pool = Allowance::new(Text::empty().charge(), move || {
+        request.store(true, Ordering::Release)
+    });
+    let a = deve_model::NodeId([1; 32]);
+    let b = deve_model::NodeId([2; 32]);
+    let entry = |doc| {
+        ReturnedText::from_working(
+            [(
+                doc,
+                WorkingText {
+                    text: Some(Text::empty()),
+                    last_use: Some(1),
+                    applied: false,
+                },
+            )]
+            .into(),
+            true,
+        )
+    };
+    let mut first = Hot::shared(pool.share());
+    let mut second = Hot::shared(pool.share());
+    first.publish(entry(a));
+    first.publish(entry(b));
+    assert!(first.position(a).is_none() && first.position(b).is_some());
+    assert!(!pressure.load(Ordering::Acquire));
+    second.publish(entry(b));
+    assert!(pressure.load(Ordering::Acquire));
+    assert!(second.position(b).is_none());
+    first.trim(0);
+    second.restore(b, 1, Text::empty());
+    assert!(second.position(b).is_some());
+    drop(second);
+    first.publish(entry(a));
+    assert!(first.position(a).is_some());
+}
+
+#[test]
 fn restore_rechecks_room() {
     let text = Text::empty();
     let mut hot = Hot::new(text.charge() - 1);
