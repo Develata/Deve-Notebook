@@ -55,6 +55,9 @@ pub(super) struct Rights {
     revoked: BTreeSet<OpId>,
     pub pending: Pending,
     pub unavailable: bool,
+    // The refused input may include a revocation. Keep exchanging signed
+    // roots with known keys, defer only the final decision until room returns.
+    pub blocked_at: Option<u64>,
 }
 pub(super) type Shown = Vec<(OpId, Kind)>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,7 +227,7 @@ impl Rights {
         out
     }
     pub fn verdict(&self, me: SignerKey, peer: SignerKey, now: Option<u64>) -> Verdict {
-        if self.unavailable || self.pending.bytes >= RESERVE {
+        if self.unavailable || self.blocked_at.is_some() || self.pending.bytes >= RESERVE {
             return Verdict::Full;
         }
         let has = |key, local| {

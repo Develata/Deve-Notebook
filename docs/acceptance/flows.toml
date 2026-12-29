@@ -9894,6 +9894,7 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::meetings_against_sets" },
   { binary = "deve", test = "host::sync::harness::membership::breaks_and_one_commit" },
   { binary = "deve", test = "host::sync::harness::membership::one_ticket_across_batches" },
+  { binary = "deve", test = "host::sync::harness::membership::refused_batch_still_accepts_the_missing_grant" },
 ]
 
 [[flows]]

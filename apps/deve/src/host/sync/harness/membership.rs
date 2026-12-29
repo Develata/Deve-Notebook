@@ -202,6 +202,59 @@ fn disclosure_table() {
         }
     })
 }
+
+#[test]
+fn refused_batch_still_accepts_the_missing_grant() {
+    use deve_model::wire::sync::Verdict;
+    run(async {
+        let a = Host::new(&[]);
+        let b = Host::new(&[]);
+        let me = device(&a).public_key();
+        let peer = device(&b).public_key();
+        for h in [&a, &b] {
+            h.append(grant(me, 1, 0).1).await;
+            h.append(grant(peer, 2, 0).1).await;
+        }
+        // One waiting withdrawal and one batch of the largest legal size.
+        let (missing, g) = grant(support::key("D1"), 3, 0);
+        let (rev, r) = revoke(missing, missing);
+        deliver(&a, r).await;
+        assert_eq!(state(&a, rev), Some(State::Parked));
+        let auth = a.worker.sync.as_ref().unwrap().authority.as_ref().unwrap();
+        let session = a.session(EndPoint::Dialler, 7).0;
+        auth.attach(&session.follower.attempt, peer).unwrap();
+        assert!(!auth.room(4 << 20));
+        assert!(session.follower.attempt.cancelled());
+        drop(session);
+        // An unrelated transition cannot lift the refusal. The two ends
+        // exchange root operations, but step 4 still says Full.
+        b.append(grant(support::key("D2"), 4, 0).1).await;
+        let full = std::cell::Cell::new(false);
+        assert_eq!(
+            traced(&a, &b, 1, |_, _| panic!(), &|listener, m| {
+                if !listener
+                    && matches!(
+                        m,
+                        Msg::Decision {
+                            verdict: Verdict::Full
+                        }
+                    )
+                {
+                    full.set(true);
+                }
+                true
+            })
+            .await,
+            Err(Abort::Authority)
+        );
+        assert!(full.get());
+        b.append(g).await;
+        meet(&a, &b, 1, |_, _| {}).await.unwrap();
+        assert_eq!(state(&a, rev), Some(State::Admitted));
+        a.close();
+        b.close()
+    })
+}
 #[test]
 fn breaks_and_one_commit() {
     run(async {

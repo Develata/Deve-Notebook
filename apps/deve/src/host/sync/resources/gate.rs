@@ -23,7 +23,6 @@ pub(in crate::host) struct Authority {
 }
 struct Published {
     rights: Rights,
-    blocked_at: Option<u64>,
     tried: std::collections::BTreeSet<deve_model::OpId>,
     awaiting_grant: bool,
     sessions: Vec<(SignerKey, Weak<Attempt>)>,
@@ -43,7 +42,6 @@ impl Authority {
             changes: watch::channel(()).0,
             state: Mutex::new(Published {
                 rights: Rights::default(),
-                blocked_at: None,
                 tried: Default::default(),
                 awaiting_grant: false,
                 sessions: Vec::new(),
@@ -61,11 +59,7 @@ impl Authority {
         let mut state = self.state.lock().unwrap();
         let error = match result {
             Ok(mut r) => {
-                if state.blocked_at.is_some_and(|n| r.pending.bytes >= n) {
-                    r.unavailable = true
-                } else {
-                    state.blocked_at = None
-                }
+                r.blocked_at = state.rights.blocked_at.filter(|&n| r.pending.bytes >= n);
                 state.rights = r;
                 None
             }
@@ -117,14 +111,13 @@ impl Authority {
     }
     // Reserve the worst case before the transaction. Only the single
     // writer calls this. Duplicate IDs have already been removed.
-    pub(super) fn room(&self, bytes: u64) -> bool {
+    pub(in crate::host::sync) fn room(&self, bytes: u64) -> bool {
         let mut s = self.state.lock().unwrap();
         let used = s.rights.pending.bytes;
         if used.saturating_add(bytes) <= RESERVE {
             return true;
         }
-        s.blocked_at = Some(used);
-        s.rights.unavailable = true;
+        s.rights.blocked_at = Some(used);
         self.retire(&mut s);
         false
     }

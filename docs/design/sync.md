@@ -73,9 +73,11 @@ The 30 second clock includes the FIFO and writer queue. Cancellation
 cannot roll back dispatched work. A fresh exchange starts from retained IDs.
 
 The root reserve is separate from ordinary waiting usage. Reserve for the
-whole new input staying unadmitted before dispatch. A refusal blocks peers
-until occupancy falls. This can refuse a batch that would free space inside
-its transaction. Open visits separate root originals from ordinary slots.
+whole new input staying unadmitted before dispatch. Refuse an oversized batch and
+end its session. Since it could have contained a revocation, retire Open sessions
+and answer Full at the final decision until occupancy falls. Known keys can still
+exchange roots, including a smaller batch that fills the gap. This can refuse a
+batch that would free space inside its transaction. Open visits separate root originals from ordinary slots.
 The pool signals every committed root grant or revocation transition,
 including entry to waiting or rejection. Refresh from one committed cut.
 The provisional host projection stops at 32768 root IDs or 131072 edges
