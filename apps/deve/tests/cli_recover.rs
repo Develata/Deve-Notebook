@@ -13,6 +13,7 @@ use common::{
     host::{grant::grant, raw_to, result},
     ready,
     recovery::{Unresolved, status},
+    writes::end_host,
 };
 use deve_model::{
     json::{self, Incoming},
@@ -88,6 +89,8 @@ fn refused_start(f: &Fixture, code: &str) -> String {
     let advice = format!("copy the store directory, then run `{command}`");
     let (line, _) = failed(f.command(&["repo", "status"]));
     assert_eq!(line, format!("deve repo status: {code}\n{advice}\n"));
+    // The process it started goes on without this store, and has the device.
+    async_test(end_host(f));
     let (line, _) = failed(f.command(&["host"]));
     assert_eq!(line, format!("deve host: {code}\n{advice}\n"));
     command
@@ -293,7 +296,7 @@ fn cli_recover_derived() {
         }
     });
     succeeded(recover(&f));
-    let mut host = ready(&f, deve());
+    let host = ready(&f, deve());
     async_test(async {
         let mut raw = raw_to(&f).await;
         let (id, digest) = common::faults::request(&call);
@@ -311,9 +314,11 @@ fn cli_recover_derived() {
             "{error:?}"
         );
     });
-    let end = Instant::now() + WAIT;
-    common::until(end, || host.child().try_wait().unwrap().is_some());
-    assert_eq!(host.output(end).status.code(), Some(1));
+    // Only this store ends. The process says so, and stops when it is told to.
+    common::until(Instant::now() + WAIT, || {
+        f.process_log().contains("store_failed cause=StoreCorrupt ")
+    });
+    stop(host);
 
     // A damaged primary row that the rebuild reads stops it, with that code.
     let f = fixture();

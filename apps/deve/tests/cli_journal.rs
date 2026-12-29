@@ -8,7 +8,7 @@ mod common;
 use common::{
     Fixture, Running, WAIT,
     cli::{ask, asked, done, last_line, result, root, said},
-    faults::{COMMIT_ERRORS, CommitError, commit_failing, stopped_by},
+    faults::{COMMIT_ERRORS, CommitError, commit_failing},
     host::{
         command,
         grant::{grant, grant_op, signed},
@@ -2050,8 +2050,9 @@ fn cli_journal_result_unprinted() {
     });
 }
 
-/// A commit that reports an error, before it is durable or after, ends that host. The same
-/// command asks the next one, and sends its request again only where it is not known.
+/// A commit that reports an error, before it is durable or after, ends that opening of the
+/// store. The same command asks the next one, in the same process, and sends its request
+/// again only where it is not known.
 #[test]
 fn cli_journal_commit_error_resend() {
     with_cli(async {
@@ -2062,8 +2063,7 @@ fn cli_journal_commit_error_resend() {
             let mut line = ask(&front, &["doc", "create"], &["--path", "/a"]);
             line.arg("--json");
             let command = Running::spawn(line);
-            let _ = stopped_by(host);
-            let host = f.start();
+            let _ = host.failed_instance();
             let out = command.output(Instant::now() + WAIT);
             let told = heard(0, &String::from_utf8(out.stdout).unwrap());
             let settled = told.own();
