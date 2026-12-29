@@ -207,8 +207,10 @@ impl Worker {
         services: Services,
         sync: Option<super::sync::resources::Prepared>,
     ) -> io::Result<Self> {
+        let budgets = super::size::Budgets::new(config)?;
+        debug_assert_eq!(session.key(), host);
         let (ready, writer) =
-            Self::prepare(engine, session, host, config, instance, services, sync)?;
+            Self::prepare(engine, session, &budgets, config, instance, services, sync)?;
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || writer.serve())?;
@@ -218,12 +220,13 @@ impl Worker {
     pub fn prepare(
         mut engine: Engine,
         session: Session,
-        host: SignerKey,
+        budgets: &super::size::Budgets,
         config: &Config,
         instance: &[u8],
         services: Services,
         mut sync: Option<super::sync::resources::Prepared>,
     ) -> io::Result<(Ready, Writer)> {
+        let host = session.key();
         let authority = sync
             .as_mut()
             .map(|s| s.activate(host, services.clock.clone()));
@@ -240,8 +243,9 @@ impl Worker {
         } = services;
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
-        let limits = config.missing;
-        let reads = Reads::new(config.reads).map_err(io::Error::other)?;
+        let owner = super::instance::Owner::default();
+        let refs = super::versions::Refs::new(budgets.versions.clone(), owner.clone());
+        let reads = Reads::shared(refs, config.reads.units);
         let position = engine.delivery_position();
         let binding = Binding {
             instance_hash: Sha256::digest(instance).into(),
@@ -288,7 +292,7 @@ impl Worker {
             projection: None,
             pending: Default::default(),
             engine,
-            missing: Missing::new(limits),
+            missing: Missing::shared(config.missing, budgets.missing.clone(), owner),
             reads,
             binding,
             tip,

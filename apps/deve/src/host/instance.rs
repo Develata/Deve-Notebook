@@ -15,6 +15,19 @@ use deve_protocol::server::Context;
 use std::{os::unix::ffi::OsStrExt, sync::Arc, thread, time::Instant};
 use tokio::sync::oneshot;
 
+/// Identity of one opening, without any reference back to its store.
+/// Even the same path after a close gets a new namespace.
+#[derive(Clone, Default)]
+pub(super) struct Owner {
+    pub version_turn: Arc<std::sync::atomic::AtomicU64>,
+}
+impl PartialEq for Owner {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.version_turn, &other.version_turn)
+    }
+}
+impl Eq for Owner {}
+
 pub(super) struct Instance {
     pub context: Context,
     pub worker: Worker,
@@ -220,7 +233,13 @@ impl Open {
         };
 
         let (ready, writer) = Worker::prepare(
-            engine, session, host_key, &config, instance, services, resources,
+            engine,
+            session,
+            &self.budgets,
+            &config,
+            instance,
+            services,
+            resources,
         )
         .map_err(|e| io_failure("Worker::start", e))?;
         Ok((ready, context, log, writer))

@@ -4879,7 +4879,7 @@ tests = [{ binary = "deve::ipc_listings", test = "a_reference_is_a_set_that_each
 
 [[flows]]
 id = "ipc_request_missing_expiry"
-outcome = "Given a cached request.missing result, paging is available while the cache entry is live and returns the specified expiry error after it expires."
+outcome = "A live judgment can be paged in its own instance. The same key in another instance and an evicted judgment both get WaitingExpired."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-s2.md#1.5 Settlement outcomes"
@@ -4887,7 +4887,7 @@ quote = "After it expires, `request.missing` gets `PageCursorInvalid{WaitingExpi
 covers = ["request.missing", "PageCursorInvalid:WaitingExpired"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_writes", test = "ipc_request_missing_expiry" }]
+tests = [{ binary = "deve::ipc_writes", test = "ipc_request_missing_expiry" }, { binary = "deve", test = "host::missing::tests::two_instances_of_the_same_request_share_only_the_limit" }]
 
 [[flows]]
 id = "ipc_buffer_idle_measurement"
@@ -5986,7 +5986,7 @@ tests = [{ binary = "deve::ipc_reads", test = "a_frontier_whose_length_is_no_cou
 
 [[flows]]
 id = "ipc_frontier_cache_bound"
-outcome = "Registering more versions than the host holds, empty ones included, evicts the least recently used, whose refs then get FrontierRefExpired, while the host's charge stays within its bound."
+outcome = "The process evicts least recently used versions, empty sets included, within one budget. Refs of another instance or an evicted set get FrontierRefExpired."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Limits"
@@ -5994,7 +5994,7 @@ quote = "Evict least recently used entries until the new one fits."
 covers = ["O10", "frontier_ref"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_reads", test = "the_least_recently_used_versions_are_evicted_the_empty_one_included" }, { binary = "deve::ipc_reads", test = "the_heads_the_host_holds_stay_within_its_budget" }, { binary = "deve", test = "host::versions::tests::fixed_slots_even_for_empty_sets" }, { binary = "deve", test = "host::versions::tests::byte_eviction_skips_response_pins_and_failure_is_atomic" }]
+tests = [{ binary = "deve::ipc_reads", test = "the_least_recently_used_versions_are_evicted_the_empty_one_included" }, { binary = "deve::ipc_reads", test = "the_heads_the_host_holds_stay_within_its_budget" }, { binary = "deve", test = "host::versions::tests::fixed_slots_even_for_empty_sets" }, { binary = "deve", test = "host::versions::tests::byte_eviction_skips_response_pins_and_failure_is_atomic" }, { binary = "deve", test = "host::versions::tests::refs_belong_to_one_opening_and_one_shared_lru" }]
 
 [[flows]]
 id = "ipc_resume_across_raise"

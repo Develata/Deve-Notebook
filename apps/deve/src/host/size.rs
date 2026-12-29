@@ -13,25 +13,31 @@ use deve_protocol::limits::HostLimits;
 use std::{ffi::OsStr, sync::Arc};
 use tokio::sync::Notify;
 
-/// One pair of byte counters, however many engines are open.
+/// Retention shared by the writers. Each registry has its own short lock.
 pub(super) struct Budgets {
+    pub versions: Arc<std::sync::Mutex<super::Versions>>,
+    pub missing: Arc<super::missing::Judgments>,
     pub views: Arc<Pool>,
     pub replicas: Arc<Pool>,
     pub pressure: Arc<Notify>,
 }
 
 impl Budgets {
-    pub fn new(config: &Config) -> Arc<Self> {
+    pub fn new(config: &Config) -> std::io::Result<Arc<Self>> {
+        let versions =
+            super::Versions::new(config.reads.versions).map_err(std::io::Error::other)?;
         let pressure = Arc::new(Notify::new());
         let pool = |limit| {
             let signal = pressure.clone();
             Pool::new(limit, move || signal.notify_one())
         };
-        Arc::new(Self {
+        Ok(Arc::new(Self {
+            versions: Arc::new(std::sync::Mutex::new(versions)),
+            missing: Default::default(),
             views: pool(config.view_budget),
             replicas: pool(config.replica_budget),
             pressure,
-        })
+        }))
     }
 }
 

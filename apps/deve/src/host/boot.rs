@@ -201,7 +201,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         .map_err(|e| StartFailure::from(Refusal::io(&path.with_extension("process.log"), e)))?;
     pipe.send(PipeEvent::Opening);
     config.store = store_dir;
-    let budgets = super::size::Budgets::new(&config);
+    let budgets = super::size::Budgets::new(&config).map_err(|e| io_failure("versions", e))?;
     let open = Open {
         budgets: budgets.clone(),
         config: config.clone(),

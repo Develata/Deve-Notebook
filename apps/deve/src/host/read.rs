@@ -12,7 +12,7 @@ use view::Snapshot;
 use super::{
     receipt::invalid,
     token::{PagePosition, PageShape, ReadPage, TokenError},
-    versions::{HEADS_PER_PAGE, Held, VersionError, VersionLimits, Versions, fingerprint},
+    versions::{HEADS_PER_PAGE, Held, Refs, VersionError, VersionLimits, fingerprint},
 };
 use deve_core::{At as CoreAt, Engine, GrantFragment, OpPosition, ReadError, Start};
 use deve_ledger::store::{self, StoreError};
@@ -193,16 +193,25 @@ fn limit(units: usize, shrink: u32) -> NonZeroUsize {
 
 /// Engine-thread state of the read side.
 pub(super) struct Reads {
-    versions: Versions,
+    versions: Refs,
     units: PageUnits,
 }
 
 impl Reads {
+    #[cfg(test)]
     pub fn new(limits: ReadLimits) -> Result<Self, VersionError> {
-        Ok(Self {
-            versions: Versions::new(limits.versions)?,
-            units: limits.units,
-        })
+        let versions = super::versions::Versions::new(limits.versions)?;
+        Ok(Self::shared(
+            Refs::new(
+                std::sync::Arc::new(std::sync::Mutex::new(versions)),
+                Default::default(),
+            ),
+            limits.units,
+        ))
+    }
+
+    pub fn shared(versions: Refs, units: PageUnits) -> Self {
+        Self { versions, units }
     }
 
     /// Answer one read asking for at most `1 / 2^shrink` of a page's units.
@@ -212,6 +221,7 @@ impl Reads {
         call: &Call,
         shrink: u32,
     ) -> Result<Reply<'static>, Failure> {
+        let _page = self.versions.answer();
         // What a page token of this call would bind; asked for by the paged
         // reads alone.
         let query = || query::of(call).expect("a paged read");
@@ -284,6 +294,7 @@ impl Reads {
         if !ids.is_sorted_by(|a, b| a < b) {
             return Err(invalid("heads", ParamRule::Order).into());
         }
+        let _page = self.versions.answer();
         let held = self.versions.register(ids)?;
         Ok(Reply::FrontierFinish(wire::FrontierFinishResult {
             version: self.wire_version(held),
@@ -297,7 +308,7 @@ impl Reads {
             Some(Ok(page)) => {
                 debug_assert!(page.len() <= HEADS_PER_PAGE);
                 Ok(Reply::FrontierHeads(wire::FrontierHeadsResult {
-                    heads: page.to_vec(),
+                    heads: page,
                 }))
             }
         }
@@ -462,13 +473,12 @@ impl Reads {
                 held: None,
             },
             wire::At::FrontierRef(fref) => {
-                let held = self
+                let (held, ids) = self
                     .versions
-                    .held(*fref)
+                    .resolve(*fref)
                     .ok_or(Error::FrontierRefExpired(Empty {}))?;
-                let ids = self.versions.lookup(*fref).expect("a held ref resolves");
                 Named::Set {
-                    frontier: ids.iter().copied().collect(),
+                    frontier: ids.into_iter().collect(),
                     held: Some(held),
                 }
             }
@@ -493,6 +503,7 @@ impl Reads {
     /// hold, which withholds the base and never the receipt (P6, O5). A set
     /// that is held keeps its reference, so a resend names it again.
     pub fn next_base(&mut self, frontier: Frontier) -> store::Result<Option<wire::Version>> {
+        let _page = self.versions.answer();
         match self.versions.register(frontier.iter().copied().collect()) {
             Ok(held) => Ok(Some(self.wire_version(held))),
             Err(VersionError::TooWide) => Ok(None),
@@ -502,6 +513,7 @@ impl Reads {
 
     /// The wire form of a version a stream sends.
     pub fn version(&mut self, version: &Frontier) -> Result<wire::Version, Failure> {
+        let _page = self.versions.answer();
         self.issue(None, Cow::Owned(version.clone()), &[])
     }
 
@@ -535,7 +547,7 @@ impl Reads {
 
     fn wire_version(&mut self, held: Held) -> wire::Version {
         let heads = (held.count <= HEADS_IN_ANSWER)
-            .then(|| self.versions.lookup(held.fref).map(<[OpId]>::to_vec))
+            .then(|| self.versions.resolve(held.fref).map(|(_, ids)| ids))
             .flatten();
         wire::Version {
             count: held.count,
