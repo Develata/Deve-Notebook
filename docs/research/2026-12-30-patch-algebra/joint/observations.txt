@@ -1,0 +1,71 @@
+# 2026-12-30. Selected stdout, no build progress. See checks.md for scope.
+$ python3 -B check.py
+minimal yes certificates (cost, packet mask) [(4, 7), (5, 32), (6, 17), (7, 8)]
+correlated truth tables 6885
+events 0 normalized states including conflict 2
+events 1 normalized states including conflict 4
+events 2 normalized states including conflict 11
+events 3 normalized states including conflict 42
+events 4 normalized states including conflict 283
+{'queries': 4918, 'pairs': 81994, 'ideal_states': 2653, 'principal_queries': 94073, 'head_pairs': 10725, 'isotone': 1585, 'orders': 51}
+
+$ lean -DwarningAsError=true Evidence.lean
+'Evidence.feasible' does not depend on any axioms
+'Evidence.forcedNo' does not depend on any axioms
+'Evidence.forcedYes' does not depend on any axioms
+'Evidence.reduce' does not depend on any axioms
+'Evidence.merge' does not depend on any axioms
+'Evidence.separate' does not depend on any axioms
+'Evidence.negativeHead' does not depend on any axioms
+'Evidence.restore' does not depend on any axioms
+'Evidence.reflect' does not depend on any axioms
+'Evidence.headOK' does not depend on any axioms
+'Evidence.headYes' does not depend on any axioms
+'Evidence.discover' does not depend on any axioms
+'Evidence.full' does not depend on any axioms
+'Evidence.answers' does not depend on any axioms
+'Evidence.update' does not depend on any axioms
+'Evidence.certificate' does not depend on any axioms
+
+$ python3 -B ledger.py
+running 4 tests
+test all_originals_is_not_admission ... ok
+test every_partial_supply ... supplies 512 complete 2
+ok
+test missing_authority_exposes_another_text_dependency ... ok
+test three_partial_batches_and_a_concurrent_branch ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+$ python3 -B audit.py all
+probe 05638fcb40707c13a0d649931e0b30cd361573bba15fdf35497249ecb4af375d reader 353a07dd558d45f685056775082bb52b75826f8e9085cb93796ce739f36941d7
+reuse B cached 32 accepted 32 read 32 groups 22
+reuse C cached 32 accepted 30 read 36 groups 22
+reuse C cached 64 accepted 62 read 4 groups 22
+reuse {'D35': 6, 'rows': 1230, 'B': 1, 'C': 2}
+limit 512000000 peak 399020032 max 0 oom 0 swap 0
+trace switch new-plan committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix switch {('kill', 'old'): 11, ('synced', 'old'): 13, ('kill', 'new'): 5, ('synced', 'new'): 3}
+trace publish checked root receipt committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix publish {('kill', 'old'): 13, ('synced', 'old'): 15, ('kill', 'new'): 5, ('synced', 'new'): 3}
+resumed groups 22
+samples 102 highest-current/anon/file (494731264, 18046976, 460238848) highest-anon 18046976
+interrupt {'D35': 118, 'rows': 21569, 'C': 46}
+hidden mismatch detected origin 208
+hidden mismatch detected suffix 280
+hidden mismatch detected bit 281
+limit 512000000 peak 512000000 max 23730 oom 0 swap 0
+
+$ python3 -B audit.py small
+probe 05638fcb40707c13a0d649931e0b30cd361573bba15fdf35497249ecb4af375d reader 353a07dd558d45f685056775082bb52b75826f8e9085cb93796ce739f36941d7
+trace switch new-plan committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix switch {('kill', 'old'): 11, ('synced', 'old'): 13, ('kill', 'new'): 5, ('synced', 'new'): 3}
+trace publish checked root receipt committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix publish {('kill', 'old'): 13, ('synced', 'old'): 15, ('kill', 'new'): 5, ('synced', 'new'): 3}
+resumed groups 22
+samples 102 highest-current/anon/file (127766528, 18034688, 106217472) highest-anon 18059264
+interrupt {'D35': 118, 'rows': 21569, 'C': 46}
+hidden mismatch detected origin 208
+hidden mismatch detected suffix 280
+hidden mismatch detected bit 281
+limit 128000000 peak 128000000 max 241788 oom 0 swap 0
