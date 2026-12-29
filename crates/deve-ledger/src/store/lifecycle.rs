@@ -185,6 +185,7 @@ fn open_locked(
         versions,
         limits: options.limits,
         budget: options.delivery,
+        cache_bytes: options.cache_bytes,
         retained_delivery_bytes,
         pool,
         rights: None,

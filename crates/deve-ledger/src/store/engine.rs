@@ -256,8 +256,8 @@ impl<'a, 'db> Engine<'a, 'db> {
             if state.is_pending() {
                 register(&mut self.rows, id, &op)?;
             }
+            self.rows.put(Tab::Ops, &id.0, &record.encode())?;
         }
-        self.rows.put(Tab::Ops, &id.0, &record.encode())?;
         let mut queue = BTreeSet::new();
         self.wake(id, state, &mut queue)?;
         self.settle(queue, grant)?;
@@ -486,7 +486,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         self.rows
             .put(Tab::DagLog, &disk::log_key(op.target, seq), frame)?;
         record.seq = Some(seq);
-        project_admission(&mut self.rows, id, op, level)
+        project_admission(&mut self.rows, id, op, level, Some(record))
     }
 
     fn wake(&mut self, id: OpId, state: State, queue: &mut BTreeSet<OpId>) -> Result<()> {
@@ -543,8 +543,9 @@ impl<'a, 'db> Engine<'a, 'db> {
                 self.admit(id, op, &mut record, level, &frame)?;
                 self.settings.pool.remove(bytes::payload(&frame)?.len())?;
                 self.rows.remove(Tab::Pending, &id.0)?;
+            } else {
+                self.rows.put(Tab::Ops, &id.0, &record.encode())?;
             }
-            self.rows.put(Tab::Ops, &id.0, &record.encode())?;
             self.wake(id, state, &mut queue)?;
             #[cfg(feature = "testkit")]
             super::crash::barrier(Point::FixpointAfter);
@@ -639,24 +640,13 @@ pub(super) fn project_admission(
     id: OpId,
     op: &Op,
     level: Option<Level>,
+    record: Option<&OpRecord>,
 ) -> Result<()> {
-    let height = dependencies(op).try_fold(0, |height: u64, dep| {
-        let value = rows.required(Tab::Heights, &dep.0)?;
-        let dependency_height = u64::from_be_bytes(bytes::fixed(bytes::payload(value.value())?)?);
-        let next = dependency_height
-            .checked_add(1)
-            .ok_or(StoreError::CounterOverflow)?;
-        Ok::<_, StoreError>(height.max(next))
-    })?;
-    let mut value = [bytes::VERSION; 9];
-    value[1..].copy_from_slice(&height.to_be_bytes());
-    rows.put(Tab::Heights, &id.0, &value)?;
-    rows.put(
-        Tab::HistoryOrder,
-        &disk::history_key(op.target, height, id),
-        &[],
-    )?;
-    rows.put(Tab::Intents, &disk::intent_key(op, id), &[])?;
+    let mut height = 0;
+    for dep in dependencies(op) {
+        let h = super::command_cut::height(rows, *dep)?;
+        height = height.max(h.checked_add(1).ok_or(StoreError::CounterOverflow)?);
+    }
 
     #[cfg(feature = "testkit")]
     let index_admission = Point::IndexAdmissionBegin.enter();
@@ -686,7 +676,7 @@ pub(super) fn project_admission(
         });
         rows.put(Tab::Levels, &id.0, &w.finish())?;
     }
-    Ok(())
+    rows.project_history(op, id, height, record)
 }
 
 pub(super) struct Text {

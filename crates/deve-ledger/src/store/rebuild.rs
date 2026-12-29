@@ -262,7 +262,7 @@ fn reproject(
             };
             authz::control_level(&cx, &op, targets)?
         };
-        project_admission(rows, id, &op, level)?;
+        project_admission(rows, id, &op, level, None)?;
         #[cfg(feature = "testkit")]
         super::crash::barrier(Point::ReprojectAfter);
         for child in weight.children {

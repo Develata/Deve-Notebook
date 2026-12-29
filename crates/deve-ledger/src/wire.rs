@@ -17,6 +17,12 @@ impl Writer {
         }
     }
 
+    pub(crate) fn reuse(mut buf: Vec<u8>, capacity: usize) -> Self {
+        buf.clear();
+        buf.reserve(capacity);
+        Self { buf }
+    }
+
     pub(crate) fn u8(&mut self, v: u8) {
         self.buf.push(v);
     }

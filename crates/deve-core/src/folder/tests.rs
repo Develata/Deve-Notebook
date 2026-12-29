@@ -23,6 +23,21 @@ impl DeviceSigner for Device {
 }
 
 pub(super) fn engine(dir: &TempDir) -> Engine {
+    configured(
+        dir,
+        deve_ledger::store::Options {
+            a3_counting: true,
+            ..Default::default()
+        },
+        2_000_000,
+    )
+}
+
+pub(super) fn configured(
+    dir: &TempDir,
+    options: deve_ledger::store::Options<'_>,
+    views: u64,
+) -> Engine {
     let store = Store::create(
         dir.path(),
         &Descriptor {
@@ -30,17 +45,14 @@ pub(super) fn engine(dir: &TempDir) -> Engine {
             nonce: [0; 16],
         },
         repo("R1"),
-        deve_ledger::store::Options {
-            a3_counting: true,
-            ..Default::default()
-        },
+        options,
         &|| None,
     )
     .unwrap();
     Engine::new(
         store,
         dir.path(),
-        2_000_000,
+        views,
         Box::new(Device),
         Box::new(|| Some(1_000)),
     )

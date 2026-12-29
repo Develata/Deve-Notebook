@@ -10,7 +10,8 @@ use super::probes::kept_body;
 use super::reach::{FrontierQuery, Index};
 use super::replay::IndexedReplayPast;
 use super::{Admission, CommitInfo, Reader, Result, StoreError};
-use crate::{State, key_is_valid};
+use crate::State;
+use crate::crypto::AcceptedKeys;
 use deve_crdt::ReplayError;
 use deve_crdt::text::{ChangeSink, DiffRun, EgWalkerText};
 use deve_crdt::tree::{MoveTree, TreeEntry, TreeLoad, TreeReplica, TreeUpdate};
@@ -484,6 +485,8 @@ impl Reader {
             }
             #[cfg(feature = "testkit")]
             super::testkit::check_view_update_fault()?;
+            // As on a cold load, only this replay shares accepted keys.
+            let mut signers = AcceptedKeys::default();
             for &entry in &commit.admissions {
                 if entry.target != target || !crate::views::branch_visible(entry.branch, branch) {
                     continue;
@@ -502,7 +505,7 @@ impl Reader {
                 let mark = batch.mark();
                 let decoded = self
                     .versions
-                    .stored_admitted(kept_body(wire.value())?, key_is_valid);
+                    .stored_admitted(kept_body(wire.value())?, |key| signers.accept(key));
                 #[cfg(feature = "testkit")]
                 batch.decoded(mark);
                 let decoded = decoded?;

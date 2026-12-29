@@ -468,6 +468,7 @@ pub struct Store {
     versions: lifecycle::Versions,
     limits: Limits,
     budget: DeliveryBudget,
+    cache_bytes: usize,
     retained_delivery_bytes: u64,
     entropy: fn(&mut [u8]) -> io::Result<()>,
     pool: pool::Pool,
