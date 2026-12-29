@@ -9,7 +9,7 @@
 |---|---|---|
 | 2 | [Exit](2-p8.md) after the merge (D157) | [Phase plan and gate map](2.md). Use P8 for what still runs. |
 | 3 | [Markdown folder](3.md) and [build steps](3-build.md) | [Names](3-names.md), [publication](3-publish.md), [intake](3-intake.md), [host](3-host.md), [rows](3-rows.md) |
-| 4 | [Agents and review](4.md) | [MCP](4-mcp.md), [adoption design and next spec](adoption.md) |
+| 4 | [Agents and review](4.md) | [MCP](4-mcp.md), [adoption gate](adoption.md) and [rules 2 draft](adoption-spec.md) |
 | 5 | [Server, sync and deployment](5.md) | [Sync](5-sync.md) and [authority](5-sync-authority.md) signed together (D153) |
 | 5b | [Local deletion draft](5b-cut.md) | [ADR 0028](../adr/0028-deleting-old-history.md). Sync bytes need approval before code (D168). |
 | 6a | [Shared libraries](6a.md) | [Editor](6a-editor.md), [renderer](6a-render.md), [client](6a-client.md) |

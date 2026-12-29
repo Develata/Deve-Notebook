@@ -2,7 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status:** steps 1 and 2 of the method are done. The owner approved the design as the basis for the spec (D96, 2026-12-22). Next is step 3.
+- **Status:** steps 1 and 2 are done. D96 approved the design on 2026-12-22. Step 3 has a [rules 2 draft](adoption-spec.md) awaiting cross-model review and the owner's signature.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
