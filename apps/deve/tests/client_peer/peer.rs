@@ -47,12 +47,15 @@ pub fn run(test: impl Future<Output = ()>) {
         .unwrap()
         .block_on(async {
             // Disk workers are real threads. Keep the simulated clock still
-            // while they finish, and bound every wait for the next round trip.
+            // while they finish. Real time bounds the test: a count of polls
+            // would depend on how fast this loop runs beside the disk.
             let mut test = pin!(test);
-            let mut polls = 0;
+            let began = std::time::Instant::now();
             poll_fn(|cx| {
-                polls += 1;
-                assert!(polls <= 160_000, "peer made no progress");
+                assert!(
+                    began.elapsed() < std::time::Duration::from_secs(60),
+                    "peer made no progress"
+                );
                 if test.as_mut().poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {

@@ -4,10 +4,13 @@ use super::{child::Child, *};
 
 #[test]
 fn a_rename_paired_by_path_remains_unread_across_a_second_kill() {
+    // The empty document may have been published before the text. The line
+    // that stays keeps the save nearer to the text in either case.
+    let (old, new) = ("a line that stays\nold", "a line that stays\nnew");
     let f = folder();
     let worker = Child::start(&f, "fast");
     let a = create(&f, "/a.md");
-    edit(&f, "/a.md", 0, 0, "old");
+    edit(&f, "/a.md", 0, 0, old);
     scan(&f);
     worker.arm(&f, "Renamed", false);
     commits(
@@ -18,17 +21,17 @@ fn a_rename_paired_by_path_remains_unread_across_a_second_kill() {
     worker.hear("Renamed");
     drop(worker);
     let dir = notes(&f);
-    fs::write(dir.join(".save"), "new").unwrap();
+    fs::write(dir.join(".save"), new).unwrap();
     fs::rename(dir.join(".save"), dir.join("b.md")).unwrap();
     fs::write(f.base.path().join("AfterNames"), "stop").unwrap();
     let worker = Child::start(&f, "fast");
     worker.hear("AfterNames");
-    assert_eq!(text(&f, "/b.md"), "old");
+    assert_eq!(text(&f, "/b.md"), old);
     drop(worker);
 
     let host = root(&f);
     scan(&f);
-    both(&f, "b.md", "new");
+    both(&f, "b.md", new);
     assert_eq!(resolve(&f, "/b.md"), a);
     let notes = command(&f, "marks");
     assert_eq!(notes.matches("OtherFile").count(), 1, "{notes}");
