@@ -2,7 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status:** steps 1 and 2 are done. D96 approved the design. The [rules 2 draft](adoption-spec.md) incorporates D176 and the cross-model review fixes, including the paged preview in §7. Step 3 awaits the owner's signature on the whole draft.
+- **Status:** steps 1 and 2 are done. D96 approved the design. The [rules 2 draft](adoption-spec.md) incorporates D176 and the cross-model review fixes. Its §7 proposes one paged read, `proposal.preview`, from the host's trial of the requested write. Step 3 awaits the owner's signature on the whole draft.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
@@ -51,7 +51,7 @@ The draft specifies the study's `C1r` with the choices of D96 and D176. It cover
 - **What is no admission rule** but the engine's or a client's duty:
   - the order of the ops in *merge in full*, *adopt* and *undo the agent*;
   - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4), with the signed fact that says whether an op's signer held `ADOPT`: the model has no grants;
-  - showing what a receipt declines, a declined part before it is restored, and open disputes before a signature.
+  - before a person or agent confirms any of the six writes, showing the plan, remaining controls, receipt refusals, declined originals before restoration, open disputes and changes to text and tree. Part F checks the preview against the actual write (§10).
 
 ## Input: what failed, and why
 

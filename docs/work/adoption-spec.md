@@ -141,7 +141,7 @@ Here o is the candidate op, r for a receipt. Judge o against the admitted depend
 | 9c | Decline. Finish both checks for each range before the next in list order. Target missing from P(o), original branch different from o's or non-primary → `InvalidDeclineTarget`. Then to > piece count → `DeclineOutOfRange`. |
 | 9d | Receipt of source b. Any frontier member outside X_b(L(r)) → `InvalidFrontier`. |
 | 10 | B5 §B.4, L(o), pinned root and §4. `Unauthorized:` followed by first applicable reason in order RootOnly, RootCannotWrite, GrantNotInPast, NotAGrant, SignerMismatch, AuthorNotGranted, BranchNotGranted, CapabilityNotGranted, Revoked. |
-| 11 | Replay at P(o). B5 `OutOfRange`, `EmptyUndo`, `UnknownNode` (child first), `NotADirectory`. No further check for either new kind. |
+| 11 | For Tree or Doc replay `B(L(o),branch(o)) ∩ P(o)` by §1, including adopted parents. B5 `OutOfRange`, `EmptyUndo`, `UnknownNode` (child first), `NotADirectory`. No further check for either new kind. |
 | 12 | Local per-Doc event, inserted scalar and parent-link totals after addition must each be < 2³²−1. Count a Doc Decline as one event. Else hold `CapacityExceeded`. Otherwise admit. |
 
 At 3a check count ≤ remaining/minimum width before allocation, B5 lengths and UTF-8, raw order **before** collection.
@@ -248,10 +248,12 @@ Use [C1r](../../experiments/adoption-model/src/interference.rs) with entries (pa
 
 - Split old → shown at common CharIds. Remove from beside the IDs in shown but absent from old. Require each deleted run contiguous and ordered,
   or for pure insertion its neighbours adjacent (including ends). Flag that Doc on failure or a touch below.
-- Behind a hunk are its inserted IDs' Inserts, Deletes targeting its removed IDs and controls in M(L⁺(z)) minus M(L(z)),
-  all in shown in that Doc. A touch is an op in W ∩ (M(W ∪ {z}) ∖ M(L⁺(z))) that deletes an inserted ID
+- In that Doc take the Inserts of the hunk's inserted IDs, every Delete **present** in M(L⁺(z)) targeting a removed ID
+  (even undone or masked), and the controls in M(L⁺(z)) ∖ M(L(z)). These are the ops behind the hunk.
+  A touch is an op in `M(W) ∖ M(L⁺(z))` that deletes an inserted ID
   or covers, lists or masks an op behind the hunk. Count only controls effective in after and primaries
   not undone in after. Test targets regardless of their masks.
+  Indeed W is L-closed and everything z adds to M(W) already belongs to M(L⁺(z)).
 - For nodes with a changed, present shown entry, flag if beside changes the old entry or the old chain from the new parent,
   or after lacks the shown entry. For other nodes flag any difference between after and beside.
   Alarms may overreport duplicate approvals or miss nearby changes. They never reject.
@@ -303,13 +305,14 @@ After its receipt step every X_b op is on MAIN. Final cancellation removes every
 another (Declines target no controls). Other controls can still hide pieces.
 
 For either group undo sort keys by the minimum (L-height,OpId) of their MAIN primaries, oldest first.
-For each key undo once per DAG containing it, using the entire selected MAIN base plus earlier steps.
+For each key undo once per DAG containing a primary of that key in M(K), using the entire selected MAIN base plus earlier steps.
 An earlier partial adoption of the same key is undone too. A concurrent extension outside that base survives.
 `undo.intent` and `redo.ops` keep S2 §2.4. Redo lists Undos only, adding ADOPT on MAIN if any listed Undo is guarded.
 Another effective Undo survives. Neither control targets a receipt. Further Reverts can be signed entries.
 **What remains.** Neither group command cancels controls. Take the effective MAIN controls in new(r) or by that actor in the
 supplied MAIN view. Follow listed controls recursively to Undo covers and Decline ranges. Report each control with any
-affected primary outside the plan's actual covers, including overlaps. Replay §1 to distinguish visible effects from other blockers.
+affected primary outside the plan's actual covers, including overlaps. For each such piece use §5 hide and show
+for the direction of each control's effect (both can hold). Replay §1 separately for the net effect with all blockers.
 
 [Model](../../experiments/adoption-model/results/scenarios.md). Refuse 11 of one intent 1122, replace the first kept 2 by 3,
 merge and undo the agent. In `ab22 → ab32 → ab3112 → ab3`, 3 follows b before the hidden 1. Insertion alone keeps both 2s.
@@ -322,15 +325,16 @@ Echo in capabilities. Old hosts return `IncompatibleClient`. With v2 records req
 (version detail [1], close 1008, `adoption.v2 required`). End old sessions before first v2 publication. Keep v1-only messages.
 Bind once to hello's repo and store. Scope refs to that instance and hold its lease through queued work (ADR 0029).
 
-Let `J(V)` be M(V) plus all receipts in V. List returns `max_L(X(V) ∪ J(V))`, compare for proposal b `max_L(X_b(V) ∪ J(V))`,
-list.main `max_L(J(V))`. For reads only, `proposal.compare(source=MAIN)` returns list.main as version even with no proposals.
-The first four writes use the proposal comparison's version, group undo uses list.main. These cuts capture every
+Let `J(V)` be M(V) plus all receipts in V. List returns `max_L(X(V) ∪ J(V))`, compare for proposal b ≠ 0 `max_L(X_b(V) ∪ J(V))`,
+list.main `max_L(J(V))`. The first four writes use compare's version, group undo uses list.main even with no proposals.
+Preview takes exactly the corresponding write base. These cuts capture every
 approval (even an unrelated one can settle a dispute). The cost is rechecking a review even after unrelated MAIN edits.
 
 | Method | Fields after Command for writes, entire params for reads | Result |
 |---|---|---|
 | `proposal.list` | at, page? | {version,main,rows,next?}, main is the group undo Version |
 | `proposal.compare` | source, at, page? | {version,rows,next?} |
+| `proposal.preview` | method, that write's fields except intent and Command, page? | {version,refusal?,rows,next?} |
 | `proposal.take` | source, base, intent, refuse | WriteAnswer |
 | `proposal.decline` | source, base, intent, refuse | WriteAnswer |
 | `proposal.merge` | source, base, intent | WriteAnswer |
@@ -338,17 +342,18 @@ approval (even an unrelated one can settle a dispute). The cost is rechecking a 
 | `undo.adoption` | base, intent, receipt (OpId) | WriteAnswer |
 | `undo.agent` | base, intent, target_author (ActorId) | WriteAnswer |
 
-P6 At, Token, Version and flat Command apply. Encode S2 §1.4 in table order, method_version 1, source BranchId, intent IntentId,
+P6 At, Token, Version and flat Command apply. Encode writes per S2 §1.4 in table order, method_version 1, source BranchId, intent IntentId,
 base and targets `set<OpId>`, refuse `list<{op:OpId,from:u32,to:u32}>` as in §2 (also [0,1) for a control).
 Take the complement subject to §6. Select replacement targets and new scalars independently. Expand refs before hashing.
 Use strict P6 JSON, lowercase hex IDs, numeric u32 and decimal-string u64.
 
-**Pages.** Take V at tip, frontier/ref or repository anchor. List and compare are repository reads.
+**Pages.** List and compare are repository reads. Take V at tip, frontier/ref or repository anchor.
 At an explicit frontier check admission of all heads before projecting to the requested view (S2 §5.6 as for anchor.list).
-This lets a client derive the MAIN cut from a proposal comparison even with pending heads. Branch reads still check visibility.
-Continue with the returned frontier/ref. Use W23 read checks,
-kind 2 token, next zero-based row ordinal u64. Send up to 256 rows, longest prefix fitting P6 budgets. Omit next at end.
-List one `{source,pending,declined,disputed,unapproved}` per nonempty X_b, b ≠ 0 in ID order. Counts are u64 pieces,
+Branch reads still check visibility. Continue list and compare with the returned frontier/ref.
+For all three reads use W23 read checks, kind 2 token, next zero-based row ordinal u64.
+Send up to 256 rows, longest prefix fitting P6 budgets. Omit next at end.
+List open MAIN disputes first, one `["dispute",id,i]` per piece in (OpId,index) order, so group undo can show them
+without opening any proposal. Then one `{source,pending,declined,disputed,unapproved}` per nonempty X_b, b ≠ 0 in ID order. Counts are u64 pieces,
 last counts reported CharIds by insert branch. Include fully merged branches.
 
 Compare for proposal b emits arrays by tag in order of first mention below, then tuple order (numbers by value, strings by UTF-8 bytes).
@@ -364,32 +369,24 @@ Use t = "repository", "tree" or DocId, s = "main" or "proposal", indices and off
 - Per source piece give one `["insert",id,i,scalar]`, `["delete",id,i,insert,index,scalar]`, `["move",id,node,mode,parent,name]`
   or `["undo",id,target_author,target_intent]`, and per target of Revert or range of Decline respectively
   `["revert",id,target]` or `["decline",id,op,from,to]`. One scalar per scalar field. mode = new_doc, new_dir or existing.
-  For Tree ops in X_b absent from M(V) include `["parent",id,parentOp]` per direct parent.
+  For new_doc, node is the DocId. Complete the cancellation graph with revert and op rows for every other Revert
+  in M(V) on a DAG touched by X_b.
 - For each source Doc in each view give visible `["text",doc,s,offset,insert,index,scalar]` and for differing placements
-  `["node",node,s,parent,name]` per placed side. Give `["dispute",id,i]` and `["unapproved",insert,index]` across MAIN,
+  `["node",node,s,parent,name]` per placed side. Give `["unapproved",insert,index]` for reported MAIN CharIds inserted on b,
   and `["alarm",approval,t,node?]` for §5 on source Docs and tree, node only for Tree. No duplicate rows.
 
-**MAIN comparison.** With source 0 emit only the following rows, in the same order and pages.
+Under adoption.v2, `history.list` adds HistoryPayload `{"decline":{"pieces":[{"op":…,"from":…,"to":…}]}}`.
+Use §2 order and bounds, OpId and two u32s. Slice pieces as P6 field 2 by range ordinal.
 
-- op rows for all receipts in V. Immediately after the op group give `["new",r,id]` per op in new(r)
-  for each such receipt r, controls included. An empty difference has no new rows.
-- For every Tree op in M(V), op, parent and the complete move, undo, revert or decline rows above.
-  Include skipped moves and unplaced creations. Each new_doc identifies a Doc even if no path reaches the Doc.
-- dispute and unapproved rows across MAIN.
-
-For Docs reuse unfiltered `history.list` (§9). With adoption.v2 include h on each HistoryRow for cross-DAG key order.
-On both DAG kinds return **all** control payloads including inactive controls, every Revert target and every Decline range.
-Undo's key and parent edges recover the full cover by §1, including hidden primaries. No per-covered-primary row is needed.
-
-**Refusals in order.** P6 decode (bad list order `InvalidParams`, Order), limits, S2 §1.5 including lookup before authorization.
+**Write refusals in order.** P6 decode (bad list order `InvalidParams`, Order), limits, S2 §1.5 including lookup before authorization.
 Then unavailable history (`HistoryDeletedHere`, §8), unadmitted base head (`UnknownBase`), zero or absent source (`UnknownProposal`),
 base unequal to the current appropriate head set (`ReviewChanged`, compare afresh), bad selection (`InvalidSelection`).
 Check range shape and bounds against X_b, excluding the caller's controls. Require nonempty decline or restore.
 Restore accepts only IDs of refusals on b of b pieces. At the base each listed refusal must be live
 in M(V) if present in M(V), otherwise in B(V,b). Require a receipt for undo adoption and a non-root actor for undo agent.
 No primaries for undo agent gives `EmptyUndo`. On a write, `HistoryDeletedHere` is a recorded terminal command rejection
-under S2 §1.5 row 8. Retain the draft and use a fresh request after recovery. Read failures `UnknownProposal` (absent nonzero source only)
-then `HistoryDeletedHere` follow V resolution (P6 −32000, empty detail, connection unchanged).
+under S2 §1.5 row 8. Retain the draft and use a fresh request after recovery. For list and compare, after V resolution
+check `UnknownProposal` (compare only, zero or absent source) then `HistoryDeletedHere` (P6 −32000, empty detail, connection unchanged).
 
 Check §6 conflicts, then in build order refuse op 10,001 (`TooManyChanges`), check S2 signing including §5
 (`ClockUnavailable`, `SigningRefused:Revoked/LeaseExpired/NoGrant`), G9 and B5 trial including holds. Finally apply S2 §2.3
@@ -402,28 +399,56 @@ Return max_L(base ∪ built IDs) via next_base even on retry. Exclude wakeups. A
 P6 multipart over 2 MiB, `RequestTooLarge` over 16 MiB. Keep table method in the CLI journal with target absent,
 input the lowercase hex of source, receipt or target_author respectively. Apply S2's same-action recovery before a fresh write.
 
+**Preview.** Send the dotted method of one of the six writes above and its remaining fields flat, including base,
+omitting intent and the command wrapper. Use the bound author (`AuthorNotBound` if absent). At that base run the write's §6 trial:
+same selection, ordered plan, conflicts, §1 replay and placement checks. Stop before needing a signing grant.
+No signature, request lookup or record, journal entry, settlement or publication. A write always checks again.
+
+Use base in place of At for W23 and return its Version on every page. Repeat the same fields with page = next.
+Bind the token to the query including method, selection and base, and to the same author (append ActorId to the query input).
+Decode, version resolution and token errors stay read errors. For a resolved base, return the first write refusal code
+determinable by this trial in the order above as `refusal`, with empty rows and no next. Otherwise omit refusal.
+Check for `ReviewChanged` even mid-listing. Never mix cuts or promise signing will pass.
+P6 multipart writes cannot carry a read. If the request including a continuation cannot fit 2 MiB, withhold
+confirmation. Part A needs a negotiated read transport for such inputs before claiming parity up to the write limit.
+
+Number logical steps j from zero (u32), before §6 splits lists into signed bodies. Refer to a planned control by j
+instead of inventing an OpId. Splits, IDs and checks depending on the chosen grant belong to the write.
+Only controls and a receipt can be added, so no new primary key, CharId or Move tie-break depends on those IDs.
+Emit only these groups in order, within each by tuple after the tag as for compare:
+
+- `["step",j,s,t,kind,…]` in plan order. One step per DAG and action in each §6 pass.
+  Use `"decline",op,from,to` per range, `"revert",target` per target, `"undo",target_author,target_intent` per key
+  (one step per key and DAG), or `"receipt",source` once on MAIN, t = "repository". An empty plan has no steps.
+- `["remains",control,t,primary,direction,acts]` for §6's remaining controls on MAIN. Use compare's insert, delete or
+  move row as primary so the affected piece can be read even if it stays hidden. Give one row per direction "hide"
+  or "show", with the piece's actual post-plan activity even under overlapping controls.
+- `["refusal",id,i,control]` per live refusal of a b piece on MAIN immediately after the receipt, before any final restore,
+  even under Undo. Control is an existing OpId or j (numbers first). The receipt renews the decision for a piece
+  already declined on MAIN and brings a refusal otherwise. Compare control with main_refusal to see whether the
+  previous refusal survives or needs replacement. No receipt gives no such rows.
+- `["text",s,doc,side,offset,insert,index,scalar]` and `["node",s,side,node,parent,name]` for differences from base
+  to the final trial on every touched Doc and the tree. Use MAIN and, if the plan writes on b, B(·,b) too.
+  Use side "out" for losses at old scalar offsets and "in" for gains at new ones. Compare by CharId (insert,index),
+  ignoring shifts of common IDs. For each changed placement give the old and new entries on their respective sides,
+  omitting an absent side. A change of name or parent gives both rows.
+
 **Presentation.** `deve proposal VERB`, `deve undo-adoption` and `deve undo-agent` use kebab-case flags, [P7](2-p7.md) versions,
 IDs, exits 0/1/2/3 and `--json` codes. CLI supplies intent and wrapper. Use JSON `--refuse FILE`, comma-separated targets and explicit `adopt` in `deve grant --caps`.
 [MCP](4-mcp.md) replaces dots with underscores. Same fields minus wrapper and intent, D150 held versions, derived IDs, retries,
 structured results and isError. Expose decline for the configured proposal and other new writes in MAIN mode only. No identity override.
 Keep D150's MAIN default. A shell can still act as the person. Default `at` to tip, expose next as page and dereference Version for base.
 
-**Preview.** Pin the write base once. For proposal writes read compare(b) and use that version for compare(0).
-For group undo read compare(0) at list.main. Never continue a join at a fresh tip.
-For group undo read MAIN history for every Doc identified by MAIN Tree creations. For proposal writes read
-the histories of Docs touched by X_b on b and, when already created in M(V), on MAIN.
-Use the corresponding comparison version as At on each first page.
-Join by OpId, deduplicate shared rows and reconstruct P separately per DAG. This includes every primary of a selected
-key even in another Doc or branch of origin. For undo adoption select by new rows of r, never by frontier alone.
-Run the shared §6 selector with the proposed control edges and replay §1 before and after, without signatures.
-On a missing page, expired cut or history gap withhold confirmation until a complete preview is available.
-Show every refusal at the receipt step even under undo, declined originals before restoration and all open disputes.
-For proposal writes show main_refusal alongside proposal_refusal and the change in state between views,
-including any refusal that take must renew.
-Before human or agent confirmation show §6's remaining controls, affected placements and the text they hide or show.
+Each of the six commands takes `--preview`. MCP adds one read `proposal_preview` with the same fields as the wire read.
+Both use the corresponding write's branch restrictions. Preview alone creates no intent or request ID.
+Before a person or agent confirms any of the six writes, show the complete preview for that author, selection and base.
+Withhold confirmation on refusal, missing page, expired version or history gap. Restart review on changed input.
+Use list's dispute prefix at that base for all open disputes. For proposal decisions show compare(b)'s main_refusal,
+proposal_refusal and state changes alongside the receipt's refusals and renewals. Show declined originals before restoration,
+remaining controls, text and placement changes. Only the host expands the selection and replays the plan.
 For an empty adoption plan say “This adoption holds only undos and refusals, nothing was typed that could be taken back.”
 Do not present a no-op as a successful undo. Keep the wire answer above.
-On MAIN reads and sync refresh use list and compare to surface joint approvals, alarms and unapproved CharIds. Keep refused input.
+On MAIN reads and sync refresh use list and compare on affected proposals for joint approvals, alarms and unapproved CharIds. Keep refused input.
 
 ## 8. Partial knowledge
 
@@ -483,7 +508,7 @@ Rollback discards trial roots. After durability publish all affected views, revi
 Key caches by witness too. Open delivery at the recorded cut with exact max_P of B per DAG and §6 witnesses.
 P6 part 7a's raw branch pair shortcut fails once paths leave and re-enter b. Between receipts remove parents and add each visible admission.
 For a receipt or unrepresentable delta use S2 abbreviated delivery and `CursorInvalid:Evicted` to force a fresh snapshot.
-Expose history.list on the projected set in S2 order, with `decline:{pieces}` sliced as field 2. Compare exposes the receipt links.
+Expose history.list on the projected set in S2 order (§7). Compare exposes the receipt links.
 
 **Implementation bound.** Use persistent radix maps on fixed-width keys. Share equal subtrees and merge each distinct input root once.
 Index X by branch under L, MAIN membership with least adopting witness and per-target heads. For each target and key
@@ -494,6 +519,13 @@ Union frontier source projections for A. Combine reach branches by union truncat
 seen and cleared ranges by union, adding each op's before/after observations and clearers. For each primary and Undo
 link to max_P earlier primaries of its own or targeted key in P. From effective Undos mark once per reached primary.
 Every matching predecessor is maximal or below one, so induction recovers the covers' union without repeated scans.
+
+Keep §7 head sets, open disputes and reported CharIds ordered in the shared roots. Index MAIN ops as in S1 intents
+by (author,intent,DAG,id), including adopted ops. For undo agent scan that author prefix, including controls.
+For undo adoption enumerate A(r), subtract by membership in M(L(r)), then seek each selected key across DAGs.
+Include §8's retained key checks. Read the first-show ranges only for the control's Doc: every other Doc's visible
+IDs after o were already visible at L(o), which §5 subtracts. A Tree control cannot first show text under §5.
+Index Reverts by DAG and alarms by affected target so compare need not scan other histories.
 
 For deep trees keep entry/exit markers in a balanced sequence with subtree sizes, parent links and stable handles.
 Give each unplaced node its own component initially. Skip iff child and destination share a sequence root
@@ -514,17 +546,22 @@ O(N) scratch entries and at most O(N log(2+N)) new map nodes, plus S1 disk probe
 
 | Operation | N |
 |---|---|
-| list / compare | q + f / n + f + y + x (count MAIN Tree and receipt inputs for source 0) |
+| list / compare | q + f + y + x / n + f + y + x |
 | validate or sign Decline / Revert | k + f + a + x |
 | receipt, take, merge, restore | n + f + k + a + x |
-| undo, redo, first-show check | f + k + a + x for the selected keys or targets |
+| undo, redo, first-show check | f + k + a + x for the selected keys or targets, plus n for the receipt source or actor prefix in group undo |
+| proposal.preview | corresponding write trial, plus y for its rows. No additional history walk |
 | replay a prepared view | n + a + x, plus its output |
 
 A prepared cut of n slots and e links needs one traversal and endpoint sort, O((n+e) log(2+n+e)), even for overlapping masks.
 No bound solely by proposal bytes is possible. One Undo can span an intent, one Move can invalidate a whole suffix,
 and n concurrent approvals of n pieces alone give Ω(n²) links. Charge text walks by records advanced/retreated (W2), tree suffix
 as above, cold loads by touched DAGs and each distinct alarm comparison by its affected slice. Rebuild adds a retained ledger pass.
-Page results and spill sorted runs within the shared device budget (D104, D171). No per-proposal replica.
+Charge all heads in the supplied base, even unrelated MAIN heads, and D150's grant scan on agent writes.
+An approval can settle unrelated disputes. Charge the changed review links in x even outside the proposal.
+Page results and spill sorted runs within the shared device budget (D104, D171). Seek by ordinal in the ordered
+result of one trial. Reuse it only for identical inputs, rechecking the base and history availability. On eviction charge a fresh trial.
+No per-proposal replica.
 
 ## 10. Landing plan after review and signature
 
@@ -538,12 +575,17 @@ Paths start in `crates/deve-*/src` or `apps/deve/src`. A alone freezes ports and
 | C | A | ledger layout, encode, decode, error, rules, authz, check, state | malformed pairs, all delivery orders, co-signers, guarded chains, crossing receipts, ordinary redo. Workspace |
 | D | B,C | ledger ledger.rs, store/, views.rs, views/ | migrate, kill, rebuild and hold. IPC `ipc_review_reopen` after G |
 | E | D | core version, read/, cache, stream, folder/ | receipt-only refresh, anchors and saved files. IPC `ipc_review_version`, CLI `cli_review_folder` after adapters |
-| F | D | core command/, engine, review.rs | oracle vs incremental, guarded redo and grant failure, remaining controls, empty preview, stale and lost replies, fork alert. IPC `ipc_review_retry`, `ipc_review_alert` after G |
-| G | A then E,F | protocol server/, client/, app host/ except sync/ | old clients, paging, cross-store isolation, MAIN-only preview, hidden Tree parents, split control lists and overlapping receipts. IPC `ipc_review_pages` and D–F IPC rows |
-| H | G | app cli/ except mcp/, journal/, entries/ | two independent stores, every [spike 4 step and five additions](adoption.md), reopened after each. `cli_review_spike`, `cli_review_folder` |
-| I | G | app cli/mcp/ | identical calls, branch grant denial, parity. `mcp_review_once`, `mcp_review_rights` |
+| F | D | core command/, engine, review.rs including preview from the command trial | oracle vs incremental, preview checks below, guarded redo and grant failure, stale and lost replies, fork alert. IPC `ipc_review_retry`, `ipc_review_alert` after G |
+| G | A then E,F | protocol server/, client/, app host/ except sync/ | old clients, paging, cross-store isolation, changed query, stale base between pages, split control lists and overlapping receipts. IPC `ipc_review_pages` and D–F IPC rows |
+| H | G | app cli/ except mcp/, journal/, entries/ | `--preview` on all six, two independent stores, every [spike 4 step and five additions](adoption.md), reopened after each. `cli_review_spike`, `cli_review_folder` |
+| I | G | app cli/mcp/ | `proposal_preview` parity, identical calls, branch grant denial. `mcp_review_once`, `mcp_review_rights` |
 | J | H,I and Phase 5 gates | protocol sync/, app host/sync/ | actual peers and restore. Existing `sync_upgrade`, `sync_adoption`, `serve_backup` at their own due items |
 | K | J and signed 5b | ledger store/cut/ after D | older giver, interruption, missed peer. WS `sync_review_cut` |
+
+**F, each write.** Gather all preview pages. Assert no signing, request or store change. Execute at that base and
+compare steps (fold split bodies), remaining controls, receipt-time refusals and both views' deltas against independent
+replay of the committed ops before wakeups. Match predictable refusals too. Cover empty adoption, no proposals,
+renewal, overlapping blockers, cross-Doc keys and skipped Moves. Fail on an unrelated Doc load or a missing delta.
 
 Use D77, per-row negative controls, durable rereads and cross-family data review (D149). Keep the two-store gate separate from Phase 5 sync. No images (D160), new crates or dependencies.
 
