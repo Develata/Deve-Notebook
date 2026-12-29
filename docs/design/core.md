@@ -11,7 +11,7 @@ Folders that come up all the time have short names here: `store/` is `crates/dev
 A repository is a set of signed operations. Each operation names the operations it follows. Everything a user sees, a document's text or the folder tree, is computed from that set ([ADR 0017](../adr/0017-signed-op-dag-ledger-with-published-crdts.md)).
 
 ```text
-deve ──socket──► I/O thread ──jobs──► engine thread
+deve ──socket──► I/O thread ──jobs──► engine thread, one for each open store
 (one command)    deve-protocol        Engine (deve-core): commands, views, reads
                                         │ owns
                                       Store (deve-ledger): judges, records, commits
@@ -21,7 +21,7 @@ deve ──socket──► I/O thread ──jobs──► engine thread
 
 - **The ledger** decides whether an operation is admitted, and is the only writer of the file.
 - **The engine** turns a command into operations, and keeps the current texts and trees ready for reading.
-- **The host** is the process around them. It owns the socket, the queue and the shutdown.
+- **The host** is the process around them, one for each device ([ADR 0029](../adr/0029-one-process-per-device.md)). It owns the socket and the shutdown, and opens a store when somebody needs it. An open store with its engine, queue, connections, folder and log is an **instance**. One knows nothing of another.
 - **A command of `deve`** is a client. It asks the host, and keeps a journal of its writes until it has seen their results.
 
 One process has a store open at a time, and one thread writes. So there is one order of commits, and a check made at the start of a write still holds at its end.
@@ -42,7 +42,10 @@ Each row has one owner. Others ask it, or hold a copy that carries the proof of 
 | The views: texts and trees of one branch | `Views` (`core/cache.rs`) | Reads, commands and streams borrow them |
 | The version a read answers for | `core/version.rs` | The host turns it into tokens and back (`host/read.rs`, `host/token.rs`) |
 | A session's key and author | `Engine::open_session` (`core/engine.rs`) | The host keeps the session with its connection |
-| The queue, waiting lists, issued head sets | the engine thread (`host/engine.rs`, `host/missing.rs`, `host/versions.rs`) | Connections send owned jobs |
+| The queue | the instance's engine thread (`host/engine.rs`) | Connections send owned jobs, each with a lease |
+| Waiting lists, issued head sets | the process, one count for all (`host/missing.rs`, `host/versions.rs`) | An instance finds only its own |
+| Which stores are open, who waits for one | `Table` (`host/table.rs`), a machine without I/O | The I/O thread asks it for the next order and carries it out (`host/serve.rs`) |
+| Who still needs a store | the leases on it (`host/lease.rs`) | Hold one as long as the work lasts. Dropping it gives it back |
 | The writes that a client has not seen answered | `journal/` | The host knows nothing of it |
 
 Among the repository's crates, `deve-core` depends on `deve-ledger` and `deve-model` only, and nothing below it knows of it. [`architecture.md`](../architecture.md) §5 gives the whole crate graph.
@@ -221,30 +224,30 @@ Specs: [S2](../work/2-s2.md) §5.1, §5.3, §5.4; [P6](../work/2-p6.md), "Part 7
 
 **A refusal is an answer; a storage error is an end.** A refused request says something about the request, and the store goes on. A storage error says that memory and disk may differ, and nobody should read or write on.
 
-There are two layers. The ledger's flag protects every handle on the store. The host ends the process, so that the next one starts from the disk.
+There are two layers. The ledger's flag protects every handle on the store. The host closes the instance, so that the next opening starts from the disk. The other instances go on.
 
 | What fails | The ledger's flag | The host |
 |---|---|---|
-| A write, once its transaction has begun, the commit itself included | set, for every error | stops; the answer carries the error's code and `outcome: unknown` |
+| A write, once its transaction has begun, the commit itself included | set, for every error | closes the instance; the answer carries the error's code and `outcome: unknown` |
 | The update of the views after a durable commit | set, for every error | the same |
-| A read that finds damage (`StoreCorrupt`) | set | stops |
-| A read with another storage error | set if the disk itself failed, otherwise not | stops |
-| A panic in the host process | — | the hook that `apps/deve/src/main.rs` installs logs the place and aborts |
+| A read that finds damage (`StoreCorrupt`) | set | closes the instance |
+| A read with another storage error | set if the disk itself failed, otherwise not | closes the instance |
+| A panic in the host process | — | the hook that `apps/deve/src/main.rs` installs logs the place, charges the instance whose thread or task it was, and aborts. After three charges only an explicit start opens that store (`host/suspects.rs`) |
 
 - **The first cause is kept.** Every later call, `hello` included, gets `StoreStopped` with that cause. No queued write is tried.
-- **Every connection learns it** before any answer that follows, and then closes. Nothing follows the close.
-- **`outcome: unknown` is honest.** The host may not know whether the commit reached the disk. The client asks for the request's status at the next host, or sends it again.
+- **Every connection of the instance learns it** before any answer that follows, and then closes. Nothing follows the close.
+- **`outcome: unknown` is honest.** The host may not know whether the commit reached the disk. The client asks for the request's status at the next opening, or sends it again.
 - **A crash at any point is safe by the same rule:** the transaction is there whole or not at all, and a resend settles it once.
 
 Code: `store/stop.rs`, `finish_write` in `store/mod.rs`, `after_commit` in `core/engine.rs`, `stop_for_failure` in `host/engine.rs`, `host/log.rs`. Specs: [P6](../work/2-p6.md), "Failures"; [S1](../work/2-s1.md) §10.
 
 ## Budgets
 
-The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startup [the allowance](../guide/host.md#memory) scales redb, replicas, views, version and missing caches and connection count by allowance / 512,000,000, clamped to ¼ through 8 and rounded down to whole MiB or slots (`host/size.rs`, D158–159). One anchor page needs 65 slots. One request can supply 16 MiB of IDs, so versions keep at least that much plus prepaid slots and missing lists get at least 17 MiB including metadata. Slots are allocated on demand. Admission charges one decode plus one reservation per connection. Wire limits, per-job work and disk history stay fixed.
+The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startup [the allowance](../guide/host.md#memory) scales redb, replicas, views, version and missing caches and connection count by allowance / 512,000,000, clamped to ¼ through 8 and rounded down to whole MiB or slots (`host/size.rs`, D158–159). The budgets are for the process: all open stores share them, and redb's cache is divided among as many stores as can be open, two at 512 MB. One anchor page needs 65 slots. One request can supply 16 MiB of IDs, so versions keep at least that much plus prepaid slots and missing lists get at least 17 MiB including metadata. Slots are allocated on demand. Admission charges one decode plus one reservation per connection. Wire limits, per-job work and disk history stay fixed.
 
 | Budget | Default | Covers | At the limit |
 |---|---|---|---|
-| redb's cache (`store/lifecycle.rs`) | 64 MiB | pages of the file | redb evicts |
+| redb's cache (`store/lifecycle.rs`) | 64 MiB, half for each of two stores | pages of the file | redb evicts |
 | `replica_budget` (`host/mod.rs`; used in `store/hot.rs`) | 96 MiB | judging texts between writes | the least recently used goes; the next write replays its document |
 | `view_budget` (`host/mod.rs`; used in `core/cache.rs`) | 72 MiB | views of old versions too, and what streams keep | the least recently used goes; the next use replays it |
 | Frontier maps (`store/reach/map.rs`) | 32 MiB for each read or command | the map of a set of heads | single probes, same answer |
@@ -257,13 +260,13 @@ The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startu
 
 **Not covered by any budget:** the two trees that stay in memory (the judging tree and `main`'s view), the documents that one write touches while it runs, a view while it is loaded, and a version or list while it is computed. Their size depends on the repository or the request, and the host learns it only while it works. For these there is a measured ceiling, not a refusal ([P6](../work/2-p6.md), "What memory is promised"). The target for the whole host is 512 MB (D104).
 
-## The host's one engine thread
+## One engine thread for each open store
 
-`host/engine.rs` runs one thread, `deve-engine`. It owns the `Engine`, the waiting lists and the issued head sets. The thread that starts the host does all network input and output (`host/boot.rs`).
+An instance has one thread, `deve-engine` (`host/engine.rs`). It opens the store, repairs it, owns the `Engine` and closes it (`host/instance.rs`). The thread that starts the host does all network input and output and decides what is opened and closed (`host/serve.rs`). It never waits for an instance.
 
 **What crosses:**
 
-- **In:** a `Job`, which owns its data. The network code borrows a message only while it decodes it, so no buffer of a connection waits in the queue.
+- **In:** a `Job`, which owns its data and a lease on the store. The network code borrows a message only while it decodes it, so no buffer of a connection waits in the queue.
 - **Out:** one answer for each call, or a run of pushes; a watched number, the last commit; and a watched session for `hello`.
 - **`hello` is answered on the I/O thread** from that session, because a large write can hold the engine thread for long.
 
@@ -271,7 +274,7 @@ The table gives the 512 MB baseline (D137, [sums](../work/2-p6-9.md)). At startu
 
 **Phase 5-4 on the sync branch.** A [connected attempt](sync.md#host-ownership-5-4) submits at most the next visit per lane. All attempts share one place. After draining arrivals the writer remembers which runnable connections precede that place. A connection that becomes blocked leaves this set. A newly runnable front can take its ordinary turn without erasing another front's place. The writer chooses a ready attempt cyclically, alternates its ready lanes and does one bounded read or one intake slice. After each visit it drains arrivals again before rebuilding the set. Thus one continuously ready front sees at most one visit, including a visit in progress. With q earlier jobs on that connection the bound is q+1. This counts visits only.
 
-Peer intake uses the ordinary post-commit path and publishes the tip and session before returning the consumed prefix. A pending-only commit cannot advance the tip. A cancelled attempt loses its reply. An uncertain commit still stops the host. The engine never waits on a socket or comparison worker.
+Peer intake uses the ordinary post-commit path and publishes the tip and session before returning the consumed prefix. A pending-only commit cannot advance the tip. A cancelled attempt loses its reply. An uncertain commit still closes the instance. The engine never waits on a socket or comparison worker.
 
 **A queued write is settled,** even if its client is gone. Queued reads of a closed connection are dropped.
 
@@ -279,11 +282,13 @@ Peer intake uses the ordinary post-commit path and publishes the tip and session
 
 **Starting**. At executable entry, `host --spawned` keeps only standard input, output and error from its parent. Otherwise a command's pipe could stay open for the life of the host. This applies to every launcher, including the desktop. A manual `host` without that flag leaves inherited descriptors alone.
 
-Then `host/boot.rs` checks the directories and the limits, reads the device key, opens the store, builds the engine, starts the thread, and only then publishes the socket. Whoever can connect finds a working store. Only `init` creates one: it gives the host the public descriptor, the root's public key and a nonce, and the host checks it against the pinned `RepoId` first.
+Then `host/boot.rs` checks the directories and the limits, locks the device directory, reads the key there and publishes the socket. The lock elects one host for a device. No data depends on it: redb's own lock says who has a store.
 
-**What a host says outside the socket.** One that a command started writes to its standard output `opening`, then `ready` or `failed` with a code, and closes it (`launch/`). Its log lies beside the socket in the runtime directory: a few kinds of events, no text of a user, at most 256 KiB, emptied by the next start (`host/log.rs`).
+**Opening a store.** A connection names the repository and the path in its `hello`, and is attached when the store is open, or told the code of why it is not. Only `init` creates a store: it sends the public descriptor, the root's public key and a nonce, and the host checks it against the pinned `RepoId` first. A store without a lease closes after a minute, or at once if another one needs its place.
 
-**Stopping:** close the listener, take no new jobs, settle the accepted writes, close the store. The connections have 5 s to take their answers; the writes have no such limit. A host started by a command stops by itself after 10 minutes without a client or work.
+**What a host says outside the socket.** One that a command started writes to its standard output `ready` or `failed` with a code, and closes it (`launch/`). The logs lie beside the socket in the runtime directory, one of the process and one for each store: a few kinds of events, no text of a user, at most 256 KiB, emptied by the next start or opening (`host/log.rs`).
+
+**Stopping:** close the listener, take no new jobs, settle the accepted writes, close the stores. The connections have 5 s to take their answers; the writes have no such limit. A host started by a command stops by itself after 10 minutes without an open store or a connection.
 
 **Who opens a store in the product.** The host and the offline `deve recover` open the real database. The offline [`deve check`](../guide/host.md#checking-a-store-offline) locks the source for reading and opens a private copy.
 
@@ -291,7 +296,7 @@ Specs: [P6](../work/2-p6.md), "The pieces", "Order and fairness", "Limits".
 
 ## The command line, a client of the host
 
-A command that reads or writes the repository asks a host, and starts one if none answers. It does not open the ledger itself. The exceptions are `deve recover` and `deve check`, which want the host stopped.
+A command that reads or writes the repository asks a host, and starts one if none answers. It does not open the ledger itself. The exceptions are `deve recover` and `deve check`, which want the store closed.
 
 - **`session/`** is one client of one host: start, `hello`, bind, calls, uploads, pages. It checks that the host serves the repository and the instance that the command means.
 - **`journal/`** holds every write but `init`'s, one file each in the state root (`~/.deve`), from before it is first sent until its result has been printed. One function says what comes after what (`journal/step.rs`).
