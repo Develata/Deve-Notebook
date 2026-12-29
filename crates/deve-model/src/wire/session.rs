@@ -139,6 +139,7 @@ fn start_code(raw: Raw<'_>, options: Options) -> Result<Code> {
             | StoreLocked
             | DeviceLocked
             | DeviceBusy
+            | FolderStopping
             | LocksUnsupported
             | FolderCorrupt
             | FolderVersionUnsupported

@@ -863,6 +863,46 @@ fn exchange_keys(f: &Fixture, other: &Path) {
 }
 
 #[test]
+fn the_same_journal_bytes_survive_the_last_lease() {
+    use common::streams::Watch;
+    use deve_app::host::Point;
+    with_cli(async {
+        for before in [true, false] {
+            let mut f = Fixture::initialized();
+            let lossy = Lossy::new(&mut f, "doc.create", before);
+            let watch = Watch::default();
+            let host = f.start_with(|cfg, env| {
+                cfg.initial = None;
+                cfg.grace = Duration::ZERO;
+                env.hooks = Arc::new(watch.clone());
+            });
+            let (request, entry) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
+            let bytes = fs::read(at(&lossy.front, &entry)).unwrap();
+            let opens = watch.count(Point::Opening);
+            assert!(opens > 0);
+            watch.until(Point::StoreClosed, opens).await;
+            f.open().close().unwrap();
+            lossy.back();
+            let recovered = tell(&lossy.front, &["request", "resend"], &[&entry]);
+            assert_eq!(recovered.exit, 0, "{recovered:?}");
+            assert_eq!(recovered.earlier()["request"], request);
+            assert_eq!(recovered.earlier()["receipt"]["state"], "committed");
+            assert_eq!(fs::read(at(&lossy.front, &entry)).unwrap(), bytes);
+            let calls = lossy
+                .seen
+                .calls()
+                .into_iter()
+                .filter(|c| c["method"] == "doc.create")
+                .collect::<Vec<_>>();
+            assert_eq!(calls.len(), 1 + usize::from(before));
+            assert_eq!(calls[0]["params"], calls.last().unwrap()["params"]);
+            assert!(watch.count(Point::Opening) > opens);
+            drop(host);
+        }
+    });
+}
+
+#[test]
 fn the_same_journal_bytes_wait_for_the_device_to_get_the_store_back() {
     with_cli(async {
         for before in [true, false] {

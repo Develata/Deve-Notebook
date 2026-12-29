@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "5-1", "5-2", "5-3", "5-4", "5-5a", "5-5b", "5-5c", "5-6", "5-7", "5-8", "M1", "M2", "M3", "M4", "M5", "M6", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "5-1", "5-2", "5-3", "5-4", "5-5a", "5-5h", "5-5b", "5-5c", "5-6", "5-7", "5-8", "M1", "M2", "M3", "M4", "M5", "M6", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -3968,7 +3968,7 @@ tests = [{ binary = "deve::ipc_streams", test = "ipc_ack_range" }]
 
 [[flows]]
 id = "ipc_read_io_stop"
-outcome = "Given a writable caller and a queued write, an injected storage I/O failure on a read returns StoreIo, the queued write gets StoreStopped with that cause, the host closes with 1011 and exits, and the next host finds the queued request unknown."
+outcome = "Given a writable caller and a queued write, an injected storage I/O failure on a read returns StoreIo, the queued write gets StoreStopped with that cause, the instance closes its connections with 1011, and the next opening finds the queued request unknown."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -4123,7 +4123,7 @@ outcome = "Given an exhausted commit counter, settling a signed entry returns Co
 surface = "library"
 due = "P6"
 spec = "docs/work/2-s1.md#§3 Primary tables"
-quote = "It is a stable error that stops the host (`CounterOverflow`)"
+quote = "It is a stable error that stops the instance (`CounterOverflow`)"
 covers = ["CounterOverflow"]
 state = "required"
 lane = "pr"
@@ -4381,11 +4381,11 @@ tests = [{ binary = "deve::host_rows", test = "ipc_idle_exit" }, { binary = "dev
 
 [[flows]]
 id = "ipc_corruption_stop"
-outcome = "When the store stops on corruption, the host reports the error without a partial answer, stops writes and exits, and the client following the documented recovery path can reconnect for a complete answer."
+outcome = "When the store stops on corruption, the host reports the error without a partial answer, closes that instance, and the client following the documented recovery path can reconnect for a complete answer."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "the host reports it to its clients, stops serving writes and exits"
+quote = "the host reports it to the affected clients and closes that instance"
 covers = ["C30"]
 state = "required"
 lane = "linux+macos"
@@ -4406,11 +4406,11 @@ tests = [{ binary = "deve::ipc_fatal", test = "ipc_redb_corruption_stop" }, { bi
 
 [[flows]]
 id = "ipc_damaged_page_stops_host"
-outcome = "A changed receipt page makes the host report StoreCorrupt to the reader, reject the queued write with StoreStopped, close both connections and stop without committing that write."
+outcome = "A changed receipt page makes the host report StoreCorrupt to the reader, reject the queued write with StoreStopped, close both connections and stop that instance without committing that write."
 surface = "ipc"
 due = "P8"
 spec = "docs/work/2-damaged-store.md#The work"
-quote = "a row for a damaged page under the host, which reports `StoreCorrupt` and stops"
+quote = "a row for a damaged page under the host, which reports `StoreCorrupt` and closes that instance"
 covers = ["D119", "fatal", "StoreCorrupt", "request.status"]
 state = "required"
 lane = "linux+macos"
@@ -4499,11 +4499,11 @@ tests = [{ binary = "deve::ipc_kills", test = "ipc_restore_request_status" }]
 
 [[flows]]
 id = "ipc_commit_error_no_receipt"
-outcome = "When the commit call reports an error before or after durability, the old host sends no terminal receipt for that request."
+outcome = "When the commit call reports an error before or after durability, the failed instance sends no terminal receipt for that request."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "the old host sends no terminal receipt and no event for that request"
+quote = "the failed instance sends no terminal receipt and no event for that request"
 covers = ["A1", "host-stop"]
 state = "required"
 lane = "linux+macos"
@@ -4511,11 +4511,11 @@ tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_commit_error_no_recei
 
 [[flows]]
 id = "ipc_commit_error_no_event"
-outcome = "When a commit error is injected before or after durability, the old host emits no event for that request."
+outcome = "When a commit error is injected before or after durability, the failed instance emits no event for that request."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "the old host sends no terminal receipt and no event for that request"
+quote = "the failed instance sends no terminal receipt and no event for that request"
 covers = ["A1", "host-stop"]
 state = "required"
 lane = "linux+macos"
@@ -5559,7 +5559,7 @@ outcome = "After a running host gets SIGTERM its socket is gone, it exits with s
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#The host's side"
-quote = "so that stopping a host does not cost the next start a repair"
+quote = "It lets pending repairs and settlements finish."
 covers = ["auto-spawn", "shutdown"]
 state = "required"
 lane = "linux+macos"
@@ -6047,7 +6047,7 @@ tests = [{ binary = "deve::ipc_resume", test = "ipc_subscription_limits" }, { bi
 
 [[flows]]
 id = "ipc_view_update_failure"
-outcome = "When a view's update fails after the commit is durable, no receipt and no event of that commit is sent, the host stops, and the next host returns the recorded receipt."
+outcome = "When a view's update fails after the commit is durable, no receipt and no event of that commit is sent, the instance stops, and the next opening returns the recorded receipt."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -6071,7 +6071,7 @@ tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_engine_panic" }, { bi
 
 [[flows]]
 id = "ipc_fatal_idle_subscriber"
-outcome = "When the host stops on StoreCorrupt, a subscriber that is writable and has no call open gets a Close with that code as its reason."
+outcome = "When an instance stops on StoreCorrupt, a subscriber that is writable and has no call open gets a Close with that code as its reason."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -6083,7 +6083,7 @@ tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_idle_subscriber" }]
 
 [[flows]]
 id = "ipc_fatal_blocked_subscriber"
-outcome = "When the host stops on StoreCorrupt while a subscriber's transport is blocked, the host exits by its deadline, and the client recovers its unanswered write and its stream from the next host."
+outcome = "When an instance stops on StoreCorrupt while a subscriber's transport is blocked, that transport is dropped by its deadline, and the client recovers its unanswered write and its stream from the next opening."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -6095,7 +6095,7 @@ tests = [{ binary = "deve::ipc_fatal", test = "ipc_fatal_blocked_subscriber" }]
 
 [[flows]]
 id = "ipc_fatal_queued_pushes"
-outcome = "When the host stops on a store failure, a connection has the cause ahead of the failing answer: from then on no message of it is taken and no push still queued starts, and it gets a Close with that code."
+outcome = "When an instance stops on a store failure, a connection has the cause ahead of the failing answer: from then on no message of it is taken and no push still queued starts, and it gets a Close with that code."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -6179,7 +6179,7 @@ tests = [{ binary = "deve::ipc_rebind", test = "ipc_rebind_missing" }]
 
 [[flows]]
 id = "ipc_next_base_corrupt_page"
-outcome = "When a page the next base needs is damaged, request.status still answers from the inline pages, and a resend stops the host with StoreCorrupt and no receipt."
+outcome = "When a page the next base needs is damaged, request.status still answers from the inline pages, and a resend stops that instance with StoreCorrupt and no receipt."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Versions, pages and tokens (parts 6 and 7)"
@@ -8962,7 +8962,7 @@ outcome = "A copied store cannot take over a running host's folder or reuse a su
 surface = "cli"
 due = "M1"
 spec = "docs/work/3-publish.md#One host in the folder"
-quote = "The host holds an exclusive lock on `.deve/lock` from before it looks at anything until it ends."
+quote = "The folder worker holds an exclusive lock on `.deve/lock` from before it looks at anything until it leaves the folder."
 covers = ["folder.scan", "folder.status", "FolderInUse", "FolderRestored"]
 state = "required"
 lane = "linux+macos"
@@ -9706,11 +9706,11 @@ tests = [
 
 [[flows]]
 id = "folder_host_stays"
-outcome = "A bound host takes in saves beyond the idle threshold while ordinary hosts still stop."
+outcome = "An attached folder keeps its instance open and takes in saves past the idle threshold. A spawned process with no instance or connection still exits."
 surface = "cli"
 due = "M6"
 spec = "docs/work/3-host.md#Start and stop"
-quote = "A spawned host with a folder does not stop after ten minutes without a client."
+quote = "An attached folder keeps its instance open even without clients."
 covers = ["folder.status", "folder.scan"]
 state = "required"
 lane = "linux+macos"
@@ -9835,6 +9835,34 @@ tests = [
   { binary = "deve", test = "host::sync::harness::startup_never_sweeps_a_live_owner" },
   { binary = "deve", test = "host::sync::scratch::tests::interrupted_create" },
   { binary = "deve", test = "host::sync::scratch::sharing::floor_stops_creation" },
+]
+
+[[flows]]
+id = "serve_repositories"
+outcome = "One device can start empty, serve two repositories with separate writers and folders and keep a healthy repository writable during failure and recovery of another."
+surface = "ipc"
+due = "5-5h"
+spec = "docs/work/5.md#One process for all repositories of a device"
+quote = "A healthy repository stays writable beside a damaged one."
+covers = ["STORE-013b", "STORAGE-FEAT-03b", "STORAGE-FEAT-06b", "host-start", "hello", "FolderStopping"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::host_rows", test = "no_store_before_a_valid_name" },
+  { binary = "deve::host_rows", test = "one_device_routes_restored_copies_by_path" },
+  { binary = "deve::ipc_session", test = "a_slow_opening_cannot_fill_the_door" },
+  { binary = "deve::ipc_session", test = "a_place_freed_at_capacity_goes_to_the_line" },
+  { binary = "deve::ipc_session", test = "a_creator_waits_for_the_missing_open" },
+  { binary = "deve::ipc_session", test = "a_creator_missing_its_directory_gets_one_refusal" },
+  { binary = "deve::ipc_writes", test = "references_and_judgments_stay_with_their_opening" },
+  { binary = "deve::cli_folder", test = "product::ipc::serve_repositories" },
+  { binary = "deve::cli_folder", test = "product::ipc::a_folder_outlives_its_call_and_connection" },
+  { binary = "deve::cli_folder", test = "product::ipc::a_stuck_folder_excludes_only_its_successor" },
+  { binary = "deve::ipc_commit_errors", test = "one_writer_stops_and_the_other_keeps_every_receipt" },
+  { binary = "deve::cli_journal", test = "the_same_journal_bytes_survive_the_last_lease" },
+  { binary = "deve::cli_journal", test = "the_same_journal_bytes_wait_for_the_device_to_get_the_store_back" },
+  { binary = "deve", test = "host::engine::tests::queued_write_survives_disconnect_and_drain" },
+  { binary = "deve", test = "host::table::tests::every_short_schedule" },
 ]
 
 [[flows]]

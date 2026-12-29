@@ -66,7 +66,7 @@ async fn traced(
     let kb = device(b);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut first = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-        &a.worker,
+        a.worker.queue.clone(),
         x,
         Contact {
             trace,
@@ -80,7 +80,7 @@ async fn traced(
         }
     ));
     let mut second = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-        &b.worker,
+        b.worker.queue.clone(),
         y,
         Contact {
             trace,
@@ -285,7 +285,7 @@ fn breaks_and_one_commit() {
                 .at_cut(|c| Ok((c.record_state(other)?, c.record_state(third)?)))
                 .unwrap();
             assert_eq!(x, y);
-            assert_eq!(*a.worker.tip.borrow(), 1 + u64::from(x.is_some()));
+            assert_eq!(*a.worker.queue.tip.borrow(), 1 + u64::from(x.is_some()));
             if result.is_ok() {
                 assert_eq!(state(&b, id), Some(State::Admitted))
             } else {
@@ -518,7 +518,7 @@ fn root_deadline_and_idle_loss() {
                 let done = Rc::new(std::cell::Cell::new(0u8));
                 let status = done.clone();
                 let mut dial = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                    &a.worker,
+                    a.worker.queue.clone(),
                     x,
                     Contact {
                         key: &ka,
@@ -532,7 +532,7 @@ fn root_deadline_and_idle_loss() {
                     }
                 ));
                 let mut listen = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                    &b.worker,
+                    b.worker.queue.clone(),
                     y,
                     Contact {
                         key: &kb,
@@ -582,7 +582,7 @@ fn proof_timeout() {
         let [x, _other] = Link::pair();
         tokio::time::pause();
         let mut proof = std::pin::pin!(h.worker.sync.as_ref().unwrap().connect(
-            &h.worker,
+            h.worker.queue.clone(),
             x,
             Contact {
                 key: &k,
@@ -643,7 +643,7 @@ fn kill_root_batch() {
             armed.store(true, Ordering::Release);
             let [x, y] = Link::pair();
             let mut first = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                &a.worker,
+                a.worker.queue.clone(),
                 x,
                 Contact {
                     key: &ka,
@@ -655,7 +655,7 @@ fn kill_root_batch() {
                 |_, _| {}
             ));
             let mut second = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                &b.worker,
+                b.worker.queue.clone(),
                 y,
                 Contact {
                     key: &kb,
@@ -867,7 +867,7 @@ fn publication_before_tip() {
             .unwrap();
         let probe = Arc::new(AtTip(attempt.clone(), AtomicBool::new(false)));
         let wake = Waker::from(probe.clone());
-        let mut tip = h.worker.tip.clone();
+        let mut tip = h.worker.queue.tip.clone();
         tip.borrow_and_update();
         let mut changed = std::pin::pin!(tip.changed());
         assert!(
@@ -915,10 +915,10 @@ fn renewed_apart() {
             h.append(grant(key, 200 + i as u64, 0).1).await;
         }
         assert!(meet(&a, &b, 2, |_, _| panic!()).await.is_err());
-        let before = *a.worker.tip.borrow();
+        let before = *a.worker.queue.tip.borrow();
         meet(&a, &b, 1, |_, _| {}).await.unwrap();
-        assert!(*a.worker.tip.borrow() > before);
-        assert_eq!(*a.worker.tip.borrow(), *b.worker.tip.borrow());
+        assert!(*a.worker.queue.tip.borrow() > before);
+        assert_eq!(*a.worker.queue.tip.borrow(), *b.worker.queue.tip.borrow());
         a.close();
         b.close()
     })
@@ -1000,7 +1000,7 @@ fn waiting_withdrawal() {
         let auth = h.worker.sync.as_ref().unwrap().authority.as_ref().unwrap();
         auth.attach(a, peer).unwrap();
         assert!(a.allowed(|| ()).is_ok());
-        let tip = *h.worker.tip.borrow();
+        let tip = *h.worker.queue.tip.borrow();
         let (rev, data) = revoke(id, OpId([77; 32]));
         let mut bad = data.clone();
         bad[10] ^= 1;
@@ -1011,7 +1011,7 @@ fn waiting_withdrawal() {
             h.reader.at_cut(|v| v.record_state(rev)).unwrap(),
             Some(State::Parked)
         );
-        assert_eq!(*h.worker.tip.borrow(), tip);
+        assert_eq!(*h.worker.queue.tip.borrow(), tip);
         assert!(a.cancelled());
         assert_eq!(a.allowed(|| ()), Err(Abort::Authority));
         drop(s);
@@ -1036,7 +1036,7 @@ fn both_ends_see_busy_before_hello() {
                 .collect();
             let [x, y] = Link::pair();
             let mut left = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                &a.worker,
+                a.worker.queue.clone(),
                 x,
                 Contact {
                     trace: &|_, _| true,
@@ -1048,7 +1048,7 @@ fn both_ends_see_busy_before_hello() {
                 |_, _| panic!()
             ));
             let mut right = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                &b.worker,
+                b.worker.queue.clone(),
                 y,
                 Contact {
                     trace: &|_, _| true,

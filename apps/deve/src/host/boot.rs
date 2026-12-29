@@ -22,7 +22,6 @@ use std::{
     io::{self, Write},
     os::unix::fs::MetadataExt,
     sync::Arc,
-    time::Instant,
 };
 use tokio::{net::UnixListener, task::LocalSet};
 
@@ -157,8 +156,19 @@ pub(super) fn store_failure(e: StoreError) -> StartFailure {
     })
 }
 
+fn finish(
+    mut server: serve::Process,
+    local: LocalSet,
+    runtime: tokio::runtime::Runtime,
+) -> Result<(), StoreError> {
+    let result = local.block_on(&runtime, server.finish());
+    // All writers have joined. Dropping a runtime normally would wait
+    // again, without a deadline, for a stuck folder's blocking join.
+    runtime.shutdown_background();
+    result
+}
+
 pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunError> {
-    let start = Instant::now();
     let hooks = &env.hooks;
     hooks.reached(Point::Arguments);
     let runtime_dir = match &config.runtime_dir {
@@ -205,7 +215,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         pipe.send(PipeEvent::Opening);
     }
     let budgets = super::size::Budgets::new(&config).map_err(|e| io_failure("versions", e))?;
-    let mut open = Open {
+    let open = Open {
         budgets,
         config,
         device,
@@ -223,14 +233,24 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         #[cfg(feature = "testkit")]
         opening_scope: env.opening_scope,
     };
-    let pools = super::sync::resources::Pools::new(&open.config, admission);
-    let first_path = first.as_ref().map(|r| r.store.clone());
-    let instance = first
-        .map(|r| env.runtime.block_on(open.next().start(r, pools.clone())))
-        .transpose()?;
-    let log = instance
-        .as_ref()
-        .map_or_else(|| process_log.clone(), |i| i.log.clone());
+    #[cfg(feature = "testkit")]
+    let challenge = env.challenge;
+    #[cfg(not(feature = "testkit"))]
+    let challenge = super::os_challenge;
+    let mut server = serve::Process::new(
+        open,
+        lock,
+        admission,
+        process_log.clone(),
+        env.peer_uid,
+        challenge,
+        stop,
+    );
+    let local = LocalSet::new();
+    let log = match first {
+        Some(r) => local.block_on(&env.runtime, server.first(r))?,
+        None => process_log,
+    };
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
@@ -268,9 +288,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Ok(pair) => pair,
         Err(e) => {
             log.event(Event::PublishFailed);
-            if let Some(instance) = instance {
-                let _ = instance.worker.shutdown();
-            }
+            let _ = finish(server, local, env.runtime);
             return Err(StartFailure::from(e).into());
         }
     };
@@ -279,30 +297,12 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if let Err(error) = hooks.before_ready() {
         drop(listener);
         let _ = remove(meta.as_ref());
-        if let Some(instance) = instance {
-            let _ = instance.worker.shutdown();
-        }
+        let _ = finish(server, local, env.runtime);
         return Err(io_failure("before ready", error));
     }
-    let mut server = serve::Process {
-        open,
-        instances: first_path.zip(instance).into_iter().collect(),
-        _lock: lock,
-        process_log,
-        pools,
-        peer_uid: env.peer_uid,
-        challenge: {
-            #[cfg(feature = "testkit")]
-            let challenge = env.challenge;
-            #[cfg(not(feature = "testkit"))]
-            let challenge = super::os_challenge;
-            challenge
-        },
-        stop,
-    };
-    let served = LocalSet::new().block_on(&env.runtime, async {
+    let served = local.block_on(&env.runtime, async {
         log.event(Event::Ready);
-        log.memory(&server.open.config);
+        log.memory(server.config());
         pipe.send(PipeEvent::Ready);
         pipe.0.take();
         hooks.reached(Point::Ready);
@@ -312,16 +312,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if matches!(removed, Ok(true)) {
         hooks.reached(Point::SocketRemoved);
     }
-    let mut closed = Ok(());
-    for instance in server.instances.into_values() {
-        match instance.worker.shutdown() {
-            Ok(()) => instance
-                .log
-                .event(Event::Closed(start.elapsed().as_millis())),
-            Err(error) if closed.is_ok() => closed = Err(error),
-            Err(_) => (),
-        }
-    }
+    let closed = finish(server, local, env.runtime);
     hooks.reached(Point::Closed);
     closed?;
     removed?;

@@ -1,5 +1,5 @@
 use super::{
-    super::engine::{HostClock, Job},
+    super::engine::{HostClock, Route, Work},
     Request,
     link::{Answer, Snapshot, Task},
     review,
@@ -25,7 +25,7 @@ use tokio::sync::watch;
 pub(super) struct Mailbox {
     pub state: watch::Sender<Arc<Snapshot>>,
     pub rx: mpsc::Receiver<Task>,
-    pub engine: mpsc::Sender<Job>,
+    pub engine: Route,
 }
 
 impl Mailbox {
@@ -39,7 +39,7 @@ impl Mailbox {
     ) -> Option<Connection> {
         let (resume, decision) = mpsc::channel();
         self.engine
-            .send(Job::FolderIdle {
+            .send(Work::FolderIdle {
                 writer: Box::new(writer),
                 resume,
                 reader,
@@ -108,13 +108,13 @@ impl Worker {
         let _ = self
             .mailbox
             .engine
-            .send(Job::FolderReply(conn, ticket, Box::new(answer)));
+            .send(Work::FolderReply(conn, ticket, Box::new(answer)));
     }
 
     fn reply(&self, conn: u64, ticket: Ticket, result: Done<Reply<'static>>) {
         match result {
             Err(folder::Error::Store(e)) if !e.is_folder_error() => {
-                let _ = self.mailbox.engine.send(Job::FolderFailed(e));
+                let _ = self.mailbox.engine.send(Work::FolderFailed(e));
             }
             result => self.send(conn, ticket, result.map_err(super::describe)),
         }
@@ -182,7 +182,7 @@ impl Worker {
                 Ok(Some(task)) => (task, None),
                 Ok(None) => return,
                 Err(folder::Error::Store(e)) if !e.is_folder_error() => {
-                    let _ = self.mailbox.engine.send(Job::FolderFailed(e));
+                    let _ = self.mailbox.engine.send(Work::FolderFailed(e));
                     return;
                 }
                 Err(error) => {

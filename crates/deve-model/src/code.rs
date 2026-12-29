@@ -243,6 +243,7 @@ codes! {
         StoreLocked,
         DeviceLocked,
         DeviceBusy,
+        FolderStopping,
         OpenFailed,
         LocksUnsupported,
         PinMismatch,

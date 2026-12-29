@@ -682,6 +682,7 @@ serve_health planned
 serve_import planned
 serve_mcp planned
 serve_proxy planned
+serve_repositories required
 serve_settlement planned
 serve_start planned
 store_counter_stop required

@@ -1,9 +1,10 @@
-//! Single-store Unix host. The process entry owns the umask and panic hook.
+//! One Unix host for the repositories of a device. The process entry owns the umask and panic hook.
 mod answer;
 mod boot;
 mod engine;
 mod folder;
 mod instance;
+mod lease;
 pub mod log;
 mod missing;
 mod read;
@@ -15,7 +16,6 @@ pub(crate) mod size;
 mod stream;
 #[cfg(test)]
 mod suspects;
-#[cfg(test)]
 mod table;
 /// Peer attempts, host turns and disposable comparison storage.
 #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
@@ -115,7 +115,9 @@ pub struct Config {
     memory: Option<size::Allowance>,
     /// Enable idle shutdown.
     pub spawned: bool,
-    /// Continuous time without connections or work.
+    /// Time after the last lease. Capacity pressure can end it earlier.
+    pub grace: Duration,
+    /// Continuous time with no instances or connections.
     pub idle: Duration,
     /// Shared deadline for flushing replies and closing transports.
     pub drain: Duration,
@@ -147,6 +149,7 @@ impl Config {
             cache_bytes: Options::default().cache_bytes / 2,
             memory: None,
             spawned: false,
+            grace: Duration::from_secs(5),
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
         }
@@ -179,6 +182,9 @@ pub enum Point {
     Opening,
     StoreOpened,
     StoreClosed,
+    FolderStart,
+    FolderReply,
+    FolderEnded,
     EngineBuilt,
     BeforePublish,
     Published,
@@ -186,8 +192,10 @@ pub enum Point {
     Draining,
     SocketRemoved,
     Closed,
+    Grace,
     IdleArmed,
     IdleExpired,
+    Waiting,
     Reserved,
     Rejected,
     Queued,
@@ -206,6 +214,9 @@ pub enum Point {
 
 /// Called on the thread reaching each point.
 pub trait Hooks: Send + Sync {
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn instance_failed(&self, _error: StoreError) {}
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     fn folder_start(&self) {}

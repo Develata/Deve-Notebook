@@ -5,7 +5,7 @@
 
 ## Who does what
 
-One **folder thread** beside the engine thread of Phase 2. A host has one repository, a repository at most one folder.
+One **folder thread** beside the engine thread of an active repository. Each instance has at most one attached folder. The device process serves all of them.
 
 | Thread | Does | Never does |
 |---|---|---|
@@ -48,7 +48,7 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 | The same, or a failed `fsync`, at the swap or after it | This document. `P` has the new text, or **is missing** if it failed between two renames | The same, and that the file is missing | The same function. The first thing that is tried again |
 | What is to be written does not fit on the store's disk [with 256 MB to spare](3-publish.md#the-disk-it-costs) | Entering saves and names, keeping bytes, and, if the folder is on the same disk, publishes. The files stay as they are | `LowSpace` | By itself, when there is space |
 | Old files take 256 MB | New publishes | `OldFilesFull`, with the largest file and who has it open | When one goes. While a program holds them open there is no limit in time |
-| The store's disk is full | The host, as in Phase 2 (`StoreIo`) | – | Phase 2's rules. The folder is as after a kill |
+| The store's disk is full | The affected instance, as in Phase 2 (`StoreIo`) | – | Phase 2's rules. The folder is as after a kill |
 | The folder is gone, or another is in its place | Everything in the folder | `FolderHalted` | [3-names.md](3-names.md#a-file-is-gone) |
 | A whole page has a bad folder row or the set of tables is incomplete | The folder only | `FolderCorrupt` | Forget the damaged, detached binding by ID where possible |
 | A folder row has a newer encoding | The folder only | `FolderVersionUnsupported` | Open with a program that understands that row |
@@ -63,15 +63,15 @@ One **folder thread** beside the engine thread of Phase 2. A host has one reposi
 
 ## Start and stop
 
-- **At the start** the host answers clients as soon as the store is open. The folder thread takes the lock, checks the [number of the run](3-publish.md#one-host-in-the-folder), and scans. The scan also ends what was [open](3-publish.md#after-a-crash-or-a-failed-call). Until it is through, `status` says `scanning`.
+- **When the instance opens** the host answers clients as soon as the store is open. The folder thread takes the lock, checks the [number of the run](3-publish.md#one-host-in-the-folder), and scans. The scan also ends what was [open](3-publish.md#after-a-crash-or-a-failed-call). Until it is through, `status` says `scanning`.
 - **At the stop** (`SIGTERM`), in this order:
   1. The folder thread begins no new step.
   2. The engine drains as in Phase 2 (`2-p6.md`). An intake that is running is one of the jobs that it finishes, so the drain can take as long as the longest job.
-  3. The store is closed.
-  4. The process ends itself, at the latest 5 seconds after that, in whatever step the folder thread is. The rules of a crash hold.
+  3. Each writer closes its store.
+  4. After all stores close the process waits at most five seconds for the remaining folder threads together. The rules of a crash hold for any unfinished step.
 
-  **A call into a file system that does not answer can keep the system from ending the process.** The store is closed by then, but the lock on the folder is held until the process is gone. Another host answers `FolderInUse` and tries again.
-- **A spawned host with a folder does not stop after ten minutes without a client.** Otherwise a save in the editor would be entered only when the next `deve` command runs. After a reboot the first `deve` command starts it, until Phase 6 brings an app that does.
+  **An instance stopping on a storage failure** also stops its folder worker. A stuck worker keeps the folder lock. Once the store and caches are gone the place is free for another repository, but this path answers `FolderStopping` until the thread has ended. A different host trying to use the same folder gets `FolderInUse`.
+- **An attached folder keeps its instance open even without clients.** A queued folder request keeps its lease past a disconnect. A detached review holds its worker through the last block or the reader's disconnect. Only a spawned process with no instance and no connection ends after ten minutes. After a reboot the first request for this repository starts its folder again.
 
 ## Who signs
 

@@ -62,6 +62,132 @@ async fn text(peer: &mut Peer, prepared: &Prepared) -> String {
     read_text(peer, prepared.doc, At::Tip).await.0.string()
 }
 
+/// The same two sockets of B carry every receipt and every stream event,
+/// including during A's failure and while its store is closing.
+#[test]
+fn one_writer_stops_and_the_other_keeps_every_receipt() {
+    use deve_ledger::store::damage::{Damage, trace};
+    #[derive(Clone, Copy, Debug)]
+    enum Fault {
+        Page,
+        Commit,
+        View,
+        Full,
+    }
+    run(async {
+        for fault in [Fault::Page, Fault::Commit, Fault::View, Fault::Full] {
+            let a = Fixture::initialized();
+            let before = prepare(&a).await;
+            let saved = before.write(&a, "confirmed ");
+            let (id, digest) = request(&saved);
+            let head = {
+                let h = a.start();
+                committed(peer(&h).await.call(&saved).await.unwrap())
+            };
+            let mut b = Fixture::of_another_repository();
+            b.device = a.device.clone();
+            b.run = a.run.clone();
+            b.grant_in(b.open());
+            let watch = Watch::default();
+            let host = a.start_cold(|_, env| {
+                env.hooks = Arc::new(watch.clone());
+                env.engine_scope = Some(Box::new(move |run| match fault {
+                    Fault::Page => run(),
+                    Fault::Commit => deve_ledger::store::with_commit_failure(run),
+                    Fault::Full => {
+                        let (_, seen) = trace(&[(1, Damage::Full)], run);
+                        assert_eq!(seen.hits, 1);
+                    }
+                    Fault::View => with_view_update_fault(1, ViewUpdateFault::Io, run),
+                }));
+            });
+            let mut scene = Scene::new(&b, client_to(&b).await).await;
+            let mut stream = Follower::open(client_to(&b).await, scene.scope()).await;
+            let mut receipts = vec![];
+            let mut record = async |scene: &mut Scene<'_>, stream: &mut Follower| {
+                let call = scene.splices(&[(0, 0, "b")]);
+                scene.head = committed(scene.peer.call(&call).await.unwrap());
+                receipts.push((request(&call), scene.head));
+                stream.commit().await;
+                assert_eq!(stream.held.string(), "b".repeat(receipts.len()));
+            };
+            record(&mut scene, &mut stream).await;
+
+            let call = splice_call(&a, 201, before.doc, head, &[(0, 0, "uncertain ")]);
+            let restore = matches!(fault, Fault::Page).then(|| damage_receipt(&a, digest));
+            let held = watch.hold(Point::StoreClosed);
+            let fail = async {
+                if matches!(fault, Fault::Page) {
+                    let read = Call::RequestStatus(deve_model::wire::RequestStatus {
+                        request_id: id,
+                        digest,
+                    });
+                    fails(
+                        &host,
+                        &read,
+                        Error::StoreCorrupt(FatalDetail { outcome: None }),
+                        "StoreCorrupt",
+                    )
+                    .await;
+                } else {
+                    fails(&host, &call, Error::StoreIo(unknown()), "StoreIo").await;
+                }
+                watch.until(Point::StoreClosed, 1).await;
+            };
+            both(fail, record(&mut scene, &mut stream)).await;
+            record(&mut scene, &mut stream).await;
+            drop(held);
+            let reason = host.failed_instance();
+            match (fault, reason) {
+                (Fault::Page, StoreError::StoreCorrupt("changed ledger block")) => {
+                    restore.unwrap()()
+                }
+                (Fault::Commit, StoreError::Commit(_)) | (Fault::View, StoreError::Io(_)) => (),
+                (Fault::Full, StoreError::Io(e)) if e.kind() == std::io::ErrorKind::StorageFull => {
+                }
+                (_, cause) => panic!("{fault:?} got {cause:?}"),
+            }
+            let (mut back, ()) = both(peer(&host), record(&mut scene, &mut stream)).await;
+            assert_eq!(committed(back.call(&saved).await.unwrap()), head);
+            let durable = matches!(fault, Fault::View);
+            let (uncertain, hash) = request(&call);
+            let state = lookup(&mut back, uncertain, hash).await;
+            if durable {
+                assert!(matches!(state, StatusOutcome::Receipt(_)));
+            } else {
+                assert_eq!(state, StatusOutcome::Unknown);
+            }
+            assert_eq!(
+                text(&mut back, &before).await,
+                if durable {
+                    "uncertain confirmed base"
+                } else {
+                    "confirmed base"
+                }
+            );
+            assert_eq!(scene.read(At::Tip).await.0, stream.held);
+            for &((id, digest), op) in &receipts {
+                let StatusOutcome::Receipt(r) = lookup(&mut scene.peer, id, digest).await else {
+                    panic!("B lost its receipt after {fault:?}")
+                };
+                assert_eq!(r.ops[0].op, op);
+            }
+            let doc = scene.doc;
+            let expected = stream.held;
+            drop((back, scene, stream.peer, host));
+            let next = b.start();
+            let mut checked = peer(&next).await;
+            assert_eq!(read_text(&mut checked, doc, At::Tip).await.0, expected);
+            for ((id, digest), op) in receipts {
+                let StatusOutcome::Receipt(r) = lookup(&mut checked, id, digest).await else {
+                    panic!("B lost a receipt on restart")
+                };
+                assert_eq!(r.ops[0].op, op);
+            }
+        }
+    });
+}
+
 #[test]
 fn ipc_commit_error_no_receipt() {
     run(async {

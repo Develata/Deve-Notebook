@@ -1,7 +1,7 @@
 //! One FIFO. Keep enough stacks for two independent lanes per follower.
 //! Unsent results drop on the worker. Store errors must survive cancellation.
 use super::places::Follower;
-use crate::host::engine::{Job, Queue};
+use crate::host::engine::{Queue, Work as Task};
 use deve_core::sync::Error;
 use deve_model::wire::sync::Abort;
 use std::{
@@ -108,11 +108,11 @@ impl Comparison {
         owner: &Arc<Follower>,
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Abort> {
-        let fatal = queue.failure_sender();
+        let fatal = queue.route();
         let rx = self.dispatch(owner, move || {
             work().map_err(|e| match e {
                 Error::Store(e) => {
-                    let _ = fatal.send(Job::StoreFailed(e));
+                    let _ = fatal.send(Task::StoreFailed(e));
                     Abort::Store
                 }
                 Error::Limit => Abort::Limit,

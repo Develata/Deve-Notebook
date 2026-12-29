@@ -56,11 +56,63 @@ impl<K: Ord + Clone, W> Table<K, W> {
         });
     }
 
+    /// A named start, before there can be any waiters.
+    pub fn first(&mut self, key: K) {
+        assert!(self.is_empty());
+        self.rows.insert(key, State::Opening);
+    }
+
+    /// The opening itself and background work also have a lease.
+    pub fn acquire(&mut self, key: &K) {
+        let Some(State::Open { leases, .. }) = self.rows.get_mut(key) else {
+            unreachable!("issuing a lease outside an open instance")
+        };
+        *leases += 1;
+    }
+
+    /// A fatal store has already stopped. Its clients must drain before
+    /// the writer can finish. They cannot delay a later opening by sending
+    /// a return for the old instance.
+    pub fn failed(&mut self, key: &K) {
+        let state = self.rows.get_mut(key).expect("running instance");
+        assert!(matches!(state, State::Open { .. }));
+        *state = State::Closing;
+    }
+
     pub fn waiting(&self, key: &K) -> impl Iterator<Item = &W> {
         self.line
             .iter()
             .filter(move |w| &w.key == key)
             .map(|w| &w.request)
+    }
+
+    pub fn len(&self) -> usize {
+        self.line.len()
+    }
+
+    /// The shared attempt answered some of its callers. A different
+    /// attempt (e.g. create after open) rejoins in original FIFO order,
+    /// without charging the time spent opening to its capacity deadline.
+    pub fn refused(
+        &mut self,
+        key: &K,
+        until: Instant,
+        mut matches: impl FnMut(&W) -> bool,
+    ) -> Vec<W> {
+        self.ended(key);
+        let (mut taken, mut left) = (Vec::new(), VecDeque::new());
+        for mut w in self.line.drain(..) {
+            if &w.key == key {
+                if matches(&w.request) {
+                    taken.push(w.request);
+                    continue;
+                }
+                w.until = until;
+            }
+            left.push_back(w);
+        }
+        self.line = left;
+        taken
     }
 
     pub fn retain(&mut self, mut keep: impl FnMut(&K, &mut W) -> bool) {
@@ -76,7 +128,7 @@ impl<K: Ord + Clone, W> Table<K, W> {
         };
     }
 
-    pub fn release(&mut self, key: &K, now: Instant) {
+    pub fn release(&mut self, key: &K, now: Instant) -> bool {
         let Some(State::Open { leases, since }) = self.rows.get_mut(key) else {
             unreachable!("a lease bars closing")
         };
@@ -84,6 +136,7 @@ impl<K: Ord + Clone, W> Table<K, W> {
         if *leases == 0 {
             *since = now;
         }
+        *leases == 0
     }
 
     pub fn stuck(&mut self, key: &K) {

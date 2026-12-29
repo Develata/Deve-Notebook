@@ -698,14 +698,21 @@ fn idle_deadline_and_listener() {
     }
     let (_dir, mut cfg) = fixture();
     let manual = Running::start(&cfg, paused(), &[]);
-    manual.until(Point::Ready);
+    manual.until(Point::Grace);
     advance(&manual, 1_200_000);
+    manual.until(Point::StoreClosed);
+    reopen(&cfg, false);
     let (client, _) = frames(&cfg);
     drop(client);
     manual.finish();
 
     cfg.spawned = true;
     let run = Running::start(&cfg, paused(), &[Point::IdleExpired]);
+    run.until(Point::Grace);
+    advance(&run, 4_999);
+    assert!(matches!(open(&cfg), Err(StoreError::StoreLocked)));
+    advance(&run, 1);
+    run.until(Point::StoreClosed);
     let start = run.until(Point::IdleArmed).time;
     advance(&run, 599_999);
     assert!(!run.thread.is_finished());
@@ -732,6 +739,8 @@ fn client_and_engine_reset_idle() {
     cfg.spawned = true;
     cfg.limits.wire.read_deadline_ms = 2_000_000;
     let run = Running::start(&cfg, paused(), &[Point::Status]);
+    run.until(Point::Grace);
+    advance(&run, 5000);
     run.until(Point::IdleArmed);
     advance(&run, 599_000);
     let (mut client, _) = frames(&cfg);
@@ -747,6 +756,8 @@ fn client_and_engine_reset_idle() {
             .any(|hit| matches!(hit.point, Point::IdleArmed | Point::Draining))
     );
     drop(held);
+    run.until(Point::Grace);
+    advance(&run, 5_000);
     let rearmed = run.until(Point::IdleArmed).time;
     advance(&run, 599_999);
     assert!(run.events.try_recv().is_err());

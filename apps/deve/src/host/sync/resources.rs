@@ -6,7 +6,7 @@ use super::{
     scratch::{Files, Mounts},
     session::{Binding, Progress, Retry, Session},
 };
-use crate::host::{Config, engine::Worker};
+use crate::host::{Config, engine::Queue};
 use deve_core::sync::MemoryShare;
 use deve_ledger::store::{Pending, Reader, Store};
 use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
@@ -146,7 +146,7 @@ impl Prepared {
 impl Resources {
     pub(super) fn session(
         &self,
-        worker: &Worker,
+        queue: &Queue,
         binding: Binding,
         local: EndPoint,
         retry: Rc<Retry>,
@@ -166,9 +166,9 @@ impl Resources {
             comparison: self.pools.comparison.clone(),
             binding,
             local,
-            queue: worker.queue.clone(),
-            tip: worker.tip.clone(),
-            opening: worker.hello.clone(),
+            queue: queue.clone(),
+            tip: queue.tip.clone(),
+            opening: queue.hello.clone(),
             reader: self.reader.clone(),
             follower,
             #[cfg(test)]

@@ -117,7 +117,7 @@ notes/                 the folder
 
 Two stores can name the same folder: one is a restored copy of the other, and both have its folder ID. The lock of the store does not stop that.
 
-- **The lock.** The host holds an exclusive lock on `.deve/lock` from before it looks at anything until it ends. A second one answers `FolderInUse`.
+- **The lock.** The folder worker holds an exclusive lock on `.deve/lock` from before it looks at anything until it leaves the folder. A second one answers `FolderInUse`.
 - **Where the host can see that a lock does not hold, the folder is refused.** That is so in a folder that a Mac shares into a container: each side got the lock while the other held it (observed). The Mac cannot see that. But in the container a second handle got the lock on a file just made, in 20 of 20 trials, and never on the container's own file systems. So the host in the container is refused, and one on the Mac works.
 - **The number of the run** shows afterwards that another store has worked here, or that something was put back. At each start, in this order:
   1. The host reads `.deve/run`. If it is missing, cannot be read, or has a number that the `folder` row does not have, the folder is **halted** (`FolderRestored`).

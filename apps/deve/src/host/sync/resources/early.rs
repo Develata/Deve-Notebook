@@ -14,7 +14,7 @@ use crate::{
         DeviceKey, KeyStore,
         sync::{Channel, Statement},
     },
-    host::engine::Worker,
+    host::engine::Queue,
 };
 use deve_model::{
     OpId, SignerKey,
@@ -47,7 +47,7 @@ struct Proof<'a, S> {
     listener: bool,
     auth: &'a Arc<Authority>,
     socket: Socket<S>,
-    worker: &'a Worker,
+    queue: &'a Queue,
     place: Arc<Follower>,
     peer: Option<SignerKey>,
     shown: Shown,
@@ -63,7 +63,7 @@ impl Drop for Cancel {
 impl Resources {
     pub(in crate::host) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
-        worker: &Worker,
+        queue: Queue,
         io: S,
         contact: Contact<'_>,
         retry: Rc<Retry>,
@@ -96,7 +96,7 @@ impl Resources {
             trace: contact.trace,
             #[cfg(test)]
             listener,
-            worker,
+            queue: &queue,
             auth,
             place,
             socket,
@@ -169,7 +169,7 @@ impl Resources {
             .ok_or(Abort::Busy)
             .and_then(|follower| {
                 auth.attach(&follower.attempt, peer)?;
-                self.session(worker, Binding(binding), local, retry, report, follower)
+                self.session(&queue, Binding(binding), local, retry, report, follower)
             });
         if matches!(session, Err(Abort::Busy)) {
             if auth.inspect(|r, t| r.verdict(auth.me, peer, t) == Verdict::Yes) {
@@ -185,16 +185,16 @@ impl Resources {
             return Err(Abort::Busy);
         };
         drop(guard);
+        let socket = p.socket;
         drop(p.place);
-        session?.connected(p.socket, &last).await
+        drop(queue);
+        session?.connected(socket, &last).await
     }
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
     fn failed(&self, e: deve_ledger::store::StoreError) -> Abort {
-        self.worker
-            .queue
-            .send(crate::host::engine::Job::StoreFailed(e));
+        self.queue.send(crate::host::engine::Work::StoreFailed(e));
         Abort::Store
     }
     async fn write(

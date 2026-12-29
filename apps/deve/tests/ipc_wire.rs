@@ -1639,7 +1639,7 @@ async fn overflow() {
     let cause = ErrorCode::CounterOverflow;
     assert_error(&text, Error::StoreStopped(StopCause { cause }));
     b.closed(1011, "CounterOverflow").await;
-    assert!(host.exit().is_err());
+    let _ = host.failed_instance();
 }
 
 async fn corrupt() {
@@ -1652,7 +1652,7 @@ async fn corrupt() {
     let fatal = Error::StoreCorrupt(FatalDetail { outcome: None });
     assert_error(&c.answer(&id).await, fatal);
     c.closed(1011, "StoreCorrupt").await;
-    assert!(host.exit().is_err());
+    let _ = host.failed_instance();
 }
 
 async fn io_failure() {
@@ -1676,7 +1676,7 @@ async fn io_failure() {
     let fatal = Error::StoreIo(FatalDetail { outcome: None });
     assert_error(&c.answer(&id).await, fatal);
     c.closed(1011, "StoreIo").await;
-    assert!(host.exit().is_err());
+    let _ = host.failed_instance();
 }
 
 // ---- The signed tables ----

@@ -1661,7 +1661,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 
 ### Codes that never cross this wire
 
-`RecoveredPending`, `JournalCorrupt`, `JournalInstanceMismatch`, `JournalKeyUnavailable`, `NeedsConfirmation`, `NotAbandonable`, `RevocationTooLarge`, the codes of P4's key files except the two signer codes above, and P4b's identity refusals except `InitLedgerNotEmpty` are the CLI's own. The codes of a host's start go through the pipe, below.
+`RecoveredPending`, `JournalCorrupt`, `JournalInstanceMismatch`, `JournalKeyUnavailable`, `NeedsConfirmation`, `NotAbandonable`, `RevocationTooLarge`, the codes of P4's key files except the two signer codes above, and P4b's identity refusals except `InitLedgerNotEmpty` are the CLI's own. The pipe reports device startup failures. After upgrade a failed store opening is an `OpenFailed` answer to `hello` with the same `StartFailure` detail.
 
 ## Around the messages
 
@@ -1671,11 +1671,11 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 |---|---|---|
 | 1008 | `InvalidCallId`, `DuplicateCallId`, `IncompatibleClient`, `BadSessionProof` | As in "Errors", after the error if there is one |
 | 1009 | `MessageTooLarge` | After the error, if it can still be sent |
-| 1011 | `StoreCorrupt`, `StoreIo`, `CounterOverflow` | The fatal sequence |
-| 1001 | empty | A clean stop: a signal or the idle exit |
+| 1011 | `OpenFailed`, `StoreCorrupt`, `StoreIo`, `CounterOverflow` | A refused opening or the fatal sequence of this instance |
+| 1001 | empty | A clean stop on a signal. An idle instance has no connections to close |
 
 - **A connection ends** with zero or more answers, then at most one Close. Any of them can be lost at a deadline.
-- **At a fatal stop** (P6, "Failures"), the call whose job failed gets the cause as its error, with `outcome: "unknown"` if it was a settling call. Each call still queued gets `StoreStopped`: it was not tried. A call the host had not read when the failure reached its connection gets no answer, a `hello` among them, as at a clean stop (D121 (2)). Then comes the Close with the cause's code, also on a connection that had no call. A connection whose Close for a clean stop the host had already decided when the store failed is closed with 1001: a Close has the reason that was true when the host issued it (D121 (2)).
+- **At an instance's fatal stop** (P6, "Failures"), the call whose job failed gets the cause as its error, with `outcome: "unknown"` if it was a settling call. Each call still queued gets `StoreStopped`: it was not tried. A call the host had not read when the failure reached its connection gets no answer, a `hello` among them, as at a clean stop (D121 (2)). Then comes the Close with the cause's code, also on an attached connection that had no call. A connection whose Close for a clean stop the host had already decided when the store failed is closed with 1001: a Close has the reason that was true when the host issued it (D121 (2)).
 - **At a clean stop,** the host settles the writes the engine has queued and sends what is ready. A call it has not read gets no answer, and a `hello` that arrives once the stop has begun may get none.
 - **After either, an unanswered write is open.** It can be committed, rejected, waiting or unknown, and the Close does not tell. The client keeps its journal and follows P6's recovery: it connects again, binds the original key, asks `request.status`, and resends the original bytes on `unknown` or `waiting`. A stream resumes from the last installed cursor.
 - **The read, write and handshake deadlines** drop the connection with no Close frame.
@@ -1740,11 +1740,11 @@ The CLI prints the path, the reason and the remedy. For `TooLong` it adds the pa
 
 | Start code | Detail |
 |---|---|
-| `DeviceLocked`, `DeviceBusy`, `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
+| `DeviceLocked`, `DeviceBusy`, `FolderStopping`, `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
 | `SchemaUnsupported` | `found` |
 | `EndpointRefused` | `path`, `reason`, and `errno` for `Io` |
 
-A losing child reports `DeviceLocked` and its client keeps polling. `StoreLocked` is an exclusive store refusal. `DeviceBusy` is a capacity refusal. `HostStartTimeout` and `HostDied` are the CLI's own reports.
+A losing child reports `DeviceLocked` and its client keeps polling. `StoreLocked` is an exclusive store refusal. `DeviceBusy` is a capacity refusal. `FolderStopping` means the preceding instance has closed its store and its folder thread has yet to return. `HostStartTimeout` and `HostDied` are the CLI's own reports.
 
 ## Tokens
 

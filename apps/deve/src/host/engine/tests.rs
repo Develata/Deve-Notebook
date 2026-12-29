@@ -27,6 +27,24 @@ use tokio::{
     task::LocalSet,
 };
 
+// A standalone worker has one baseline lease, replacing the process that
+// normally receives the last release. No registration bookkeeping.
+impl Queue {
+    fn idle(&self) -> bool {
+        self.lease.alone()
+    }
+
+    async fn wait_idle(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !self.idle() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("writer kept an outstanding lease");
+    }
+}
+
 fn run(f: impl Future<Output = ()>) {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_time()
@@ -199,7 +217,7 @@ impl Db {
             .unwrap()
             .reserve()
             .unwrap();
-        worker.queue.send(Job::Register {
+        worker.queue.send(Work::Register {
             conn,
             tx,
             guard: reservation.codec_guard(),
@@ -218,7 +236,7 @@ impl Db {
             .unwrap();
         let queue = worker.queue.clone();
         let opening = Some(tx.clone());
-        queue.send(Job::Register {
+        queue.send(Work::Register {
             conn,
             tx,
             guard: reservation.codec_guard(),
@@ -228,7 +246,7 @@ impl Db {
             queue,
             closed: false,
             binding: worker.binding,
-            hello: worker.hello.clone(),
+            hello: worker.queue.hello.clone(),
             opening,
         };
         let driver = tokio::task::spawn_local(server::serve(
@@ -533,16 +551,18 @@ fn arrival_refusals_leave_no_claim_or_record() {
 fn arrival_order_before_lookup() {
     let db = Db::new();
     let (tx, rx) = mpsc::channel();
-    let queue = Queue {
-        tx,
-        repo: db.context.repo,
-        activity: Arc::default(),
-        draining: Rc::default(),
-        hooks: Arc::new(()),
-    };
-    let (tx, mut inbox) = server::channel();
     let opened = db.engine(db.store()).open_session(db.context.host_key);
     let (_publish, published) = watch::channel(Ok(opened.unwrap()));
+    let queue = Rc::new(Port {
+        tx,
+        repo: db.context.repo,
+        draining: Cell::default(),
+        hooks: Arc::new(()),
+        tip: watch::channel(0).1,
+        hello: published.clone(),
+    })
+    .attach(Lease::isolated());
+    let (tx, mut inbox) = server::channel();
     let host = Connection {
         conn: 1,
         queue,
@@ -563,9 +583,12 @@ fn arrival_order_before_lookup() {
     let send = |session: &mut server::Session<Connection>, call: Call<'_>| {
         let text = Outgoing::Call("1", &call).to_json();
         session.receive(0, server::Input::Text(&text)).unwrap();
-        rx.try_recv().unwrap()
+        let Mail::Run(job) = rx.try_recv().unwrap() else {
+            unreachable!()
+        };
+        job.work
     };
-    assert!(matches!(send(&mut session, hello()), Job::Open(..)));
+    assert!(matches!(send(&mut session, hello()), Work::Open(..)));
     let Some(Completion::Opened(ticket, author)) = inbox.try_recv() else {
         panic!("hello is answered without the engine")
     };
@@ -589,13 +612,19 @@ fn arrival_order_before_lookup() {
         ),
     ] {
         entry.digest = digest;
-        let Job::Refuse(_, t, error) = send(&mut session, Call::EntrySubmit(entry.clone())) else {
+        let Work::Refuse(_, t, error) = send(&mut session, Call::EntrySubmit(entry.clone())) else {
             panic!("a refusal must precede every lookup")
         };
         assert_eq!(error, expected);
         assert!(session.reply(t.answer(Err(&error)).ok().unwrap()).is_ok());
         session.take_reply().unwrap();
-        assert!(matches!(rx.try_recv(), Ok(Job::ReplyFree(_))));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(Mail::Run(Job {
+                work: Work::ReplyFree(_),
+                ..
+            }))
+        ));
     }
 }
 
@@ -880,17 +909,26 @@ fn queued_write_survives_disconnect_and_drain() {
         let (started, running) = oneshot::channel();
         let (release, gate) = mpsc::channel();
         let block = Mutex::new(Some((started, gate)));
+        // Give the second connection its own lease. At its settlement
+        // the driver and its Closed job are both gone. The write alone
+        // must keep that lease alive.
+        let (tx, mut returns) = tokio::sync::mpsc::unbounded_channel();
+        let second_lease = Lease::new(Arc::from(db.dir.path()), tx.clone());
+        let (counts, seen) = mpsc::channel();
         let clock = Arc::new(move || {
             if let Some((started, gate)) = block.lock().unwrap().take() {
                 started.send(()).unwrap();
                 gate.recv_timeout(Duration::from_secs(10)).unwrap();
             }
+            counts.send(tx.strong_count()).unwrap();
             Some(2)
         });
         let (events, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let worker = db.start(db.engine(db.store()), clock, Arc::new(Events(events)));
+        let mut worker = db.start(db.engine(db.store()), clock, Arc::new(Events(events)));
         let mut first = db.connect(&worker, 1).await;
+        let usual = std::mem::replace(&mut worker.queue.lease, second_lease);
         let mut second = db.connect(&worker, 2).await;
+        worker.queue.lease = usual;
         let genesis = db.grant(1, Frontier::root());
         let entry = db.entry(2, &db.grant(2, [op_id(&genesis)].into()));
         let request = RequestKey {
@@ -911,7 +949,8 @@ fn queued_write_survives_disconnect_and_drain() {
         });
         assert_eq!(rx.recv().await, Some(Point::Queued));
         let (done, drained) = oneshot::channel();
-        worker.queue.send(Job::Drain(done));
+        worker.port.drain(done);
+        assert_eq!(rx.recv().await, Some(Point::Draining));
         abort.abort();
         assert_eq!(rx.recv().await, Some(Point::Disconnected));
         assert!(!worker.queue.idle());
@@ -919,7 +958,13 @@ fn queued_write_survives_disconnect_and_drain() {
         first.await.unwrap();
         pending.await.unwrap();
         drained.await.unwrap();
-        assert!(worker.queue.idle());
+        assert_eq!(returns.recv().await.as_deref(), Some(db.dir.path()));
+        worker.queue.wait_idle().await;
+        let counts = seen.try_iter().collect::<Vec<_>>();
+        assert!(
+            counts.len() >= 2 && counts.iter().all(|&n| n == 2),
+            "{counts:?}"
+        );
         worker.shutdown().unwrap();
         let store = db.store();
         assert!(store.reader().initialized().unwrap());
@@ -992,7 +1037,7 @@ fn fatal_write_has_unknown_outcome_and_stops_the_queue() {
         b.say("s", &Call::RepoStatus(Empty {})).await;
         let mut after = db.register(&worker, 5);
         let (done, drained) = oneshot::channel();
-        worker.queue.send(Job::Drain(done));
+        worker.port.drain(done);
         // Each hears its Close next: neither was answered.
         b.closed_for(ErrorCode::StoreIo).await;
         late.closed_for(ErrorCode::StoreIo).await;
@@ -1012,8 +1057,8 @@ fn fatal_write_has_unknown_outcome_and_stops_the_queue() {
             let told = told(inbox);
             assert!(matches!(told[..], [Halt(CAUSE), Halt(None), Close(CAUSE)]));
         }
-        worker.queue.send(Job::Closed(3));
-        worker.queue.send(Job::Closed(5));
+        worker.queue.send(Work::Closed(3));
+        worker.queue.send(Work::Closed(5));
         late.disconnect().await;
         a.disconnect().await;
         b.disconnect().await;
@@ -1167,7 +1212,7 @@ fn a_greeting_that_tells_of_the_failure_comes_behind_the_cause() {
             .unwrap()
             .reserve()
             .unwrap();
-        worker.queue.send(Job::Register {
+        worker.queue.send(Work::Register {
             conn: 9,
             tx: tx.clone(),
             guard: reservation.codec_guard(),
@@ -1178,7 +1223,7 @@ fn a_greeting_that_tells_of_the_failure_comes_behind_the_cause() {
             // Its end is said below.
             closed: true,
             binding: worker.binding,
-            hello: worker.hello.clone(),
+            hello: worker.queue.hello.clone(),
             opening: Some(tx),
         };
         let mut session = server::Session::new(reservation, db.context.clone(), host).unwrap();
@@ -1194,8 +1239,8 @@ fn a_greeting_that_tells_of_the_failure_comes_behind_the_cause() {
             [Halt(Some(ErrorCode::StoreIo)), Answer(_)]
         ));
         drop(session);
-        worker.queue.send(Job::Closed(8));
-        worker.queue.send(Job::Closed(9));
+        worker.queue.send(Work::Closed(8));
+        worker.queue.send(Work::Closed(9));
         a.disconnect().await;
         worker.queue.wait_idle().await;
         assert!(worker.shutdown().is_err());
@@ -1236,12 +1281,12 @@ fn a_connection_greeted_before_its_registration_is_answered_only_at_hello() {
         let answer = b.answer("h").await;
         assert_eq!(answer["error"]["message"], "StoreStopped", "{answer}");
         let (done, drained) = oneshot::channel();
-        worker.queue.send(Job::Drain(done));
+        worker.port.drain(done);
         // The next frame is the Close: the later call has no answer.
         b.closed_for(ErrorCode::StoreIo).await;
         a.disconnect().await;
         b.disconnect().await;
-        worker.queue.send(Job::Closed(8));
+        worker.queue.send(Work::Closed(8));
         drained.await.unwrap();
         worker.queue.wait_idle().await;
         assert!(worker.shutdown().is_err());
@@ -1272,7 +1317,7 @@ fn a_drain_closes_behind_the_answer_of_every_write_it_found() {
         b.say("w", &second).await;
         assert_eq!(rx.recv().await, Some(Point::Queued));
         let (done, drained) = oneshot::channel();
-        worker.queue.send(Job::Drain(done));
+        worker.port.drain(done);
         release.send(()).unwrap();
         for peer in [&mut a, &mut b] {
             let answer = peer.answer("w").await;

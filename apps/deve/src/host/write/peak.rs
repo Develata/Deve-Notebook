@@ -11,7 +11,7 @@ use deve_model::{
 };
 use deve_protocol::{limits::DECODE_PEAK_BYTES, server::Input};
 
-pub(super) fn capture(call: &Call<'_>) -> Job {
+pub(super) fn capture(call: &Call<'_>) -> Work {
     let mut session = ready(Default::default());
     let text = Outgoing::Call("1", call).to_json();
     session.receive(1, Input::Text(&text)).unwrap();
@@ -46,7 +46,7 @@ fn empty_frames_decode_peak() {
     let (_, used) = allocations(|| session.receive(1, Input::Text(&text)).unwrap());
     let peak = used.peak;
     let live = usize::try_from(used.net).unwrap();
-    let Some(Job::Write {
+    let Some(Work::Write {
         source: Source::Bytes(bytes),
         ..
     }) = &session.host_mut().job
@@ -124,7 +124,7 @@ fn command_decode_peak() {
         let mut session = ready(Default::default());
         let (_, used) = allocations(|| session.receive(1, Input::Text(text)).unwrap());
         let peak = used.peak;
-        let Some(Job::Write {
+        let Some(Work::Write {
             source: Source::Bytes(bytes),
             ..
         }) = &session.host_mut().job

@@ -77,6 +77,30 @@ pub fn run_within(limit: Duration, test: impl Future<Output = ()>) {
     );
 }
 
+// The writer runs on an OS thread. Keep paused time from skipping to the
+// next deadline merely because the I/O thread is waiting for it.
+pub fn pause(env: &mut Env) -> tokio::runtime::Handle {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    std::mem::replace(&mut env.runtime, runtime).shutdown_background();
+    env.runtime.handle().clone()
+}
+
+pub async fn advance(handle: &tokio::runtime::Handle, ms: u64) {
+    handle
+        .spawn(tokio::time::advance(Duration::from_millis(ms)))
+        .await
+        .unwrap();
+}
+
 impl Fixture {
     /// Snapshot only a closed ledger. Restore both files in place to keep
     /// the same store identity in rollback and cursor tests.
@@ -199,7 +223,8 @@ impl Fixture {
         let (stop, rx) = oneshot::channel();
         env.stop = Stop::Channel(rx);
         let (tx, ready) = mpsc::channel();
-        env.hooks = Arc::new(Ready(tx, env.hooks));
+        let (report, failures) = mpsc::channel();
+        env.hooks = Arc::new(Ready(tx, env.hooks, report));
         let limits = config.limits.clone();
         if cold {
             env.opening_scope = Some(Box::new(|open| store::damage::trace(&[], open).0));
@@ -210,14 +235,27 @@ impl Fixture {
             limits,
             stop: Some(stop),
             worker: Some(worker),
+            failures,
         };
         ready.recv_timeout(wait).expect("host readiness");
         host
     }
 }
 
-struct Ready(mpsc::Sender<()>, Arc<dyn Hooks>);
+struct Ready(
+    mpsc::Sender<()>,
+    Arc<dyn Hooks>,
+    mpsc::Sender<store::StoreError>,
+);
 impl Hooks for Ready {
+    fn instance_failed(&self, error: store::StoreError) {
+        let _ = self.2.send(error);
+    }
+
+    fn folder_start(&self) {
+        self.1.folder_start()
+    }
+
     fn reached(&self, point: Point) {
         if point == Point::Ready {
             let _ = self.0.send(());
@@ -234,18 +272,21 @@ pub struct Host<'a> {
     pub fixture: &'a Fixture,
     pub limits: HostLimits,
     stop: Option<oneshot::Sender<()>>,
+    failures: mpsc::Receiver<store::StoreError>,
     worker: Option<thread::JoinHandle<Result<(), host::RunError>>>,
 }
 
 impl Host<'_> {
-    /// Waits for a host that stops by itself, and gives what `host::run` did.
-    pub fn exit(mut self) -> Result<(), host::RunError> {
-        let end = std::time::Instant::now() + super::WAIT;
-        while !self.worker.as_ref().expect("a host").is_finished() {
-            assert!(std::time::Instant::now() < end, "the host did not exit");
-            thread::sleep(Duration::from_millis(10));
-        }
-        self.worker.take().unwrap().join().unwrap()
+    /// The writer has closed and reported its first cause. The device is
+    /// still listening and will serve the next hello.
+    pub fn failed_instance(&self) -> store::StoreError {
+        let cause = self
+            .failures
+            .recv_timeout(super::WAIT)
+            .expect("instance failure");
+        assert!(!self.worker.as_ref().unwrap().is_finished());
+        assert!(self.fixture.socket().exists());
+        cause
     }
 }
 
@@ -401,7 +442,10 @@ impl Host<'_> {
     }
 
     pub async fn client(&self) -> (Client<UnixStream>, HelloResult) {
-        let f = self.fixture;
+        self.client_for(self.fixture).await
+    }
+
+    pub async fn client_for(&self, f: &Fixture) -> (Client<UnixStream>, HelloResult) {
         let mut c = Client::connect(self.stream().await, &self.limits, f.repo, f.instance())
             .await
             .unwrap();

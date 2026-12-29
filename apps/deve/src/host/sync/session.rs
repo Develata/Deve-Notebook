@@ -137,7 +137,7 @@ impl Session {
     fn failure(&self, e: Error) -> Abort {
         match e {
             Error::Store(e) => {
-                self.queue.send(crate::host::engine::Job::StoreFailed(e));
+                self.queue.send(crate::host::engine::Work::StoreFailed(e));
                 Abort::Store
             }
             Error::Limit => Abort::Limit,

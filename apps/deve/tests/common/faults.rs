@@ -6,13 +6,36 @@ use super::{
     reads::Peer,
     streams::{Follower, HeldText, Scene, splice_call},
 };
-use deve_app::host::RunError;
 use deve_ledger::store::{
     CrashCut, CrashEvent, RequestStatus, SettlementFault, StoreError, codec::RequestKey,
     with_commit_failure, with_crash_observer,
 };
 use deve_model::{NodeId, OpId, wire::*};
 use redb::ReadableTable;
+
+/// Flip one bit of every occurrence of a stored request digest, without
+/// a redb transaction. Only undo this bit, never restore a whole snapshot
+/// that could hide a spurious commit.
+pub fn damage_receipt(f: &Fixture, digest: Digest) -> impl FnOnce() + use<> {
+    use std::{fs, os::unix::fs::FileExt};
+    let ledger = f.store.join("ledger.redb");
+    let bytes = fs::read(&ledger).unwrap();
+    let offsets: Vec<_> = bytes
+        .windows(digest.len())
+        .enumerate()
+        .filter_map(|(i, b)| (b == digest).then_some(i as u64))
+        .collect();
+    assert!(!offsets.is_empty());
+    let set = move |byte| {
+        let file = fs::File::options().write(true).open(&ledger).unwrap();
+        for offset in &offsets {
+            file.write_all_at(&[byte], *offset).unwrap();
+        }
+        file.sync_all().unwrap();
+    };
+    set(digest[0] ^ 1);
+    move || set(digest[0])
+}
 
 /// A store with one document that holds `base`, and what a subscriber had
 /// installed of it before a fault.
@@ -140,12 +163,9 @@ pub fn observe(cut: Cut, reached: impl Fn() + 'static, run: &mut dyn FnMut()) {
     with_crash_observer(observer, false, run)
 }
 
-/// The error the store stopped a host with that stopped by itself.
+/// Obtain the first cause before stopping the still-live host.
 pub fn stopped_by(host: Host<'_>) -> StoreError {
-    match host.exit() {
-        Err(RunError::Store(error)) => error,
-        other => panic!("the store stops the host: {other:?}"),
-    }
+    host.failed_instance()
 }
 
 /// What the store keeps of the write, once no host holds it.

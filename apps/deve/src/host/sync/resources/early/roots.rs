@@ -241,8 +241,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             let runtime = tokio::runtime::Handle::current();
             let peer = self.peer.ok_or(Abort::Protocol)?;
             let shown = self.shown.clone();
-            self.worker
-                .queue
+            self.queue
                 .visit(&self.place.attempt, false, move |engine| {
                     let _ticket = ticket;
                     let expired = {

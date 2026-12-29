@@ -2,8 +2,10 @@
 //! thread receives only the handles needed to attach connections.
 use super::{
     Config, Hooks, Point, Repository, RunError,
+    answer::Connection,
     boot::{io_failure, store_failure},
-    engine::{HostClock, Ready, Services, Worker, Writer},
+    engine::{Closed, HostClock, Ready, Services, Work, Worker, Writer},
+    lease::{Key, Lease},
     log::{Event, Log, OWNER},
 };
 use crate::device::{DeviceKey, KeyStore};
@@ -11,9 +13,9 @@ use deve_core::Engine;
 use deve_ledger::store::{Options, Store, StoreError};
 use deve_local::endpoint::{CheckedDirectory, InstanceName, Refusal};
 use deve_model::wire::{Bytes, Bytes32, StartFailure};
-use deve_protocol::server::Context;
-use std::{os::unix::ffi::OsStrExt, sync::Arc, thread, time::Instant};
-use tokio::sync::oneshot;
+use deve_protocol::server::{self, Context, Reservation};
+use std::{os::unix::ffi::OsStrExt, sync::Arc, time::Instant};
+use tokio::{net::UnixStream, sync::oneshot, task::JoinSet};
 
 /// Identity of one opening, without any reference back to its store.
 /// Even the same path after a close gets a new namespace.
@@ -29,6 +31,9 @@ impl PartialEq for Owner {
 impl Eq for Owner {}
 
 pub(super) struct Instance {
+    pub key: Key,
+    pub sessions: JoinSet<()>,
+    pub opened: tokio::time::Instant,
     pub context: Context,
     pub worker: Worker,
     pub log: Log,
@@ -36,16 +41,78 @@ pub(super) struct Instance {
 }
 
 impl Instance {
+    pub fn attach(
+        &mut self,
+        request: server::Greeting<UnixStream>,
+        lease: Lease,
+        reservation: Reservation,
+        conn: u64,
+        challenge: [u8; 32],
+    ) {
+        let worker = &self.worker;
+        let queue = worker.port.attach(lease);
+        queue.hooks.reached(Point::Reserved);
+        let mut context = self.context.clone();
+        context.challenge = Bytes32(challenge);
+        let (tx, inbox) = server::channel();
+        let inbox = inbox.with_tip(queue.tip.clone());
+        let opening = Some(tx.clone());
+        queue.send(Work::Register {
+            conn,
+            tx,
+            guard: reservation.codec_guard(),
+        });
+        let host = Connection {
+            conn,
+            closed: false,
+            binding: worker.binding,
+            hello: queue.hello.clone(),
+            opening,
+            queue,
+        };
+        self.log.event(Event::Connected(conn));
+        self.sessions
+            .spawn_local(OWNER.scope(self.key.clone(), async move {
+                let _ = request.serve(reservation, context, host, inbox).await;
+            }));
+    }
+
+    pub async fn drain(mut self, end: tokio::time::Instant) -> Self {
+        let (done, drained) = oneshot::channel();
+        self.worker.port.drain(done);
+        self.log.event(Event::Draining);
+        let flush = async {
+            while let Some(task) = self.sessions.join_next().await {
+                task.expect("local session");
+            }
+        };
+        if tokio::time::timeout_at(end, flush).await.is_err() {
+            self.sessions.shutdown().await;
+        }
+        // A transport deadline never cuts short durable work.
+        drained.await.expect("engine drain");
+        self
+    }
+
+    pub async fn close(self) -> Closed {
+        let closed = self.worker.close().await;
+        if closed.result.is_ok() {
+            self.log
+                .event(Event::Closed(self.opened.elapsed().as_millis()));
+        }
+        closed
+    }
+
     /// Coalesce pressure while this writer is busy. Its job, not another
     /// writer or the I/O thread, decides whether there is anything to evict.
-    pub fn trim(&mut self, config: &Config, stores: usize) {
+    pub fn trim(&mut self, config: &Config, stores: usize, issue: impl FnOnce() -> Lease) {
         if let Some(wait) = &mut self.trimming
             && matches!(wait.try_recv(), Err(oneshot::error::TryRecvError::Empty))
         {
             return;
         }
         let (done, wait) = oneshot::channel();
-        self.worker.queue.send(super::engine::Job::Trim {
+        self.worker.port.attach(issue()).send(Work::Trim {
             views: config.view_budget / stores as u64,
             replicas: config.replica_budget / stores as u64,
             done,
@@ -99,35 +166,49 @@ impl Open {
     pub async fn start(
         self,
         target: Repository,
+        opening: Lease,
         pools: std::rc::Rc<super::sync::resources::Pools>,
     ) -> Result<Instance, RunError> {
         let (tx, rx) = oneshot::channel();
-        let owner = Arc::from(target.store.as_path());
-        let thread = thread::Builder::new()
-            .name("deve-engine".into())
-            .spawn(move || {
-                OWNER.sync_scope(owner, || {
-                    #[cfg(feature = "testkit")]
-                    let built = self.observed_build(target);
-                    #[cfg(not(feature = "testkit"))]
-                    let built = self.build(target);
-                    match built {
-                        Ok((ready, context, log, writer)) => {
-                            if tx.send(Ok((ready, context, log))).is_err() {
-                                return writer.close();
-                            }
-                            writer.serve()
+        let owner = opening.key().clone();
+        let key = owner.clone();
+        let thread = super::engine::spawn(move || {
+            OWNER.sync_scope(owner, || {
+                #[cfg(feature = "testkit")]
+                let built = self.observed_build(target);
+                #[cfg(not(feature = "testkit"))]
+                let built = self.build(target);
+                match built {
+                    Ok((ready, context, log, writer)) => {
+                        if tx.send(Ok((ready, context, log))).is_err() {
+                            return writer.close();
                         }
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                            Ok(())
+                        writer.serve(opening)
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e));
+                        Closed {
+                            result: Ok(()),
+                            folders: Vec::new(),
                         }
                     }
-                })
+                }
             })
-            .map_err(|e| io_failure("Worker::start", e))?;
-        let (ready, context, log) = rx.await.expect("engine startup")?;
+        })
+        .map_err(|e| io_failure("Worker::start", e))?;
+        let (ready, context, log) = match rx.await.expect("engine startup") {
+            Ok(started) => started,
+            Err(e) => {
+                tokio::task::spawn_blocking(move || thread.join().expect("engine thread"))
+                    .await
+                    .expect("failed opener joined");
+                return Err(e);
+            }
+        };
         Ok(Instance {
+            key,
+            sessions: JoinSet::new(),
+            opened: tokio::time::Instant::now(),
             context,
             worker: ready(pools, thread),
             trimming: None,

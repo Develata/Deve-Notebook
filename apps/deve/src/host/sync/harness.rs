@@ -60,7 +60,7 @@ fn uncertain_peer_commit_stops_every_lane() {
         (&mut b.worker.stopped).await.unwrap();
         assert!(first.await.unwrap().is_err());
         assert!(second.await.unwrap().is_err());
-        assert_eq!(*b.worker.tip.borrow(), 0);
+        assert_eq!(*b.worker.queue.tip.borrow(), 0);
         for _ in 0..16 {
             let Ok((out, p)) = left.try_recv() else { break };
             assert!(!out || p.covered.is_none());
@@ -164,7 +164,7 @@ fn waiting_root_reoffer_and_local_delivery() {
             host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
             Some(deve_ledger::State::Parked)
         );
-        assert_eq!(*host.worker.tip.borrow(), 0);
+        assert_eq!(*host.worker.queue.tip.borrow(), 0);
         host.append(frame(w.get("g1"))).await;
         assert_eq!(
             host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
@@ -326,7 +326,7 @@ fn locked_sweep_and_exhaustion() {
 
 impl Host {
     async fn append(&self, frame: Vec<u8>) {
-        let before = *self.worker.tip.borrow();
+        let before = *self.worker.queue.tip.borrow();
         self.worker
             .queue
             .visit(&Default::default(), false, move |engine| {
@@ -335,7 +335,7 @@ impl Host {
             })
             .await
             .unwrap();
-        assert_eq!(*self.worker.tip.borrow(), before + 1);
+        assert_eq!(*self.worker.queue.tip.borrow(), before + 1);
     }
 }
 async fn observation(reports: &mut Reports, source: bool, number: u64) -> Progress {
@@ -441,7 +441,7 @@ impl Host {
             .as_ref()
             .unwrap()
             .session(
-                &self.worker,
+                &self.worker.queue,
                 Binding::fixture(n),
                 local,
                 self.retry.clone(),
@@ -532,7 +532,7 @@ fn consumed_prefix_publishes_only_admissions() {
     run(async {
         let host = Host::new(&[]);
         let peer = Arc::new(Attempt::default());
-        let mut tip = host.worker.tip.clone();
+        let mut tip = host.worker.queue.tip.clone();
         let world = support::World::build();
         let wires = ["c0", "g1", "g1"].map(|name| {
             let x = world.get(name);
@@ -769,7 +769,7 @@ fn separate_hosts_and_byte_cut() {
         let a = Host::new(&["g1"]);
         let b = Host::new(&[]);
         assert_ne!(a.dir.path(), b.dir.path());
-        assert_ne!(*a.worker.tip.borrow(), *b.worker.tip.borrow());
+        assert_ne!(*a.worker.queue.tip.borrow(), *b.worker.queue.tip.borrow());
         let [mut x, mut y] = Link::pair();
         x.1.set(2, true);
         assert!(x.write_all(b"abc").await.is_err());

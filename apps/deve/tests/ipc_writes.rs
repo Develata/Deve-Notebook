@@ -505,6 +505,42 @@ async fn expired(peer: &mut Peer, m: RequestMissing) {
 }
 
 #[test]
+fn references_and_judgments_stay_with_their_opening() {
+    run(async {
+        // The same pin, author, request bytes and grant history in both
+        // stores. Neither kind of handle is a capability for the other.
+        let a = Fixture::initialized();
+        let mut b = Fixture::new();
+        b.device = a.device.clone();
+        b.grant_in(b.open());
+        let parent = grant(a.repo, a.key(), 2, [a.genesis()].into());
+        let ids = [op_id(&parent)];
+        let entry = a.entry(3, &grant(a.repo, a.key(), 3, ids.into()));
+        let host = a.start();
+        let (mut left, _) = host.client().await;
+        let (mut right, _) = host.client_for(&b).await;
+        let plan = deve_protocol::parts::UploadPlan::frontier(&[a.genesis()].into()).unwrap();
+        let Response::Result(Reply::FrontierFinish(r)) = left.upload(&plan).await.unwrap() else {
+            panic!("no frontier")
+        };
+        let heads = Call::FrontierHeads(FrontierHeads {
+            frontier_ref: r.version.frontier_ref,
+            page: 0,
+        });
+        let first = waiting(&mut left, &entry, 1).await;
+        let second = waiting(&mut right, &entry, 1).await;
+        expired(&mut right, first.clone()).await;
+        expired(&mut left, second.clone()).await;
+        refused(&mut right, &heads, Error::FrontierRefExpired(Empty {})).await;
+        assert!(
+            matches!(left.call(&heads).await.unwrap(), Response::Result(Reply::FrontierHeads(p)) if p.heads == [a.genesis()])
+        );
+        page(&mut left, &first, &ids).await;
+        page(&mut right, &second, &ids).await;
+    });
+}
+
+#[test]
 fn ipc_request_missing_expiry() {
     run(async {
         // Leave room for two lists, by count alone then by storage alone.

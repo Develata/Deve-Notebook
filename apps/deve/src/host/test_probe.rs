@@ -2,7 +2,7 @@
 //! net change so a drop can be measured separately from the allocation.
 #![allow(unsafe_code)]
 
-use super::{engine::Job, write};
+use super::{engine::Work, write};
 use deve_model::{
     RepoId, SignerKey,
     wire::{Bytes, Bytes32, Call, Signature},
@@ -75,7 +75,7 @@ pub(super) const KEY: SignerKey = SignerKey([2; 32]);
 // thread so its bytes remain charged. A stream test answers the pull itself.
 #[derive(Default)]
 pub(super) struct Capture {
-    pub job: Option<Job>,
+    pub job: Option<Work>,
     pub ticket: Option<Ticket>,
     pub pull: Option<Pull>,
 }

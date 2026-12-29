@@ -607,6 +607,9 @@ fn explained(code: Code) -> &'static str {
         Code::DeviceBusy => {
             "the device is busy. Try again after a connection or folder is released"
         }
+        Code::FolderStopping => {
+            "the previous folder worker is still stopping. Try again when it ends"
+        }
         Code::LocksUnsupported => "the store's file system has no file locks",
         Code::SchemaUnsupported => "this version cannot read the store's schema",
         Code::StoreCorrupt => "the store is damaged",

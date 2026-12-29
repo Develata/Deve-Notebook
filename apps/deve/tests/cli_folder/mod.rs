@@ -21,7 +21,10 @@ fn with_editor() -> Fixture {
 }
 
 pub(super) fn with_editor_lease(lease: u64) -> Fixture {
-    let f = Fixture::initialized();
+    add_editor(Fixture::initialized(), lease)
+}
+
+fn add_editor(f: Fixture, lease: u64) -> Fixture {
     let mut grant = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
     let Payload::Grant(g) = &mut grant.payload else {
         unreachable!()
