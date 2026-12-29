@@ -1,4 +1,5 @@
 use super::*;
+use crate::host::lease::Lease;
 use std::cell::Cell;
 
 #[test]
@@ -323,56 +324,74 @@ fn end<'a>(
     Box::pin(sync.connect(queue, link, contact, host.retry.clone(), |_, _| {}))
 }
 
+/// A batch of grants waits for the engine. Its connection runs out of time,
+/// or leaves. It is not stored, and holds the store until the writer let go.
 #[test]
-fn a_batch_that_waited_past_the_deadline_is_not_stored() {
-    run(async {
-        let a = Host::new(&[]);
-        let b = Host::new(&[]);
-        let (ka, kb) = (device(&a), device(&b));
-        a.append(grant(ka.public_key(), 1, 0).1).await;
-        let (id, bg) = grant(kb.public_key(), 2, 0);
-        b.append(bg).await;
-        let (release, wait) = std::sync::mpsc::channel();
-        let busy = a.worker.queue.visit(&Default::default(), false, move |_| {
-            wait.recv_timeout(Duration::from_secs(30)).unwrap();
-            Ok(())
-        });
-        let sent = Cell::new(false);
-        let trace = |listener: bool, msg: &mut Msg| {
-            sent.set(sent.get() || listener && matches!(msg, Msg::RootPart { .. }));
-            true
-        };
-        let [x, y] = Link::pair();
-        let mut dial = end(&a, &ka, x, Some(kb.public_key()), &trace);
-        let mut listen = end(&b, &kb, y, None, &trace);
-        let mut after = 0;
-        while after < 2000 {
-            poll_fn(|cx| {
-                assert!(dial.as_mut().poll(cx).is_pending());
-                assert!(listen.as_mut().poll(cx).is_pending());
-                Poll::Ready(())
-            })
-            .await;
-            after += usize::from(sent.get());
-            tokio::task::yield_now().await;
-        }
-        // The writer comes to the batch before this end's own clock is asked.
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(31)).await;
-        tokio::time::resume();
-        release.send(()).unwrap();
-        busy.await.unwrap();
-        a.worker
-            .queue
-            .visit(&Default::default(), false, |_| Ok(()))
-            .await
-            .unwrap();
-        assert_eq!(dial.as_mut().await, Err(Abort::Timeout));
-        assert_eq!(state(&a, id), None);
-        drop((dial, listen));
-        a.close();
-        b.close();
-    })
+fn a_batch_that_waited_too_long_is_not_stored() {
+    for leaves in [false, true] {
+        run(async move {
+            let a = Host::new(&[]);
+            let b = Host::new(&[]);
+            let (ka, kb) = (device(&a), device(&b));
+            a.append(grant(ka.public_key(), 1, 0).1).await;
+            let (id, bg) = grant(kb.public_key(), 2, 0);
+            b.append(bg).await;
+            let (release, wait) = std::sync::mpsc::channel();
+            // The writer is busy, by a lease of another count than the queue's.
+            let other = a.worker.port.attach(Lease::isolated());
+            let busy = other.visit(&Default::default(), false, move |_| {
+                wait.recv_timeout(Duration::from_secs(30)).unwrap();
+                Ok(())
+            });
+            let sent = Cell::new(false);
+            let trace = |listener: bool, msg: &mut Msg| {
+                sent.set(sent.get() || listener && matches!(msg, Msg::RootPart { .. }));
+                true
+            };
+            let [x, y] = Link::pair();
+            let mut dial = end(&a, &ka, x, Some(kb.public_key()), &trace);
+            let mut listen = end(&b, &kb, y, None, &trace);
+            let mut after = 0;
+            while after < 2000 {
+                poll_fn(|cx| {
+                    assert!(dial.as_mut().poll(cx).is_pending());
+                    assert!(listen.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                after += usize::from(sent.get());
+                tokio::task::yield_now().await;
+            }
+            // Only the batch can hold the store now, if anything does.
+            if leaves {
+                drop(dial);
+                assert!(!a.worker.queue.alone());
+                release.send(()).unwrap();
+                busy.await.unwrap();
+            } else {
+                // The writer comes to it before this end's own clock is asked.
+                tokio::time::pause();
+                tokio::time::advance(Duration::from_secs(31)).await;
+                tokio::time::resume();
+                release.send(()).unwrap();
+                busy.await.unwrap();
+                other
+                    .visit(&Default::default(), false, |_| Ok(()))
+                    .await
+                    .unwrap();
+                assert_eq!(dial.as_mut().await, Err(Abort::Timeout));
+                drop(dial);
+            }
+            for _ in 0..20_000 {
+                tokio::task::yield_now().await;
+            }
+            assert!(a.worker.queue.alone());
+            assert_eq!(state(&a, id), None);
+            drop(listen);
+            a.close();
+            b.close();
+        })
+    }
 }
 
 /// The second dial starts after `late` messages of the first one. The first

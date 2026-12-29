@@ -184,6 +184,12 @@ impl std::ops::Deref for Queue {
 }
 
 impl Queue {
+    /// No connection, queued work or worker holds the store besides this copy.
+    #[cfg(test)]
+    pub fn alone(&self) -> bool {
+        self.lease.alone()
+    }
+
     pub fn route(&self) -> Route {
         Route {
             tx: self.tx.clone(),

@@ -159,20 +159,22 @@ impl Port {
     fn dispatch(&self, session: &Session, by: &EndPoint, push: Push, incoming: bool) -> Result<()> {
         let mut lane = self.lane.take().ok_or(Abort::Protocol)?;
         let by = by.clone();
-        let check = session.comparison.dispatch(&session.follower, move || {
-            let accepted = if incoming {
-                lane.receive(&by, &push)?;
-                true
-            } else {
-                lane.send(&by, &push)?
-            };
-            Ok(Checked {
-                lane,
-                push,
-                incoming,
-                accepted,
-            })
-        })?;
+        let check = session
+            .comparison
+            .dispatch(&session.queue, &session.follower, move |_| {
+                let accepted = if incoming {
+                    lane.receive(&by, &push)?;
+                    true
+                } else {
+                    lane.send(&by, &push)?
+                };
+                Ok(Checked {
+                    lane,
+                    push,
+                    incoming,
+                    accepted,
+                })
+            })?;
         self.check.replace(Some(check));
         Ok(())
     }

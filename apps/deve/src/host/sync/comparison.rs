@@ -1,7 +1,7 @@
 //! One FIFO. Keep enough stacks for two independent lanes per follower.
 //! Unsent results drop on the worker. Store errors must survive cancellation.
 use super::places::Follower;
-use crate::host::engine::{Queue, Work as Task};
+use crate::host::engine::{Queue, Route, Work as Task};
 use deve_core::sync::Error;
 use deve_model::wire::sync::Abort;
 use std::{
@@ -85,17 +85,20 @@ impl Comparison {
             })))
             .map_err(|_| Abort::Busy)
     }
+    /// The only way in. The work keeps the place and, by its route, the store
+    /// until it returns, also when nobody waits for the answer any more.
     pub fn dispatch<T: Send + 'static>(
         &self,
+        queue: &Queue,
         owner: &Arc<Follower>,
-        work: impl FnOnce() -> Result<T, Abort> + Send + 'static,
+        work: impl FnOnce(&Route) -> Result<T, Abort> + Send + 'static,
     ) -> Result<oneshot::Receiver<Result<T, Abort>>, Abort> {
         let (tx, rx) = oneshot::channel();
-        let lease = owner.clone();
+        let (route, place) = (queue.route(), owner.clone());
         self.submit(Box::new(move || {
-            if !lease.attempt.cancelled() {
-                let result = work();
-                if !lease.attempt.cancelled() {
+            if !place.attempt.cancelled() {
+                let result = work(&route);
+                if !place.attempt.cancelled() {
                     let _ = tx.send(result);
                 }
             }
@@ -108,11 +111,10 @@ impl Comparison {
         owner: &Arc<Follower>,
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Abort> {
-        let fatal = queue.route();
-        let rx = self.dispatch(owner, move || {
+        let rx = self.dispatch(queue, owner, move |route| {
             work().map_err(|e| match e {
                 Error::Store(e) => {
-                    let _ = fatal.send(Task::StoreFailed(e));
+                    let _ = route.send(Task::StoreFailed(e));
                     Abort::Store
                 }
                 Error::Limit => Abort::Limit,

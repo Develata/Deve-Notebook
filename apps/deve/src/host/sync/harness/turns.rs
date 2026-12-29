@@ -91,6 +91,41 @@ fn stalled_merge_leaves_ping_and_other_follower_live() {
     });
 }
 
+/// The lane that a worker checks reads scratch of this instance. The store
+/// must not close under it, although its session is gone.
+#[test]
+fn a_blocked_check_of_a_message_keeps_its_instance() {
+    run(async {
+        let a = Host::new(&["g1", "c0", "t0"]);
+        let b = Host::new(&[]);
+        let (mut x, _left) = a.session(EndPoint::Dialler, 1);
+        let (y, _right) = b.session(EndPoint::Acceptor, 1);
+        let (started, blocked) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let slow = Slow(Arc::new(Mutex::new(Some((started, wait)))));
+        x.witness_pool = Some(MemoryShare::new(0).follower(1 << 24, slow));
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        blocked.await.unwrap();
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        // Whatever else the session had started ends by itself.
+        let settle = async || {
+            for _ in 0..20_000 {
+                tokio::task::yield_now().await;
+            }
+            a.worker.queue.alone()
+        };
+        assert!(!settle().await, "the blocked worker holds no lease");
+        release.send(()).unwrap();
+        assert!(settle().await);
+        a.close();
+        b.close();
+    });
+}
+
 use deve_model::wire::sync::Abort;
 #[test]
 fn panic_is_local() {

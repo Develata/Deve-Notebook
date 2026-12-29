@@ -9865,6 +9865,7 @@ tests = [
   { binary = "deve::cli_journal", test = "the_same_journal_bytes_survive_the_last_lease" },
   { binary = "deve::cli_journal", test = "the_same_journal_bytes_wait_for_the_device_to_get_the_store_back" },
   { binary = "deve", test = "host::engine::tests::queued_write_survives_disconnect_and_drain" },
+  { binary = "deve", test = "host::sync::harness::turns::a_blocked_check_of_a_message_keeps_its_instance" },
   { binary = "deve", test = "host::table::tests::every_short_schedule" },
 ]
 
@@ -9943,7 +9944,7 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::wire::a_full_page_of_256_ops_and_4_mib_is_one_commit" },
   { binary = "deve", test = "host::sync::harness::membership::wire::a_former_member_gets_the_whole_past_of_its_revocation" },
   { binary = "deve", test = "host::sync::harness::membership::wire::more_than_64_kib_of_own_grants_show_the_longest" },
-  { binary = "deve", test = "host::sync::harness::membership::wire::a_batch_that_waited_past_the_deadline_is_not_stored" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::a_batch_that_waited_too_long_is_not_stored" },
   { binary = "deve", test = "host::sync::harness::membership::wire::two_dials_at_once_leave_at_most_one_connection" },
 ]
 
