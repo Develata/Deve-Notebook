@@ -2,7 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status:** steps 1 and 2 are done. D96 approved the design on 2026-12-22. Step 3 has a [rules 2 draft](adoption-spec.md) awaiting cross-model review and the owner's signature.
+- **Status:** steps 1 and 2 are done. D96 approved the design. The [rules 2 draft](adoption-spec.md) includes D176 and the receipt repair. Step 3 awaits the preview decision (§7), cross-model review and the owner's signature.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
@@ -27,7 +27,7 @@ All six designs of the study pass this, so D96 adds five scenarios, on the same 
 2. The person edits at the start of the kept paragraph too. After the merge in full, their text stays with what stood before it (`ab3112`).
 3. A device receives the decline without its receipt.
 4. Two reviewers make opposite choices. Neither part shows, the dispute is reported, and a restore brings each part back.
-5. Someone without `ADOPT` tries to restore a part, and every peer refuses the op. They try to undo the agent's own delete, and the engine refuses to sign.
+5. Someone without `ADOPT` tries to restore a part, directly or through a chain of Reverts, and every peer refuses the restoring op. They try to undo the agent's own delete where it first reveals deleted proposal text, and the engine refuses to sign.
 
 ## Method
 

@@ -4,7 +4,7 @@
 use crate::judge::{Fault, History};
 use crate::op::{Actor, Branch, Kind, MAIN, Op, Set};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct Caps(pub u8);
 
 impl Caps {
@@ -44,14 +44,40 @@ pub fn everything(_: Actor, _: Branch) -> Caps {
     Caps::ALL
 }
 
-/// The undo level of a control op, fixed by its past (undo spec V3).
-pub(crate) fn level(h: &History, op: &Op) -> Caps {
+/// Facts fixed at admission. Only the first two determine a control's rights
+/// on MAIN. The receipt uses the third without changing v1 undo reach.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct Control {
+    pub level: Caps,
+    pub guarded: bool,
+    external: bool,
+}
+
+pub(crate) fn control(h: &History, op: &Op, covers: Set) -> Control {
+    let proposal = op.branch != MAIN;
+    let foreign = |i| h.op(i).branch != op.branch;
     match &op.kind {
-        Kind::Undo { key } if key.author == op.author => Caps::UNDO_OWN,
-        Kind::Undo { .. } => Caps::UNDO_ANY,
-        Kind::Revert { targets } => highest_edge(h, op.author, *targets),
-        Kind::Decline { .. } => Caps::UNDO_ANY,
-        _ => Caps::NONE,
+        Kind::Undo { key } => Control {
+            level: if key.author == op.author {
+                Caps::UNDO_OWN
+            } else {
+                Caps::UNDO_ANY
+            },
+            guarded: proposal || covers.iter().any(|t| !h.refused_by(t).is_empty()),
+            external: covers.iter().any(foreign),
+        },
+        Kind::Revert { targets } => Control {
+            level: highest_edge(h, op.author, *targets),
+            guarded: proposal || targets.iter().any(|t| h.control(t).guarded),
+            external: targets.iter().any(|t| foreign(t) || h.control(t).external),
+        },
+        // Declines can only mask primaries on their own proposal.
+        Kind::Decline { .. } => Control {
+            level: Caps::UNDO_ANY,
+            guarded: true,
+            external: false,
+        },
+        _ => Control::default(),
     }
 }
 
@@ -67,40 +93,25 @@ fn highest_edge(h: &History, author: Actor, targets: Set) -> Caps {
 }
 
 /// What `op` needs on its own branch.
-pub(crate) fn needs(h: &History, op: &Op, adopted: Set, covers: Set) -> Caps {
-    // `E` of DESIGN.md §4: the level of the adopted control ops that reach
-    // outside the proposal.
-    let reaching = |adopted: Set, source: Branch| {
-        let outside = |c| h.reach(c).iter().any(|o| h.op(o).branch != source);
-        let controls = adopted.filter(|c| h.op(c).is_control() && outside(c));
+pub(crate) fn needs(h: &History, op: &Op, adopted: Set, control: Control) -> Caps {
+    // Adoption preserves each op's original branch, even on a later receipt.
+    let reaching = |adopted: Set| {
+        let controls = adopted.filter(|c| h.control(c).external);
         highest_edge(h, op.author, controls)
     };
     if let Some(link) = op.link {
-        let source = h.op(link.source).branch;
-        return Caps::ADOPT.and(reaching(Set::one(link.source), source));
+        return Caps::ADOPT.and(reaching(Set::one(link.source)));
     }
     match &op.kind {
         Kind::Insert { .. } | Kind::Delete { .. } => Caps::TEXT,
         Kind::Move { .. } => Caps::TREE,
         Kind::Undo { .. } | Kind::Revert { .. } | Kind::Decline { .. } => {
-            let adopt = if restores(h, op, covers) && !h.has_fault(Fault::RestoreWithoutAdopt) {
-                Caps::ADOPT
+            if op.branch == MAIN && control.guarded && !h.has_fault(Fault::RestoreWithoutAdopt) {
+                control.level.and(Caps::ADOPT)
             } else {
-                Caps::NONE
-            };
-            level(h, op).and(adopt)
+                control.level
+            }
         }
-        Kind::Receipt(receipt) => Caps::ADOPT.and(reaching(adopted, receipt.source)),
+        Kind::Receipt(_) => Caps::ADOPT.and(reaching(adopted)),
     }
-}
-
-/// The `ADOPT` rule of DESIGN.md §3: on `MAIN`, a `Revert` of a control op
-/// from a proposal, or an `Undo` that covers a decline edit.
-pub(crate) fn restores(h: &History, op: &Op, covers: Set) -> bool {
-    op.branch == MAIN
-        && match &op.kind {
-            Kind::Undo { .. } => covers.iter().any(|t| !h.refused_by(t).is_empty()),
-            Kind::Revert { targets } => targets.iter().any(|t| h.op(t).branch != MAIN),
-            _ => false,
-        }
 }
