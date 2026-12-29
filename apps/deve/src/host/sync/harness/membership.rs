@@ -1018,3 +1018,69 @@ fn waiting_withdrawal() {
         h.close()
     })
 }
+
+#[test]
+fn both_ends_see_busy_before_hello() {
+    run(async {
+        let a = Host::new(&[]);
+        let b = Host::new(&[]);
+        let ka = device(&a);
+        let kb = device(&b);
+        for h in [&a, &b] {
+            h.append(grant(ka.public_key(), 1, 0).1).await;
+            h.append(grant(kb.public_key(), 2, 0).1).await;
+        }
+        for exhausted in [&a, &b] {
+            let _active: Vec<_> = (0..6)
+                .map(|n| exhausted.session(EndPoint::Dialler, n))
+                .collect();
+            let [x, y] = Link::pair();
+            let mut left = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
+                &a.worker,
+                x,
+                Contact {
+                    trace: &|_, _| true,
+                    key: &ka,
+                    expected: Some(kb.public_key()),
+                    channel: Channel::Direct([1; 32])
+                },
+                a.retry.clone(),
+                |_, _| panic!()
+            ));
+            let mut right = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
+                &b.worker,
+                y,
+                Contact {
+                    trace: &|_, _| true,
+                    key: &kb,
+                    expected: None,
+                    channel: Channel::Direct([1; 32])
+                },
+                b.retry.clone(),
+                |_, _| panic!()
+            ));
+            let mut ends = [None, None];
+            poll_fn(|cx| {
+                if ends[0].is_none()
+                    && let Poll::Ready(r) = left.as_mut().poll(cx)
+                {
+                    ends[0] = Some(r);
+                }
+                if ends[1].is_none()
+                    && let Poll::Ready(r) = right.as_mut().poll(cx)
+                {
+                    ends[1] = Some(r);
+                }
+                if ends.iter().all(Option::is_some) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            assert_eq!(ends, [Some(Err(Abort::Busy)), Some(Err(Abort::Busy))]);
+        }
+        a.close();
+        b.close()
+    })
+}

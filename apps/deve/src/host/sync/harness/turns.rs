@@ -191,8 +191,14 @@ fn seven_followers() {
         let mut peers = Vec::new();
         for i in 0..7u8 {
             let b = Host::new(&["g1"]);
-            let (x, _) = a.session(EndPoint::Acceptor, i);
-            let follower = x.follower.clone();
+            let places = &a.worker.sync.as_ref().unwrap().places;
+            let proof = places.proof().unwrap();
+            let follower = places
+                .replace(&proof, deve_model::SignerKey([i; 32]), false)
+                .await
+                .unwrap();
+            drop(proof);
+            let (x, _) = a.with_follower(EndPoint::Acceptor, i, follower.clone());
             let (y, mut reports) = b.session(EndPoint::Dialler, i);
             let [tx, rx] = Link::pair();
             let first = start(x, tx, true);

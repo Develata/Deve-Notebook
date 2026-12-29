@@ -376,6 +376,36 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 .as_mut()
                 .poll(cx)
                 .is_ready();
+        // A peer can send a bound Busy and close immediately after Decision.
+        // Consume a waiting terminal before attempting our first Hello write.
+        if pending.is_none()
+            && ports.iter().all(|p| p.input.borrow().is_none())
+            && let Poll::Ready(input) = follower.attempt.allowed(|| socket.poll_read(cx))?
+        {
+            let push = input.map_err(|e| match e {
+                ReadError::Abort(a) => a,
+                _ => Abort::Reset,
+            })?;
+            #[cfg(test)]
+            if (session.ignore)(&push) {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            match push {
+                Push::Stop(key) | Push::Abort(key, _) if key != session.binding.0 => {
+                    return Poll::Ready(Err(Abort::Protocol));
+                }
+                Push::Stop(_) => return Poll::Ready(Ok(Exit::Peer(Ok(())))),
+                Push::Abort(_, reason) => return Poll::Ready(Ok(Exit::Peer(Err(reason)))),
+                Push::Credit { ref lane, .. } => {
+                    ports[usize::from(lane != by)].credit(peer, push)?;
+                    cx.waker().wake_by_ref();
+                }
+                Push::Data { .. } => {
+                    pending = Some(push);
+                }
+            }
+        }
         let quiet = pending.is_none() && ports.iter().all(|p| p.quiet(by));
         let parked = ports[0].parked.borrow();
         let flushed = follower.attempt.allowed(|| socket.poll_flush(cx))?;
@@ -421,36 +451,6 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                         }
                         break 'priority;
                     }
-                }
-            }
-        }
-        if pending.is_none()
-            && ports.iter().all(|p| p.input.borrow().is_none())
-            && let Poll::Ready(input) = follower.attempt.allowed(|| socket.poll_read(cx))?
-        {
-            let push = input.map_err(|e| match e {
-                ReadError::Abort(a) => a,
-                _ => Abort::Reset,
-            })?;
-            #[cfg(test)]
-            if (session.ignore)(&push) {
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            match push {
-                Push::Stop(key) | Push::Abort(key, _) if key != session.binding.0 => {
-                    return Poll::Ready(Err(Abort::Protocol));
-                }
-                Push::Stop(_) => return Poll::Ready(Ok(Exit::Peer(Ok(())))),
-                Push::Abort(_, reason) => return Poll::Ready(Ok(Exit::Peer(Err(reason)))),
-                Push::Credit { ref lane, .. } => {
-                    ports[usize::from(lane != by)].credit(peer, push)?;
-                    cx.waker().wake_by_ref();
-                }
-                Push::Data { .. } => {
-                    // The idle snapshot above predates this read.
-                    follower.observe(false, &session.tip, cx.waker());
-                    pending = Some(push);
                 }
             }
         }

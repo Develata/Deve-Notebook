@@ -88,9 +88,11 @@ The authority clock is checked on every use and at least once a second
 at idle. If the last local grant ends, suppress further dials until
 a live grant not yet tried in this process appears. An overlapping
 opposite dial prefers the smaller dialler key.
-Wait for both decisions before displacing anyone. Wait for the older
-attempt's final place reference before replacement. Give this step five
-seconds. If no place is available, try one bound Busy abort and close.
+Give both decisions five seconds. Only then reserve the older attempt's place
+for one successor and retire the old attempt. The last local owner (including
+a writer in a transaction) releases it directly to that successor. A later
+proof can supersede a waiting proof under the same rule. If no place is
+available, try one bound Busy abort and close.
 
 ## Host ownership (5-4)
 

@@ -415,13 +415,22 @@ use tokio::sync::mpsc;
 type Reports = mpsc::UnboundedReceiver<(bool, Progress)>;
 impl Host {
     fn session(&self, local: EndPoint, n: u8) -> (Session, Reports) {
+        let follower = self.worker.sync.as_ref().unwrap().places.enter().unwrap();
+        self.with_follower(local, n, follower)
+    }
+    fn with_follower(
+        &self,
+        local: EndPoint,
+        n: u8,
+        follower: Arc<super::places::Follower>,
+    ) -> (Session, Reports) {
         let (tx, rx) = mpsc::unbounded_channel();
         let mut session = self
             .worker
             .sync
             .as_ref()
             .unwrap()
-            .open(
+            .session(
                 &self.worker,
                 Binding::fixture(n),
                 local,
@@ -429,6 +438,7 @@ impl Host {
                 move |out, p| {
                     let _ = tx.send((out, p.clone()));
                 },
+                follower,
             )
             .unwrap();
         session.slots = 1;

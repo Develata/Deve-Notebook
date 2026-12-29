@@ -22,7 +22,7 @@ struct Entry {
     id: u64,
     proof: bool,
     connection: Option<(deve_model::SignerKey, bool, u64)>,
-    released: watch::Sender<()>,
+    predecessor: Option<u64>,
     attempt: Arc<Attempt>,
     idle: Option<(u64, watch::Receiver<u64>)>,
     wake: Option<Waker>,
@@ -67,46 +67,38 @@ impl Places {
             queue: VecDeque::new(),
         })))
     }
+    #[cfg(test)]
     pub fn enter(&self) -> Option<Arc<Follower>> {
         self.allocate(false, None)
     }
     pub fn proof(&self) -> Option<Arc<Follower>> {
         self.allocate(true, None)
     }
-    // Only overlapping opposite dials compete by key. A later reconnect
-    // from either direction supersedes an established attempt.
+    // The proof keeps its own place until the local handoff completes.
+    // A pending successor has no buffers, no page and no socket of its
+    // predecessor. Dropping this future withdraws its claim.
     pub async fn replace(
         &self,
         proof: &Follower,
         peer: deve_model::SignerKey,
         preferred: bool,
     ) -> Option<Arc<Follower>> {
-        let old = {
-            let state = self.0.lock().unwrap();
-            let old = state
-                .followers
-                .iter()
-                .find(|e| matches!(e.connection,Some((key,..)) if key==peer));
-            if let Some(e) = old {
-                let (_, winner, start) = e.connection?;
-                if proof.id < e.id
-                    && (winner && !preferred || winner == preferred && start > proof.id)
-                {
-                    return None;
-                }
-                e.attempt.cancel();
-                if let Some(w) = &e.wake {
-                    w.wake_by_ref()
-                }
-                Some(e.released.subscribe())
-            } else {
-                None
+        let next = self.allocate(false, Some((peer, preferred, proof.id)))?;
+        poll_fn(|cx| {
+            let mut s = self.0.lock().unwrap();
+            let Some(e) = s.followers.iter_mut().find(|e| e.id == next.id) else {
+                return Poll::Ready(None);
+            };
+            if e.attempt.cancelled() {
+                return Poll::Ready(None);
             }
-        };
-        if let Some(mut done) = old {
-            let _ = done.changed().await;
-        }
-        self.allocate(false, Some((peer, preferred, proof.id)))
+            if e.predecessor.is_some() {
+                e.wake = Some(cx.waker().clone());
+                return Poll::Pending;
+            }
+            Poll::Ready(Some(next.clone()))
+        })
+        .await
     }
     fn allocate(
         &self,
@@ -114,47 +106,80 @@ impl Places {
         connection: Option<(deve_model::SignerKey, bool, u64)>,
     ) -> Option<Arc<Follower>> {
         let mut state = self.0.lock().unwrap();
+        let proofs = state.followers.iter().filter(|e| e.proof).count();
+        let occupied = state
+            .followers
+            .iter()
+            .filter(|e| !e.proof && e.predecessor.is_none())
+            .count();
+        let mut retire = None;
+        if proof {
+            if proofs >= 4 {
+                return None;
+            }
+        } else if let Some((peer, preferred, start)) = connection
+            && let Some(i) = state
+                .followers
+                .iter()
+                .position(|e| matches!(e.connection, Some((key,..)) if key == peer))
+        {
+            let e = &state.followers[i];
+            let (_, winner, first) = e.connection?;
+            // Opposite dials overlap only if both proofs started before
+            // the handoff. For the same direction the newest proof wins.
+            if (e.predecessor.is_some() || start < e.id) && (winner, first) > (preferred, start) {
+                return None;
+            }
+            retire = Some(i);
+        } else if occupied >= state.limit {
+            connection?;
+            retire = Some(
+                state
+                    .followers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, e)| {
+                        let (since, tip) = e.idle.as_ref()?;
+                        (!e.ticket && matches!(tip.has_changed(), Ok(false))).then_some((i, *since))
+                    })
+                    .min_by_key(|(_, since)| *since)?
+                    .0,
+            );
+        }
         state.next = state.next.checked_add(1)?;
         let id = state.next;
-        if let Some((peer, ..)) = connection
-            && state
-                .followers
-                .iter()
-                .any(|e| matches!(e.connection,Some((key,..)) if key==peer))
-        {
-            return None;
-        }
-        let proofs = state.followers.iter().filter(|e| e.proof).count();
-        if proof && proofs >= 4 {
-            return None;
-        }
-        if !proof && state.followers.len() - proofs >= state.limit {
-            let (i, _) = state
-                .followers
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| {
-                    let (since, tip) = e.idle.as_ref()?;
-                    (!e.ticket && matches!(tip.has_changed(), Ok(false))).then_some((i, *since))
-                })
-                .min_by_key(|(_, since)| *since)?;
-            let old = state.followers.swap_remove(i);
-            old.attempt.cancel();
-            if let Some(w) = old.wake {
-                w.wake()
+        // The release and its unique destination are decided by the same
+        // lock. A competing proof can replace a claim, never take a second
+        // place while the first is being retired.
+        let mut wake = None;
+        let predecessor = retire.map(|i| {
+            let e = &mut state.followers[i];
+            wake = e.wake.take();
+            if let Some(id) = e.predecessor {
+                state.followers.swap_remove(i);
+                id
+            } else {
+                e.connection = None;
+                e.idle = None;
+                e.attempt.cancel();
+                e.id
             }
-        }
+        });
         let attempt = Arc::new(Attempt::default());
         state.followers.push(Entry {
             proof,
             connection,
-            released: watch::channel(()).0,
+            predecessor,
             id,
             attempt: attempt.clone(),
             idle: None,
             wake: None,
             ticket: false,
         });
+        drop(state);
+        if let Some(w) = wake {
+            w.wake()
+        }
         Some(Arc::new(Follower {
             places: self.clone(),
             id,
@@ -187,7 +212,7 @@ impl Follower {
         let since = state.next;
         if let Some(entry) = state.followers.iter_mut().find(|e| e.id == self.id) {
             entry.wake = Some(wake.clone());
-            if idle && !entry.ticket {
+            if idle && !entry.ticket && !entry.attempt.cancelled() {
                 if entry.idle.is_none() {
                     entry.idle = Some((since, tip.clone()));
                     state.next = since.saturating_add(1);
@@ -228,12 +253,20 @@ impl Follower {
 }
 impl Drop for Follower {
     fn drop(&mut self) {
-        self.places
-            .0
-            .lock()
-            .unwrap()
+        let mut state = self.places.0.lock().unwrap();
+        state.followers.retain(|e| e.id != self.id);
+        if let Some(next) = state
             .followers
-            .retain(|e| e.id != self.id)
+            .iter_mut()
+            .find(|e| e.predecessor == Some(self.id))
+        {
+            next.predecessor = None;
+            let wake = next.wake.take();
+            drop(state);
+            if let Some(w) = wake {
+                w.wake()
+            }
+        }
     }
 }
 impl Ticket {
@@ -358,10 +391,77 @@ fn late_close_and_idle_order() {
         f[i].observe(true, &quiet, &wake)
     }
     tx.send_replace(1);
-    let seventh = places.enter().unwrap();
+    let proof = places.proof().unwrap();
+    let mut cx = std::task::Context::from_waker(Waker::noop());
+    let mut next = std::pin::pin!(places.replace(&proof, deve_model::SignerKey([7; 32]), false));
+    assert!(next.as_mut().poll(&mut cx).is_pending());
     assert!(f[3].attempt.cancelled());
     assert_eq!(count.0.load(std::sync::atomic::Ordering::Relaxed), 1);
     drop(f.remove(3));
+    assert!(
+        places.enter().is_none(),
+        "a newcomer stole the reserved place"
+    );
+    let Poll::Ready(Some(seventh)) = next.poll(&mut cx) else {
+        panic!("the seventh peer did not get the release");
+    };
     assert!(!seventh.attempt.cancelled());
-    assert_eq!(places.0.lock().unwrap().followers.len(), 6);
+    assert_eq!(
+        places
+            .0
+            .lock()
+            .unwrap()
+            .followers
+            .iter()
+            .filter(|e| !e.proof)
+            .count(),
+        6
+    );
+}
+
+#[test]
+fn only_the_winning_successor_gets_the_release() {
+    let p = Places::new(1);
+    let key = deve_model::SignerKey([1; 32]);
+    let other = deve_model::SignerKey([2; 32]);
+    let mut cx = std::task::Context::from_waker(Waker::noop());
+    let proof = p.proof().unwrap();
+    let Poll::Ready(Some(old)) = std::pin::pin!(p.replace(&proof, key, false)).poll(&mut cx) else {
+        panic!("first connection");
+    };
+    let (_tx, quiet) = watch::channel(0);
+    old.observe(true, &quiet, cx.waker());
+    let a = p.proof().unwrap();
+    let b = p.proof().unwrap();
+    let c = p.proof().unwrap();
+    let mut first = std::pin::pin!(p.replace(&a, key, false));
+    let mut last = std::pin::pin!(p.replace(&b, key, false));
+    assert!(first.as_mut().poll(&mut cx).is_pending());
+    assert!(last.as_mut().poll(&mut cx).is_pending());
+    assert!(matches!(
+        std::pin::pin!(p.replace(&c, other, false)).poll(&mut cx),
+        Poll::Ready(None)
+    ));
+    drop(old);
+    assert!(matches!(first.as_mut().poll(&mut cx), Poll::Ready(None)));
+    assert!(matches!(last.poll(&mut cx), Poll::Ready(Some(_))));
+}
+
+#[test]
+fn cancelled_replacement_does_not_leak_a_place() {
+    let p = Places::new(1);
+    let key = deve_model::SignerKey([1; 32]);
+    let mut cx = std::task::Context::from_waker(Waker::noop());
+    let proof = p.proof().unwrap();
+    let Poll::Ready(Some(old)) = std::pin::pin!(p.replace(&proof, key, false)).poll(&mut cx) else {
+        panic!("first connection");
+    };
+    let next = p.proof().unwrap();
+    {
+        let wait = std::pin::pin!(p.replace(&next, key, false));
+        assert!(wait.poll(&mut cx).is_pending());
+    }
+    assert!(p.enter().is_none());
+    drop(old);
+    assert!(p.enter().is_some());
 }

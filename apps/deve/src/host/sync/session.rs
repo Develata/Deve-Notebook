@@ -82,7 +82,6 @@ pub(super) struct Session {
     pub tip: watch::Receiver<u64>,
     pub opening: watch::Receiver<crate::host::engine::Opening>,
     pub reader: Reader,
-    pub follower: Arc<Follower>,
     #[cfg(test)]
     pub witness_pool: Option<Scratch>,
     pub pool: Scratch,
@@ -91,6 +90,8 @@ pub(super) struct Session {
     pub caps: Pending,
     pub slots: usize,
     pub report: Report,
+    // The place outlives the reader, scratch pool and codec reservation.
+    pub follower: Arc<Follower>,
 }
 
 impl Drop for Session {
@@ -223,7 +224,7 @@ impl Session {
         let result = match result {
             Ok(Exit::Peer(answer)) => return answer,
             Ok(Exit::Displaced) => {
-                // The successor owns the place already. Never await writable space.
+                // The successor waits for our last reference. Never await writable space.
                 poll_fn(|cx| {
                     if matches!(socket.poll_flush(cx), Poll::Ready(Ok(())))
                         && socket

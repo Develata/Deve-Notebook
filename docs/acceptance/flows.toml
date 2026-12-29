@@ -9885,6 +9885,8 @@ tests = [
   { binary = "deve", test = "host::sync::resources::rights::tests::membership_table" },
   { binary = "deve", test = "host::sync::resources::early::roots::batch_edges" },
   { binary = "deve", test = "host::sync::places::replacement_and_proof_limit" },
+  { binary = "deve", test = "host::sync::places::only_the_winning_successor_gets_the_release" },
+  { binary = "deve", test = "host::sync::places::cancelled_replacement_does_not_leak_a_place" },
   { binary = "deve", test = "host::sync::harness::membership::disclosure_table" },
   { binary = "deve", test = "host::sync::harness::membership::proof_timeout" },
   { binary = "deve", test = "host::sync::harness::membership::renewed_apart" },
@@ -9895,6 +9897,7 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::breaks_and_one_commit" },
   { binary = "deve", test = "host::sync::harness::membership::one_ticket_across_batches" },
   { binary = "deve", test = "host::sync::harness::membership::refused_batch_still_accepts_the_missing_grant" },
+  { binary = "deve", test = "host::sync::harness::membership::both_ends_see_busy_before_hello" },
 ]
 
 [[flows]]

@@ -35,7 +35,7 @@ pub(in crate::host) struct Resources {
     memory: MemoryShare,
     writer: std::sync::Arc<deve_core::sync::Reservation>,
     disk: usize,
-    places: Places,
+    pub(super) places: Places,
     comparison: Comparison,
     admission: Admission,
 }
@@ -114,19 +114,7 @@ impl Prepared {
     }
 }
 impl Resources {
-    #[cfg(test)]
-    pub(super) fn open(
-        &self,
-        worker: &Worker,
-        binding: Binding,
-        local: EndPoint,
-        retry: Rc<Retry>,
-        report: impl Fn(bool, &Progress) + 'static,
-    ) -> Result<Session, Abort> {
-        let follower = self.places.enter().ok_or(Abort::Busy)?;
-        self.session(worker, binding, local, retry, report, follower)
-    }
-    fn session(
+    pub(super) fn session(
         &self,
         worker: &Worker,
         binding: Binding,

@@ -769,7 +769,7 @@ place. Serve output and credit even when waiting for a reverse grant.
 
 Before Open, step 3 of [Who may sync](5-sync-authority.md) can need up
 to 4 MiB for grants and revocations. Above 64 KiB it takes one ticket
-in the same FIFO and waits at the front until both places are free.
+at the tail of the same FIFO. At its turn it waits for both places together.
 Each op is checked as it comes, so only what the root signed can hold
 them. Large transfers wait meanwhile, for at most 30 s (provisional) and
 the batch that the writer has begun by then. That one is finished and

@@ -129,7 +129,7 @@ impl Resources {
         // A Decision may be sent only to someone we can still name.
         let end = Instant::now() + Duration::from_secs(5);
         p.deadline = end;
-        let follower = timeout_at(end, async {
+        timeout_at(end, async {
             let verdict = auth.inspect(|r, t| r.verdict(auth.me, peer, t));
             p.write(
                 Msg::Decision {
@@ -150,32 +150,31 @@ impl Resources {
             if verdict != Verdict::Yes || other != Verdict::Yes {
                 return Err(Abort::Authority);
             }
-            // A proved peer can decline. It must not displace a working
-            // follower until both ends have actually said yes.
-            let Some(f) = self
-                .places
-                .replace(&p.place, peer, (auth.me < peer) != listener)
-                .await
-            else {
-                auth.inspect(|r, t| {
-                    if r.verdict(auth.me, peer, t) == Verdict::Yes {
-                        let _ = p
-                            .socket
-                            .start(&deve_model::wire::sync::Push::Abort(binding, Abort::Busy));
-                    }
-                });
+            Ok(())
+        })
+        .await
+        .map_err(|_| Abort::Timeout)??;
+        // The five-second clock bounds the two decisions. After both
+        // answers the only wait is for local owners, including a writer
+        // already in a transaction. Its release belongs to one successor.
+        let Some(follower) = self
+            .places
+            .replace(&p.place, peer, (auth.me < peer) != listener)
+            .await
+        else {
+            if auth.inspect(|r, t| r.verdict(auth.me, peer, t) == Verdict::Yes) {
+                let _ = p
+                    .socket
+                    .start(&deve_model::wire::sync::Push::Abort(binding, Abort::Busy));
                 poll_fn(|cx| {
                     let _ = p.socket.poll_flush(cx);
                     std::task::Poll::Ready(())
                 })
                 .await;
-                return Err(Abort::Busy);
-            };
-            auth.attach(&f.attempt, peer)?;
-            Ok(f)
-        })
-        .await
-        .map_err(|_| Abort::Timeout)??;
+            }
+            return Err(Abort::Busy);
+        };
+        auth.attach(&follower.attempt, peer)?;
         drop(guard);
         drop(p.place);
         let local = if listener {
