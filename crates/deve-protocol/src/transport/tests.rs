@@ -229,3 +229,74 @@ fn a_message_whose_last_read_ends_late_is_not_taken() {
             assert!(matches!(waited, Err(Error::Timeout("read"))), "{waited:?}");
         });
 }
+
+/// A codec made anew speaks for the same end and loses nothing: a message half
+/// here, a whole one behind the one that was returned, a pong not yet out.
+#[test]
+fn a_codec_made_anew_loses_nothing() {
+    use std::future::poll_fn;
+    async fn text(s: &mut Socket<tokio::io::DuplexStream>) -> String {
+        s.message().await.unwrap().to_string()
+    }
+    async fn nothing(s: &mut Socket<tokio::io::DuplexStream>) {
+        poll_fn(|cx| {
+            assert!(s.read(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let limits = HostLimits::default();
+            let (near, far) = tokio::io::duplex(4096);
+            let (client, server) = futures_util::future::join(
+                Socket::upgrade(near, &limits, false),
+                Socket::upgrade(far, &limits, true),
+            )
+            .await;
+            let (mut client, mut server) = (client.unwrap(), server.unwrap());
+            for word in ["one", "two"] {
+                nothing(&mut client).await;
+                nothing(&mut server).await;
+                assert!(client.empty && server.empty);
+                client = client.rest().await;
+                server = server.rest().await;
+                client.text(word.into()).unwrap();
+                client.drained().await.unwrap();
+                assert_eq!(text(&mut server).await, word);
+                server.text(word.into()).unwrap();
+                server.drained().await.unwrap();
+                assert_eq!(text(&mut client).await, word);
+            }
+            // Unmasked frames, as only a server sends them.
+            let raw = server.ws.get_mut();
+            raw.write_all(&[0x81, 4, b'h', b'a']).await.unwrap();
+            nothing(&mut client).await;
+            client = client.rest().await;
+            let raw = server.ws.get_mut();
+            raw.write_all(&[b'l', b'f', 0x81, 1, b'a', 0x81, 1, b'b'])
+                .await
+                .unwrap();
+            for word in ["half", "a", "b"] {
+                assert_eq!(text(&mut client).await, word);
+                client = client.rest().await;
+            }
+            server.ws.get_mut().write_all(&[0x89, 0]).await.unwrap();
+            poll_fn(|cx| {
+                assert!(matches!(client.read(cx), Poll::Ready(Ok(Event::Control))));
+                Poll::Ready(())
+            })
+            .await;
+            client = client.rest().await;
+            client.drained().await.unwrap();
+            poll_fn(|cx| {
+                assert!(matches!(server.read(cx), Poll::Ready(Ok(Event::Control))));
+                Poll::Ready(())
+            })
+            .await;
+        });
+}

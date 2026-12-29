@@ -19,7 +19,7 @@ use tokio_tungstenite::{
         error::{ProtocolError, SubProtocolError},
         handshake::server::{Request, Response},
         http::{self, header::SEC_WEBSOCKET_PROTOCOL as PROTOCOL},
-        protocol::{CloseFrame, WebSocketConfig},
+        protocol::{CloseFrame, Role, WebSocketConfig},
     },
 };
 pub(crate) use tracker::GREETING_BYTES;
@@ -117,6 +117,9 @@ pub(crate) enum Event {
 
 pub(crate) struct Socket<S> {
     ws: WebSocketStream<Tracked<S>>,
+    role: Role,
+    /// The codec has given out every whole message it has read.
+    empty: bool,
     write: Option<Instant>,
     write_time: Duration,
     control: bool,
@@ -186,12 +189,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         ws.get_mut().upgraded().map_err(WsError::Io)?;
         Ok(Self {
             ws,
+            role: if server { Role::Server } else { Role::Client },
+            empty: false,
             write: None,
             write_time: ms(limits.write_ms),
             control: false,
             alarm: None,
             closed: None,
         })
+    }
+
+    /// The same connection with a codec as new, for a peer that will be
+    /// quiet. The buffers of a codec grow to its largest message and never
+    /// shrink. A codec that still holds a byte of either direction stays.
+    pub(crate) async fn rest(mut self) -> Self {
+        if self.empty && self.write.is_none() && self.ws.get_ref().between_messages() {
+            let config = Some(*self.ws.get_config());
+            let io = self.ws.into_inner();
+            self.ws = WebSocketStream::from_raw_socket(io, self.role, config).await;
+        }
+        self
     }
 
     /// Runs or pauses the read deadline. One that has passed is not paused
@@ -259,7 +276,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             return Poll::Pending;
         }
         self.ws.get_mut().reads = 8;
-        let item = std::task::ready!(Pin::new(&mut self.ws).poll_next(cx)).ok_or(Error::Closed)?;
+        let item = Pin::new(&mut self.ws).poll_next(cx);
+        self.empty = item.is_pending();
+        let item = std::task::ready!(item).ok_or(Error::Closed)?;
         Poll::Ready(Ok(match item {
             Ok(Message::Text(s)) => Event::Text(s),
             Ok(Message::Binary(b)) => Event::Binary(b.len()),

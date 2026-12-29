@@ -115,6 +115,9 @@ impl<S> Tracked<S> {
             prefix: None,
         }
     }
+    pub fn between_messages(&self) -> bool {
+        self.frames.idle()
+    }
     pub fn client_upgrade(&mut self) {
         self.client_upgrade = true;
     }
