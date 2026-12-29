@@ -8468,11 +8468,11 @@ tests = [
 
 [[flows]]
 id = "mcp_both_lifecycles"
-outcome = "A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages."
+outcome = "A client that opens with initialize and one that opens with server/discover both list and call the nine tools, and standard output holds only MCP messages."
 surface = "mcp"
 due = "MCP"
 spec = "docs/work/4-mcp.md#Acceptance rows"
-quote = "A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages."
+quote = "A client that opens with initialize and one that opens with server/discover both list and call the nine tools, and standard output holds only MCP messages."
 covers = ["tools/list"]
 state = "required"
 lane = "linux+macos"
@@ -8480,6 +8480,33 @@ tests = [
   { binary = "deve::mcp", test = "sdk_speaks_both_eras" },
   { binary = "deve::mcp", test = "mcp_all_writes_replay_at_the_original_cut" },
   { binary = "deve::mcp", test = "recovery::the_process_ends_when_its_reader_is_gone" },
+]
+
+[[flows]]
+id = "mcp_find"
+outcome = "An agent finds a passage by path or ID at the current version and sees the matching stage, original coordinates and a bounded excerpt."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "An agent finds a passage by path or ID at the current version and sees the matching stage, original coordinates and a bounded excerpt."
+covers = ["find", "view.get"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::mcp", test = "find_in_the_current_text" }]
+
+[[flows]]
+id = "mcp_edit_line"
+outcome = "An agent selects repeated old text by its starting line, gets a refusal if still ambiguous and reads back only the selected changes after reconnecting."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "An agent selects repeated old text by its starting line, gets a refusal if still ambiguous and reads back only the selected changes after reconnecting."
+covers = ["edit", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "edit_selects_one_start_on_a_line" },
+  { binary = "deve::mcp", test = "parity::tool_fields_reach_the_catalog" },
 ]
 
 [[flows]]

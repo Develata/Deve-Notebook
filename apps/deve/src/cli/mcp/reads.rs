@@ -1,6 +1,6 @@
 use super::*;
 use deve_model::{
-    Frontier, NodeKind, OpId,
+    Frontier, NodeKind, OpId, places,
     wire::{Scope, ViewPart},
 };
 use sha2::{Digest, Sha256};
@@ -92,8 +92,23 @@ impl Cache {
         id: NodeId,
         heads: &Frontier,
     ) -> Result<Arc<str>> {
+        self.bounded_text(client, branch, id, heads, usize::MAX)
+            .await
+    }
+
+    async fn bounded_text(
+        &mut self,
+        client: &mut Client,
+        branch: BranchId,
+        id: NodeId,
+        heads: &Frontier,
+        max_bytes: usize,
+    ) -> Result<Arc<str>> {
         let key = (id, digest(heads));
         if let Some(i) = self.texts.iter().position(|(k, _)| *k == key) {
+            if self.texts[i].1.len() > max_bytes {
+                return Err(Fault::new("CapacityExceeded"));
+            }
             let entry = self.texts.remove(i).unwrap();
             let text = entry.1.clone();
             self.texts.push_back(entry);
@@ -124,6 +139,9 @@ impl Cache {
                 }
                 for part in &page.parts {
                     if let ViewPart::Doc(doc) = part {
+                        if doc.text.len() > max_bytes - text.len() {
+                            return Err(Fault::new("CapacityExceeded"));
+                        }
                         text.push_str(&doc.text);
                     }
                 }
@@ -136,6 +154,45 @@ impl Cache {
         Ok(text)
     }
 
+    async fn find(
+        &mut self,
+        client: &mut Client,
+        branch: BranchId,
+        q: &tools::Find,
+    ) -> Result<Value> {
+        let mut start = Start::of(client, &Version::Tip).await?;
+        let (id, heads) = locate(
+            client,
+            branch,
+            &mut start,
+            q.path.as_deref(),
+            q.id.as_deref(),
+            false,
+        )
+        .await?;
+        let text = self
+            .bounded_text(client, branch, id, &heads, places::MAX_TEXT_BYTES)
+            .await?;
+        let (stage, hits) = places::find(&text, &q.text, q.line, q.limit.unwrap_or(16))
+            .ok_or_else(Fault::invalid)?;
+        let stage = match stage {
+            places::Stage::Exact => "exact",
+            places::Stage::Folded => "folded",
+            places::Stage::Near => "near",
+            places::Stage::None => "none",
+        };
+        let places: Vec<_> = hits
+            .into_iter()
+            .map(|hit| {
+                json!({
+                    "row":hit.start.row,"column":hit.start.column,
+                    "end_row":hit.end.row,"end_column":hit.end.column,"text":hit.excerpt
+                })
+            })
+            .collect();
+        Ok(json!({"id":spelled(&id),"version":self.name(&heads)?,"stage":stage,"places":places}))
+    }
+
     pub(super) async fn read(
         &mut self,
         client: &mut Client,
@@ -144,6 +201,7 @@ impl Cache {
     ) -> Result<Value> {
         let (q, list) = match tool {
             tools::Tool::Change(_) => unreachable!("handled by settle"),
+            tools::Tool::Find(q) => return self.find(client, branch, q).await,
             tools::Tool::Read(q) => (q, false),
             tools::Tool::List(q) => (q, true),
         };
@@ -226,11 +284,7 @@ impl Cache {
                 Some((_, bytes)) => {
                     usize::from_be_bytes(bytes.try_into().map_err(|_| bad_cursor())?)
                 }
-                None if line == 1 => 0,
-                None => text
-                    .match_indices('\n')
-                    .nth(line - 2)
-                    .map(|(i, _)| i + 1)
+                None => line_start(&text, line)
                     .ok_or_else(||Fault(json!({"code":"InvalidParams","message":"line is past the end of the note."})))?,
             };
             let rest = text.get(from..).ok_or_else(bad_cursor)?;
@@ -243,6 +297,14 @@ impl Cache {
             result["cursor"] = json!(encode(&query, &version, &next));
         }
         Ok(result)
+    }
+}
+
+pub(super) fn line_start(text: &str, line: usize) -> Option<usize> {
+    match line {
+        0 => None,
+        1 => Some(0),
+        _ => text.match_indices('\n').nth(line - 2).map(|(i, _)| i + 1),
     }
 }
 

@@ -15,7 +15,14 @@ Writes normally land on main immediately.
 - Use `read` for text. Keep the ID and version. Follow each cursor with
   the same query. Lines start at 1 and limit counts KiB. Long lines can
   span pages. Join pages without adding separators.
-- Prefer `edit` with exact, nonempty, unique old strings from that version.
+- Use `find` with a path or ID and `text` (1–256 scalars, note up to 16 MiB).
+  Optional `line` favors nearby hits, `limit` counts hits (1–64, default 16).
+  Check `stage` (exact, folded, near or none). Each place has one-based
+  row and scalar column and an exclusive end. Read by ID at the returned
+  version before editing. Previews may be shortened or differ from the query.
+- Prefer `edit` with exact, nonempty old strings from that version.
+  For repeated text add `line` inside each edit to select a unique start.
+  On `OldTextNotUnique`, include more exact context.
   Preserve line endings. Count overlapping matches. Replacements may touch
   but must not overlap. Use `write` for an empty note or an intended whole
   replacement. Read all pages first. Never split a whole replacement.

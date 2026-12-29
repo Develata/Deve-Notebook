@@ -590,6 +590,8 @@ library_hidden_order_runs required
 mcp_agent_author required
 mcp_both_lifecycles required
 mcp_codes_match_cli required
+mcp_edit_line required
+mcp_find required
 mcp_read_edit_conflict_redo required
 mcp_read_pages required
 mcp_repeated_call_once required
