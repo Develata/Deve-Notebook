@@ -353,4 +353,33 @@ fn cli_recover_derived() {
     fs::create_dir(&f.store).unwrap();
     refused("there is no ledger at this path");
     assert_eq!(fs::read_dir(&f.store).unwrap().count(), 0);
+    async_test(end_host(&f));
+}
+
+/// ADR 0029 §5, as its user meets it: the command names the way out, and the
+/// process that refused has the device until it is stopped.
+#[test]
+fn a_store_blamed_for_three_crashes_opens_when_a_host_names_it() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let f = fixture();
+    let store = f.store.canonicalize().unwrap();
+    let blamed = serde_json::json!([
+        { "path": store.as_os_str().as_bytes(), "strikes": 3, "opening": false }
+    ]);
+    let note = f.device.join(".deve-suspects.json");
+    fs::write(&note, blamed.to_string()).unwrap();
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
+    let (line, _) = failed(f.command(&["repo", "status"]));
+    assert_eq!(
+        line,
+        "deve repo status: RepeatedCrash\nthis store has been involved in three crashes. Stop \
+         the device host and start deve host with --store and --repo to open it explicitly\n"
+    );
+    let (line, _) = failed(f.command(&["host"]));
+    assert!(line.starts_with("deve host: DeviceLocked\n"), "{line}");
+    async_test(end_host(&f));
+    let host = ready(&f, deve());
+    let out = run(f.command(&["repo", "status"]));
+    assert!(out.status.success(), "{out:?}");
+    stop(host);
 }
