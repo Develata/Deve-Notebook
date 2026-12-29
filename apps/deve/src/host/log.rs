@@ -1,8 +1,9 @@
 //! A bounded, single-write event log. No user-supplied strings.
 use crate::device::agent;
 use deve_local::{
-    endpoint::{CheckedDirectory, InstanceName, SocketName},
+    endpoint::{CheckedDirectory, SocketName},
     key_file::uid,
+    state,
 };
 
 use deve_model::wire::RequestId;
@@ -88,9 +89,8 @@ fn panic_line(log: &Mutex<Sink>, file: &str, line: u32) {
     if let Ok(mut sink) = log.try_lock() {
         let file = file.rsplit('/').next().unwrap_or("?");
         if let Some(path) = owner() {
-            use sha2::{Digest as _, Sha256};
-            let id = Sha256::digest(path.as_os_str().as_encoded_bytes());
-            let _ = sink.line(format_args!("panic {file}:{line} instance={}", Hex(&id)));
+            let name = state::name(&path);
+            let _ = sink.line(format_args!("panic {file}:{line} instance={name}"));
         } else {
             let _ = sink.line(format_args!("panic {file}:{line}"));
         }
@@ -137,8 +137,9 @@ impl Log {
         (Self(Arc::new(Mutex::new(Sink::new(file)))), reader)
     }
 
-    pub(super) fn open(dir: &CheckedDirectory, name: &InstanceName) -> io::Result<Self> {
-        Self::named(dir, format!("{}.log", name.as_str()))
+    /// The log of an instance, by its [state::name].
+    pub(super) fn open(dir: &CheckedDirectory, name: &str) -> io::Result<Self> {
+        Self::named(dir, format!("{name}.log"))
     }
 
     pub(super) fn process(
@@ -180,6 +181,13 @@ impl Log {
         file.set_permissions(Permissions::from_mode(0o600))?;
         Ok(Self(Arc::new(Mutex::new(Sink::new(file)))))
     }
+    /// For the log of the process. The next opening empties the store's own.
+    pub(super) fn store_failed(&self, store: &std::path::Path, cause: &str) {
+        let name = state::name(store);
+        let mut sink = self.0.lock().expect("host log");
+        let _ = sink.line(format_args!("store_failed cause={cause} instance={name}"));
+    }
+
     pub(super) fn memory(&self, config: &super::Config) {
         let Some(a) = config.memory else { return };
         let mut sink = self.0.lock().expect("host log");

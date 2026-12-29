@@ -148,6 +148,15 @@ fn one_writer_stops_and_the_other_keeps_every_receipt() {
                 (_, cause) => panic!("{fault:?} got {cause:?}"),
             }
             let (mut back, ()) = both(peer(&host), record(&mut scene, &mut stream)).await;
+            // A's own log began afresh with this opening.
+            let code = if matches!(fault, Fault::Page) {
+                "StoreCorrupt"
+            } else {
+                "StoreIo"
+            };
+            let name = deve_local::state::name(&a.store.canonicalize().unwrap());
+            let line = format!("store_failed cause={code} instance={name}\n");
+            assert!(!a.log().contains("store_failed") && a.process_log().contains(&line));
             assert_eq!(committed(back.call(&saved).await.unwrap()), head);
             let durable = matches!(fault, Fault::View);
             let (uncertain, hash) = request(&call);

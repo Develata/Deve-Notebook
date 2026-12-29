@@ -11,7 +11,8 @@ enum State {
     Open {
         leases: usize,
         since: Instant,
-        /// Its peers have been asked to go. True until one lease more, or none.
+        /// Its peers have been asked to go, and each goes at its next step.
+        /// True until one lease more, or none.
         leaving: bool,
     },
     Closing,

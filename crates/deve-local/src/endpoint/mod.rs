@@ -11,7 +11,7 @@ use deve_model::code::Code;
 use deve_model::wire::{Bytes, EndpointReason, StartDetail, StartFailure};
 
 pub use dir::{CheckedDirectory, check, check_with, default_directory, ensure_default, resolve};
-pub use name::{InstanceName, MAX_PATH_BYTES, SocketName, socket_path};
+pub use name::{MAX_PATH_BYTES, SocketName, socket_path};
 /// A refusal with the precise directory or socket path for the CLI.
 #[derive(Debug, thiserror::Error)]
 #[error("endpoint refused at {path:?} ({reason:?}, errno {errno:?})")]

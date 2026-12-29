@@ -12,7 +12,10 @@ use super::{
 use crate::device::{DeviceKey, KeyStore};
 use deve_core::Engine;
 use deve_ledger::store::{Options, Store, StoreError};
-use deve_local::endpoint::{CheckedDirectory, InstanceName, Refusal};
+use deve_local::{
+    endpoint::{CheckedDirectory, Refusal},
+    state,
+};
 use deve_model::wire::{Bytes, Bytes32, StartFailure};
 use deve_protocol::server::{self, Context, Reservation};
 use std::{os::unix::ffi::OsStrExt, sync::Arc, time::Instant};
@@ -294,7 +297,7 @@ impl Open {
         {
             return Err(super::boot::failure(deve_model::code::Code::PinMismatch).into());
         }
-        let name = InstanceName::from_instance(target.repo, store_dir);
+        let name = state::name(store_dir);
         hooks.reached(Point::Opening);
         // Only `init` hands the host a descriptor, and only then may it publish a
         // store. `create` checks the descriptor against the pin only when it
@@ -326,7 +329,7 @@ impl Open {
             &store,
             &target,
             dir.path(),
-            name.as_str(),
+            &name,
             self.peers,
             |r| sweep = Some(r),
         );
@@ -370,7 +373,7 @@ impl Open {
             Err(e) => {
                 let _ = engine.close();
                 return Err(StartFailure::from(Refusal::io(
-                    &dir.path().join(name.as_str()).with_extension("log"),
+                    &dir.path().join(&name).with_extension("log"),
                     e,
                 ))
                 .into());

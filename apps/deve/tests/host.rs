@@ -123,16 +123,10 @@ fn path(cfg: &Config) -> PathBuf {
     .unwrap()
 }
 fn instance_log(cfg: &Config) -> PathBuf {
-    let r = cfg.initial.as_ref().unwrap();
-    cfg.runtime_dir
-        .as_ref()
-        .unwrap()
-        .join(
-            deve_local::endpoint::InstanceName::new(r.repo, &r.store)
-                .unwrap()
-                .as_str(),
-        )
-        .with_extension("log")
+    let store = &cfg.initial.as_ref().unwrap().store;
+    let name = deve_local::state::name(&store.canonicalize().unwrap());
+    let run = cfg.runtime_dir.as_ref().unwrap();
+    run.join(name).with_extension("log")
 }
 fn open(cfg: &Config) -> Result<Store, StoreError> {
     Store::open(
@@ -734,9 +728,10 @@ fn idle_deadline_and_listener() {
     manual.finish();
 
     cfg.spawned = true;
+    let grace = cfg.grace.as_millis() as u64;
     let run = Running::start(&cfg, paused(), &[Point::IdleExpired]);
     run.until(Point::Grace);
-    advance(&run, 4_999);
+    advance(&run, grace - 1);
     assert!(matches!(open(&cfg), Err(StoreError::StoreLocked)));
     advance(&run, 1);
     run.until(Point::StoreClosed);
@@ -765,9 +760,10 @@ fn client_and_engine_reset_idle() {
     let (_dir, mut cfg) = fixture();
     cfg.spawned = true;
     cfg.limits.wire.read_deadline_ms = 2_000_000;
+    let grace = cfg.grace.as_millis() as u64;
     let run = Running::start(&cfg, paused(), &[Point::Status]);
     run.until(Point::Grace);
-    advance(&run, 5000);
+    advance(&run, grace);
     run.until(Point::IdleArmed);
     advance(&run, 599_000);
     let (mut client, _) = frames(&cfg);
@@ -784,7 +780,7 @@ fn client_and_engine_reset_idle() {
     );
     drop(held);
     run.until(Point::Grace);
-    advance(&run, 5_000);
+    advance(&run, grace);
     let rearmed = run.until(Point::IdleArmed).time;
     advance(&run, 599_999);
     assert!(run.events.try_recv().is_err());
@@ -1294,12 +1290,13 @@ fn repeated_crashes_stop_only_the_suspect() {
             host.until(Point::Ready);
             let live = frames(suspect);
             host.until(Point::SessionOpened);
-            advance(&host, if enough { 3_595_000 } else { 3_599_999 });
+            let grace = suspect.grace.as_millis() as u64;
+            advance(&host, 3_600_000 - if enough { grace } else { 1 });
             drop(live);
             if enough {
                 // The grace and the hour end at the same instant.
                 host.until(Point::Grace);
-                advance(&host, 5_000);
+                advance(&host, grace);
                 host.until(Point::StoreClosed);
             }
             host.finish();

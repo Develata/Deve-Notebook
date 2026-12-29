@@ -150,7 +150,7 @@ impl Config {
             cache_bytes: Options::default().cache_bytes / 2,
             memory: None,
             spawned: false,
-            grace: Duration::from_secs(5),
+            grace: Duration::from_secs(60),
             quiet: Duration::from_secs(10),
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),

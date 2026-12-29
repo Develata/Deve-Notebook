@@ -45,7 +45,7 @@ use deve_ledger::{
     Descriptor,
     store::{Options, Store, with_repair_observer},
 };
-use deve_local::endpoint::{InstanceName, SocketName};
+use deve_local::endpoint::SocketName;
 use deve_model::{RepoId, json, wire::*};
 use deve_protocol::{
     client::{Client, Response},
@@ -323,7 +323,7 @@ impl Fixture {
 
     pub fn log_path(&self) -> PathBuf {
         self.run
-            .join(InstanceName::new(self.repo, &self.store).unwrap().as_str())
+            .join(deve_local::state::name(&self.store.canonicalize().unwrap()))
             .with_extension("log")
     }
 

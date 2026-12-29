@@ -221,6 +221,7 @@ impl Process {
         let end = Instant::now() + self.open.config.drain;
         if let Some(cause) = failure {
             instance.log.event(Event::StoreFailed(cause));
+            self.process_log.store_failed(&key, cause);
         }
         self.table.closing(&key);
         self.changes

@@ -16,7 +16,6 @@ use deve_local::endpoint::{
     MAX_PATH_BYTES, Refusal, SocketName, check, check_with, resolve, socket_path,
 };
 use deve_local::launch;
-use deve_model::RepoId;
 use deve_model::code::Code;
 use deve_model::wire::{EndpointReason as Reason, StartFailure};
 
@@ -297,20 +296,10 @@ fn resolved_name_and_path_limit() {
     let base = scratch();
     let uid = owner(base.path());
     let real = base.path().canonicalize().unwrap();
-    let repo = RepoId([4; 32]);
     let name = SocketName::new(&real).unwrap();
-    let log = deve_local::endpoint::InstanceName::new(repo, &real).unwrap();
     let alias = real.join("a".repeat(90));
     symlink(&real, &alias).unwrap();
-    assert_eq!(
-        deve_local::endpoint::InstanceName::new(repo, &alias).unwrap(),
-        log
-    );
     assert!(SocketName::new(&alias).is_err());
-    assert_ne!(
-        deve_local::endpoint::InstanceName::new(RepoId([5; 32]), &alias).unwrap(),
-        log
-    );
     for size in [103, 104] {
         let leaf = format!("é{}", "x".repeat(size - 36 - real.as_os_str().len()));
         let path = real.join(&leaf);

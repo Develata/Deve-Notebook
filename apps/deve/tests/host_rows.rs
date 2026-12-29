@@ -445,25 +445,13 @@ fn ipc_stale_socket() {
     assert_eq!(fs::read(&path).unwrap(), b"new");
 }
 
-fn expected_name(repo: [u8; 32], path: &[u8]) -> String {
-    let digest = Sha256::digest([b"deve-notebook.endpoint\0".as_slice(), &repo, path].concat());
-    format!("{digest:x}")[..32].to_owned()
-}
-
 #[test]
 fn ipc_macos_socket_limit() {
-    // The raw vector from endpoint/name.rs has no real directory or descriptor.
-    // Pin the oracle with it, then compare against a real host's bound name.
-    assert_eq!(
-        expected_name(std::array::from_fn(|i| i as u8), b"/var/deve/\xffstore"),
-        "d89da0d6f30d695a7d2ccec49c18fc32"
-    );
     let mut f = Fixture::new();
     let base = f.base.path().canonicalize().unwrap();
-    let log = expected_name(
-        f.repo.0,
-        f.store.canonicalize().unwrap().as_os_str().as_bytes(),
-    );
+    // What the guide tells a user to print for the name of the log.
+    let store = f.store.canonicalize().unwrap();
+    let log = format!("{:x}", Sha256::digest(store.as_os_str().as_bytes()));
     assert_eq!(f.log_path().file_stem().unwrap(), log.as_str());
     let d = f.device.metadata().unwrap();
     let name = format!("{:016x}{:016x}", d.dev(), d.ino());

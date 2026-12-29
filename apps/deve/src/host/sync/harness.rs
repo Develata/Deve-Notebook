@@ -78,10 +78,10 @@ fn startup_never_sweeps_a_live_owner() {
     let host = Host::new(&["g1"]);
     let repo = host.reader.repo();
     let path = host.dir.path().join("store");
-    let token = deve_local::endpoint::InstanceName::new(repo, &path).unwrap();
+    let token = deve_local::state::name(&path.canonicalize().unwrap());
     let mut cfg = Config::new(path, repo, host.dir.path().join("device"));
     cfg.runtime_dir = Some(root.path().to_owned());
-    let directory = root.path().join(format!("{}.sync", token.as_str()));
+    let directory = root.path().join(format!("{token}.sync"));
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = std::os::unix::net::UnixListener::bind(root.path().join("ipc")).unwrap();
