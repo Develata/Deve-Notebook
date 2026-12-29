@@ -139,6 +139,11 @@ fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
         }
         Command::Host(config, memory) => own_texts(env, host::serve(*config, memory.as_deref())),
         Command::Check { store, repo } => own_texts(env, host::check(&store, repo)),
+        Command::Export { store, repo } => {
+            let result = host::export(&store, repo, &mut env.out);
+            own_texts(env, result)
+        }
+        Command::Backup { store, repo, to } => own_texts(env, host::backup(&store, repo, &to)),
         Command::Recover { store, repo } => own_texts(env, host::recover(&store, repo)),
         Command::Attach(common, path, yes) => {
             at_host(env, form, *common, async |found, link, output| {

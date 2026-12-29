@@ -10053,6 +10053,55 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "cli_export_ledger"
+outcome = "The offline CLI exports a grant, moves, edits, an undo and a waiting frame as independently readable JSON Lines with exact signed bytes. A live read distinguishes a rebuilt prefix and excludes a concurrent commit."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Offline copies for 5-7"
+quote = "`deve export` streams every kept original and its state from one read transaction."
+covers = ["G4", "STORE-014", "cli_export_inspect.c", "D154"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_snapshot", test = "export_keeps_every_field_and_the_original_order" },
+    { binary = "deve::cli_snapshot", test = "a_rebuilt_prefix_and_live_suffix_share_one_cut" },
+]
+control = { spec = "docs/work/5.md#Offline copies for 5-7", quote = "shorten the signature, repeat a suffix boundary" }
+
+[[flows]]
+id = "cli_backup_ledger"
+outcome = "A reopened backup retains text, receipts, originals and local non-UTF-8 copies at one cut. A missing receipt prevents publication even with an unchanged delivery tip."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Offline copies for 5-7"
+quote = "`deve backup --to DIR` copies all primary, optional local and derived tables into a private sibling."
+covers = ["backup", "D119", "D138"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_snapshot", test = "backup_reopens_with_text_receipt_and_pending_original" },
+    { binary = "deve::cli_snapshot", test = "a_rebuilt_prefix_and_live_suffix_share_one_cut" },
+    { binary = "deve::cli_snapshot", test = "losing_a_receipt_at_the_same_position_prevents_publication" },
+]
+control = { spec = "docs/work/5.md#Offline copies for 5-7", quote = "omit a primary row, trust the tip alone" }
+
+[[flows]]
+id = "cli_backup_interrupted"
+outcome = "An interrupted backup has no final name. Retrying succeeds and a competing empty directory is preserved."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Offline copies for 5-7"
+quote = "Only the verified copy can take the absent final name."
+covers = ["backup", "publication"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_snapshot", test = "an_interrupted_backup_has_no_final_name" },
+    { binary = "deve::cli_snapshot", test = "a_racing_empty_directory_is_not_replaced" },
+]
+control = { spec = "docs/work/5.md#Offline copies for 5-7", quote = "allow replacement or name the copy before verification" }
+
+[[flows]]
 id = "serve_backup"
 outcome = "An off-volume backup restored into an empty directory retains the promised history and pending material and returns the original receipt on retry without applying the request again."
 surface = "external"

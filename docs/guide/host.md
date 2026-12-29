@@ -18,7 +18,7 @@ deve host --store <dir> --repo <hex> --device-dir <dir>
 
 Both take `--runtime-dir <dir>`, a private directory for the socket and the log. The default is `.deve/run` under your account's home directory.
 
-`StoreLocked` means that a host, `deve recover` or an offline check holds the store.
+`StoreLocked` means that a host, `deve recover` or an offline check, export or backup holds the store.
 
 ## Memory
 
@@ -151,7 +151,7 @@ It exits 0 after a rebuild and 1 with a code otherwise, `StoreLocked` while a ho
 
 ## Backing up
 
-Stop the host and copy the whole store directory into an empty folder. Include `ledger.sums` if present. Run no `deve` command on the store until the copy is done. A copy taken under a running host is not consistent.
+Stop the host and use [`deve backup`](cli.md#export-backup-and-restore) for a checked ledger copy. To preserve a damaged store as found, copy the whole store directory into an empty folder. Include `ledger.sums` if present. Run no `deve` command on the store until the copy is done. Copying live files under a running host can mix commits.
 
 ## Restoring a backup
 

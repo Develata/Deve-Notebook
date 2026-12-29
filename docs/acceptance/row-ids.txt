@@ -8,6 +8,8 @@ build_model_wasm planned
 build_workspace_store planned
 cli_adopted_ledger_lost required
 cli_argument_errors required
+cli_backup_interrupted required
+cli_backup_ledger required
 cli_bare_command_hint required
 cli_card_refused required
 cli_check_offline required
@@ -22,6 +24,7 @@ cli_draft_recovery required
 cli_draft_retry required
 cli_edit_too_many_changes required
 cli_exit_codes required
+cli_export_ledger required
 cli_external_editor required
 cli_genesis_recovery_kill required
 cli_genesis_recovery_refusals required

@@ -140,7 +140,6 @@ impl crate::store::ReadCut<'_> {
         offset: usize,
         mut visit: impl FnMut(OpId, u16, bool) -> Result<bool>,
     ) -> Result<std::result::Result<Option<DeliveryPosition>, LiveCutInvalid>> {
-        use sha2::{Digest, Sha256};
         let rows = self.delivery_rows();
         let tip = match validate(rows, at)? {
             Ok(tip) => tip,
@@ -152,16 +151,7 @@ impl crate::store::ReadCut<'_> {
         let number = at.number + 1;
         let value = rows.required(Tab::Delivery, &number.to_be_bytes())?;
         let row = visit_delivery(value.value(), |_, _| {})?;
-        // CommitInfo::follows, directly over the borrowed IDs in wire order.
-        let fingerprint: [u8; 32] = Sha256::new()
-            .chain_update(super::TAG)
-            .chain_update(at.fingerprint)
-            .chain_update(number.to_be_bytes())
-            .chain_update((row.admissions.len() as u64).to_be_bytes())
-            .chain_update(row.admissions.as_flattened())
-            .finalize()
-            .into();
-        if offset >= row.admissions.len() || row.fingerprint != fingerprint {
+        if offset >= row.admissions.len() || !row.follows(at.fingerprint, number) {
             return Ok(Err(LiveCutInvalid::PrefixMismatch));
         }
         for (i, &raw) in row.admissions[offset..].iter().take(256).enumerate() {
@@ -180,7 +170,7 @@ impl crate::store::ReadCut<'_> {
         }
         Ok(Ok(Some(DeliveryPosition {
             number,
-            fingerprint,
+            fingerprint: row.fingerprint,
             ..at
         })))
     }

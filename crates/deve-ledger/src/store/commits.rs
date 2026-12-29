@@ -249,6 +249,40 @@ struct DeliveryRow<'a> {
     admissions: &'a [[u8; 32]],
 }
 
+impl DeliveryRow<'_> {
+    // CommitInfo::follows over the borrowed IDs, in admission order.
+    fn follows(&self, previous: [u8; 32], number: u64) -> bool {
+        let fingerprint: [u8; 32] = Sha256::new()
+            .chain_update(TAG)
+            .chain_update(previous)
+            .chain_update(number.to_be_bytes())
+            .chain_update((self.admissions.len() as u64).to_be_bytes())
+            .chain_update(self.admissions.as_flattened())
+            .finalize()
+            .into();
+        !self.admissions.is_empty() && self.fingerprint == fingerprint
+    }
+}
+
+/// Only the contiguous suffix after eviction contains ordered IDs.
+pub(super) fn retained(
+    rows: &ReadRows,
+    mut visit: impl FnMut(&[[u8; 32]]) -> Result<()>,
+) -> Result<()> {
+    let state = DeliveryState::read(rows)?;
+    let mut previous = state.fingerprint(rows, state.through)?;
+    for number in state.through + 1..=state.tip {
+        let value = rows.required(Tab::Delivery, &number.to_be_bytes())?;
+        let row = visit_delivery(value.value(), |_, _| {})?;
+        if !row.follows(previous, number) {
+            return Err(StoreError::StoreCorrupt("delivery prefix"));
+        }
+        visit(row.admissions)?;
+        previous = row.fingerprint;
+    }
+    Ok(())
+}
+
 /// Borrow both lists so a cut can skip admissions and a step can skip old sets.
 fn visit_delivery(
     value: &[u8],

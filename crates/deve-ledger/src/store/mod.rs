@@ -24,6 +24,8 @@ mod crash;
 pub mod damage;
 mod disk;
 mod engine;
+mod export;
+pub use export::ExportLine;
 pub mod folder;
 mod guard;
 mod hot;
@@ -536,7 +538,21 @@ impl Store {
         pin: RepoId,
         scratch: impl FnOnce(&Path) -> io::Result<std::fs::File>,
     ) -> Result<()> {
-        lifecycle::check::store(directory, pin, scratch)
+        Self::with_checked_reader(directory, pin, scratch, |_| Ok(()))
+    }
+
+    /// As [Self::check], lending the checked scratch copy for offline reads.
+    /// The shared source lock lasts through the callback. A cloned reader
+    /// stops working when it returns. No limit raise or recovery of the
+    /// original store takes place.
+    #[cfg(unix)]
+    pub fn with_checked_reader<T>(
+        directory: &Path,
+        pin: RepoId,
+        scratch: impl FnOnce(&Path) -> io::Result<std::fs::File>,
+        read: impl FnOnce(&Reader) -> Result<T>,
+    ) -> Result<T> {
+        lifecycle::check::store(directory, pin, scratch, read)
     }
 
     /// The caller's validated repository pin.

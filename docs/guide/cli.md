@@ -77,9 +77,28 @@ deve request abandon ID
 
 `resend` settles a request, shows the result and keeps it for its own command. `abandon` then removes it. **Abandoning takes nothing back:** what the host has already can still be written.
 
+## Export, backup and restore
+
+Stop the host first. Set `$PIN` to the repository's trusted 64 hexadecimal digits. Both commands require explicit `--store` and `--repo` and work without a key. As for `deve check`, allow temporary space outside the store for one private copy of the ledger. Keep the results private. They include deleted text and other history.
+
+```bash
+umask 077
+set -C
+deve export --store "$DEVE_STORE" --repo "$PIN" > history.jsonl
+deve backup --store "$DEVE_STORE" --repo "$PIN" --to /backups/notes-01
+```
+
+Choose a fresh export filename outside the store. A shell opens it before Deve runs. Discard it if the command fails. The [JSON Lines format](../design/export.md) includes the signed bytes, the text of edits and each operation's state. Its header reports how much of the original order across documents survives.
+
+For a restorable ledger, use `backup`. The parent must already exist, be under your control and stay in place. Use a fresh name outside the store, preferably on another volume. Exit 0 means the new directory is ready. A hidden `.deve-backup-*.tmp` is unfinished. If the final parent sync fails, check the visible copy and make another backup at a fresh name.
+
+1. Stop the host and preserve the current store and any linked Markdown folder separately. Keep the saved directory intact. Restore to a fresh path with `deve backup --store /backups/notes-01 --repo "$PIN" --to /new/notes`. Never combine files from different stores.
+2. Run `deve check --store /new/notes --repo "$PIN"`. A check cannot tell how recent the backup is. An older copy can lack later edits and receipts. Keep the journal and review unsettled writes before retrying them.
+3. Use the restored path with the same pin or [restore the original path](host.md#restoring-a-backup) to keep its configuration. Check the folder binding before resuming file edits. Local folder records and kept versions travel with the ledger. The external files, keys, device configuration and client journal need their own backups. See [identity recovery](identity-recovery.md).
+
 ## For programs and agents
 
-Give `--json` to every command. All but `host`, `recover` and `check` take it.
+Use `--json` except with `host`, `recover`, `check`, `export` and `backup`. `export` has its own JSON Lines format. The following rules apply to `--json`.
 
 - **One JSON object on each line of standard output,** and nothing on standard error.
 - **`{"page": …}`** is a part of a listing, **`{"settled": …}`** the result of one write, also of an earlier one that this command has settled.

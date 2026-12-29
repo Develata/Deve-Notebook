@@ -1,5 +1,6 @@
 //! Publication, locking and opening checks (S1 §1).
 
+mod backup;
 #[cfg(unix)]
 pub(super) mod check;
 

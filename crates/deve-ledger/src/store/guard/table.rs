@@ -15,7 +15,7 @@ use std::{
     path::Path,
 };
 
-const TABLE: &str = "ledger.sums";
+pub(in crate::store) const TABLE: &str = "ledger.sums";
 const TEMP: &str = ".ledger.sums.tmp";
 
 /// How a table was left. Only its writer knows, and the ledger's own header
