@@ -9937,6 +9937,14 @@ tests = [
   { binary = "deve", test = "host::sync::resources::rights::tests::projection_includes_the_last_slot" },
   { binary = "deve", test = "host::sync::harness::membership::proof_callbacks_run_outside_publication" },
   { binary = "deve", test = "host::sync::harness::membership::waiting_text_only_costs_its_header" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::proof_rejects_the_wrong_name_or_key_before_disclosure" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::bad_grant_part_run_or_digest_never_finishes_a_batch" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::wrong_run_is_rejected_even_for_known_ids" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::a_full_page_of_256_ops_and_4_mib_is_one_commit" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::a_former_member_gets_the_whole_past_of_its_revocation" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::more_than_64_kib_of_own_grants_show_the_longest" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::a_batch_that_waited_past_the_deadline_is_not_stored" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::two_dials_at_once_leave_at_most_one_connection" },
 ]
 
 [[flows]]
@@ -9959,6 +9967,7 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::publication_before_tip" },
   { binary = "deve", test = "host::sync::harness::membership::full_pool_still_takes_root" },
   { binary = "deve", test = "host::sync::harness::membership::open_io_runs_outside_publication" },
+  { binary = "deve", test = "host::sync::harness::membership::wire::a_rejected_revocation_ends_nothing_and_is_not_offered" },
 ]
 
 [[flows]]

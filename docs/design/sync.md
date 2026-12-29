@@ -62,7 +62,8 @@ former member the listener skips LiveGrants and sends RootDigest directly.
 
 The listener offers first. Hash all permitted raw IDs in ascending order
 with SHA-256. Even on equality send the list, in two individually sorted
-runs, revocations first. The first run length is revocations. Pack whole
+runs, revocations first. The first run length is revocations. An ID that
+the receiver already has must stand in the run of its kind. Pack whole
 slots through 256 and 4 MiB, then repeat RootIds, RootWant and requested
 parts. Compare the hash as soon as the last IDs arrive, before the last
 RootWant, or immediately on an empty list. This single hash cannot vouch
@@ -94,7 +95,9 @@ Only grants and revocations need a frame read.
 The authority clock is checked on every use and at least once a second
 at idle. If the last local grant ends, suppress further dials until
 a live grant not yet tried in this process appears. An overlapping
-opposite dial prefers the smaller dialler key.
+opposite dial prefers the smaller dialler key. One that starts between the
+handoffs of the two ends can close both connections. Each end then dials
+again after its delay.
 Give both decisions five seconds. Only then reserve the older attempt's place
 for one successor and retire the old attempt. The last local owner (including
 a writer in a transaction) releases it directly to that successor. A later

@@ -51,7 +51,8 @@ pub(super) struct Record {
 #[derive(Default)]
 pub(super) struct Rights {
     pub records: BTreeMap<OpId, Record>,
-    pub rejected: BTreeSet<OpId>,
+    // Retain just the run for a rejected ID. It cannot establish trust.
+    rejected: BTreeMap<OpId, bool>,
     revoked: BTreeSet<OpId>,
     pub pending: Pending,
     pub unavailable: bool,
@@ -77,6 +78,12 @@ fn live(term: Option<u64>, now: Option<u64>) -> bool {
 }
 
 impl Rights {
+    pub fn is_revocation(&self, id: OpId) -> Option<bool> {
+        self.records
+            .get(&id)
+            .map(|r| matches!(r.kind, Kind::Revoke(_)))
+            .or_else(|| self.rejected.get(&id).copied())
+    }
     pub fn has_offer(&self, slots: &[Slot]) -> bool {
         #[cfg(test)]
         CHECKED.set(CHECKED.get() + slots.len());
@@ -118,7 +125,7 @@ impl Rights {
                     return Ok(false);
                 }
                 if matches!(state, State::Rejected(_)) {
-                    rights.rejected.insert(id);
+                    rights.rejected.insert(id, matches!(kind, Kind::Revoke(_)));
                     return Ok(true);
                 }
                 if let Kind::Revoke(id) = kind {
@@ -170,7 +177,7 @@ impl Rights {
                 key,
                 main: true,
                 end,
-            } if key == peer && !self.revoked.contains(&id) && !self.rejected.contains(&id) => {
+            } if key == peer && !self.revoked.contains(&id) && !self.rejected.contains_key(&id) => {
                 Some(end)
             }
             _ => None,
@@ -317,7 +324,7 @@ mod tests {
             let mut id = OpId([0; 32]);
             id.0[..4].copy_from_slice(&(i as u32).to_be_bytes());
             if i % 2 == 0 {
-                rights.rejected.insert(id);
+                rights.rejected.insert(id, false);
             } else {
                 let mut record = grant(0, SignerKey([1; 32]), 0, true);
                 record.slot.id = id;
@@ -337,7 +344,7 @@ mod tests {
         assert_eq!(r.trust(peer, &[], Some(1)), Trust::Stranger);
         let g = grant(2, peer, 5, false);
         assert_eq!(r.trust(peer, &[(id, g.kind)], Some(1)), Trust::All);
-        r.rejected.insert(id);
+        r.rejected.insert(id, false);
         assert_eq!(r.trust(peer, &[(id, g.kind)], Some(1)), Trust::Stranger);
         r.rejected.clear();
         r.records.insert(id, g);

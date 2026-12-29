@@ -194,7 +194,7 @@ impl Attempt {
                 .map_err(|_| Abort::Copy)?;
             deve_ledger::verify_op(&wire[4..wire.len() - 64], &auth.root, sig)
                 .map_err(|_| Abort::Copy)?;
-            if !auth.inspect(|r, _| r.records.contains_key(&d.id) || r.rejected.contains(&d.id))
+            if !auth.inspect(|r, _| r.is_revocation(d.id).is_some())
                 && !auth.room(wire.len() as u64)
             {
                 return Err(Abort::Limit);

@@ -198,10 +198,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 if !(70..=1048644).contains(&s.length) || offered > RESERVE {
                     return Err(Abort::Limit);
                 }
-                let have = self
-                    .auth
-                    .inspect(|r, _| r.records.contains_key(&s.id) || r.rejected.contains(&s.id));
-                if !have {
+                if let Some(known) = self.auth.inspect(|r, _| r.is_revocation(s.id)) {
+                    if known != rev {
+                        return Err(Abort::Copy);
+                    }
+                } else {
                     mask.0[i / 8] |= 1 << (i % 8);
                     size += s.length as u64;
                     wants.push((rev, s))

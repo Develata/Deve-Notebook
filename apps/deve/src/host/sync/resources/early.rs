@@ -34,7 +34,7 @@ type Result<T> = std::result::Result<T, Abort>;
 
 pub(in crate::host) struct Contact<'a> {
     #[cfg(test)]
-    pub trace: &'a dyn Fn(bool, &Msg) -> bool,
+    pub trace: &'a dyn Fn(bool, &mut Msg) -> bool,
     pub key: &'a DeviceKey,
     // Only the dialler has a pinned remote key.
     pub expected: Option<SignerKey>,
@@ -42,7 +42,7 @@ pub(in crate::host) struct Contact<'a> {
 }
 struct Proof<'a, S> {
     #[cfg(test)]
-    trace: &'a dyn Fn(bool, &Msg) -> bool,
+    trace: &'a dyn Fn(bool, &mut Msg) -> bool,
     #[cfg(test)]
     listener: bool,
     auth: &'a Arc<Authority>,
@@ -213,7 +213,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
         };
         check(self)?;
         #[cfg(test)]
-        if !(self.trace)(self.listener, &msg) {
+        let mut msg = msg;
+        #[cfg(test)]
+        if !(self.trace)(self.listener, &mut msg) {
             return Err(Abort::Reset);
         }
         self.socket.before(&msg).map_err(|_| Abort::Reset)?;

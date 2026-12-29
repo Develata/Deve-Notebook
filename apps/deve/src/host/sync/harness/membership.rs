@@ -1,6 +1,7 @@
 use super::*;
 use deve_ledger::State;
 use deve_model::{IntentId, OpId, Payload, SignerKey, wire::sync::Abort};
+mod wire;
 
 fn device(h: &Host) -> DeviceKey {
     DeviceKey::open(&h.dir.path().join("device")).unwrap()
@@ -59,7 +60,7 @@ async fn traced(
     b: &Host,
     channel: u8,
     on_open: impl FnMut(bool, &Progress),
-    trace: &dyn Fn(bool, &Msg) -> bool,
+    trace: &dyn Fn(bool, &mut Msg) -> bool,
 ) -> Result<(), Abort> {
     channels(
         a,
@@ -73,9 +74,19 @@ async fn traced(
 async fn channels(
     a: &Host,
     b: &Host,
+    channels: [Channel<'_>; 2],
+    on_open: impl FnMut(bool, &Progress),
+    trace: &dyn Fn(bool, &mut Msg) -> bool,
+) -> Result<(), Abort> {
+    exchange(a, b, device(b).public_key(), channels, on_open, trace).await
+}
+async fn exchange(
+    a: &Host,
+    b: &Host,
+    pin: SignerKey,
     [local, remote]: [Channel<'_>; 2],
     mut on_open: impl FnMut(bool, &Progress),
-    trace: &dyn Fn(bool, &Msg) -> bool,
+    trace: &dyn Fn(bool, &mut Msg) -> bool,
 ) -> Result<(), Abort> {
     let [x, y] = Link::pair();
     let ka = device(a);
@@ -87,7 +98,7 @@ async fn channels(
         Contact {
             trace,
             key: &ka,
-            expected: Some(kb.public_key()),
+            expected: Some(pin),
             channel: local
         },
         a.retry.clone(),
@@ -351,7 +362,7 @@ fn one_ticket_across_batches() {
         let (session, _) = a.session(EndPoint::Dialler, 7);
         let waiter = RefCell::new(None);
         let wants = std::cell::Cell::new(0);
-        let stop = |listener: bool, msg: &Msg| {
+        let stop = |listener: bool, msg: &mut Msg| {
             if !listener && matches!(msg, Msg::RootWant { .. }) {
                 wants.set(wants.get() + 1);
                 let mut w = waiter.borrow_mut();
@@ -532,7 +543,7 @@ fn root_deadline_and_idle_loss() {
                 let [x, y] = Link::pair();
                 let gate = y.1.clone();
                 let blocked = std::cell::Cell::new(false);
-                let stop = |_: bool, m: &Msg| {
+                let stop = |_: bool, m: &mut Msg| {
                     if stall && matches!(m, Msg::RootPart { .. }) {
                         gate.set(0, false);
                         blocked.set(true)
