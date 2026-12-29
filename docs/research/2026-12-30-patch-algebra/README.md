@@ -28,6 +28,8 @@ Claude 和 Antigravity 的两次独立审读覆盖 P1–P3、G1–G2、A1–A3�
 
 **插入与删除何时能相消。** [同一个字的三种签名历史](reduction/README.md)区分同键撤销、另一键和另一作者，给出恢复条件与最短命令数。[控制图与分支](reduction/paths.md)说明哪些边只在正文计算中可省，怎样找最小区分测试。[局部读取](reduction/local.md)给出一个远端消息的精确下界，解释何时能直接从旧摘要更新。[整组取消](reduction/groups.md)给出多个按钮部分重叠时所需的最少信息。[共同恢复与审批](reduction/support.md)用签名历史区分最小恢复组合与权限。[验证记录](reduction/checks.md)列出 Lean 与有限检查的范围。
 
+**旧版本的撤销迟到时。** [窄基线](continuation/README.md)说明同键删除应保留哪些极大元。[新增定向撤销](continuation/refine.md)给出旧表是否够用和必需的补查。[目录重放](continuation/tree.md)检验两篇文档与目录的共同历史。[极小支持](continuation/support.md)区分每组两项与三项的情况，附[复算和未验证项](continuation/checks.md)。
+
 ## 十分钟读法
 
 想象把 `定理成立` 改成 `定理仍成立`。有三种很像的“逆”。

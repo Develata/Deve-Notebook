@@ -364,3 +364,6 @@ fn agent_undo_through_sibling_evidence_preserves_delete_and_move() {
 
 #[path = "../reduction/signed.rs"]
 mod cancellation;
+
+#[path = "../continuation/signed.rs"]
+mod continuation;
