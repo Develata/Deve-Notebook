@@ -323,7 +323,7 @@ def sessions():
     ex("hello.descriptor", session="new", volatile=vol, reply=result(answer_),
        note="A client that may create the store sends its descriptor. This store exists, so it is opened as it is.",
        send=call("hello", dict(hello, descriptor={"root_key": KEY["R"].hex(), "nonce": "0" * 32})))
-    ex("hello.refused-store", "codec", note="The store named by the call did not open. The process and its other stores go on.",
+    ex("hello.refused-store", "codec", session="new", note="The store named by the call did not open. The process and its other stores go on.",
        send=call("hello", hello), reply=error("OpenFailed", {"code": "StoreLocked", "detail": {}}),
        close=closed(1011, "OpenFailed"))
     ex("hello.required", session="new", send=call("repo.status", {}), reply=error("HelloRequired"))

@@ -906,8 +906,10 @@ class Run:
 
     # -------------------------------------------------------------- the examples that no fixture can give
     def codec(self, e):
-        need(not set(e) & {"store", "before", "use", "limits", "session", "connection", "volatile", "raw", "binary", "size"},
+        need(not set(e) & {"store", "before", "use", "limits", "connection", "volatile", "raw", "binary", "size"},
              "a codec example is not replayed")
+        new = e.get("session") == "new"
+        need(new == (e.get("send", {}).get("method") == "hello") and (new or "session" not in e), "only a hello is before the session")
         need(e.get("form", "entry") == "entry" and ("form" not in e or "method" in e), "its form")
         if "pipe" in e:
             need(set(e) <= {"id", "class", "note", "pipe"}, "its members")
@@ -920,7 +922,7 @@ class Run:
         if "send" in e:
             need(method is None, "its method twice")
             try:
-                id_, method, params = steps(self.doc, dump(node(e["send"])), e["send"].get("method") != "hello", seen=self.calls, diff=diff)
+                id_, method, params = steps(self.doc, dump(node(e["send"])), not new, seen=self.calls, diff=diff)
             except Answer as a:
                 raise Bad("its call is refused: %s %s" % (a.code, a.detail))
             need(e.get("reply", {}).get("id") == id_, "the reply's ID")

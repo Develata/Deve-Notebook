@@ -148,9 +148,9 @@ fn wire_json_examples() {
     }
     assert_eq!(
         (cases().len(), sends, raw, ok, drop_count, refusals, closed),
-        (609, 414, 57, 388, 1, 83, 5)
+        (615, 416, 57, 390, 1, 83, 5)
     );
-    assert_eq!((replies, pushes, pipe), (577, 65, 21));
+    assert_eq!((replies, pushes, pipe), (579, 65, 25));
 }
 
 #[test]
