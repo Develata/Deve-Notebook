@@ -1740,11 +1740,11 @@ The CLI prints the path, the reason and the remedy. For `TooLong` it adds the pa
 
 | Start code | Detail |
 |---|---|
-| `DeviceLocked`, `DeviceBusy`, `FolderStopping`, `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
+| `DeviceLocked`, `DeviceBusy`, `FolderStopping`, `RepeatedCrash`, `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
 | `SchemaUnsupported` | `found` |
 | `EndpointRefused` | `path`, `reason`, and `errno` for `Io` |
 
-A losing child reports `DeviceLocked` and its client keeps polling. `StoreLocked` is an exclusive store refusal. `DeviceBusy` is a capacity refusal. `FolderStopping` means the preceding instance has closed its store and its folder thread has yet to return. `HostStartTimeout` and `HostDied` are the CLI's own reports.
+A losing child reports `DeviceLocked` and its client keeps polling. `StoreLocked` is an exclusive store refusal. `DeviceBusy` is a capacity refusal. `FolderStopping` means the preceding instance has closed its store and its folder thread has yet to return. `RepeatedCrash` refuses an automatic open after three attributed crashes. A named initial store on an explicit host start is allowed. `HostStartTimeout` and `HostDied` are the CLI's own reports.
 
 ## Tokens
 

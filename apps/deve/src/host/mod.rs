@@ -14,7 +14,6 @@ mod settle;
 mod signals;
 pub(crate) mod size;
 mod stream;
-#[cfg(test)]
 mod suspects;
 mod table;
 /// Peer attempts, host turns and disposable comparison storage.

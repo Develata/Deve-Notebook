@@ -505,6 +505,34 @@ async fn expired(peer: &mut Peer, m: RequestMissing) {
 }
 
 #[test]
+fn a_lost_or_unwritable_crash_hint_cannot_change_a_receipt() {
+    run(async {
+        let f = Fixture::initialized();
+        let path = f.device.join(".deve-suspects.json");
+        std::fs::write(&path, b"interrupted record").unwrap();
+        let host = f.start_with(|cfg, _| cfg.initial = None);
+        let call = Call::Command(create(&f));
+        let saved = committed(&mut host.client().await.0, &call).await;
+        drop(host);
+        assert!(!path.exists());
+        // Nor can a failed rename/unlink prevent a fresh confirmation.
+        std::fs::create_dir(&path).unwrap();
+        let host = f.start();
+        let (mut client, _) = host.client().await;
+        assert_eq!(committed(&mut client, &call).await, saved);
+        let next = Call::EntrySubmit(entry(&f, 4));
+        let receipt = committed(&mut client, &next).await;
+        drop((client, host));
+        let reopened = f.start();
+        assert_eq!(
+            committed(&mut reopened.client().await.0, &next).await,
+            receipt
+        );
+        assert!(path.is_dir());
+    });
+}
+
+#[test]
 fn references_and_judgments_stay_with_their_opening() {
     run(async {
         // The same pin, author, request bytes and grant history in both

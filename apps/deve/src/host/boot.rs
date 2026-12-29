@@ -157,7 +157,7 @@ pub(super) fn store_failure(e: StoreError) -> StartFailure {
 }
 
 fn finish(
-    mut server: serve::Process,
+    server: &mut serve::Process,
     local: LocalSet,
     runtime: tokio::runtime::Runtime,
 ) -> Result<(), StoreError> {
@@ -209,13 +209,15 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     let path = dir.socket_path(&name).map_err(StartFailure::from)?;
     let device = DeviceKey::open_in(&lock).map_err(key_error)?;
     let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
-    let process_log = Log::process(&dir, &name)
+    let suspects = super::suspects::File::open(lock);
+    let process_log = Log::process(&dir, &name, &suspects)
         .map_err(|e| StartFailure::from(Refusal::io(&path.with_extension("process.log"), e)))?;
     if first.is_some() {
         pipe.send(PipeEvent::Opening);
     }
     let budgets = super::size::Budgets::new(&config).map_err(|e| io_failure("versions", e))?;
     let open = Open {
+        suspects,
         budgets,
         config,
         device,
@@ -239,7 +241,6 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     let challenge = super::os_challenge;
     let mut server = serve::Process::new(
         open,
-        lock,
         admission,
         process_log.clone(),
         env.peer_uid,
@@ -288,7 +289,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Ok(pair) => pair,
         Err(e) => {
             log.event(Event::PublishFailed);
-            let _ = finish(server, local, env.runtime);
+            let _ = finish(&mut server, local, env.runtime);
             return Err(StartFailure::from(e).into());
         }
     };
@@ -297,7 +298,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if let Err(error) = hooks.before_ready() {
         drop(listener);
         let _ = remove(meta.as_ref());
-        let _ = finish(server, local, env.runtime);
+        let _ = finish(&mut server, local, env.runtime);
         return Err(io_failure("before ready", error));
     }
     let served = local.block_on(&env.runtime, async {
@@ -312,7 +313,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if matches!(removed, Ok(true)) {
         hooks.reached(Point::SocketRemoved);
     }
-    let closed = finish(server, local, env.runtime);
+    let closed = finish(&mut server, local, env.runtime);
     hooks.reached(Point::Closed);
     closed?;
     removed?;

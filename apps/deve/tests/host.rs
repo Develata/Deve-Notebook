@@ -160,11 +160,13 @@ struct Hit {
     time: tokio::time::Instant,
 }
 struct Trace {
+    observe: Arc<dyn Hooks>,
     tx: mpsc::Sender<Hit>,
     gates: Vec<Point>,
 }
 impl Hooks for Trace {
     fn reached(&self, point: Point) {
+        self.observe.reached(point);
         let gate = self.gates.contains(&point).then(mpsc::channel);
         let (tx, rx) = gate.unzip();
         let _ = self.tx.send(Hit {
@@ -192,6 +194,7 @@ impl Running {
         let (tx, events) = mpsc::channel();
         env.stop = Stop::Channel(rx);
         env.hooks = Arc::new(Trace {
+            observe: env.hooks,
             tx,
             gates: gates.to_vec(),
         });
@@ -264,7 +267,11 @@ fn hello(repo: deve_model::RepoId, instance: Bytes) -> Call<'static> {
         descriptor: None,
     })
 }
-async fn connect(cfg: &Config) -> (Client<tokio::net::UnixStream>, UnixStream, HelloResult) {
+type Connected = (Client<tokio::net::UnixStream>, UnixStream, HelloResult);
+async fn connect(cfg: &Config) -> Connected {
+    greet(cfg).await.unwrap()
+}
+async fn greet(cfg: &Config) -> Result<Connected, StartFailure> {
     let raw = UnixStream::connect(path(cfg)).unwrap();
     raw.set_nonblocking(true).unwrap();
     let stream = tokio::net::UnixStream::from_std(raw.try_clone().unwrap()).unwrap();
@@ -287,15 +294,15 @@ async fn connect(cfg: &Config) -> (Client<tokio::net::UnixStream>, UnixStream, H
     )
     .await
     .unwrap();
-    let Response::Result(Reply::Hello(h)) = client
+    match client
         .call(&hello(cfg.initial.as_ref().unwrap().repo, instance))
         .await
         .unwrap()
-    else {
-        panic!("hello")
-    };
-    let h = h.clone();
-    (client, raw, h)
+    {
+        Response::Result(Reply::Hello(h)) => Ok((client, raw, h)),
+        Response::Error(Error::OpenFailed(f)) => Err(f),
+        other => panic!("hello: {other:?}"),
+    }
 }
 fn sign(key: &DeviceKey, message: &[u8; 99]) -> Signature {
     Signature(key.sign(Domain::LocalSession, message).unwrap())
@@ -691,6 +698,26 @@ fn advance(run: &Running, ms: u64) {
         )
     });
 }
+#[test]
+fn device_lock_lives_through_the_last_stop_notification() {
+    if !private() {
+        return;
+    }
+    let (_dir, cfg) = fixture();
+    let mut run = Running::start(&empty(&cfg), Env::product().unwrap(), &[Point::Closed]);
+    run.until(Point::Ready);
+    run.request();
+    let end = run.until(Point::Closed);
+    let directory = deve_local::key_file::Directory::open_private(&cfg.device_dir).unwrap();
+    assert!(matches!(
+        directory.file().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(end);
+    run.join();
+    directory.file().try_lock().unwrap();
+}
+
 #[test]
 fn idle_deadline_and_listener() {
     if !private() {
@@ -1139,6 +1166,156 @@ fn panic_aborts() {
         reopen(&cfg, true);
     }
 }
+fn second_device_store(first: &Config, other: &Path) -> Config {
+    let mut cfg = config(other);
+    cfg.device_dir = first.device_dir.clone();
+    cfg.runtime_dir = first.runtime_dir.clone();
+    cfg
+}
+
+fn empty(cfg: &Config) -> Config {
+    let mut cfg = cfg.clone();
+    cfg.initial = None;
+    cfg
+}
+
+// The crashed process never unwinds its writer. The other store is held
+// inside open at the actual instant of the crash, on every attempt.
+fn interrupted(a: &Config, b: &Config, role: &str) -> ! {
+    struct PanicAt(Point);
+    impl Hooks for PanicAt {
+        fn reached(&self, p: Point) {
+            if p == self.0 {
+                panic!("interrupted writer or connection")
+            }
+        }
+    }
+    host::log::install_panic_hook();
+    let mut env = paused();
+    env.hooks = Arc::new(PanicAt(if role == "task" {
+        Point::Queued
+    } else {
+        Point::Status
+    }));
+    let run = Running::start(&empty(a), env, &[Point::Opening]);
+    run.until(Point::Ready);
+    let dial = |cfg: &Config| {
+        let cfg = cfg.clone();
+        thread::spawn(move || frames(&cfg))
+    };
+    let first = dial(a);
+    drop(run.until(Point::Opening));
+    let (mut client, _) = first.join().unwrap();
+    advance(&run, 1_800_000);
+    let _second = dial(b);
+    let _held = run.until(Point::Opening);
+    match role {
+        "kill" => {
+            // SAFETY: the child signals only itself and has reached the barrier.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::raise(libc::SIGKILL);
+            }
+        }
+        "unowned" => panic!("no repository on this thread"),
+        _ => {
+            send(&mut client, "x", &Call::RepoStatus(Empty {}));
+            let _ = client.read(&mut [0]);
+        }
+    }
+    std::process::exit(2)
+}
+
+#[test]
+fn repeated_crashes_stop_only_the_suspect() {
+    const NAME: &str = "repeated_crashes_stop_only_the_suspect";
+    if let Some(base) = std::env::var_os("DEVE_CRASH_FIRST") {
+        let a = config(Path::new(&base));
+        let b = second_device_store(
+            &a,
+            Path::new(&std::env::var_os("DEVE_CRASH_SECOND").unwrap()),
+        );
+        interrupted(&a, &b, &std::env::var("DEVE_CRASH_AT").unwrap());
+    }
+    if !private() {
+        return;
+    }
+    for kind in ["panic", "kill", "unowned"] {
+        let (left, a) = fixture();
+        let (right, _) = fixture();
+        let b = second_device_store(&a, right.path());
+        for attempt in 0..3 {
+            let role = if kind == "panic" && attempt == 1 {
+                "task"
+            } else {
+                kind
+            };
+            let status = child(NAME)
+                .env("DEVE_CRASH_FIRST", left.path())
+                .env("DEVE_CRASH_SECOND", right.path())
+                .env("DEVE_CRASH_AT", role)
+                .current_dir(left.path())
+                .output()
+                .unwrap()
+                .status;
+            assert_eq!(
+                status.signal(),
+                Some(if kind == "kill" {
+                    libc::SIGKILL
+                } else {
+                    libc::SIGABRT
+                }),
+                "{kind} {attempt}"
+            );
+        }
+        let host = Running::start(&empty(&a), paused(), &[]);
+        host.until(Point::Ready);
+        let (suspect, healthy) = if kind == "kill" { (&b, &a) } else { (&a, &b) };
+        let live = frames(healthy);
+        if kind == "unowned" {
+            drop(frames(suspect));
+        } else {
+            assert!(
+                matches!(runtime().block_on(greet(suspect)),
+                Err(failure) if failure.code == Code::RepeatedCrash),
+                "{kind}"
+            );
+        }
+        drop(live);
+        host.finish();
+        if kind == "unowned" {
+            continue;
+        }
+
+        // A named start is the operator's override. Less than an hour
+        // open leaves the strikes, an uninterrupted hour clears them.
+        for enough in [false, true] {
+            let host = Running::start(suspect, paused(), &[]);
+            host.until(Point::Ready);
+            let live = frames(suspect);
+            host.until(Point::SessionOpened);
+            advance(&host, if enough { 3_595_000 } else { 3_599_999 });
+            drop(live);
+            if enough {
+                // The grace and the hour end at the same instant.
+                host.until(Point::Grace);
+                advance(&host, 5_000);
+                host.until(Point::StoreClosed);
+            }
+            host.finish();
+            let automatic = Running::start(&empty(suspect), Env::product().unwrap(), &[]);
+            automatic.until(Point::Ready);
+            let result = runtime().block_on(greet(suspect));
+            assert_eq!(result.is_ok(), enough, "{kind}");
+            if let Err(failure) = &result {
+                assert_eq!(failure.code, Code::RepeatedCrash);
+            }
+            drop(result);
+            automatic.finish();
+        }
+    }
+}
+
 struct BrokenPipe;
 impl Write for BrokenPipe {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {

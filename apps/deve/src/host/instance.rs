@@ -34,6 +34,7 @@ pub(super) struct Instance {
     pub key: Key,
     pub sessions: JoinSet<()>,
     pub opened: tokio::time::Instant,
+    pub clear_at: Option<tokio::time::Instant>,
     pub context: Context,
     pub worker: Worker,
     pub log: Log,
@@ -122,6 +123,7 @@ impl Instance {
 }
 
 pub(super) struct Open {
+    pub suspects: Arc<super::suspects::File>,
     pub config: Config,
     pub budgets: Arc<super::size::Budgets>,
     pub device: DeviceKey,
@@ -145,6 +147,7 @@ impl Open {
     // fresh handles to the same immutable settings and shared budgets.
     pub fn next(&mut self) -> Self {
         Self {
+            suspects: self.suspects.clone(),
             config: self.config.clone(),
             budgets: self.budgets.clone(),
             device: self.device.clone(),
@@ -166,6 +169,7 @@ impl Open {
     pub async fn start(
         self,
         target: Repository,
+        manual: bool,
         opening: Lease,
         pools: std::rc::Rc<super::sync::resources::Pools>,
     ) -> Result<Instance, RunError> {
@@ -174,13 +178,20 @@ impl Open {
         let key = owner.clone();
         let thread = super::engine::spawn(move || {
             OWNER.sync_scope(owner, || {
-                #[cfg(feature = "testkit")]
-                let built = self.observed_build(target);
-                #[cfg(not(feature = "testkit"))]
-                let built = self.build(target);
+                let history = self.suspects.clone();
+                let built = if history.begin(opening.key(), manual) {
+                    #[cfg(feature = "testkit")]
+                    let built = self.observed_build(target);
+                    #[cfg(not(feature = "testkit"))]
+                    let built = self.build(target);
+                    let watch = history.finished(opening.key());
+                    built.map(|ready| (ready, watch))
+                } else {
+                    Err(super::boot::failure(deve_model::code::Code::RepeatedCrash).into())
+                };
                 match built {
-                    Ok((ready, context, log, writer)) => {
-                        if tx.send(Ok((ready, context, log))).is_err() {
+                    Ok(((ready, context, log, writer), watch)) => {
+                        if tx.send(Ok((ready, context, log, watch))).is_err() {
                             return writer.close();
                         }
                         writer.serve(opening)
@@ -196,7 +207,7 @@ impl Open {
             })
         })
         .map_err(|e| io_failure("Worker::start", e))?;
-        let (ready, context, log) = match rx.await.expect("engine startup") {
+        let (ready, context, log, watch) = match rx.await.expect("engine startup") {
             Ok(started) => started,
             Err(e) => {
                 tokio::task::spawn_blocking(move || thread.join().expect("engine thread"))
@@ -205,10 +216,12 @@ impl Open {
                 return Err(e);
             }
         };
+        let opened = tokio::time::Instant::now();
         Ok(Instance {
             key,
             sessions: JoinSet::new(),
-            opened: tokio::time::Instant::now(),
+            opened,
+            clear_at: watch.then(|| opened + std::time::Duration::from_secs(3600)),
             context,
             worker: ready(pools, thread),
             trimming: None,

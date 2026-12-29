@@ -607,6 +607,9 @@ fn explained(code: Code) -> &'static str {
         Code::DeviceBusy => {
             "the device is busy. Try again after a connection or folder is released"
         }
+        Code::RepeatedCrash => {
+            "this store has been involved in three crashes. Stop the device host and start deve host with --store and --repo to open it explicitly"
+        }
         Code::FolderStopping => {
             "the previous folder worker is still stopping. Try again when it ends"
         }

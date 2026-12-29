@@ -1,7 +1,15 @@
 //! Crash attribution. This is a hint for automatic opens, never a condition
 //! of a transaction. Only a kill leaves other openers suspect.
+use crate::key_file::Publish;
+use deve_local::key_file::{Directory, check_private_file};
 use serde::{Deserialize, Serialize};
-use std::{os::unix::ffi::OsStrExt, path::Path};
+use std::{
+    io::{self, Read, Write},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    sync::{Arc, Mutex, TryLockError},
+    time::{Duration, Instant},
+};
 
 #[derive(Default, Serialize, Deserialize)]
 pub(super) struct Suspects(Vec<Entry>);
@@ -67,6 +75,110 @@ impl Suspects {
             e.opening = false;
             e.strikes != 0
         });
+    }
+}
+
+const NAME: &std::ffi::CStr = c".deve-suspects.json";
+const TEMP: &[u8] = b".deve-suspects-";
+const LIMIT: u64 = 1024 * 1024;
+
+/// The lock on the directory lives as long as the process. Openers and the
+/// panic hook must serialize replacement of *this file alone*. No commit,
+/// read, peer exchange or comparison ever consults it.
+pub(super) struct File {
+    directory: Directory,
+    state: Mutex<Suspects>,
+}
+
+impl File {
+    pub fn open(directory: Directory) -> Arc<Self> {
+        let _ = directory.clean_temps(TEMP);
+        let state = match Self::read(&directory) {
+            Ok(mut s) => {
+                if s.0.iter().any(|e| e.opening) {
+                    s.restart();
+                    let _ = Self::save(&directory, &s);
+                }
+                s
+            }
+            Err(e) => {
+                if e.kind() != io::ErrorKind::NotFound {
+                    let _ = directory.unlink(NAME);
+                }
+                Suspects::default()
+            }
+        };
+        Arc::new(Self {
+            directory,
+            state: Mutex::new(state),
+        })
+    }
+
+    fn read(directory: &Directory) -> io::Result<Suspects> {
+        let file = directory.open_read(NAME)?;
+        check_private_file(&file)?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+
+    fn save(directory: &Directory, state: &Suspects) -> io::Result<()> {
+        if state.0.is_empty() {
+            return directory.unlink(NAME);
+        }
+        let bytes = serde_json::to_vec(state)?;
+        if bytes.len() as u64 > LIMIT {
+            return directory.unlink(NAME);
+        }
+        let (temp, mut file) = directory.create_temp(TEMP)?;
+        check_private_file(&file)?;
+        file.write_all(&bytes)?;
+        // Deliberately no durability barrier. Losing a hint can only
+        // change when the user needs to ask for a store by name.
+        directory.rename(temp.name(), NAME)
+    }
+
+    pub fn begin(&self, path: &Path, manual: bool) -> bool {
+        let mut state = self.state.lock().expect("crash record");
+        if !state.begin(path, manual) {
+            return false;
+        }
+        let _ = Self::save(&self.directory, &state);
+        true
+    }
+
+    pub fn finished(&self, path: &Path) -> bool {
+        let mut state = self.state.lock().expect("crash record");
+        let watch = state.finished(path);
+        let _ = Self::save(&self.directory, &state);
+        watch
+    }
+
+    pub fn stable(&self, path: &Path) {
+        let mut state = self.state.lock().expect("crash record");
+        state.stable(path);
+        let _ = Self::save(&self.directory, &state);
+    }
+
+    pub fn abort(&self, owner: Option<&Path>) -> ! {
+        // Let a concurrent replacement finish. Never wait indefinitely
+        // for a thread that may itself be panicking. Hold through abort:
+        // no other opener can overwrite the last attribution.
+        let until = Instant::now() + Duration::from_millis(100);
+        loop {
+            match self.state.try_lock() {
+                Ok(mut s) => {
+                    s.panic(owner);
+                    let _ = Self::save(&self.directory, &s);
+                    std::process::abort();
+                }
+                Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::yield_now(),
+                _ => std::process::abort(),
+            }
+        }
     }
 }
 

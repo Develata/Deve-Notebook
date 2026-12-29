@@ -29,7 +29,11 @@ pub(super) struct Log(Arc<Mutex<Sink>>);
 
 // Only the executable installs a hook. Library callers can run independent
 // devices with independently scoped task and thread owners.
-static PANIC_LOG: OnceLock<OnceLock<Weak<Mutex<Sink>>>> = OnceLock::new();
+struct PanicTarget {
+    log: Weak<Mutex<Sink>>,
+    suspects: Weak<super::suspects::File>,
+}
+static PANIC_LOG: OnceLock<OnceLock<PanicTarget>> = OnceLock::new();
 
 tokio::task_local! {
     /// The scope of each poll, including a panic before that poll returns.
@@ -65,14 +69,18 @@ pub(super) fn comparison_job(job: impl FnOnce()) {
 pub fn install_panic_hook() {
     let target = PANIC_LOG.get_or_init(OnceLock::new);
     std::panic::set_hook(Box::new(move |info| {
-        if let Some(log) = target.get().and_then(Weak::upgrade)
+        if let Some(log) = target.get().and_then(|t| t.log.upgrade())
             && let Some(location) = info.location()
         {
             panic_line(&log, location.file(), location.line());
         }
-        if !IN_COMPARISON.try_with(|flag| flag.get()).unwrap_or(false) {
-            std::process::abort();
+        if IN_COMPARISON.try_with(|flag| flag.get()).unwrap_or(false) {
+            return;
         }
+        if let Some(suspects) = target.get().and_then(|t| t.suspects.upgrade()) {
+            suspects.abort(owner().as_deref());
+        }
+        std::process::abort();
     }));
 }
 
@@ -99,7 +107,7 @@ pub(super) enum Event {
     Draining,
     Closed(u128),
     CloseFailed,
-    /// The store stops the host: the first cause's code.
+    /// The store stops the instance: the first cause's code.
     StoreFailed(&'static str),
     SyncScratch(Result<usize, io::ErrorKind>),
     PublishFailed,
@@ -133,10 +141,17 @@ impl Log {
         Self::named(dir, format!("{}.log", name.as_str()))
     }
 
-    pub(super) fn process(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
+    pub(super) fn process(
+        dir: &CheckedDirectory,
+        name: &SocketName,
+        suspects: &Arc<super::suspects::File>,
+    ) -> io::Result<Self> {
         let log = Self::named(dir, format!("{}.process.log", name.as_str()))?;
         if let Some(target) = PANIC_LOG.get() {
-            let _ = target.set(Arc::downgrade(&log.0));
+            let _ = target.set(PanicTarget {
+                log: Arc::downgrade(&log.0),
+                suspects: Arc::downgrade(suspects),
+            });
         }
         Ok(log)
     }
@@ -332,12 +347,26 @@ fn comparison_hook_logs_and_returns() {
     }
     install_panic_hook();
     let (log, mut reader) = Log::scratch();
-    PANIC_LOG
-        .get()
-        .unwrap()
-        .set(Arc::downgrade(&log.0))
-        .unwrap();
-    comparison_job(|| panic!("never log this payload"));
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+    let directory = deve_local::key_file::Directory::open_private(dir.path()).unwrap();
+    let suspects = super::suspects::File::open(directory);
+    let owner = dir.path().join("store");
+    assert!(suspects.begin(&owner, false));
+    assert!(
+        PANIC_LOG
+            .get()
+            .unwrap()
+            .set(PanicTarget {
+                log: Arc::downgrade(&log.0),
+                suspects: Arc::downgrade(&suspects),
+            })
+            .is_ok()
+    );
+    OWNER.sync_scope(Arc::from(owner.as_path()), || {
+        comparison_job(|| panic!("never log this payload"))
+    });
+    assert!(!suspects.finished(&owner));
     reader.rewind().unwrap();
     let mut line = String::new();
     reader.read_to_string(&mut line).unwrap();

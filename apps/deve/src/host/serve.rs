@@ -12,7 +12,6 @@ use super::{
     table::{Order, Table},
 };
 use deve_ledger::store::StoreError;
-use deve_local::key_file::Directory;
 use deve_model::{code::Code, wire::StartFailure};
 use deve_protocol::server;
 use std::{
@@ -51,7 +50,6 @@ pub(super) struct Process {
     peer_uid: fn(&UnixStream) -> io::Result<u32>,
     challenge: fn(&mut [u8; 32]) -> io::Result<()>,
     stop: oneshot::Receiver<()>,
-    _lock: Directory,
 }
 
 enum Change {
@@ -75,7 +73,6 @@ enum Wake {
 impl Process {
     pub fn new(
         open: Open,
-        lock: Directory,
         admission: server::Admission,
         process_log: Log,
         peer_uid: fn(&UnixStream) -> io::Result<u32>,
@@ -98,7 +95,6 @@ impl Process {
             peer_uid,
             challenge,
             stop,
-            _lock: lock,
         }
     }
 
@@ -114,7 +110,7 @@ impl Process {
         let instance = self
             .open
             .next()
-            .start(target, opening.clone(), self.pools.clone())
+            .start(target, true, opening.clone(), self.pools.clone())
             .await?;
         let log = instance.log.clone();
         self.opened(instance);
@@ -135,7 +131,7 @@ impl Process {
         let pools = self.pools.clone();
         let opening = Lease::new(key.clone(), self.returns.clone());
         self.changes.spawn_local(OWNER.scope(key, async move {
-            let result = open.start(target, opening.clone(), pools).await;
+            let result = open.start(target, false, opening.clone(), pools).await;
             Change::Opened(opening, Box::new(result))
         }));
     }
@@ -163,7 +159,9 @@ impl Process {
             match order {
                 Order::Open(key) => self.begin(key),
                 Order::Close(key) => self.close(key, None),
-                Order::Attach(key, (_, request)) => self.attach(key, request)?,
+                Order::Attach(key, (_, request)) => {
+                    OWNER.sync_scope(key.clone(), || self.attach(key, request))?
+                }
                 Order::Busy((_, r)) => self.refuse(r, StartFailure::new(Code::DeviceBusy)),
                 Order::Stuck((_, r)) => self.refuse(r, StartFailure::new(Code::FolderStopping)),
             }
@@ -292,8 +290,21 @@ impl Process {
                 idle = Some(Instant::now() + self.open.config.idle);
                 self.open.hooks.reached(Point::IdleArmed);
             }
-            let deadline = idle.or_else(|| self.table.deadline().map(Instant::from_std));
-            match self.wait(&listener, deadline).await {
+            let deadline = idle
+                .into_iter()
+                .chain(self.table.deadline().map(Instant::from_std))
+                .chain(self.instances.values().filter_map(|i| i.clear_at))
+                .min();
+            let wake = self.wait(&listener, deadline).await;
+            // An hour is complete even when its last instant is also
+            // the end of grace, a stop or a handoff at capacity.
+            let now = Instant::now();
+            for i in self.instances.values_mut() {
+                if i.clear_at.take_if(|at| *at <= now).is_some() {
+                    self.open.suspects.stable(&i.key);
+                }
+            }
+            match wake {
                 Wake::Stop => break Ok(()),
                 Wake::Expired if idle.is_some() => {
                     drop(listener);

@@ -244,6 +244,7 @@ codes! {
         DeviceLocked,
         DeviceBusy,
         FolderStopping,
+        RepeatedCrash,
         OpenFailed,
         LocksUnsupported,
         PinMismatch,

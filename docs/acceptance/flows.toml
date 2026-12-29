@@ -6059,7 +6059,7 @@ tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_view_update_failure" 
 
 [[flows]]
 id = "ipc_engine_panic"
-outcome = "The same writer opens, serves and closes its store. If it panics, the process records the instance and aborts without a clean close. All connections end and the next host settles a resend once."
+outcome = "The same writer opens, serves and closes its store. If it panics, the process records the instance and aborts without a clean close. All connections end and the next host settles a resend once. After three crashes automatic opening is refused for the affected store until a named opening runs for an hour."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -6067,7 +6067,7 @@ quote = "An unwinding thread would drop the store, and that drop closes redb"
 covers = ["fatal"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_engine_panic" }, { binary = "deve::host", test = "one_writer_from_open_through_close" }, { binary = "deve::host", test = "panic_aborts" }]
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_engine_panic" }, { binary = "deve::host", test = "one_writer_from_open_through_close" }, { binary = "deve::host", test = "panic_aborts" }, { binary = "deve::host", test = "repeated_crashes_stop_only_the_suspect" }, { binary = "deve", test = "host::log::comparison_hook_logs_and_returns" }]
 
 [[flows]]
 id = "ipc_fatal_idle_subscriber"
@@ -9844,10 +9844,13 @@ surface = "ipc"
 due = "5-5h"
 spec = "docs/work/5.md#One process for all repositories of a device"
 quote = "A healthy repository stays writable beside a damaged one."
-covers = ["STORE-013b", "STORAGE-FEAT-03b", "STORAGE-FEAT-06b", "host-start", "hello", "FolderStopping"]
+covers = ["STORE-013b", "STORAGE-FEAT-03b", "STORAGE-FEAT-06b", "host-start", "hello", "FolderStopping", "RepeatedCrash"]
 state = "required"
 lane = "linux+macos"
 tests = [
+  { binary = "deve::host", test = "device_lock_lives_through_the_last_stop_notification" },
+  { binary = "deve::host", test = "repeated_crashes_stop_only_the_suspect" },
+  { binary = "deve::ipc_writes", test = "a_lost_or_unwritable_crash_hint_cannot_change_a_receipt" },
   { binary = "deve::host_rows", test = "no_store_before_a_valid_name" },
   { binary = "deve::host_rows", test = "one_device_routes_restored_copies_by_path" },
   { binary = "deve::ipc_session", test = "a_slow_opening_cannot_fill_the_door" },
