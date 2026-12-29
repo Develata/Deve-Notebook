@@ -12,6 +12,10 @@ mod settle;
 mod signals;
 pub(crate) mod size;
 mod stream;
+#[cfg(test)]
+mod suspects;
+#[cfg(test)]
+mod table;
 /// Peer attempts, host turns and disposable comparison storage.
 #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
 pub mod sync {
@@ -19,6 +23,8 @@ pub mod sync {
     #[cfg(all(test, feature = "testkit"))]
     mod harness;
     mod intake;
+    #[cfg(test)]
+    mod parking;
     mod places;
     pub(super) mod resources;
     pub mod scratch;

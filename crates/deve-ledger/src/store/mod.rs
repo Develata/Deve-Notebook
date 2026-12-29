@@ -11,6 +11,7 @@
 //! The first recorded peer timestamp survives promotion. Local writers
 //! ignore these quotas and still update occupancy with their commits.
 
+mod allowance;
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 mod backend;
 mod bytes;
@@ -26,6 +27,7 @@ mod disk;
 mod engine;
 pub mod folder;
 mod guard;
+pub use allowance::{Allowance, Share};
 mod hot;
 pub mod identity;
 mod lifecycle;
