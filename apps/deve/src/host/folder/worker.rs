@@ -349,11 +349,12 @@ impl Worker {
                     false,
                     Some(progress),
                 );
+                // Before the answer: whoever has it has also heard of the scan.
+                #[cfg(feature = "testkit")]
+                self.hooks.folder_scan(time.now);
                 if fault.is_some() || !run.pending() {
                     self.ready(fault.map(super::describe).as_ref());
                 }
-                #[cfg(feature = "testkit")]
-                self.hooks.folder_scan(time.now);
             }
             match self.mailbox.rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(task) if matches!(&task.request, Request::Move(_) | Request::Detach) => {

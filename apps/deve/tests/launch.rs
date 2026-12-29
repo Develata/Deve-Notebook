@@ -252,6 +252,7 @@ fn entry() {
         "host" => {
             let mut cfg = host_config(&base);
             cfg.spawned = true;
+            cfg.grace = ms(100);
             cfg.idle = ms(400);
             let mut env = host::Env::product().unwrap();
             env.pipe = Some(Box::new(io::stdout()));

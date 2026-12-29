@@ -674,9 +674,10 @@ fn a_silent_peer_does_not_stay() {
                 None => tokio::task::yield_now().await,
             }
         };
-        pair.pass(29).await;
+        // The silence began earlier, while the clock still ran by itself.
+        pair.pass(15).await;
         assert_eq!(pair.0[0].rows(), 1);
-        pair.pass(2).await;
+        pair.pass(16).await;
         assert!(pair.0[0].process.parked.is_empty());
     })
 }
