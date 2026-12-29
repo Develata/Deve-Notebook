@@ -7,6 +7,8 @@ mod grouped;
 mod kernels;
 #[path = "grouped/review_cases.rs"]
 mod review_cases;
+#[path = "grouped/start_cases.rs"]
+mod start_cases;
 
 use adoption_model::commands::{AGENT, P, Q};
 use adoption_model::judge::Reject;

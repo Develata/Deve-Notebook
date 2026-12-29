@@ -122,7 +122,7 @@ $$
 
 [差分适配器](../../../experiments/adoption-model/tests/grouped/replay.rs) 从完整数据版本取出各 DAG 的局部操作，保留原操作 ID、作者、意图、局部父集合和控制目标。把它们送入现有 `EgWalkerText`、`ReferenceText` 和 `MoveTree`。旧研究项目的 [History](../../../experiments/adoption-model/src/judge.rs) 直接按集合求值。对每个版本分别比较字符身份、值与作者，目录父节点与名称，被哪些撤回覆盖，以及控制的有效作用范围。另对照完整字符顺序与按定义重新遍历的顺序。
 
-[两篇文档与目录的轨迹](../../../experiments/adoption-model/tests/atomic.rs#L88) 如下。
+[两篇文档与目录的轨迹](../../../experiments/adoption-model/tests/atomic.rs#L90) 如下。
 
 1. 建目录 A、B 和一篇文档，另有一篇原有文档。Agent 写入“仍”和一个非 BMP 字符，把 A 移到 B 下。人接着写“成立”和“附录”，并尝试把 B 移到 A 下。这次移动会成环，暂时跳过。
 2. 同时撤回 Agent 和人的工作，共有六个内部地址。试图只发布非空真子集的 62 种方式全部失败。原版本的各个内核结果仍一致。跨文档控制只取一项来合入也被拒绝。
@@ -131,7 +131,7 @@ $$
 
 一次手算错误也留作回归。x 被隐藏时在开头插入 y，完整右来源仍有 x，恢复后为 `yx`。起初写成 `xy` 的断言失败。修正前重新核对了定位规则，两个文本内核都得到 `yx`。
 
-[D96 的片段采纳轨迹](../../../experiments/adoption-model/tests/atomic.rs#L200) 为 `ab22 → ab32 → ab3112 → ab → ab3 → ab3112`。后半段依次是一起撤回、只恢复人、再恢复 Agent。最后核对的是原字符身份。这里有针对两个偏移的 Decline，v1 内核不能直接表达，只由采纳研究模型验证。另有同键两次独立撤销、非法目标和容量只剩一项的失败用例。
+[D96 的片段采纳轨迹](../../../experiments/adoption-model/tests/atomic.rs#L202) 为 `ab22 → ab32 → ab3112 → ab → ab3 → ab3112`。后半段依次是一起撤回、只恢复人、再恢复 Agent。最后核对的是原字符身份。这里有针对两个偏移的 Decline，v1 内核不能直接表达，只由采纳研究模型验证。另有同键两次独立撤销、非法目标和容量只剩一项的失败用例。
 
 ### 可以据此简化的部分
 
