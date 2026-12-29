@@ -409,8 +409,9 @@ Bind the token to the query including method, selection and base, and to the sam
 Decode, version resolution and token errors stay read errors. For a resolved base, return the first write refusal code
 determinable by this trial in the order above as `refusal`, with empty rows and no next. Otherwise omit refusal.
 Check for `ReviewChanged` even mid-listing. Never mix cuts or promise signing will pass.
-P6 multipart writes cannot carry a read. If the request including a continuation cannot fit 2 MiB, withhold
-confirmation. Part A needs a negotiated read transport for such inputs before claiming parity up to the write limit.
+A preview names its base as P6 At does, by frontier or by frontier_ref, so the base never outgrows the 2 MiB of a read.
+If `refuse` or `targets` does, with room for a continuation, the client does not send it. The person first refuses
+a part with `proposal.decline`, which writes no receipt, or restores in parts. No read needs multipart.
 
 Number logical steps j from zero (u32), before §6 splits lists into signed bodies. Refer to a planned control by j
 instead of inventing an OpId. Splits, IDs and checks depending on the chosen grant belong to the write.
