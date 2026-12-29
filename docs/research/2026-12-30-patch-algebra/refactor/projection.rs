@@ -170,6 +170,7 @@ struct Observation {
     base: Frontier,
     history: DocumentPage,
     before: DocumentPage,
+    redo_page: DocumentPage,
     undone: DocumentPage,
     undo_heads: Frontier,
     undo: Control,
@@ -220,7 +221,21 @@ fn control(e: &mut Engine, n: u8, cmd: Command<'_>, expected: Op) -> Control {
     control
 }
 
-fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool) -> Observation {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RedoBase {
+    OnlyUndo,
+    Current,
+}
+use RedoBase::*;
+
+fn run_case(
+    e: &mut Engine,
+    scene: &Scene,
+    index: u8,
+    full: bool,
+    reverse: bool,
+    redo_base: RedoBase,
+) -> Observation {
     let case = Case::new(index);
     let b = case.branch;
     let d = scene.doc;
@@ -241,7 +256,16 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
             .filter(|&j| seen.iter().all(|&i| case.edge[i][j] != Parent))
             .map(|j| main[j]);
         let own: Frontier = seen.iter().map(|&i| q[i]).collect();
-        let heads = own.iter().copied().chain(remaining).collect();
+        let heads: Frontier = own.iter().copied().chain(remaining).collect();
+        if end == 1 {
+            // Both proposals are live. A first hit costs one probe, a second
+            // hit or no hit costs two, regardless of the order of admission.
+            let first = usize::from(q[1] < q[0]);
+            let budget = (0..2)
+                .map(|j| if case.edge[first][j] == Parent { 1 } else { 2 })
+                .sum();
+            assert_eq!(crate::command::heads(e, target, b, budget).unwrap(), heads);
+        }
         check_heads(&rd, &mut live, scene, b, q[order[end]], own, heads);
     }
 
@@ -302,21 +326,30 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
     assert_eq!(visible, matching(&|j| !selected(j)));
     assert_eq!(read(e, d, b, At::Frontier(input.clone())), history);
 
-    // Redo names just u, even if the live tip has extra concurrent MAIN members.
+    // The target is always u. Only the base supplied to the command varies.
+    let redo_input = match redo_base {
+        OnlyUndo => Frontier::from([u]),
+        Current => undo_heads.clone(),
+    };
     let expected = Op {
         branch: b,
         intent: IntentId::from_u64(111),
-        parents: [u].into(),
+        parents: redo_input.clone(),
         auth_deps: Frontier::root(),
         payload: Payload::Revert { targets: vec![u] },
         ..scene.seed.clone()
     };
-    let cmd = redo(on_branch(111, [u].into()), &[u]);
+    let cmd = redo(on_branch(111, redo_input), &[u]);
     let redo = control(e, 110 + index, cmd, expected);
     let r = redo.id();
-    check_heads(&rd, &mut live, scene, b, r, [r].into(), with_remaining(r));
+    let (tip_heads, selected_page) = match redo_base {
+        OnlyUndo => (with_remaining(r), &history),
+        Current => (Frontier::from([r]), &before),
+    };
+    check_heads(&rd, &mut live, scene, b, r, [r].into(), tip_heads);
     assert_eq!(read(e, d, b, At::Tip), before);
-    assert_eq!(read(e, d, b, At::Frontier([r].into())), history);
+    let redo_page = read(e, d, b, At::Frontier([r].into()));
+    assert_eq!(&redo_page, selected_page);
     assert_eq!(read(e, d, b, At::Frontier(undo_heads.clone())), undone);
     assert_eq!(
         rd.delivery_heads(start, &groups).unwrap().unwrap().heads(),
@@ -331,6 +364,7 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
         base: input,
         history,
         before,
+        redo_page,
         undone,
         undo_heads,
         undo,
@@ -339,21 +373,21 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
     }
 }
 
-fn run(full: bool, reverse: bool) -> Vec<Observation> {
-    let name = format!("edges-{full}-{reverse}");
+fn run(full: bool, reverse: bool, redo_base: RedoBase) -> Vec<Observation> {
+    let name = format!("edges-{full}-{reverse}-{redo_base:?}");
     let mut e = open(&name, true);
     let scene = Scene::new(&mut e);
     let mut disagreements = [0; 3];
     let mut observations = Vec::new();
     for index in 0..81 {
-        let observed = run_case(&mut e, &scene, index, full, reverse);
+        let observed = run_case(&mut e, &scene, index, full, reverse, redo_base);
         for (n, differs) in disagreements.iter_mut().zip(observed.wrong) {
             *n += usize::from(differs);
         }
         observations.push(observed);
     }
     assert_eq!(disagreements, [45, 65, if full { 0 } else { 17 }]);
-    println!("full={full} reverse={reverse} wrong shortcuts={disagreements:?}");
+    println!("redo={redo_base:?} full={full} reverse={reverse} wrong shortcuts={disagreements:?}");
     let mut e = reopen(e, &name);
     for (index, saved) in observations.iter().enumerate() {
         let b = Case::new(index as u8).branch;
@@ -363,7 +397,10 @@ fn run(full: bool, reverse: bool) -> Vec<Observation> {
         assert_eq!(page(At::Tip), saved.before);
         assert_eq!(page(At::Frontier(saved.base.clone())), saved.history);
         assert_eq!(page(At::Frontier(saved.undo_heads.clone())), saved.undone);
-        assert_eq!(page(At::Frontier([saved.redo.id()].into())), saved.history);
+        assert_eq!(
+            page(At::Frontier([saved.redo.id()].into())),
+            saved.redo_page
+        );
     }
     e.close().unwrap();
     observations
@@ -371,22 +408,51 @@ fn run(full: bool, reverse: bool) -> Vec<Observation> {
 
 #[test]
 fn every_two_by_two_edge_assignment() {
-    let narrow = run(false, false);
-    let full = run(true, false);
-    for (i, (a, b)) in narrow.iter().zip(&full).enumerate() {
-        assert_eq!(a.before, b.before, "case {i}");
-        let differs = a.wrong[2];
-        assert_eq!(a.base != b.base, differs);
-        assert_eq!(a.history != b.history, differs);
-        assert_eq!(a.undone != b.undone, differs);
-        assert_eq!(a.undo.frame != b.undo.frame, differs);
-        assert_eq!(a.redo.frame != b.redo.frame, differs);
-    }
-    for (scope, saved) in [(false, narrow), (true, full)] {
-        let reversed = run(scope, true);
-        for (i, obs) in reversed.iter().enumerate() {
-            assert_eq!(*obs, saved[i], "case {i}, full={scope}");
+    let mut different = [0, 0];
+    let mut distinct = 0;
+    let mut first: Option<[[Vec<Observation>; 2]; 2]> = None;
+    for reverse in [false, true] {
+        let results =
+            [false, true].map(|full| [OnlyUndo, Current].map(|base| run(full, reverse, base)));
+        let [narrow, full] = &results;
+        for i in 0..81 {
+            for (a, b) in narrow.iter().zip(full) {
+                let (a, b) = (&a[i], &b[i]);
+                assert_eq!(a.before, b.before, "case {i}");
+                let differs = a.wrong[2];
+                assert_eq!(a.base != b.base, differs);
+                assert_eq!(a.history != b.history, differs);
+                assert_eq!(a.undone != b.undone, differs);
+                assert_eq!(a.undo.frame != b.undo.frame, differs);
+                assert_eq!(a.redo.frame != b.redo.frame, differs);
+            }
+            if !reverse {
+                distinct += 1 + usize::from(narrow[0][i].base != full[0][i].base);
+            }
+            for scope in &results {
+                let (a, b) = (&scope[0][i], &scope[1][i]);
+                assert_eq!(a.base, b.base);
+                assert_eq!(a.before, b.before);
+                assert_eq!(a.history, b.history);
+                assert_eq!(a.undo, b.undo);
+                assert_eq!(a.undo_heads, b.undo_heads);
+                assert_eq!(a.undone, b.undone);
+                assert_eq!(a.redo.frame != b.redo.frame, a.base != full[0][i].base);
+                different[0] += usize::from(a.redo_page != a.before);
+                different[1] += usize::from(b.redo_page != b.before);
+            }
+        }
+        if let Some(prev) = &first {
+            let old = prev.iter().flatten().flatten();
+            let new = results.iter().flatten().flatten();
+            for (i, (a, b)) in old.zip(new).enumerate() {
+                assert_eq!(a, b, "case {i} changed on reverse delivery");
+            }
+        } else {
+            first = Some(results);
         }
     }
-    println!("81 matrices × 2 bases × 2 orders, 162 identical Undo and Redo frame pairs each");
+    assert_eq!(distinct, 98);
+    assert_eq!(different, [34, 0]);
+    println!("98 matrix/base pairs, 324 per Redo base, differing pages {different:?}");
 }

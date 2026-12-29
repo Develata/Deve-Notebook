@@ -3,7 +3,7 @@
 use crate::{
     allocations,
     fixture::*,
-    screen::{ADAPTERS, Adapter},
+    screen::{ADAPTERS, Adapter, Plan, suffixes},
 };
 use deve_core::Engine;
 use deve_ledger::store::{Reader, StoreError, with_hook_counts};
@@ -92,6 +92,7 @@ fn width_and_repeated_slots() {
     for (a, b, link) in [
         (0, 0, Absent),
         (0, 8, Absent),
+        (0, 8, Parent),
         (8, 0, Absent),
         (1, 1, Absent),
         (8, 8, Absent),
@@ -103,13 +104,22 @@ fn width_and_repeated_slots() {
         let mut e = open(&format!("fan-{a}-{b}-{link:?}"), true);
         let fan = populate(&mut e, a, b, link);
         let target = fan.target;
+        let all_covered = a > 0 && link == Parent;
         let expected: Frontier = fan
             .proposals
             .iter()
-            .chain(fan.main.iter().filter(|_| link != Parent))
+            .chain(fan.main.iter().filter(|_| !all_covered))
             .copied()
             .collect();
-        let probes = if link == Parent { b } else { a * b };
+        let probes = if all_covered { b } else { a * b };
+        assert_eq!(
+            crate::command::heads(&mut e, target, PROPOSAL, probes).unwrap(),
+            expected
+        );
+        assert_eq!(
+            crate::command::heads(&mut e, target, MAIN, 0).unwrap(),
+            fan.main
+        );
         let reader = e.test_reader();
         let direct = || reader.at_cut(|cut| cut.heads(target, PROPOSAL)).unwrap();
         assert_eq!(direct(), expected);
@@ -143,45 +153,93 @@ fn width_and_repeated_slots() {
     }
 }
 
-// Replay the allocator counterexample with real signed heads. The study
-// adapters receive the raw names from the fixture, not from the product DB.
+// Compare the old exact-size construction against the actual range-growth
+// policy. This control uses the same two study plans and public R query.
+fn exact(heads: &Frontier) -> Vec<[u8; 32]> {
+    heads.iter().map(|id| id.0).collect()
+}
+
 #[test]
-#[ignore = "4097 signed heads, run with check.py --release"]
+#[ignore = "signed width boundaries, run with check.py --release"]
 fn signed_width_boundary() {
-    let mut e = open("signed-width", true);
-    let fan = populate(&mut e, 1, 4096, Absent);
-    let rd = e.test_reader();
-    let expected: Frontier = fan
-        .proposals
-        .iter()
-        .chain(fan.main.iter())
-        .copied()
-        .collect();
-    assert_eq!(expected.len(), 4097);
-    for route in [Route::Cut, Route::Delivery]
-        .into_iter()
-        .chain(ADAPTERS.map(Route::Study))
-    {
-        let read = || query(&rd, &fan, route).unwrap();
-        assert_eq!(read(), expected);
-        let (lo, hi, nodes) = sample(4096, read);
-        assert_eq!(nodes, 0);
-        println!("signed 1x4096 {route:?} peak={lo}..{hi}");
+    for b in [4095, 4096, 4097] {
+        let mut e = open(&format!("signed-{b}"), true);
+        let fan = populate(&mut e, 1, b, Absent);
+        let rd = e.test_reader();
+        let expected: Frontier = fan
+            .proposals
+            .iter()
+            .chain(fan.main.iter())
+            .copied()
+            .collect();
+        assert_eq!(expected.len(), b + 1);
+        println!(
+            "b={b} exact={} push={}",
+            exact(&fan.main).capacity(),
+            suffixes(&fan.main).capacity()
+        );
+        assert_eq!(
+            crate::command::heads(&mut e, fan.target, PROPOSAL, b).unwrap(),
+            expected
+        );
+        for route in [Route::Cut, Route::Delivery]
+            .into_iter()
+            .chain(ADAPTERS.map(Route::Study))
+        {
+            let mut read = || query(&mut e, &rd, &fan, route, b).unwrap();
+            assert_eq!(read(), expected);
+            let (lo, hi, nodes) = sample(b, read);
+            assert_eq!(nodes, 0);
+            println!("signed 1x{b} {route:?} peak={lo}..{hi}");
+        }
+        for plan in [Plan::KeepCollectors, Plan::OneBuffer] {
+            let control = || {
+                rd.at_cut(|cut| {
+                    plan.rows(
+                        exact(&fan.proposals),
+                        || Ok(exact(&fan.main)),
+                        |q, m| {
+                            cut.covers_r(q, m)?
+                                .ok_or(StoreError::StoreCorrupt("missing study head"))
+                        },
+                    )
+                })
+                .unwrap()
+            };
+            assert_eq!(control(), expected);
+            let (lo, hi, nodes) = sample(b, control);
+            assert_eq!(nodes, 0);
+            println!("signed 1x{b} Exact({plan:?}) peak={lo}..{hi}");
+        }
+        drop(rd);
+        e.close().unwrap();
     }
-    drop(rd);
-    e.close().unwrap();
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Route {
+    Command,
     Cut,
     Delivery,
     Study(Adapter),
 }
 
-fn query(reader: &Reader, fan: &Fan, route: Route) -> Result<Frontier, StoreError> {
+fn routes() -> impl Iterator<Item = Route> {
+    [Route::Command, Route::Cut, Route::Delivery]
+        .into_iter()
+        .chain(ADAPTERS.map(Route::Study))
+}
+
+fn query(
+    e: &mut Engine,
+    reader: &Reader,
+    fan: &Fan,
+    route: Route,
+    budget: usize,
+) -> Result<Frontier, StoreError> {
     let target = fan.target;
     match route {
+        Route::Command => crate::command::heads(e, target, PROPOSAL, budget),
         Route::Study(adapter) => adapter.read(reader, &fan.proposals, &fan.main),
         Route::Cut => reader.at_cut(|cut| cut.heads(target, PROPOSAL)),
         Route::Delivery => {
@@ -193,10 +251,7 @@ fn query(reader: &Reader, fan: &Fan, route: Route) -> Result<Frontier, StoreErro
 
 #[test]
 fn missing_replay_row_stops_at_the_first_failed_probe() {
-    for route in [Route::Cut, Route::Delivery]
-        .into_iter()
-        .chain(ADAPTERS.map(Route::Study))
-    {
+    for route in routes() {
         for proposals in [true, false] {
             for i in 0..3 {
                 let mut e = open(&format!("missing-{route:?}-{proposals}-{i}"), true);
@@ -205,8 +260,9 @@ fn missing_replay_row_stops_at_the_first_failed_probe() {
                 let missing = *ids.iter().nth(i).unwrap();
                 e.test_store().test_remove_replay_row(missing).unwrap();
                 let rd = e.test_reader();
-                let read = || query(&rd, &fan, route);
-                let (result, counts) = with_hook_counts(read);
+                let attempts = if proposals { i + 1 } else { 3 * i + 1 };
+                let (result, counts) =
+                    with_hook_counts(|| query(&mut e, &rd, &fan, route, attempts));
                 assert!(
                     matches!(result, Err(StoreError::StoreCorrupt("reach_R_op"))),
                     "{result:?}"
@@ -216,7 +272,10 @@ fn missing_replay_row_stops_at_the_first_failed_probe() {
                     counts.reach_rows,
                     (if proposals { 2 * i + 2 } else { 6 * i + 1 }) as u64
                 );
-                assert!(matches!(read(), Err(StoreError::StoreStopped)));
+                assert!(matches!(
+                    rd.at_cut(|_| Ok(())),
+                    Err(StoreError::StoreStopped)
+                ));
                 drop(rd);
                 e.close().unwrap();
             }
@@ -228,10 +287,55 @@ fn missing_replay_row_stops_at_the_first_failed_probe() {
         let last = *fan.proposals.iter().last().unwrap();
         e.test_store().test_remove_replay_row(last).unwrap();
         let rd = e.test_reader();
-        let (result, counts) = with_hook_counts(|| query(&rd, &fan, route));
+        let (result, counts) = with_hook_counts(|| query(&mut e, &rd, &fan, route, 1));
         assert_eq!(result.unwrap(), fan.proposals);
         assert_eq!(counts.reach_rows, 2);
         drop(rd);
         e.close().unwrap();
+    }
+}
+
+#[test]
+fn admission_checks_change_which_error_is_seen() {
+    // An intact R index is not a validity check for the independent ops table.
+    // Pin the distinction so integration cannot silently replace the callback.
+    for route in routes() {
+        for (remove_q, remove_m_index) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut e = open(
+                &format!("record-{route:?}-{remove_q}-{remove_m_index}"),
+                true,
+            );
+            let fan = populate(&mut e, 1, 1, Absent);
+            let q = *fan.proposals.iter().next().unwrap();
+            let m = *fan.main.iter().next().unwrap();
+            if remove_q {
+                e.test_store().test_edit_raw_row("ops", &q.0, None).unwrap();
+            }
+            if remove_m_index {
+                e.test_store().test_remove_replay_row(m).unwrap();
+            }
+            let rd = e.test_reader();
+            let (answer, counts) = with_hook_counts(|| query(&mut e, &rd, &fan, route, 1));
+            if remove_q && matches!(route, Route::Study(_)) {
+                assert!(matches!(
+                    answer,
+                    Err(StoreError::StoreCorrupt("missing study head"))
+                ));
+                assert_eq!(counts.reach_rows, 0);
+            } else if remove_m_index {
+                assert!(matches!(
+                    answer,
+                    Err(StoreError::StoreCorrupt("reach_R_op"))
+                ));
+                assert_eq!(counts.reach_rows, 1);
+            } else {
+                assert_eq!(answer.unwrap(), Frontier::from([q, m]));
+                assert_eq!(counts.reach_rows, 2);
+            }
+            drop(rd);
+            e.close().unwrap();
+        }
     }
 }

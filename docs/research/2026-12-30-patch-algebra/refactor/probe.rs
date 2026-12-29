@@ -1,6 +1,7 @@
 //! Standalone v1 observations. No new operation type, storage format or mock admission.
 #[path = "../../../../crates/deve-ledger/tests/common/allocations.rs"]
 mod allocations;
+mod command;
 mod cost;
 mod fixture;
 mod projection;
@@ -17,10 +18,8 @@ use deve_model::{
 use fixture::*;
 use std::{fs, num::NonZeroUsize};
 
-#[test]
-fn person_and_agent_same_intent_different_targets() {
+fn grant_agent(e: &mut deve_core::Engine) -> ActorId {
     use deve_model::{ActorKind, AuthorEntry, Payload};
-    let mut e = open("authors", true);
     let agent = ActorId([b'A'; 32]);
     let mut grant = deve_ledger::decode_body(&fs::read("gH.body").unwrap())
         .unwrap()
@@ -37,10 +36,17 @@ fn person_and_agent_same_intent_different_targets() {
     }];
     let body = deve_ledger::encode(&grant);
     let frame = encode_frame(&body, &sign_op(&[1; 32], &body));
-    receive(&mut e, &[frame], 1, false);
+    receive(e, &[frame], 1, false);
     e.set_agent_keys(|k| {
         (k == AGENT.public_key()).then(|| Box::new(AGENT) as Box<dyn DeviceSigner>)
     });
+    agent
+}
+
+#[test]
+fn person_and_agent_same_intent_different_targets() {
+    let mut e = open("authors", true);
+    let agent = grant_agent(&mut e);
     let d = new_document(&mut e);
     let p = edit(&mut e, 2, d, base(101, [OpId(d.0)]), "定理成立");
     let insert = |head, pos, text| Command::DocEdit {
@@ -194,5 +200,164 @@ fn proposal_tip_keeps_following_main() {
     );
     assert_eq!(view(&mut e, d, PROPOSAL, At::Tip), (true, "甲".into()));
     assert_eq!(view(&mut e, d, MAIN, At::Tip), (true, "甲仍".into()));
+    e.close().unwrap();
+}
+
+#[test]
+fn agent_undo_through_sibling_evidence_preserves_delete_and_move() {
+    use deve_model::{BranchId, NodeId, NodeKind, NodeRef, Op, Payload, Target, TreeMove};
+    let name = "mixed";
+    let mut e = open(name, true);
+    let agent = grant_agent(&mut e);
+    let (doc, p) = create(&mut e, 101);
+    let d = OpId(doc.0);
+    let target = Target::Doc(doc);
+    let insert = Command::DocEdit {
+        doc,
+        base: base(102, [p]),
+        merge: false,
+        input: EditInput::Splices(vec![Splice {
+            pos: 0,
+            len: 0,
+            text: "甲",
+        }]),
+    };
+    let m = submit_as(&mut e, 3, AGENT, agent, insert).inline_ops[0].id;
+    let rd = e.test_reader();
+    let get = |id| rd.at_cut(|c| c.op(id)).unwrap().unwrap();
+    let seed = get(p);
+    // q --auth--> sibling --parent--> m. The sibling stays invisible on B.
+    let sibling = insertion(
+        &seed,
+        BranchId([b'S'; 16]),
+        103,
+        '外',
+        [m].into(),
+        Frontier::root(),
+    );
+    let delete = original(&Op {
+        branch: PROPOSAL,
+        intent: IntentId::from_u64(104),
+        parents: [p].into(),
+        auth_deps: [id(&sibling)].into(),
+        payload: Payload::Delete { pos: 0, len: 1 },
+        ..seed
+    });
+    let q = id(&delete);
+    let tree = get(d);
+    let folder = original(&Op {
+        intent: IntentId::from_u64(105),
+        parents: [d].into(),
+        auth_deps: Frontier::root(),
+        payload: Payload::Move(TreeMove {
+            child: NodeRef::New(NodeKind::Dir),
+            new_parent: NodeId::ROOT,
+            name: "folder".into(),
+        }),
+        ..tree.clone()
+    });
+    let f = id(&folder);
+    let rename = original(&Op {
+        branch: PROPOSAL,
+        intent: IntentId::from_u64(106),
+        parents: [d].into(),
+        auth_deps: [q, f].into(),
+        payload: Payload::Move(TreeMove {
+            child: NodeRef::Existing(doc),
+            new_parent: NodeId::ROOT,
+            name: "renamed".into(),
+        }),
+        ..tree
+    });
+    let t = id(&rename);
+    let groups = [
+        (Target::Tree, PROPOSAL),
+        (target, PROPOSAL),
+        (Target::Tree, MAIN),
+        (target, MAIN),
+    ];
+    let mut live = rd.delivery_tip_heads(&groups).unwrap();
+    receive(&mut e, &[sibling, delete, folder, rename], 4, false);
+    let step = rd.advance_delivery(&mut live).unwrap().unwrap().unwrap();
+    let fresh = rd.delivery_heads(step.position, &groups).unwrap().unwrap();
+    assert_eq!(live.heads(), fresh.heads());
+    assert_eq!(
+        fresh.heads(),
+        &[[f, t].into(), [m, q].into(), [f].into(), [m].into()]
+    );
+    for (dag, own, other) in [(Target::Tree, t, f), (target, q, m)] {
+        let expected = Frontier::from([other, own]);
+        assert_eq!(rd.at_cut(|c| c.covers_l(own, other)).unwrap(), Some(true));
+        assert_eq!(rd.at_cut(|c| c.covers_r(own, other)).unwrap(), Some(false));
+        assert_eq!(rd.at_cut(|c| c.heads(dag, PROPOSAL)).unwrap(), expected);
+        assert_eq!(command::heads(&mut e, dag, PROPOSAL, 1).unwrap(), expected);
+        for adapter in screen::ADAPTERS {
+            assert_eq!(
+                adapter.read(&rd, &[own].into(), &[other].into()).unwrap(),
+                expected
+            );
+        }
+    }
+    let check = |e: &mut deve_core::Engine, visible: bool| {
+        assert_eq!(view(e, doc, MAIN, At::Tip).1, "甲仍");
+        let SnapshotPage::Tree(nodes) = e
+            .view_get(PROPOSAL, &At::Tip, Scope::Tree, None, NonZeroUsize::MAX)
+            .unwrap()
+            .items
+        else {
+            panic!()
+        };
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.id == doc && node.name == "renamed")
+        );
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node.id == NodeId(f.0) && node.name == "folder")
+        );
+        let SnapshotPage::Document(page) = e
+            .view_get(
+                PROPOSAL,
+                &At::Tip,
+                Scope::Document(doc),
+                None,
+                NonZeroUsize::MAX,
+            )
+            .unwrap()
+            .items
+        else {
+            panic!()
+        };
+        assert_eq!(page.text, if visible { "甲" } else { "" });
+        assert_eq!(page.runs.len(), usize::from(visible));
+        if visible {
+            assert_eq!((page.runs[0].op, page.runs[0].author), (m, agent));
+        }
+    };
+    check(&mut e, true);
+    let at = |n, head| CommandBase {
+        branch: PROPOSAL,
+        ..base(n, [head])
+    };
+    let applied = submit(
+        &mut e,
+        4,
+        Command::UndoIntent {
+            base: at(107, t),
+            target_author: agent,
+            target_intent: IntentId::from_u64(102),
+        },
+    );
+    assert_eq!(applied.op_count, 1);
+    let u = applied.inline_ops[0].id;
+    assert_eq!(get(u).parents, Frontier::from([q, m]));
+    drop(rd);
+    let mut e = reopen(e, name);
+    check(&mut e, false);
+    submit(&mut e, 5, redo(at(108, u), &[u]));
+    let mut e = reopen(e, name);
+    check(&mut e, true);
     e.close().unwrap();
 }
