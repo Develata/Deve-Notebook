@@ -21,7 +21,7 @@
 | `u64` | string | `0` or `[1-9][0-9]*`, at most `18446744073709551615` |
 | `Text` | string | Any Unicode scalar values. No normalization. |
 | `OpId`, `NodeId`, `DocId`, `RepoId`, `ActorId`, `SignerKey`, `Digest` | string | 64 lowercase hex digits |
-| `BranchId`, `IntentId`, `RequestId`, `Judgment`, `FrontierRef` | string | 32 lowercase hex digits |
+| `BranchId`, `IntentId`, `RequestId`, `Judgment`, `FrontierRef`, `Nonce` | string | 32 lowercase hex digits |
 | `Bytes` | string | Canonical base64 (S2 §4.2) |
 | `Bytes32`, `Signature` | string | Canonical base64 of exactly 32 and 64 bytes |
 | `Token` | string | Canonical base64 of a token (["Tokens"](#tokens)). Opaque to a client. |
@@ -1142,7 +1142,7 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `instance` | `Bytes` | Raw absolute real path of the store directory |
 | `descriptor?` | `Creation` | Only when the client may create a missing store |
 
-`Creation` has `root_key` (the public `SignerKey`) and `nonce` (16 bytes as 32 lowercase hex digits). They must derive `repo`. A store that already exists is always opened and checked, never replaced.
+`descriptor` must derive `repo`. A store that already exists is always opened and checked, never replaced.
 
 **Result:**
 
@@ -1156,6 +1156,13 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `author?` | `ActorId` | The bound author, when there is one |
 | `challenge` | `Bytes32` | Fresh on each connection (S2 §1.2) |
 | `limits` | `Limits` | |
+
+### Type `Creation`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `root_key` | `SignerKey` | The public root key |
+| `nonce` | `Nonce` | Of the repository's descriptor |
 
 ### Type `ClientInfo`
 
