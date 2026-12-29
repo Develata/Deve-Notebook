@@ -121,6 +121,7 @@ fn check_heads(
     scene: &Scene,
     b: BranchId,
     admitted: OpId,
+    own: Frontier,
     want: Frontier,
 ) {
     let target = Target::Doc(scene.doc);
@@ -133,6 +134,10 @@ fn check_heads(
     assert_eq!(rebuilt.heads(), &[want.clone(), main.into(), want.clone()]);
     assert_eq!(live.heads(), rebuilt.heads());
     assert_eq!(rd.at_cut(|cut| cut.heads(target, b)).unwrap(), want);
+    let main = Frontier::from(main);
+    for adapter in crate::screen::ADAPTERS {
+        assert_eq!(adapter.read(rd, &own, &main).unwrap(), want);
+    }
 }
 
 fn read(e: &mut Engine, d: DocId, b: BranchId, at: At) -> DocumentPage {
@@ -235,8 +240,9 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
         let remaining = (0..2)
             .filter(|&j| seen.iter().all(|&i| case.edge[i][j] != Parent))
             .map(|j| main[j]);
-        let heads = seen.iter().map(|&i| q[i]).chain(remaining).collect();
-        check_heads(&rd, &mut live, scene, b, q[order[end]], heads);
+        let own: Frontier = seen.iter().map(|&i| q[i]).collect();
+        let heads = own.iter().copied().chain(remaining).collect();
+        check_heads(&rd, &mut live, scene, b, q[order[end]], own, heads);
     }
 
     // All expected sets come from the columns, regardless of admission order.
@@ -290,7 +296,7 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
             .collect()
     };
     let undo_heads = with_remaining(u);
-    check_heads(&rd, &mut live, scene, b, u, undo_heads.clone());
+    check_heads(&rd, &mut live, scene, b, u, [u].into(), undo_heads.clone());
     let undone = read(e, d, b, At::Tip);
     let visible = sources(&undone, scene, q);
     assert_eq!(visible, matching(&|j| !selected(j)));
@@ -308,7 +314,7 @@ fn run_case(e: &mut Engine, scene: &Scene, index: u8, full: bool, reverse: bool)
     let cmd = redo(on_branch(111, [u].into()), &[u]);
     let redo = control(e, 110 + index, cmd, expected);
     let r = redo.id();
-    check_heads(&rd, &mut live, scene, b, r, with_remaining(r));
+    check_heads(&rd, &mut live, scene, b, r, [r].into(), with_remaining(r));
     assert_eq!(read(e, d, b, At::Tip), before);
     assert_eq!(read(e, d, b, At::Frontier([r].into())), history);
     assert_eq!(read(e, d, b, At::Frontier(undo_heads.clone())), undone);

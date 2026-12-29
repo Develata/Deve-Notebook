@@ -1,4 +1,5 @@
 """Build a standalone study against locked workspace libraries and public test vectors."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -10,10 +11,13 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 
 
-def run(work):
+def run(work, release=False):
     env = dict(os.environ, CARGO_BUILD_JOBS="4", CARGO_INCREMENTAL="0", TMPDIR=str(work))
     build = ["cargo", "build", "--locked", "--offline", "-p", "deve-core", "--features",
              "testkit", "--message-format=json", "--target-dir", str(work)]
+    profile = "release" if release else "debug"
+    if release:
+        build.append("--release")
     output = subprocess.check_output(build, text=True, cwd=ROOT, env=env)
     crates = {}
     for line in output.splitlines():
@@ -27,7 +31,11 @@ def run(work):
             crates[name] = lib
     assert len(crates) == 3
     probe = HERE / "probe.rs"
-    flags = ["--edition=2024", "--test", "-Dwarnings", "-L", f"dependency={work}/debug/deps"]
+    flags = ["--edition=2024", "--test", "-Dwarnings", "-L", f"dependency={work}/{profile}/deps"]
+    if release:
+        # The workspace produces ThinLTO inputs. Let the pinned Rust compiler
+        # consume their bitcode before invoking the platform linker.
+        flags.extend(["-O", "-Clto=thin", "-Ccodegen-units=1"])
     for name, path in crates.items():
         flags.extend(["--extern", f"{name}={path}"])
     driver = subprocess.check_output(["rustup", "which", "clippy-driver"], text=True).strip()
@@ -41,12 +49,17 @@ def run(work):
         for name, row in [("g1", b5["ops"]["g1"]), ("gH", p5["p5_fixture_ops"]["gH"])]:
             for key in ("body", "op_id"):
                 (Path(sandbox) / f"{name}.{key}").write_bytes(bytes.fromhex(row[key]))
-        subprocess.run([work / "probe", "--test-threads=1", "--nocapture"],
-                       cwd=sandbox, env=env, check=True)
+        tests = [work / "probe", "--test-threads=1", "--nocapture"]
+        if release:
+            tests.append("--include-ignored")
+        subprocess.run(tests, cwd=sandbox, env=env, check=True)
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("assertions required")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", action="store_true", help="optimize both the libraries and study")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:
-        run(Path(tmp))
+        run(Path(tmp), release=args.release)

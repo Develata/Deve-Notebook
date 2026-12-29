@@ -1,6 +1,10 @@
 //! Operation counts and allocation deltas on actual v1 reads. Only disposable
 //! test stores created by the study are used for missing-index experiments.
-use crate::{allocations, fixture::*};
+use crate::{
+    allocations,
+    fixture::*,
+    screen::{ADAPTERS, Adapter},
+};
 use deve_core::Engine;
 use deve_ledger::store::{Reader, StoreError, with_hook_counts};
 use deve_model::{Frontier, OpId, Target};
@@ -44,15 +48,15 @@ fn populate(e: &mut Engine, a: usize, b: usize, link: Edge) -> Fan {
         frames.push(insertion(
             &seed,
             PROPOSAL,
-            400 + i as u64,
+            400.max(200 + b as u64) + i as u64,
             '乙',
             parents,
             auth,
         ));
     }
     let proposals = frames[b..].iter().map(|frame| id(frame)).collect();
-    if !frames.is_empty() {
-        receive(e, &frames, a + b, false);
+    for chunk in frames.chunks(256) {
+        receive(e, chunk, chunk.len(), false);
     }
     Fan {
         target: seed.target,
@@ -125,32 +129,83 @@ fn width_and_repeated_slots() {
             assert!(held <= bound);
             println!("   {n} slots peak={low}..{high} held={held} charge={bound}");
         }
+        for adapter in ADAPTERS {
+            let (heads, counts) =
+                with_hook_counts(|| adapter.read(&reader, &fan.proposals, &fan.main));
+            assert_eq!(heads.unwrap(), expected);
+            assert_eq!(
+                (counts.reach_rows, counts.reach_nodes, counts.read_bodies),
+                (2 * probes as u64, nodes, 0)
+            );
+        }
         drop(reader);
         e.close().unwrap();
     }
 }
 
-fn query(reader: &Reader, target: Target, delivery: bool) -> Result<Frontier, StoreError> {
-    if delivery {
-        let state = reader.delivery_tip_heads(&[(target, MAIN), (target, PROPOSAL)])?;
-        Ok(state.heads()[1].clone())
-    } else {
-        reader.at_cut(|cut| cut.heads(target, PROPOSAL))
+// Replay the allocator counterexample with real signed heads. The study
+// adapters receive the raw names from the fixture, not from the product DB.
+#[test]
+#[ignore = "4097 signed heads, run with check.py --release"]
+fn signed_width_boundary() {
+    let mut e = open("signed-width", true);
+    let fan = populate(&mut e, 1, 4096, Absent);
+    let rd = e.test_reader();
+    let expected: Frontier = fan
+        .proposals
+        .iter()
+        .chain(fan.main.iter())
+        .copied()
+        .collect();
+    assert_eq!(expected.len(), 4097);
+    for route in [Route::Cut, Route::Delivery]
+        .into_iter()
+        .chain(ADAPTERS.map(Route::Study))
+    {
+        let read = || query(&rd, &fan, route).unwrap();
+        assert_eq!(read(), expected);
+        let (lo, hi, nodes) = sample(4096, read);
+        assert_eq!(nodes, 0);
+        println!("signed 1x4096 {route:?} peak={lo}..{hi}");
+    }
+    drop(rd);
+    e.close().unwrap();
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Route {
+    Cut,
+    Delivery,
+    Study(Adapter),
+}
+
+fn query(reader: &Reader, fan: &Fan, route: Route) -> Result<Frontier, StoreError> {
+    let target = fan.target;
+    match route {
+        Route::Study(adapter) => adapter.read(reader, &fan.proposals, &fan.main),
+        Route::Cut => reader.at_cut(|cut| cut.heads(target, PROPOSAL)),
+        Route::Delivery => {
+            let state = reader.delivery_tip_heads(&[(target, MAIN), (target, PROPOSAL)])?;
+            Ok(state.heads()[1].clone())
+        }
     }
 }
 
 #[test]
 fn missing_replay_row_stops_at_the_first_failed_probe() {
-    for delivery in [false, true] {
+    for route in [Route::Cut, Route::Delivery]
+        .into_iter()
+        .chain(ADAPTERS.map(Route::Study))
+    {
         for proposals in [true, false] {
             for i in 0..3 {
-                let mut e = open(&format!("missing-{delivery}-{proposals}-{i}"), true);
+                let mut e = open(&format!("missing-{route:?}-{proposals}-{i}"), true);
                 let fan = populate(&mut e, 3, 3, Absent);
                 let ids = if proposals { &fan.proposals } else { &fan.main };
                 let missing = *ids.iter().nth(i).unwrap();
                 e.test_store().test_remove_replay_row(missing).unwrap();
                 let rd = e.test_reader();
-                let read = || query(&rd, fan.target, delivery);
+                let read = || query(&rd, &fan, route);
                 let (result, counts) = with_hook_counts(read);
                 assert!(
                     matches!(result, Err(StoreError::StoreCorrupt("reach_R_op"))),
@@ -168,12 +223,12 @@ fn missing_replay_row_stops_at_the_first_failed_probe() {
         }
         // As soon as the first proposal covers MAIN, subsequent candidates for
         // that MAIN head are never queried, even if their R rows are missing.
-        let mut e = open(&format!("short-{delivery}"), true);
+        let mut e = open(&format!("short-{route:?}"), true);
         let fan = populate(&mut e, 3, 1, Parent);
         let last = *fan.proposals.iter().last().unwrap();
         e.test_store().test_remove_replay_row(last).unwrap();
         let rd = e.test_reader();
-        let (result, counts) = with_hook_counts(|| query(&rd, fan.target, delivery));
+        let (result, counts) = with_hook_counts(|| query(&rd, &fan, route));
         assert_eq!(result.unwrap(), fan.proposals);
         assert_eq!(counts.reach_rows, 2);
         drop(rd);

@@ -4,6 +4,8 @@ mod allocations;
 mod cost;
 mod fixture;
 mod projection;
+mod screen;
+mod space;
 mod transfer;
 
 use deve_core::{At, DeviceSigner, Scope, SnapshotPage};
