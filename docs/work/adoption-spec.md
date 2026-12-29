@@ -20,7 +20,7 @@ Use [B5](1b-b5.md) with D36, [undo](1b-undo.md) with empty horizon, and the [ker
   No receipt closes a branch. Governance has no branch view. An auth edge to a proposal op does not suffice.
 - A primary is an Insert, Delete or Move. Pieces are indexed from zero in Unicode scalar order for an Insert,
   in visible parent-text order for a Delete, and by 0 for a Move or control. A control is an Undo, Revert or Decline.
-  A receipt is neither. Keys are `(author,intent)`, even across devices and branches.
+  A receipt is neither. Keys are `(author,intent)`, even across devices and branches. Only primaries can be undone.
 
 **Closure.** For a native op in the view, its parents and Doc creator passed §3 in its own past.
 Requirements are native there or already on MAIN, hence in every later such view. For an adopted op any same-source
@@ -46,7 +46,7 @@ Mark every listed target of each effective Revert cancelled. Accumulate effectiv
 Sweep sorted endpoints per primary, adding at from and subtracting at to. Count acting deletes per CharId.
 Traverse the full FugueMax order once and replay the sorted moves once. A cancellation mark at visit time is exact by reverse induction.
 Positive interval counts equal the union of masks, positive delete counts equal existential hiding.
-Induction on P-height fixes origins and targets independent of the final masks. Only membership is monotone.
+Induction on P-height fixes origins and targets independent of final masks. Membership can grow while visible text shrinks.
 
 ## 2. Bytes
 
@@ -67,8 +67,9 @@ grant  = 00 absent / 01 followed by OpId:32
 | 06 | Tree or Doc on b ≠ 0 | 177 + 32·[Doc] + 32n + 40 per range |
 | 13 | Repository on MAIN | 197 + 32(n + frontier count + reviewed count) |
 
-Both require Some(grant) and a non-root author. A receipt fits 32,761 counted IDs in total. In rules 2, `ADOPT = 0x0020` requires main=1.
-Allowed bits are 0x003f. No implication between ADOPT and an edit or undo right. B5 enrolment is unchanged.
+Both require Some(grant) and a non-root author. A receipt fits 32,761 counted IDs in total.
+Decline names exactly (op,i) with from ≤ i < to, ordered by raw op then numeric from. A Move requires [0,1).
+In a v2 Grant `ADOPT = 0x0020` requires main=1. Allowed mask 0x003f. It implies no edit or undo right. Keep B5 enrolment.
 Issue an explicit Grant for ADOPT. Its first occurrence already needs `0002`, even on v1 parents.
 Writers emit 2 for either new kind, that bit or any direct v2 dependency, otherwise 1.
 A v2 decoder also accepts old kinds with prefix 2 and lower dependencies (D31 is a lower bound).
@@ -138,7 +139,7 @@ Empty is legal. Taking max_L across DAGs would lose c0 in §2. Concurrent work o
 | 7 | Direct dependency states, both sets. Any recorded rejection → `DependsOnRejected`. Else any held → hold `DependsOnHeld`. Else any absent or parked → park `MissingDependency`. |
 | 8 | A direct dependency's prefix is greater → `RulesVersionRegression`. |
 | 9a | Parents from another target → `WrongParentDag`. For X, any parent outside B(L(o),branch(o)) → `BranchViolation`. For Doc(d), d missing there or other than New Doc → `UnknownDocument`. |
-| 9b | Revert lists anything except controls in P(o) → `InvalidRevert`. Revocation references anything except a Grant in L(o) → `InvalidRevocation`. Anchor `InvalidAnchor:NotInPast`, then `:NotAntichain` under L, then `:NotVisible` in B(↓F,branch(o)) for its frontier F. |
+| 9b | Revert lists anything except controls in P(o) → `InvalidRevert`. Revocation references anything except a Grant in L(o) → `InvalidRevocation`. Anchor frontier F outside L(o) → `InvalidAnchor:NotInPast`, then `:NotAntichain` under L, then X head outside B(↓F,branch(o)) → `:NotVisible`. |
 | 9c | Decline, per range in list order. Missing from P(o), foreign branch or non-primary → `InvalidDeclineTarget`. Then to > piece count → `DeclineOutOfRange`. |
 | 9d | Receipt. Any frontier member outside L(r) or outside X on source → `InvalidFrontier`. Then reviewed unequal to the required set → `InvalidReviewed`. |
 | 10 | B5 §B.4, L(o), pinned root and §4. `Unauthorized:` followed by first applicable reason in order RootOnly, RootCannotWrite, GrantNotInPast, NotAGrant, SignerMismatch, AuthorNotGranted, BranchNotGranted, CapabilityNotGranted, Revoked. |
@@ -147,7 +148,7 @@ Empty is legal. Taking max_L across DAGs would lose c0 in §2. Concurrent work o
 
 At 3a check count ≤ remaining/minimum width before allocation, B5 lengths and UTF-8, raw order **before** collection.
 Fields `pieces` (including non-increasing (op,from)), `source`, `frontier` and `reviewed` use their names in Malformed.
-At 9 any path suffices. Redundant ancestors in frontier and redundant dependencies are legal.
+At 9, L follows both edge sets and P only parents. A Decline target via auth_deps alone fails. Redundant frontier ancestors are legal.
 
 **Why judgment converges.** Copy refusals and stages 2–4 leave no new record. Retain all stage 7–12 outcomes with the verified frame.
 Wake parked and held dependants from 7 on every dependency state change to quiescence (S1 §6).
@@ -159,10 +160,10 @@ leaves (possibly parked). Capacity and transient results are local. Collision or
 
 ## 4. Rights and one open repair
 
-One named Grant must suffice **per op**. Check its grantee against signer and its authors against author.
+For each non-root op **one named Grant** must suffice. Check grantee against signer and authors against author.
 Only L(o) revocations count. Admission ignores clocks and labels. Never pool or inherit rights.
 Use V3 levels none < OWN < ANY (UNDO_OWN, UNDO_ANY). `edge(a,c)` is level(c) if c.author=a and ANY otherwise.
-This a is an ActorId even under co-signing. The signer is a key. Use the following requirements in addition to branch scope.
+Compare ActorIds even under co-signing. The signer is a key. Add these requirements to branch scope.
 
 | Op | Required capabilities |
 |---|---|
@@ -192,27 +193,27 @@ Keeping only direct checks permits that indirect redo. Neither choice puts D96.4
 
 ## 5. What a review says
 
-For proposal piece p in V a refusal is a Decline naming p or a Revert listing its control on the same proposal
-by a **different author**. Live means effective in the indicated view.
+A refusal of proposal piece p is a Decline naming p or, when p is a control, a Revert listing it on the same proposal
+by a **different author**. Live means effective in that view. An absent piece is pending, inactive and undecided.
 
 - `status(p,V)` in priority order is `pending` if its op is absent from M(V), `declined` if any refusal is live there,
   else `adopted`. Return every live refusal and author. Report undone or ineffective and actual visibility separately.
-  A control refused by another's Revert cannot be effective. Own withdrawal changes activity, never by itself status.
+  A control under a live refusal is ineffective. Withdrawing one's own primary changes activity without changing status.
   D without a receipt changes the proposal alone. Cancelling an adopted D there stays pending until adopted.
 - Approving ops are receipts and MAIN controls **required** to carry ADOPT by §4. For each such z, keep means p acts
   in M(L⁺(z)), refuse means status there is declined. Dispute iff the L-maximal approving ops in V that keep or refuse p
   include both decisions, or p acts in M(V) and none of those maxima keeps it. An informed later approval can settle
   even a different piece's dispute. Opposite concurrent choices hide and flag both X and Y. Revert both Declines to restore both.
-- For each p, `hide(o)` means an Undo covers its op, a Decline names p, or a Revert lists its op or a show.
-  `show(o)` means a Revert lists a hide. Both predicates follow strict parent ancestry, regardless of effectiveness.
-  `new(z)` is A(z) minus M(L(z)) for a receipt and {z} otherwise. z releases p iff new(z) contains its op or a show.
+- Fix p. `hide(o)` iff o is an Undo covering p's op, a Decline naming p, or a Revert listing p's op or some t with show(t).
+  `show(o)` iff o is a Revert listing some t with hide(t). Recurse on strict ancestry regardless of effectiveness.
+  For any z, `new(z)` is A(z) minus M(L(z)) for a receipt and {z} otherwise. It releases p iff new(z) contains p's op or a show.
 - For an acting piece return the releasing approvals that keep it without any L-later approving refusal in V.
   If empty, return **all** releasing approvals marked joint. At least an L-minimal adopting receipt releases it.
   Inactive pieces have no approvers. Keep (op,author,signer,grant) for originals and approvals separately. Label by G7.
 
 ### Deleted text (D96.4, engine only)
 
-Let `vis(V)` be visible proposal CharIds in MAIN text regardless of placement. `U(V)` contains exactly those targeted
+Let `vis(V)` be CharIds inserted off MAIN and visible in its text regardless of placement. `U(V)` contains exactly those targeted
 by an undone proposal Delete in M(V) whose corresponding slot is unmasked (branches may differ). Test every MAIN Undo or Revert o with
 
 `U(L⁺(o)) ∖ (vis(L(o)) ∪ ⋃_{z ∈ L(o)} (vis(L(z)) ∪ vis(L⁺(z))))`.
@@ -248,13 +249,13 @@ Ordinary edits, undo and redo keep S2's bases, refusal order and common grant pe
 - For X take **all** max_P heads on that target in the selected branch view. For a receipt take all max_P Repository heads,
   `frontier = max_L(X_b(K))` and as reviewed the §3 heads at K. Include every frontier and reviewed ID in the evidence.
   Those heads cover the relevant MAIN ops and the Repository parents cover all receipts. Thus §3 at L(r) agrees.
-  Only issue r if some X_b op is pending.
+  Issue r exactly when the plan calls for a receipt and some X_b op is pending.
 - Start evidence with that, the chosen grant, creator, ordinary S2 witnesses and, for a final merge restore, the intervening receipt.
   For parents and creator in increasing ID order, if membership needs adoption and is still unproved below parents plus evidence,
   add the least-ID receipt adopting that op in the selected version. Write `auth_deps = max_L(evidence) ∖ ↓parents`.
   For each ordinary S2 Version take max_L of the replay heads **plus** witnesses chosen likewise (start with heads alone).
   Validate every explicit head in its own set's closure. Permit receipts as evidence. {adopted insert} alone fails on MAIN.
-  Reconstruct exact parents from that closure, never from the tip. Anchors follow §3.
+  For an explicit base recover its replay heads from that closure. Anchors follow §3.
 - Keep S2 §6.2 governance heads for owner writes. Holding a receipt does not force a root op to name it.
   A root op actually depending on it requires v2. Following every receipt here would entangle pre-Hello authority with data.
 - Apply S2 §§1.3,2.6 at one committed cut and clock reading. New commands select per op for the bound key and author.
@@ -279,11 +280,11 @@ If even one entry or an indivisible receipt cannot fit, return `BaseNotRepresent
 
 For take, visit MAIN-declined b controls by descending (L-height,ID). If no refusal is live on b, add a proposal Revert target,
 updating effectiveness before visiting older controls. Batch those targets per DAG. Next sign missing primary refusals on b.
-New cancellations affect only older controls. Own control needing refusal or any selected or initially MAIN-declined b piece
-left unrefused gives `ReviewConflict`. After adoption M and B agree. This protects even refusals cancelled only on b.
+New cancellations affect only older controls. Fail `ReviewConflict` if that requires refusing one's own control or leaves
+any selected or initially MAIN-declined b piece unrefused in B. After adoption M and B agree at that cut.
 Merge leaves hand edits, withdrawals and control refusals alone (another author's redo is indistinguishable from a refusal).
-After its receipt step no proposal op here is pending. The last step removes every remaining effective b Decline
-and cannot activate another (Declines target no controls). Other controls can still hide pieces.
+After its receipt step every X_b op is on MAIN. Final cancellation removes every live b Decline and cannot activate
+another (Declines target no controls). Other controls can still hide pieces.
 
 For either group undo sort keys by the minimum (L-height,OpId) of their MAIN primaries, oldest first.
 For each key undo once per DAG containing it, using the entire selected MAIN base plus earlier steps.
@@ -319,10 +320,10 @@ approval (even an unrelated one can settle a dispute). The cost is rechecking a 
 | `undo.adoption` | base, intent, receipt (OpId) | WriteAnswer |
 | `undo.agent` | base, intent, target_author (ActorId) | WriteAnswer |
 
-Use P6 At, Token, Version, flat Command and S2 §1.4 in table order, method_version 1. source is BranchId, intent IntentId,
-base and targets are `set<OpId>`. refuse is `list<{op:OpId,from:u32,to:u32}>` as in §2, with [0,1) selecting a whole control.
-The complement is implicit. A replacement selects Delete targets and Insert scalars independently. No byte offsets.
-Use P6 lower-case hex IDs, numeric u32, decimal-string u64 and compact strict JSON. Expand refs before hashing or signing.
+P6 At, Token, Version and flat Command apply. Encode S2 §1.4 in table order, method_version 1, source BranchId, intent IntentId,
+base and targets `set<OpId>`, refuse `list<{op:OpId,from:u32,to:u32}>` as in §2 (also [0,1) for a control).
+Take the complement subject to §6. Select replacement targets and new scalars independently. Expand refs before hashing.
+Use strict P6 JSON, lowercase hex IDs, numeric u32 and decimal-string u64.
 
 **Pages.** Take V at tip, frontier/ref or repository anchor. Continue with the returned frontier/ref. Use W23 read checks,
 kind 2 token, next zero-based row ordinal u64. Send up to 256 rows, longest prefix fitting P6 budgets. Omit next at end.
@@ -341,7 +342,7 @@ Use t = "repository", "tree" or DocId, s = "main" or "proposal", indices and off
 - Per source piece give one `["insert",id,i,scalar]`, `["delete",id,i,insert,index,scalar]`, `["move",id,node,mode,parent,name]`
   or `["undo",id,target_author,target_intent]`, and per target of Revert or range of Decline respectively
   `["revert",id,target]` or `["decline",id,op,from,to]`. One scalar per scalar field. mode = new_doc, new_dir or existing.
-  Include revert and op rows also for other Reverts in M on those targets (DAGs), so the cancellation graph is complete.
+  Also emit revert and op rows for every other Revert in M on a DAG touched by X_b, completing the cancellation graph.
 - For each source Doc in each view give visible `["text",doc,s,offset,insert,index,scalar]` and for differing placements
   `["node",node,s,parent,name]` per placed side. Give `["dispute",id,i]` and `["unapproved",insert,index]` across MAIN,
   and `["alarm",approval,t,node?]` for §5 on source Docs and tree, node only for Tree. No duplicate rows.
@@ -349,7 +350,7 @@ Use t = "repository", "tree" or DocId, s = "main" or "proposal", indices and off
 **Refusals in order.** P6 decode (bad list order `InvalidParams`, Order), limits, S2 §1.5 including lookup before authorization.
 Then unavailable history (§8), unadmitted base head (`UnknownBase`), zero or absent source (`UnknownProposal`),
 base unequal to the current appropriate head set (`ReviewChanged`, compare afresh), bad selection (`InvalidSelection`).
-Check every range as in §3 against X_b, own control excluded. Require nonempty decline or restore,
+Check range shape and bounds against X_b, excluding the caller's controls. Require nonempty decline or restore,
 live b refusal IDs for restore at their destination, a receipt for undo adoption and a non-root actor for undo agent.
 No primaries for undo agent gives `EmptyUndo`. Read failures `UnknownProposal` then `HistoryDeletedHere` follow V resolution
 (P6 −32000, empty detail, connection unchanged).
@@ -358,17 +359,18 @@ Check §6 conflicts, then in build order refuse op 10,001 (`TooManyChanges`), ch
 (`ClockUnavailable`, `SigningRefused:Revoked/LeaseExpired/NoGrant`), G9 and B5 trial including holds. Finally apply S2 §2.3
 in (DocId,branch) order. Each Doc control needs live placement before or after on its writing branch (`TargetTrashed` or `TargetUnplaced`).
 Settle atomically under S1. Retain drafts, `RequestConflict`, transient errors and durable replay under S2 §1.5.
-Use S1 detail 0x0000 for new codes, 0x0001 for no ops, otherwise 0x0003 for all DAGs touched by controls or A(r).
+Keep S1 error details, 0x0000 for new codes. On success 0x0001 for no ops, else 0x0003 for DAGs of controls or A(r).
 Compare pre/post per §2.4 on MAIN for take/merge/group undo and OR over writing branches per DAG for decline/restore.
-next_base is max_L(base ∪ built IDs), also on retry. Exclude wakeups. Peers can see a prefix. Use P6 multipart over 2 MiB,
-`RequestTooLarge` over 16 MiB.
+Return max_L(base ∪ built IDs) via next_base even on retry. Exclude wakeups. A peer may see a prefix.
+P6 multipart over 2 MiB, `RequestTooLarge` over 16 MiB. Keep table method in the CLI journal with target absent,
+input the lowercase hex of source, receipt or target_author respectively. Apply S2's same-action recovery before a fresh write.
 
 **Presentation.** `deve proposal VERB`, `deve undo-adoption` and `deve undo-agent` take method fields as kebab-case flags,
-[P7](2-p7.md) versions and IDs, `--refuse FILE` as JSON, comma-separated targets. CLI supplies intent and wrapper, journals per S2 §1.8,
-uses P7 exits 0/1/2/3 and `--json` codes. `deve grant --caps` gains explicit `adopt`, never implicit.
+[P7](2-p7.md) versions and IDs, `--refuse FILE` as JSON, comma-separated targets. CLI supplies intent and wrapper. Use P7
+exits 0/1/2/3 and `--json` codes. `deve grant --caps` gains explicit `adopt`, never implicit.
 [MCP](4-mcp.md) replaces dots with underscores. Same fields minus wrapper and intent, D150 held versions, derived IDs, retries,
-structured results and isError. Offer review writes on MAIN and decline only on its configured source. No identity override.
-Keep D150's default and shell limitation. For both adapters default at to tip, expose next as page and dereference Version for base.
+structured results and isError. Expose decline for the configured proposal and other new writes in MAIN mode only. No identity override.
+Keep D150's MAIN default. A shell can still act as the person. Default `at` to tip, expose next as page and dereference Version for base.
 Before sending, clients run the shared §6 selector on the comparison (add proposed cancellation edges, no signatures needed).
 Show every refusal at the receipt step even under undo, declined originals before restoration and all open disputes.
 On MAIN reads and sync refresh use list and compare to surface joint approvals, alarms and unapproved CharIds. Keep refused input.
@@ -402,7 +404,7 @@ Keep 5b §7's IDs, intents, boundary facts, ordered letters/authors/grants, tree
 source frames and suffix controls. Include reviewed and cross-DAG references among boundary uses.
 Preserve also, for each boundary head or referenced deleted op y, the union of vis(L(z)) and vis(L⁺(z)) over z in L⁺(y)
 as ranges of proposal CharIds. In §5 let j of another Doc depend on u,v and let h undo the insert after v alone.
-A child k of j also depends on h. Only j saw c. Delete through k and an ensuing Revert of h knowing k needs this fact.
+Child k of j also depends on h. Only j saw c. After deletion through k, Revert of h knowing k needs this fact.
 An op in C cannot clear c, since no proposal precedes it in its Doc and it changes no other Doc. Carry the summary with starts,
 also on late reference. Trust below a start is 5b's with its letter check. Transfer bytes still need 5b sign-off.
 
@@ -427,12 +429,13 @@ with admission (keys in order, S1 widths). No new primary column or duplicated l
 On enabling v2 take the exclusive store lock, verify pin and schema, rebuild from schema 1 by causal S1 replay,
 then atomically publish schema 2, fresh tables and delivery generation. Keep bodies, verdicts and v1 requests unchanged.
 On crash see old or complete new. Old binaries refuse `SchemaUnsupported`. Rebuild identically from primary rows and any 5b starts.
-Rollback discards trial roots. After durability publish once, including changed source and MAIN projections, sibling branches,
-review-only changes and folder exports. Invalidate cached versions by witness as well as text/tree heads.
-On a receipt or a non-representable delta use S2's abbreviated delivery and `CursorInvalid:Evicted` reset to a fresh snapshot.
+Rollback discards trial roots. After durability publish all affected views, review-only changes and folder exports once.
+Key caches by witness too. Open delivery at the recorded cut with exact max_P of B per DAG and §6 witnesses.
+P6 part 7a's raw branch pair shortcut fails once paths leave and re-enter b. Between receipts remove parents and add each visible admission.
+For a receipt or unrepresentable delta use S2 abbreviated delivery and `CursorInvalid:Evicted` to force a fresh snapshot.
 Expose history.list on the projected set in S2 order, with `decline:{pieces}` sliced as field 2. Compare exposes the receipt links.
 
-**Implementation bound.** Use persistent ordered maps, share equal subtrees, and merge a cut once per distinct input root.
+**Implementation bound.** Use persistent radix maps on fixed-width keys. Share equal subtrees and merge each distinct input root once.
 Index X by branch under L, MAIN membership with least adopting witness, per-target heads, and primaries by key under P.
 Union the frontier members' source projections for A. Combine reach branches by union truncated at mixed. Maintain §5's
 seen and cleared ranges by union, adding each op's before/after observations and clearers. For each primary and Undo
@@ -463,7 +466,7 @@ O(N) scratch entries and at most O(N log(2+N)) new map nodes, plus S1 disk probe
 | undo, redo, first-show check | f + k + a + x for the selected keys or targets |
 | replay a prepared view | n + a + x, plus its output |
 
-A prepared cut with n slots and e projected edges needs one traversal and endpoint sort, O((n+e) log(2+n+e)), even for overlapping masks.
+A prepared cut of n slots and e links needs one traversal and endpoint sort, O((n+e) log(2+n+e)), even for overlapping masks.
 No bound solely by proposal bytes is possible. One Undo can span an intent, one Move can invalidate a whole suffix,
 and n concurrent approvals of n pieces alone give Ω(n²) links. Charge text walks by records advanced/retreated (W2), tree suffix
 as above, cold loads by touched DAGs and each distinct alarm comparison by its affected slice. Rebuild adds a retained ledger pass.
@@ -488,9 +491,9 @@ Paths start in `crates/deve-*/src` or `apps/deve/src`. A alone freezes ports and
 | J | H,I and Phase 5 gates | protocol sync/, app host/sync/ | actual peers and restore. Existing `sync_upgrade`, `sync_adoption`, `serve_backup` at their own due items |
 | K | J and signed 5b | ledger store/cut/ after D | older giver, interruption, missed peer. WS `sync_review_cut` |
 
-Use D77 gates, per-row negative controls and durable rereads. Require cross-family review for data paths before landing (D149).
+Use D77 gates, per-row negative controls and durable rereads. Require cross-family review for data paths (D149).
 Keep Phase 4's two-store gate independent of Phase 5 network evidence. No images (D160), new crate or dependency.
 
 **Documents owed with implementation.** New rules ADR and index (keep 0025 frozen), 0018, 0024 decision 6, 0028 boundary facts,
-architecture §§3–7, roadmap, document and work maps, adoption status, design/core and sync, S1/S2, P6 wire, P7, folder publication,
+architecture §§3–7, roadmap, document and work maps, adoption status, design/core and sync, S1/S2, P6 part 7a and wire, P7, folder publication,
 4 and 4-mcp, 5 and 5-sync/authority, 5b-cut, guides for agents, grants, review, recovery and client upgrades, and acceptance evidence.
