@@ -28,6 +28,8 @@ fn every_wire_code_has_a_decision() {
                     // The desktop uses this device directly. No session binding
                     // or signed entry upload with a waiting page.
                     BindNotAllowed | PageCursorInvalidWaitingExpired => unreachable!(),
+                    // The connector shows the start code inside it.
+                    OpenFailed => unreachable!(),
                     // The desktop opens and targets nodes by ID, never by path.
                     InvalidPath | PathNotFound | PathNotADirectory | AmbiguousPath => unreachable!(),
                     // The desktop calls no `folder.*` method. `deve folder` reports these.
@@ -125,6 +127,10 @@ fn client_codes_and_receipt_details_have_sentences() {
         "StartFailed",
         "StartTimeout",
         "StoreLocked",
+        "DeviceLocked",
+        "DeviceBusy",
+        "FolderStopping",
+        "RepeatedCrash",
         "LocalIo",
         "StoreMissing",
         "BaseConflict:MovedToTrash",
