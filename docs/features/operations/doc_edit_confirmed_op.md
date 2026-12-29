@@ -1,5 +1,7 @@
 # doc_edit_confirmed_op.md - 正文编辑确认链
 
+> P8 (D117): doc_edit_confirmed_op.a: replaced, "An edit is acknowledged once, its event arrives, another edit under the same key is refused" (commands/settle.rs::resend_after_commit_before_reply, ::request_id_conflict, ipc_streams.rs::ipc_stream_install); doc_edit_confirmed_op.b: replaced, "A refused edit comes back with its reason" (commands/edit/detail.rs::stale_overlap). Stays: doc_edit_confirmed_op.c: "The editor's own pending text" (Phase 6); doc_edit_confirmed_op.d: "A failed file write does not undo the commit" (Phase 3).
+
 ## Metadata
 
 - `Flow ID`: `flow.doc.edit-confirmed-op`

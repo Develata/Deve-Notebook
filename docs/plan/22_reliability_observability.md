@@ -36,6 +36,8 @@ SLI 的 latency 阈值唯一引用 `21_perf_budget` §2；本章不复制数值�
 
 ## 3. Telemetry Schema {#telemetry-schema}
 
+> P8 (D117): of this section, mutation_outcome is replaced (ipc_commit_errors.rs::ipc_commit_error_no_receipt). The rest stays for Phase 5.
+
 结构化日志/事件字段标准。每条可观测事件 **MUST** 携带下列规范字段；自然语言 message 仅用于人工排查，不得作为分支判断依据。
 
 | Field | Type | 必填 | 语义 |
@@ -104,6 +106,8 @@ SLI 的 latency 阈值唯一引用 `21_perf_budget` §2；本章不复制数值�
 
 ## 6. Observation-to-Health Mapping {#observation-to-health-mapping}
 
+> P8 (D117): of this section, damage of the ledger or its derived data is replaced (cold_replay/corruption.rs::trusted_corrupt_tree_missing_parent, ipc_fatal.rs::ipc_corruption_stop, cli_recover.rs::cli_recover_derived), and damage of the catalog is retired (R9). The locator, the folder, the watcher and the durable fault stay for Phase 3.
+
 把可观测信号映射到 `04_repository#repo-health-and-repair` §2.4 **已定义**的 health 状态。**状态全集、状态迁移（含 `Degraded* → Quarantined`、`→ Repairing → Healthy`）与准入/禁止规则唯一归该章**；本节只声明「什么观测对应哪个已定义状态」，不新增状态、不定义迁移。
 
 | 观测信号 | 映射到（04 §2.4 已定义状态） |
@@ -123,6 +127,8 @@ watcher start/worker/final-reconcile failure 映射到 `03_storage/watcher#watch
 对应 RepoHealth；不得从 watcher failure 推断 authority 或 projection 损坏。
 
 ### 6.1 Remote Import Health Mapping {#remote-import-health-mapping}
+
+> P8 (D117): retired (R7).
 
 `Preparing/Ready/Stale/Failed/Applied/Discarded` 是 Remote Import session state，不是 `RepoHealth`。pre-commit provider/capture/session failure 与 `cleanup_pending` 不映射 `DegradedProjection`，也不得写 projection fault journal；`cleanup_pending` 只是 remove/lifecycle blocker。只有 Ledger transaction 已提交、随后 Projection writeback 失败时，才按既有 `DurableProjectionFault` 映射为 `DegradedProjection`。
 
@@ -158,6 +164,8 @@ watcher start/worker/final-reconcile failure 映射到 `03_storage/watcher#watch
 Remote Import 映射：provider/prepare/session pre-commit failure 与 cleanup-required → `T2`；stale/blocked/not-found/invalid-state 等 4xx → `T3`；authority apply/storage transaction failure → `T1`；post-commit projection degraded 沿既有 projection fault tier。具体 HTTP 状态仍只引用 `13_i18n`。
 
 ## 8. Resilience Playbook Index {#resilience-playbook-index}
+
+> P8 (D117): of the playbooks, the recovery of a repository is replaced (ipc_kills.rs::ipc_restore_request_status; docs/guide/host.md has the steps), and Remote Projection and Remote Import are retired (R7).
 
 可靠性手册索引。Remote Projection / Remote Import 不是 Ledger history disaster recovery：
 

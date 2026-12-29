@@ -17,13 +17,13 @@ The authoritative operation catalog is `docs/plan/20_operations_catalog.md`; thi
 | `flow.auth.session-unauthorized` | [`auth_session_unauthorized.md`](./operations/auth_session_unauthorized.md) | `AUTH-002`, `AUTH-003`, `AUTH-011`, `AUTH-012` |
 | `flow.commands.surface-action-routing` | [`command_surface_action_routing.md`](./operations/command_surface_action_routing.md) | `CMD-002`, `CMD-003`, `CMD-004`, `REPO-FEAT-01`, `REPO-FEAT-02` |
 | `flow.commands.surface-mode-routing` | [`command_surface_mode_routing.md`](./operations/command_surface_mode_routing.md) | `CMD-002`, `CMD-003`, `CMD-004`, `UI-DESK-003` |
-| `flow.cli.control-commands` | [`cli_control_commands.md`](./operations/cli_control_commands.md) | `CMD-001`, `CMD-002`, `CMD-003`, `CMD-004` |
-| `flow.cli.empty-command-guidance` | [`cli_empty_command_guidance.md`](./operations/cli_empty_command_guidance.md) | `CMD-001` |
+| `flow.cli.control-commands` | gone in P8 (D117), see [the mapping](../work/2-p8.md) | `CMD-001`, `CMD-002`, `CMD-003`, `CMD-004` |
+| `flow.cli.empty-command-guidance` | gone in P8 (D117), see [the mapping](../work/2-p8.md) | `CMD-001` |
 | `flow.cli.export-inspect` | [`cli_export_inspect.md`](./operations/cli_export_inspect.md) | `CMD-001`, `CMD-008`, `TECH-002` |
-| `flow.cli.help-surface` | [`cli_help_surface.md`](./operations/cli_help_surface.md) | `CMD-001`, `CMD-006`, `CMD-007`, `CMD-009` |
-| `flow.cli.parse-command` | [`cli_parse_command.md`](./operations/cli_parse_command.md) | `CMD-001`, `CMD-006`, `CMD-007`, `CMD-008`, `CMD-009` |
+| `flow.cli.help-surface` | gone in P8 (D117), see [the mapping](../work/2-p8.md) | `CMD-001`, `CMD-006`, `CMD-007`, `CMD-009` |
+| `flow.cli.parse-command` | gone in P8 (D117), see [the mapping](../work/2-p8.md) | `CMD-001`, `CMD-006`, `CMD-007`, `CMD-008`, `CMD-009` |
 | `flow.cli.repair-admin` | [`cli_repair_admin.md`](./operations/cli_repair_admin.md) | `CMD-001`, `CMD-009`, `REPO-FEAT-03` |
-| `flow.cli.runtime-handoff` | [`cli_runtime_handoff.md`](./operations/cli_runtime_handoff.md) | `CMD-001`, `CMD-006`, `CMD-007`, `CMD-008`, `CMD-009` |
+| `flow.cli.runtime-handoff` | gone in P8 (D117), see [the mapping](../work/2-p8.md) | `CMD-001`, `CMD-006`, `CMD-007`, `CMD-008`, `CMD-009` |
 | `flow.cli.server-runtime` | [`cli_server_runtime.md`](./operations/cli_server_runtime.md) | `CMD-001`, `CMD-007`, `REL-002` |
 | `flow.cli.projection-workspace-indexing` | [`cli_projection_workspace_indexing.md`](./operations/cli_projection_workspace_indexing.md) | `CMD-001`, `CMD-006` |
 | `flow.doc.edit-confirmed-op` | [`doc_edit_confirmed_op.md`](./operations/doc_edit_confirmed_op.md) | `RENDER-FEAT-01`, `STORAGE-FEAT-01`, `STORAGE-FEAT-02`, `WEBWRITE-FEAT-01`, `WEBWRITE-FEAT-02`, `WEBWRITE-FEAT-03` |
@@ -60,7 +60,7 @@ The authoritative operation catalog is `docs/plan/20_operations_catalog.md`; thi
 | `flow.rendering.mermaid-source-projection` | [`rendering_mermaid_source_projection.md`](./operations/rendering_mermaid_source_projection.md) | `RENDER-MERMAID-001`, `RENDER-BLOCK-001` |
 | `flow.rendering.outline-navigation` | [`rendering_outline_navigation.md`](./operations/rendering_outline_navigation.md) | `RENDER-OUTLINE-001` |
 | `flow.rendering.projection-refresh` | [`rendering_projection_refresh.md`](./operations/rendering_projection_refresh.md) | `RENDER-BLOCK-001`, `RENDER-INLINE-001`, `RENDER-CURSOR-001`, `RENDER-COMPANION-001` |
-| `flow.repo.branch-switch` | [`repo_branch_switch.md`](./operations/repo_branch_switch.md) | `CMD-004`, `REPO-FEAT-02`, `REPO-FEAT-03` |
+| `flow.repo.branch-switch` | gone in P8 (D117), see [the mapping](../work/2-p8.md) | `CMD-004`, `REPO-FEAT-02`, `REPO-FEAT-03` |
 | `flow.repo.file-op-shell-routing` | [`repo_file_op_shell_routing.md`](./operations/repo_file_op_shell_routing.md) | `REPO-FEAT-01`, `UI-DESK-003` |
 | `flow.repo.file-operations` | [`repo_file_operations.md`](./operations/repo_file_operations.md) | `REPO-FEAT-01`, `UI-DESK-003`, `STORE-012`, `STORE-013` |
 | `flow.repo.alias-set` | [`repo_alias_set.md`](./operations/repo_alias_set.md) | `STORE-014A` |

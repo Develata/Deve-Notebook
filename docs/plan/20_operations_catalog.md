@@ -14,6 +14,8 @@
 
 ## 1. Scope & Authority {#opid-catalog}
 
+> P8 (D117): retired (R12), with sections 2 and 3. S2 §6 is the catalog of commands and docs/acceptance/flows.toml that of flows.
+
 本章是**操作目录唯一权威**（plan B3.1 称 *OpId catalog*）：登记系统全部 operation-flow 及其治理属性。
 
 - **目录键**：每行是一个 operation-flow，键为 operation-flow ID `flow.<domain>.<flow>`（与 `00_schema` §4 / `operation-coverage` 的 `Flow ID` 同名）。
@@ -23,6 +25,8 @@
 - **Bijection**：本表 Flow ID 集合与 `docs/features/operation-coverage.md` 的 flow 集合 **MUST** 严格 1:1（吸收 `00_schema` §7）。
 
 ## 2. Column Legend (列释义)
+
+> P8 (D117): retired (R12).
 
 - **Layer**（主 canonical 层）：`UO` User Operation · `II` Instruction Interface · `FC` Flow Coordination · `ED` Execution Domain。
 - **Auth**（Authority Touched）：`L` Ledger · `PW` Projection Workspace · `PO` Pending Overlay · `FS` pending_fs_ops · `RI` durable Remote Import session/artifact identity · `—` 不触达 authority（含纯配置/纯读/纯渲染）。`PW` 仅指物理 Projection Workspace（Markdown 文件）；内存 Tree State / doc-list projection 不计入本轴。`PO` 仅指 Web thin-client session 的 Pending Overlay；Source Control 的 pending/staged 归 `FS`。`RI` 是 ownership axis，不是 Ledger authority 或第五调用层；其状态语义完全归 `06_backup`。
@@ -34,6 +38,8 @@
 - **Gate**：进入该 op 的关键前置条件（简记）。
 
 ## 3. Operation Catalog
+
+> P8 (D117): retired (R12).
 
 | Flow ID (`flow.*`) | Layer | Auth | WG | Failure Family | Ext | Repl | Owning Boundary | Gate |
 |---|---|---|---|---|---|---|---|---|
@@ -140,6 +146,8 @@ feature flag 名与默认值归各原章节与 `17_tech_stack` feature matrix；
 
 ## 6. Configuration Entry Index {#configuration-entry-index}
 
+> P8 (D117): retired (R12).
+
 配置入口主索引。具体配置项定义、默认值与环境变量名 **Defers To** 各原章节：
 
 | 配置域 | 权威章节 |
@@ -156,6 +164,8 @@ feature flag 名与默认值归各原章节与 `17_tech_stack` feature matrix；
 Remote Import session、candidate、receipt 与 cleanup state 是 runtime-owned durable state，不是 configuration entry。
 
 ## 7. Projection Contract (投影合同)
+
+> P8 (D117): retired (R12).
 
 - `docs/features/operation-coverage.md` 与 `docs/features/operations/*.md` 是本章的**投影**：它们绑定 flow → acceptance、枚举原子 `op.*.verb`，但 **MUST NOT** 新增本表未登记的 Flow ID，也不得定义本表以外的 operation-flow。
 - 本表 Flow ID 集合与 operation-coverage flow 集合 **MUST** 严格 1:1。

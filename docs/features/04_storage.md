@@ -26,6 +26,8 @@
 
 ### 3. 异常恢复
 
+> P8 (D117): replaced, "After local damage, what can be derived is rebuilt from the authority" (cli_recover.rs::cli_recover_derived).
+
 - projection、workspace 或局部缓存异常时，系统应优先从权威状态重建。
 - 用户不应因局部故障而看到静默丢失的数据。
 
@@ -61,6 +63,8 @@
 
 ### STORAGE-FEAT-01: 已确认写入可复现
 
+> P8 (D117): STORAGE-FEAT-01a: replaced, "A confirmed edit is there after the host is restarted" (ipc_kills.rs::ipc_resend); STORAGE-FEAT-01b: replaced, "The same with the real commands: create, edit, reopen, read" (cli_owner.rs::cli_usable_notebook). Stays: STORAGE-FEAT-01c: "The screen shows when an edit is confirmed" (Phase 6).
+
 前置条件：
 
 - 打开一个可写文档。
@@ -78,6 +82,8 @@
 
 ### STORAGE-FEAT-02: 未确认写入不会被误判为成功
 
+> P8 (D117): STORAGE-FEAT-02a: replaced, "A failed or unknown write is never answered as a success" (ipc_commit_errors.rs::ipc_commit_error_no_receipt); STORAGE-FEAT-02b: replaced, "A refused edit's text is kept for the user" (cli_drafts.rs::cli_draft_recovery, ::cli_refused_draft_no_write, ::cli_whole_file_or_pipe_survives_refusal_and_retry). Stays: STORAGE-FEAT-02c: "The screen's pending and failed states" (Phase 6).
+
 前置条件：
 
 - 制造一次写入失败或显式 reject 场景。
@@ -94,6 +100,8 @@
 - 不会把失败写入继续显示为“还在等待成功”。
 
 ### STORAGE-FEAT-03: 损坏 Repo 隔离
+
+> P8 (D117): STORAGE-FEAT-03a: replaced, "A damaged or older store is refused with its code, not guessed at" (store_cases/lifecycle.rs::open_refusals_and_create_cleanup, ipc_fatal.rs::ipc_corruption_stop). Stays: STORAGE-FEAT-03b: "A healthy repository stays usable beside a damaged one" (Phase 5).
 
 前置条件：
 

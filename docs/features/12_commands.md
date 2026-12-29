@@ -12,8 +12,6 @@
 - 原子操作示例见 `docs/features/operations/ui_command_palette.md`。
 - 该示例将 command palette 拆为打开、输入查询、结果导航、执行命令、关闭五个 user operations。
 - Quick Open 与打开文档流示例见 `docs/features/operations/repo_open_doc.md`。
-- CLI 控制面流示例见 [`operations/cli_control_commands.md`](./operations/cli_control_commands.md)。
-- CLI 控制壳层细流见 [`operations/cli_parse_command.md`](./operations/cli_parse_command.md)、[`operations/cli_help_surface.md`](./operations/cli_help_surface.md)、[`operations/cli_empty_command_guidance.md`](./operations/cli_empty_command_guidance.md)、[`operations/cli_runtime_handoff.md`](./operations/cli_runtime_handoff.md)。
 - 共享命令入口路由层见 [`operations/command_surface_mode_routing.md`](./operations/command_surface_mode_routing.md) 与 [`operations/command_surface_action_routing.md`](./operations/command_surface_action_routing.md)。
 - SearchBox 文件操作命令壳层见 [`operations/repo_file_op_shell_routing.md`](./operations/repo_file_op_shell_routing.md)。
 - 跨命令面板与设置的语言切换共享链见 [`operations/locale_surface_switch.md`](./operations/locale_surface_switch.md)。

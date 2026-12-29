@@ -16,7 +16,6 @@
 - 原子操作示例见 `docs/features/operations/repo_open_doc.md`。
 - 该示例将打开文档拆为打开 Quick Open、输入查询、选择文档、请求 OpenDoc、接收正文五个 user operations。
 - 仓库切换流示例见 `docs/features/operations/repo_switch.md`。
-- 分支切换流示例见 `docs/features/operations/repo_branch_switch.md`。
 - SearchBox 文件操作共享壳层见 `docs/features/operations/repo_file_op_shell_routing.md`。
 - 文档结构写操作流示例见 `docs/features/operations/repo_file_operations.md`。
 
@@ -43,25 +42,35 @@
 
 ### 2. 本地分支
 
+> P8 (D117): retired (R1), "Of local and remote branches, the local one is the default and is writable".
+
 - 本地分支是默认工作分支。
 - 在本地分支下，文档编辑与 Source Control 写操作可用。
 
 ### 3. 远端分支 / Spectator
+
+> P8 (D117): retired (R1), with REPO-FEAT-02 and 03.
 
 - 切换到远端分支后，用户进入只读旁观者模式。
 - 只读状态必须可见，且编辑/提交类操作不能假装成功。
 
 ### 4. 返回最近稳定本地 Repo
 
+> P8 (D117): retired (R1), with REPO-FEAT-02 and 03.
+
 - 用户从远端切回本地时，应优先回到最近一次稳定使用的本地 repo。
 - 如果这个 repo 已不可用，系统才应走 fail-closed 的回退路径。
 
 ### 5. 仓库级只读与隔离
 
+> P8 (D117): the second point is replaced, "A broken repository is never silently replaced by another" (cli_frame.rs::the_repository_of_a_store).
+
 - 远端 repo 的只读限制不能影响本地 repo 的正常可写。
 - 当前 repo 损坏或失效时，系统应提示恢复或回退，而不是静默绑定到别的 repo。
 
 ### 6. Remote Projection 与 Remote Import
+
+> P8 (D117): retired (R7), with STORE-018 to 023.
 
 - Remote Projection 只负责把当前 Markdown Projection Workspace push 到 WebDAV/S3，或把远端内容 streaming 给 project-owned import sink；它不再把 remote 直接 pull/overwrite 到 workspace。
 - push 与 import capture 都执行 2048 文件、单文件 4 MiB、总 payload 64 MiB 的后端预算；单个 Markdown 在枚举后并发增长时也必须在上传前被二次校验并拒绝。
@@ -99,6 +108,8 @@
 
 ### REPO-FEAT-02: 远端旁观者模式
 
+> P8 (D117): retired (R1), "A remote branch is a read-only spectator view".
+
 前置条件：
 
 - 存在至少一个远端分支或 remote scope。
@@ -114,6 +125,8 @@
 - 写操作不会假装成功。
 
 ### REPO-FEAT-03: Remote -> Local 恢复
+
+> P8 (D117): retired (R1), "Back from a remote branch to the last stable local repository".
 
 前置条件：
 
