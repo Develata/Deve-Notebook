@@ -456,3 +456,49 @@ fn generated_cuts_preserve_every_arrival_prefix() {
         "trials={TRIALS}, many_heads={many_heads}, empty={empty}, kinds={counts:?}, multi_target={multi_target}, steps={observations}"
     );
 }
+
+/// Two honest sources. Neither has the invalid ordered pair of identities
+/// that a receiver can splice together by reusing a page number.
+fn mixed_start<R: TextReplica>(first: &str, second: &str) {
+    let p = event(1, &[], insert(0, first));
+    let erase = event(2, &[1], TextOp::Delete { pos: 0, len: 2 });
+    let mut replacement = event(3, &[2], insert(0, second));
+    replacement.author = p.author;
+    let d = event(4, &[3], TextOp::Delete { pos: 0, len: 2 });
+    let u = event(5, &[4], TextOp::Undo { target: key(&d) });
+    let all = [p, erase, replacement, d, u];
+    let early = Start::new(&all[..1]);
+    let correct = Start::new(&all[..3]);
+    let mut mixed = Start::new(&all[..3]);
+    mixed.cells[0] = early.cells[0];
+    assert_eq!(mixed.cells[0].author, correct.cells[0].author);
+    assert!(mixed.cells.iter().all(|c| mixed.ids.contains(&c.id.op)));
+    assert_ne!(mixed.cells, correct.cells);
+    assert_eq!(
+        to_string(&mixed.cells) == to_string(&correct.cells),
+        first == second
+    );
+    // Every closed version in this chain is a prefix.
+    for k in 0..=all.len() {
+        assert_ne!(replay::<R>(&all[..k]).unwrap().visible(), mixed.cells);
+    }
+    // d removes all evidence of which origin was taken for the first slot.
+    let local = Start::new(&all[..4]);
+    assert_eq!(correct.extend::<R>(&all[3..4]), local);
+    assert_eq!(mixed.extend::<R>(&all[3..4]), local);
+    // Later Undo(d) reads the complete history from the chosen start.
+    let expected = replay::<R>(&all).unwrap().visible();
+    assert_eq!(early.extend::<R>(&all[1..]).cells, expected);
+    assert_eq!(correct.extend::<R>(&all[3..]).cells, expected);
+    let broken = mixed.extend::<R>(&all[3..]).cells;
+    assert_eq!(broken, mixed.cells);
+    assert_ne!(broken, expected);
+}
+
+#[test]
+fn matching_the_local_start_does_not_certify_mixed_pages() {
+    for (first, second) in [("甲乙", "甲乙"), ("旧文", "新字")] {
+        mixed_start::<ReferenceText>(first, second);
+        mixed_start::<EgWalkerText>(first, second);
+    }
+}

@@ -211,3 +211,55 @@ fn one_character_can_need_independent_answers_at_each_boundary() {
         observed.len()
     );
 }
+
+/// Two branches have identical empty projections, including identities.
+/// A receiver cannot import the old provider's positive answer into the
+/// replacement provider's different history window.
+#[test]
+fn changing_source_must_preserve_the_exact_review_past() {
+    let mut case = setup();
+    let (_, left) = case.branch(0, true);
+    let (_, right) = case.branch(1, false);
+    let Fixture {
+        mut s,
+        other,
+        blocker,
+        ..
+    } = case;
+    let mut tips = vec![];
+    for (i, base) in [left, right].into_iter().enumerate() {
+        let end = s
+            .write(
+                base,
+                key(Q, 50 + i as u32),
+                Caps::TEXT,
+                vec![(other, delete(0, 2))],
+            )
+            .unwrap();
+        assert!(s.h.visible(end.data, other).is_empty());
+        assert!(s.h.visible(end.data, DOC).is_empty());
+        tips.push(end);
+    }
+    let [yes, no] = tips[..] else { unreachable!() };
+    assert_eq!(s.h.in_dag(yes.data, DOC), s.h.in_dag(no.data, DOC));
+    assert_ne!(s.h.in_dag(yes.data, other), s.h.in_dag(no.data, other));
+    let both = s.main(yes.known | no.known);
+    let rows = s.cancel(blocker);
+    for (at, can_restore) in [(yes, true), (no, false), (both, true)] {
+        let mut trial = s.clone();
+        let result = trial.write(at, key(AGENT, 7), OWN, rows.clone());
+        if can_restore {
+            let accepted = result.unwrap();
+            assert_eq!(string(&trial, accepted), "字");
+            assert_eq!(trial.pending(accepted.known), BTreeSet::from([C]));
+        } else {
+            assert_eq!(result, Err(Refusal::FirstShow));
+        }
+        let mut authorized = s.clone();
+        let cleared = authorized
+            .write(at, key(AGENT, 7), OWN.and(ADOPT), rows.clone())
+            .unwrap();
+        assert!(authorized.pending(cleared.known).is_empty());
+        Replica::verify(&authorized, cleared.data);
+    }
+}
