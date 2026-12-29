@@ -844,7 +844,7 @@ fn ipc_idle_exit() {
 }
 
 #[test]
-#[ignore = "release only, about eleven minutes on the real clock"]
+#[ignore = "release only, about twelve minutes on the real clock"]
 fn ipc_idle_exit_real() {
     let f = Fixture::new();
     let mut host = ready(&f, deve());
@@ -858,9 +858,10 @@ fn ipc_idle_exit_real() {
     });
     let disconnected = disconnect.unwrap();
     eprintln!("disconnected at {:?}", start.elapsed());
-    // At ~650 s from ready, past an unreset timer. Allow ten seconds
-    // of scheduler jitter before the true 600 s idle boundary.
-    thread::sleep(Duration::from_secs(590));
+    // The store closes a minute after its last connection, and the ten
+    // minutes begin there. Ten seconds before the end are for the
+    // scheduler. An unreset timer would have ended it by now.
+    thread::sleep(Duration::from_secs(650));
     assert!(host.child().try_wait().unwrap().is_none());
     assert!(f.socket().exists());
     eprintln!(
@@ -868,11 +869,11 @@ fn ipc_idle_exit_real() {
         start.elapsed(),
         disconnected.elapsed()
     );
-    let out = host.output(disconnected + Duration::from_secs(630));
+    let out = host.output(disconnected + Duration::from_secs(690));
     let idle = disconnected.elapsed();
     eprintln!("exit at {:?}, idle {idle:?}", start.elapsed());
     assert!(out.status.success(), "{out:?}");
-    assert!((Duration::from_secs(600)..=Duration::from_secs(630)).contains(&idle));
+    assert!((Duration::from_secs(660)..=Duration::from_secs(690)).contains(&idle));
     f.closed();
 }
 

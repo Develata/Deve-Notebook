@@ -519,6 +519,7 @@ fn a_command_stays_with_the_store_that_it_looked_up() {
     assert_eq!(exit, 1);
     let advice = format!("deve recover --store '{}' ", real.display());
     assert!(err.contains(&advice), "{err}");
+    end(&f);
 }
 
 /// The account is looked up only for a root that nobody named, since the system may take

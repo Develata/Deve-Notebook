@@ -687,6 +687,7 @@ fn an_adopted_repository_is_never_begun_again() {
                 assert_eq!((told.exit, told.code()), (1, "LedgerLost"), "{told:?}");
                 assert!(!lost.exists() && !config.join("init.request").exists());
             }
+            end_host(&f).await;
         }
     });
 }
