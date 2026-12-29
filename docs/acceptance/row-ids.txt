@@ -701,6 +701,7 @@ sync_hint planned
 sync_join planned
 sync_load planned
 sync_places planned
+sync_rest required
 sync_resume planned
 sync_rotation required
 sync_scratch required

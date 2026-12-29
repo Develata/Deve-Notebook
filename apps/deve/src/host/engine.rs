@@ -13,7 +13,7 @@ use super::{
 };
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
-    ErrorClass, StoreError,
+    DeliveryPosition, ErrorClass, StoreError,
     codec::{RequestKey, Section},
 };
 use deve_model::{RepoId, SignerKey, wire::*};
@@ -35,7 +35,7 @@ use std::{
     },
     thread,
 };
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 
 pub(super) type HostClock = Arc<dyn Fn() -> Option<u64> + Send + Sync>;
 
@@ -150,6 +150,9 @@ pub(super) struct Port {
     pub draining: Cell<bool>,
     pub hooks: Arc<dyn Hooks>,
     pub tip: watch::Receiver<u64>,
+    /// How far the store has come, for peers. A commit is here before its
+    /// lease goes back.
+    pub position: watch::Receiver<DeliveryPosition>,
     /// Published after every commit, even when the next call blocks the writer.
     pub hello: watch::Receiver<Opening>,
 }
@@ -190,6 +193,10 @@ impl Queue {
         self.lease.alone()
     }
 
+    pub fn key(&self) -> &super::lease::Key {
+        self.lease.key()
+    }
+
     pub fn route(&self) -> Route {
         Route {
             tx: self.tx.clone(),
@@ -221,7 +228,7 @@ pub(super) type Opening = Result<Session, ErrorCode>;
 
 pub(super) struct Worker {
     #[cfg_attr(not(test), allow(dead_code, reason = "listener in 5-5b"))]
-    pub sync: Option<super::sync::resources::Resources>,
+    pub sync: Option<Rc<super::sync::resources::Resources>>,
     pub port: Rc<Port>,
     #[cfg(test)]
     pub queue: Queue,
@@ -293,7 +300,10 @@ impl Worker {
         let thread = spawn(move || writer.serve(Lease::isolated()))?;
         let admission = deve_protocol::server::Admission::new(config.limits.clone())
             .map_err(io::Error::other)?;
-        Ok(ready(Pools::new(config, admission), thread))
+        Ok(ready(
+            Pools::new(config, admission, budgets.moved.clone()),
+            thread,
+        ))
     }
 
     pub fn prepare(
@@ -308,7 +318,7 @@ impl Worker {
         let host = session.key();
         let authority = sync
             .as_mut()
-            .map(|s| s.activate(host, services.clock.clone()));
+            .map(|s| s.activate(host, services.clock.clone(), budgets.moved.clone()));
         if let Some(a) = authority.clone() {
             a.publish().map_err(io::Error::other)?;
             engine.watch_rights(move || a.changed());
@@ -332,6 +342,7 @@ impl Worker {
             generation: position.generation,
         };
         let (tip, seen) = watch::channel(position.number);
+        let (position, reached) = watch::channel(position);
         let (opening, hello) = watch::channel(Ok(session));
         let snapshot_bytes = config.limits.wire.snapshot_bytes;
         let units = config.reads.units.view;
@@ -347,11 +358,13 @@ impl Worker {
                 draining: Cell::default(),
                 hooks: listener,
                 tip: seen,
+                position: reached,
                 hello,
             });
             Worker {
                 whole_text,
-                sync: sync.map(|s| super::sync::resources::Resources::attach(s, pools, owner)),
+                sync: sync
+                    .map(|s| super::sync::resources::Resources::attach(s, pools, owner).into()),
                 #[cfg(test)]
                 queue: port.attach(Lease::isolated()),
                 port,
@@ -376,6 +389,8 @@ impl Worker {
             reads,
             binding,
             tip,
+            position,
+            moved: budgets.moved.clone(),
             opening,
             snapshot_bytes,
             units,
@@ -393,6 +408,13 @@ impl Worker {
         };
         Ok((ready, writer))
     }
+    /// What the store says to this peer. `None`: nothing, it has no right.
+    pub fn standing(&self, peer: SignerKey) -> Option<super::sync::parking::Standing> {
+        let at = *self.port.position.borrow();
+        let until = self.sync.as_ref()?.authority.as_ref()?.until(peer)?;
+        Some(super::sync::parking::Standing { at, until })
+    }
+
     fn stop(self) -> EngineThread {
         self.port.tx.send(Mail::Shutdown).expect("engine receiver");
         self.thread
@@ -479,6 +501,8 @@ pub(super) struct Writer {
     reads: Reads,
     binding: Binding,
     tip: watch::Sender<u64>,
+    position: watch::Sender<DeliveryPosition>,
+    moved: Arc<Notify>,
     opening: watch::Sender<Opening>,
     snapshot_bytes: u64,
     units: usize,
@@ -734,11 +758,13 @@ impl Writer {
             self.fail(e);
             return;
         }
-        let tip = self.engine.delivery_position().number;
+        let at = self.engine.delivery_position();
         let committed = self
-            .tip
-            .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
+            .position
+            .send_if_modified(|seen| std::mem::replace(seen, at) != at);
         if committed {
+            self.tip.send_replace(at.number);
+            self.moved.notify_one();
             let session = self.engine.open_session(self.host);
             #[cfg(feature = "testkit")]
             let session = session.and_then(|s| faults::REFRESH.with(faults::fire).map(|()| s));

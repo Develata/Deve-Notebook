@@ -2,13 +2,19 @@
 //! lease or close a store. It never waits for an opener, a writer or a
 //! peer while it could still admit somebody else.
 mod local;
+#[cfg(all(test, feature = "testkit"))]
+mod tests;
 use super::{
     Point, Repository, RunError,
-    engine::Closed,
+    engine::{Closed, Queue},
     instance::{Instance, Open},
     lease::{Key, Lease},
     log::{Event, Log, OWNER},
-    sync::resources::Pools,
+    sync::{
+        parking::{Back, Parking},
+        peer::Peer,
+        resources::Pools,
+    },
     table::{Order, Table},
 };
 use deve_ledger::store::StoreError;
@@ -33,15 +39,32 @@ use tokio::{
 
 const CAPACITY_WAIT: Duration = Duration::from_secs(5);
 const FOLDER_STOP: Duration = Duration::from_secs(5);
-type Request = Box<server::Greeting<UnixStream>>;
+type Greeting = Box<server::Greeting<UnixStream>>;
+
+/// Who waits for a store.
+enum Request {
+    Local(Greeting),
+    /// It was at rest, and has begun to speak.
+    Peer(Box<Peer>),
+    /// Work with a lease and nothing else.
+    #[cfg(test)]
+    Hold(oneshot::Sender<Queue>),
+}
+impl Request {
+    fn local(&self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+}
 
 pub(super) struct Process {
     open: Open,
     instances: BTreeMap<Key, Instance>,
     table: Table<Key, (Repository, Request)>,
+    /// Every connection that needs no store now.
+    parked: Parking,
     returns: mpsc::UnboundedSender<Key>,
     released: mpsc::UnboundedReceiver<Key>,
-    greetings: JoinSet<Option<Request>>,
+    greetings: JoinSet<Option<Greeting>>,
     changes: JoinSet<Change>,
     folders: JoinSet<Key>,
     next: u64,
@@ -58,7 +81,10 @@ enum Change {
 }
 
 enum Wake {
-    Named(Request),
+    Named(Greeting),
+    Moved,
+    Rested(Box<Peer>, Queue),
+    Back(Back),
     Stop,
     Expired,
     Changed,
@@ -83,7 +109,8 @@ impl Process {
         Self {
             table: Table::new(open.config.instances(), open.config.grace),
             instances: BTreeMap::new(),
-            pools: Pools::new(&open.config, admission),
+            pools: Pools::new(&open.config, admission, open.budgets.moved.clone()),
+            parked: Parking::new(&open.config, open.clock.clone()),
             greetings: JoinSet::new(),
             changes: JoinSet::new(),
             folders: JoinSet::new(),
@@ -122,7 +149,60 @@ impl Process {
         // A second copy is still in the opening result. Its return cannot
         // overtake this registration, even for a writer with no folder.
         self.table.acquire(&instance.key);
-        self.instances.insert(instance.key.clone(), instance);
+        let key = instance.key.clone();
+        self.instances.insert(key.clone(), instance);
+        // A restored store, or a raised limit, moves nothing from here on.
+        self.compare(&key);
+    }
+
+    /// Wake each peer at rest for which this store now has something, with a
+    /// lease of its own. True: the store must stay open for one of them.
+    fn compare(&mut self, key: &Key) -> bool {
+        let Some(instance) = self.instances.get(key) else {
+            return false;
+        };
+        let worker = &instance.worker;
+        let mut woken = false;
+        self.parked.compare(
+            key,
+            |peer| worker.standing(peer),
+            || {
+                woken = true;
+                self.table.acquire(key);
+                let lease = Lease::new(instance.key.clone(), self.returns.clone());
+                worker.port.attach(lease)
+            },
+        );
+        woken
+    }
+
+    /// The opening that this lease belongs to, unless it has failed since.
+    fn holder(&mut self, queue: &Queue) -> Option<&mut Instance> {
+        self.instances
+            .get_mut(queue.key())
+            .filter(|i| Arc::ptr_eq(&i.key, queue.key()))
+    }
+
+    /// A session has nothing left to do. Its lease goes back only after the
+    /// position has been compared once more: a commit before the row was
+    /// there has woken nobody.
+    fn rest(&mut self, peer: Box<Peer>, queue: Queue) {
+        let Some(instance) = self.holder(&queue) else {
+            return;
+        };
+        let Some(now) = instance.worker.standing(peer.key) else {
+            return;
+        };
+        let key = instance.key.clone();
+        let speaking = |(_, r): &&(_, Request)| matches!(r, Request::Peer(_));
+        let others = self.table.requests().filter(speaking).count();
+        self.parked.admit(key.clone(), peer, now.until, others);
+        self.compare(&key);
+    }
+
+    fn wait_for(&mut self, key: Key, target: Repository, request: Request) {
+        let until = (Instant::now() + CAPACITY_WAIT).into_std();
+        self.table.wait(key, (target, request), until);
     }
 
     fn begin(&mut self, key: Key) {
@@ -141,8 +221,8 @@ impl Process {
         let end = Instant::now() + self.open.config.drain;
         if let Some(cause) = failure {
             instance.log.event(Event::StoreFailed(cause));
-            self.table.failed(&key);
         }
+        self.table.closing(&key);
         self.changes
             .spawn_local(OWNER.scope(key.clone(), async move {
                 let instance = if failure.is_some() {
@@ -155,10 +235,20 @@ impl Process {
     }
 
     fn orders(&mut self) -> io::Result<()> {
-        while let Some(order) = self.table.next(Instant::now().into_std()) {
+        loop {
+            let peers = |key: &Key| self.instances.get(key)?.worker.sync.as_ref();
+            let at_tip = |key: &Key, leases| peers(key)?.at_tip(leases);
+            let Some(order) = self.table.next(Instant::now().into_std(), at_tip) else {
+                return Ok(());
+            };
             match order {
                 Order::Open(key) => self.begin(key),
-                Order::Close(key) => self.close(key, None),
+                Order::Close(key) => {
+                    if !self.compare(&key) {
+                        self.close(key, None)
+                    }
+                }
+                Order::Park(key) => peers(&key).expect("at the tip").ask(),
                 Order::Attach(key, (_, request)) => {
                     OWNER.sync_scope(key.clone(), || self.attach(key, request))?
                 }
@@ -166,7 +256,6 @@ impl Process {
                 Order::Stuck((_, r)) => self.refuse(r, StartFailure::new(Code::FolderStopping)),
             }
         }
-        Ok(())
     }
 
     fn finish_change(&mut self, change: Change) {
@@ -203,9 +292,11 @@ impl Process {
                 }
             },
             Change::Closed(key, closed) => {
-                #[cfg(feature = "testkit")]
-                if let Err(error) = closed.result {
-                    self.open.hooks.instance_failed(error);
+                // Also the cause of a writer that has stopped by itself.
+                if let Err(_error) = closed.result {
+                    self.parked.fail(&key);
+                    #[cfg(feature = "testkit")]
+                    self.open.hooks.instance_failed(_error);
                 }
                 if closed.folders.is_empty() {
                     self.table.ended(&key);
@@ -241,6 +332,7 @@ impl Process {
             }
         });
         let mut pressure = pin!(self.open.budgets.pressure.notified());
+        let mut moved = pin!(self.open.budgets.moved.notified());
         poll_fn(|cx| {
             if Pin::new(&mut self.stop).poll(cx).is_ready() {
                 return Poll::Ready(Wake::Stop);
@@ -252,6 +344,11 @@ impl Process {
                 while let Poll::Ready(Some(done)) = i.sessions.poll_join_next(cx) {
                     done.expect("local session");
                 }
+                while let Poll::Ready(Some(done)) = i.peers.poll_join_next(cx) {
+                    if let Some((peer, queue)) = done.expect("peer session") {
+                        return Poll::Ready(Wake::Rested(peer, queue));
+                    }
+                }
             }
             if let Poll::Ready(Some(done)) = self.changes.poll_join_next(cx) {
                 return Poll::Ready(Wake::Finished(done.expect("instance transition")));
@@ -261,6 +358,12 @@ impl Process {
             }
             if let Poll::Ready(Some(key)) = self.released.poll_recv(cx) {
                 return Poll::Ready(Wake::Released(key));
+            }
+            if moved.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Wake::Moved);
+            }
+            if let Poll::Ready(Some(back)) = self.parked.poll_back(cx) {
+                return Poll::Ready(Wake::Back(back));
             }
             if let Poll::Ready(Some(done)) = self.greetings.poll_join_next(cx) {
                 return Poll::Ready(done.expect("greeting").map_or(Wake::Changed, Wake::Named));
@@ -284,7 +387,11 @@ impl Process {
             if let Err(e) = self.orders() {
                 break Err(e);
             }
-            if !self.open.config.spawned || !self.greetings.is_empty() || !self.table.is_empty() {
+            if !self.open.config.spawned
+                || !self.greetings.is_empty()
+                || !self.table.is_empty()
+                || !self.parked.is_empty()
+            {
                 idle = None;
             } else if idle.is_none() {
                 idle = Some(Instant::now() + self.open.config.idle);
@@ -311,28 +418,6 @@ impl Process {
                     self.open.hooks.reached(Point::IdleExpired);
                     return Ok(());
                 }
-                Wake::Expired | Wake::Changed => (),
-                Wake::Released(key) => {
-                    // A failed instance may still have a folder on its way
-                    // out. Its return must never debit a new opening.
-                    if self
-                        .instances
-                        .get(&key)
-                        .is_some_and(|i| Arc::ptr_eq(&key, &i.key))
-                        && self.table.release(&key, Instant::now().into_std())
-                    {
-                        self.open.hooks.reached(Point::Grace);
-                    }
-                }
-                Wake::Failed(key, cause) => self.close(key, Some(cause)),
-                Wake::Finished(change) => self.finish_change(change),
-                Wake::Ended(key) => {
-                    self.table.ended(&key);
-                    self.open.hooks.reached(Point::FolderEnded);
-                }
-                Wake::Pressure => self.pressure(),
-                Wake::Named(request) => self.queue(request),
-                Wake::Accepted(Ok(stream)) => self.accept(stream),
                 Wake::Accepted(Err(e)) => {
                     self.process_log
                         .event(Event::Accept(e.raw_os_error().unwrap_or(0)));
@@ -345,6 +430,7 @@ impl Process {
                         break Err(e);
                     }
                 }
+                wake => self.handle(wake),
             }
         };
         drop(listener);
@@ -352,7 +438,56 @@ impl Process {
         result
     }
 
+    fn handle(&mut self, wake: Wake) {
+        match wake {
+            Wake::Stop | Wake::Accepted(Err(_)) => unreachable!("ends the loop"),
+            Wake::Expired | Wake::Changed | Wake::Back(Back::Ended) => (),
+            Wake::Released(key) => {
+                // A failed instance may still have a folder on its way
+                // out. Its return must never debit a new opening.
+                if self
+                    .instances
+                    .get(&key)
+                    .is_some_and(|i| Arc::ptr_eq(&key, &i.key))
+                    && self.table.release(&key, Instant::now().into_std())
+                {
+                    self.open.hooks.reached(Point::Grace);
+                }
+            }
+            Wake::Moved => {
+                let open: Vec<_> = self.instances.keys().cloned().collect();
+                for key in open {
+                    self.compare(&key);
+                }
+            }
+            Wake::Rested(peer, queue) => self.rest(peer, queue),
+            Wake::Back(Back::Woken(peer, queue)) => {
+                if let Some(instance) = self.holder(&queue) {
+                    instance.resume(peer, queue);
+                }
+            }
+            Wake::Back(Back::Spoke(key, peer)) => {
+                let target = Repository {
+                    store: key.to_path_buf(),
+                    repo: peer.repo,
+                    descriptor: None,
+                };
+                self.wait_for(key, target, Request::Peer(peer));
+            }
+            Wake::Failed(key, cause) => self.close(key, Some(cause)),
+            Wake::Finished(change) => self.finish_change(change),
+            Wake::Ended(key) => {
+                self.table.ended(&key);
+                self.open.hooks.reached(Point::FolderEnded);
+            }
+            Wake::Pressure => self.pressure(),
+            Wake::Named(request) => self.queue(request),
+            Wake::Accepted(Ok(stream)) => self.accept(stream),
+        }
+    }
+
     async fn drain(&mut self) {
+        self.parked.clear();
         self.table.retain(|_, _| false);
         let end = Instant::now() + self.open.config.drain;
         let mut drains = JoinSet::new();

@@ -2,16 +2,18 @@
 //! host creates it. An ordinary host can still sweep a previous crash.
 use super::{
     comparison::Comparison,
-    places::Places,
+    peer::Peer,
+    places::{Follower, Places},
     scratch::{Files, Mounts},
-    session::{Binding, Progress, Retry, Session},
+    session::Session,
 };
 use crate::host::{Config, engine::Queue};
 use deve_core::sync::MemoryShare;
 use deve_ledger::store::{Pending, Reader, Store};
-use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
+use deve_model::wire::sync::{Abort, ITEMS};
 use deve_protocol::server::Admission;
-use std::{cell::RefCell, io, path::Path, rc::Rc, sync::Weak};
+use std::{cell::RefCell, io, path::Path, pin::pin, rc::Rc, sync::Weak, time::Duration};
+use tokio::sync::Notify;
 
 pub(in crate::host) mod early;
 mod gate;
@@ -43,6 +45,7 @@ pub(in crate::host) struct Pools {
     pub(in crate::host) admission: Admission,
     memory: MemoryShare,
     disk: usize,
+    quiet: Duration,
     places: Places,
     comparison: Comparison,
     mounts: RefCell<Mounts>,
@@ -116,7 +119,7 @@ impl Resources {
     }
 }
 impl Pools {
-    pub(in crate::host) fn new(cfg: &Config, admission: Admission) -> Rc<Self> {
+    pub(in crate::host) fn new(cfg: &Config, admission: Admission, moved: Arc<Notify>) -> Rc<Self> {
         let allowance = cfg
             .memory
             .map_or(512_000_000, |m| m.bytes.clamp(128_000_000, 4_096_000_000));
@@ -124,9 +127,10 @@ impl Pools {
         let followers = scale(6);
         Rc::new(Self {
             admission,
+            quiet: cfg.quiet,
             disk: scale(384 << 20) / followers,
             memory: MemoryShare::new(scale(4 << 20)),
-            places: Places::new(followers),
+            places: Places::new(followers, moved),
             comparison: Comparison::start(followers),
             mounts: Default::default(),
         })
@@ -137,37 +141,24 @@ impl Prepared {
         &mut self,
         me: deve_model::SignerKey,
         clock: crate::host::engine::HostClock,
+        moved: Arc<Notify>,
     ) -> Arc<Authority> {
-        let a = Arc::new(Authority::new(self.reader.clone(), self.root, me, clock));
+        let reader = self.reader.clone();
+        let a = Arc::new(Authority::new(reader, self.root, me, clock, moved));
         self.authority = Some(a.clone());
         a
     }
 }
 impl Resources {
-    pub(super) fn session(
-        &self,
-        queue: &Queue,
-        binding: Binding,
-        local: EndPoint,
-        retry: Rc<Retry>,
-        report: impl Fn(bool, &Progress) + 'static,
-        follower: Arc<super::places::Follower>,
-    ) -> Result<Session, Abort> {
+    pub(super) fn session(&self, queue: &Queue, follower: Arc<Follower>) -> Result<Session, Abort> {
         Ok(Session {
-            #[cfg(test)]
-            handoff: Box::new(|_| true),
-            #[cfg(test)]
-            ignore: Box::new(|_| false),
             #[cfg(test)]
             after_empty: None,
             #[cfg(test)]
             before_slice: None,
-            retry,
             comparison: self.pools.comparison.clone(),
-            binding,
-            local,
             queue: queue.clone(),
-            tip: queue.tip.clone(),
+            tip: queue.position.clone(),
             opening: queue.hello.clone(),
             reader: self.reader.clone(),
             follower,
@@ -181,7 +172,48 @@ impl Resources {
             admission: self.pools.admission.clone(),
             caps: Pending::PEER_LIMITS,
             slots: ITEMS,
-            report: Box::new(report),
+            quiet: self.pools.quiet,
         })
+    }
+
+    /// Serve a peer that was at rest, until it is again (`Some`) or its
+    /// connection ends. It is served like any other, but has waited longer.
+    pub(in crate::host) async fn resume(
+        &self,
+        queue: &Queue,
+        mut peer: Box<Peer>,
+    ) -> Option<Box<Peer>> {
+        let auth = self.authority.as_ref()?;
+        let key = peer.key;
+        let mut place = pin!(self.places.rejoin(key));
+        // The second time around it waits here with the peer's first word.
+        let place = loop {
+            let allowed = || auth.until(key).is_some();
+            if let Some(place) = peer.rest(allowed, place.as_mut()).await.ok()? {
+                break place?;
+            }
+        };
+        auth.attach(&place.attempt, key).ok()?;
+        match self.session(queue, place) {
+            Ok(session) => session.run(peer).await.ok()?,
+            Err(reason) => {
+                peer.wire.leave(reason).await;
+                None
+            }
+        }
+    }
+
+    /// How long all peers of this store have had everything, if each of its
+    /// leases belongs to one.
+    pub(in crate::host) fn at_tip(&self, leases: usize) -> Option<u64> {
+        self.places.at_tip(leases)
+    }
+    /// Put those peers away.
+    pub(in crate::host) fn ask(&self) {
+        self.places.ask();
+    }
+    #[cfg(test)]
+    pub(in crate::host) fn occupy(&self) -> impl Sized + use<> {
+        self.places.enter().unwrap()
     }
 }

@@ -20,6 +20,9 @@ pub(super) struct Budgets {
     pub views: Arc<Pool>,
     pub replicas: Arc<Pool>,
     pub pressure: Arc<Notify>,
+    /// Rung after a commit, after a change of the rights and by a peer that
+    /// has everything.
+    pub moved: Arc<Notify>,
 }
 
 impl Budgets {
@@ -37,6 +40,7 @@ impl Budgets {
             views: pool(config.view_budget),
             replicas: pool(config.replica_budget),
             pressure,
+            moved: Default::default(),
         }))
     }
 }
@@ -129,6 +133,15 @@ fn detect() -> Allowance {
 impl Config {
     pub(super) fn instances(&self) -> usize {
         instances(self.memory.map_or(BASE, |m| m.bytes))
+    }
+}
+
+impl Config {
+    /// Peers at rest. A silent one keeps about 32 KiB, one that has begun to
+    /// speak a message more.
+    pub(super) fn parked(&self) -> usize {
+        let bytes = self.memory.map_or(BASE, |m| m.bytes);
+        (128 * bytes.clamp(MIN, 8 * BASE) / BASE) as usize
     }
 }
 
@@ -264,6 +277,20 @@ mod tests {
         }
         assert_eq!(instances(u64::MAX), 16);
         assert_eq!(instances(1_000_000_000), 4);
+    }
+
+    #[test]
+    fn peers_at_rest_grow_with_the_allowance() {
+        let mut config = Config::device("".into());
+        assert_eq!(config.parked(), 128);
+        for (bytes, parked) in [(0, 32), (MIN, 32), (2 * BASE, 256), (u64::MAX, 1024)] {
+            config.memory = Some(Allowance {
+                bytes,
+                source: "test",
+                below_min: false,
+            });
+            assert_eq!(config.parked(), parked);
+        }
     }
 
     #[test]

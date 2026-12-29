@@ -224,6 +224,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         dir: dir.clone(),
         clock: env.clock.into(),
         options: env.options,
+        peers: false,
         hooks: hooks.clone(),
         anchor_clock: env.anchor_clock,
         #[cfg(feature = "testkit")]

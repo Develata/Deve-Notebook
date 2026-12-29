@@ -9984,12 +9984,50 @@ mode = "automated"
 lane = "linux+macos"
 
 [[flows]]
+id = "sync_rest"
+outcome = "A device that has everything stays connected while its store closes at both ends, and any later edit, restored history or withdrawn right at either end is seen and served or ends the connection."
+surface = "ws"
+due = "5-5h"
+spec = "docs/work/5.md#One process for all repositories of a device"
+quote = "A peer that has everything keeps its connection and no store"
+covers = ["A5", "at rest", "Busy"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve", test = "host::serve::tests::both_ends_rest_and_both_stores_close" },
+  { binary = "deve", test = "host::serve::tests::one_end_rests_and_the_other_does_not_notice" },
+  { binary = "deve", test = "host::serve::tests::the_first_look_is_when_a_session_comes_to_rest" },
+  { binary = "deve", test = "host::serve::tests::the_second_look_is_after_a_commit" },
+  { binary = "deve", test = "host::serve::tests::the_third_look_is_after_an_opening" },
+  { binary = "deve", test = "host::serve::tests::the_last_look_is_before_the_store_closes" },
+  { binary = "deve", test = "host::serve::tests::the_same_number_with_another_history_ends_the_connection" },
+  { binary = "deve", test = "host::serve::tests::a_raised_limit_wakes_at_the_opening" },
+  { binary = "deve", test = "host::serve::tests::a_withdrawn_right_lets_nothing_out" },
+  { binary = "deve", test = "host::serve::tests::a_right_that_has_ended_lets_nothing_out" },
+  { binary = "deve", test = "host::serve::tests::a_store_that_fails_ends_its_peers_at_rest" },
+  { binary = "deve", test = "host::serve::tests::a_store_that_fails_while_closing_ends_its_peers_at_rest" },
+  { binary = "deve", test = "host::serve::tests::a_woken_peer_does_not_survive_its_opening" },
+  { binary = "deve", test = "host::serve::tests::a_wake_waits_for_a_place" },
+  { binary = "deve", test = "host::serve::tests::an_opening_longer_than_the_clocks_loses_only_the_connection" },
+  { binary = "deve", test = "host::serve::tests::a_newcomer_puts_a_peer_with_everything_to_rest" },
+  { binary = "deve", test = "host::serve::tests::the_oldest_at_rest_makes_room" },
+  { binary = "deve", test = "host::serve::tests::a_silent_peer_does_not_stay" },
+  { binary = "deve", test = "host::serve::tests::an_unused_process_stays_for_a_peer_at_rest" },
+  { binary = "deve", test = "host::sync::places::nobody_passes_the_line_of_the_woken" },
+  { binary = "deve", test = "host::sync::places::a_place_without_its_heir_goes_to_the_line" },
+  { binary = "deve", test = "host::sync::places::a_woken_peer_loses_to_its_newer_connection" },
+  { binary = "deve", test = "host::sync::places::a_store_is_at_its_tip_with_every_lease" },
+  { binary = "deve", test = "host::sync::parking::quiet_is_not_enough" },
+  { binary = "deve", test = "host::table::tests::capacity_asks_only_the_longest_idle_peers" },
+]
+
+[[flows]]
 id = "sync_places"
-outcome = "Six followers share two receiving places in FIFO order with bounded proof borrowing and the seventh displaces only the longest idle follower or sees Busy."
+outcome = "Six followers share two receiving places in FIFO order with bounded proof borrowing and the seventh takes the place of the longest idle follower, which stays connected, or sees Busy."
 surface = "ws"
 due = "5-5c"
 spec = "docs/work/5.md#After Open"
-quote = "For a seventh retire the longest idle,"
+quote = "For a seventh ask the longest idle to rest,"
 covers = ["A5", "Busy", "Queued", "Ready"]
 state = "planned"
 mode = "automated"

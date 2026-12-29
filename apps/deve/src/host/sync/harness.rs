@@ -1,5 +1,5 @@
 //! Two real writers and a byte gate at each socket. No account state.
-use super::scratch::support;
+pub(in crate::host) use super::scratch::support;
 use crate::{
     device::{DeviceKey, KeyStore},
     host::{
@@ -26,10 +26,10 @@ use tokio::{
     net::UnixStream,
     task::LocalSet,
 };
-fn frame(x: &support::Signed) -> Vec<u8> {
+pub(in crate::host) fn frame(x: &support::Signed) -> Vec<u8> {
     deve_ledger::encode_frame(&x.body, &x.signature)
 }
-fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
+pub(in crate::host) fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
     let mut x = w.get("t0").clone();
     x.op.intent = deve_model::IntentId::from_u64(n);
     x.op.payload = deve_model::Payload::Insert { pos: 0, text };
@@ -40,7 +40,7 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 }
 mod faults;
 mod live;
-mod membership;
+pub(in crate::host) mod membership;
 mod turns;
 #[test]
 fn uncertain_peer_commit_stops_every_lane() {
@@ -355,9 +355,11 @@ fn gap_follows_and_recompares() {
         let b = Host::limited(&["g1", "c0"], Some(3));
         let big = insertion(&w, 2221, "abcdef".into());
         a.append(frame(&big)).await;
-        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (mut x, mut left) = a.session(EndPoint::Dialler, 1);
         let (mut y, mut right) = b.session(EndPoint::Acceptor, 1);
         y.caps = Default::default();
+        // Each would rest at once, but for the gap.
+        (x.quiet, y.quiet) = Default::default();
         let [tx, rx] = Link::pair();
         let first = start(x, tx, false);
         let second = start(y, rx, true);
@@ -417,14 +419,78 @@ fn final_wake_in_both_directions() {
         b.close();
     })
 }
-use super::resources::Resources;
+use super::peer::{Peer, Stream, Watched, upgrade_failed};
+use super::resources::{Resources, early::Contact};
 use super::session::{Binding, Progress, Session};
-use deve_model::wire::sync::EndPoint;
+use deve_model::wire::sync::{Abort, EndPoint, Push};
 use deve_protocol::sync::Socket;
 use tokio::sync::mpsc;
 type Reports = mpsc::UnboundedReceiver<(bool, Progress)>;
+type Seen = Box<dyn Fn(&Push) -> bool>;
+/// One end before it has a socket.
+struct End {
+    session: Session,
+    local: EndPoint,
+    binding: u8,
+    retry: Rc<super::session::Retry>,
+    report: mpsc::UnboundedSender<(bool, Progress)>,
+    handoff: Seen,
+    ignore: Seen,
+}
+impl std::ops::Deref for End {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+impl std::ops::DerefMut for End {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+}
+impl End {
+    async fn meet(self, io: impl Stream + 'static) -> Result<(Session, Box<Peer>), Abort> {
+        let (io, last_read) = Watched::new(io);
+        let server = self.local == EndPoint::Acceptor;
+        let socket = Socket::upgrade(io, server, "ws://localhost/sync")
+            .await
+            .map_err(upgrade_failed)?;
+        let report = self.report;
+        let mut peer = Peer::new(
+            (support::key("D2"), self.session.queue.repo),
+            self.local,
+            Binding::fixture(self.binding),
+            (socket, last_read),
+            self.retry,
+            move |out, p| {
+                let _ = report.send((out, p.clone()));
+            },
+        );
+        peer.wire.handoff = self.handoff;
+        peer.wire.ignore = self.ignore;
+        Ok((self.session, peer))
+    }
+    async fn run(self, io: impl Stream + 'static) -> Result<(), Abort> {
+        let (session, peer) = self.meet(io).await?;
+        let rested = session.run(peer).await?;
+        assert!(rested.is_none(), "nobody has asked for the place");
+        Ok(())
+    }
+}
 impl Host {
-    fn session(&self, local: EndPoint, n: u8) -> (Session, Reports) {
+    async fn connect(
+        &self,
+        io: Link,
+        contact: Contact<'_>,
+        report: impl Fn(bool, &Progress) + 'static,
+    ) -> Result<(), Abort> {
+        let sync = self.worker.sync.as_ref().unwrap();
+        let queue = self.worker.queue.clone();
+        sync.connect(&queue, io, contact, self.retry.clone(), report)
+            .await
+            .map(|rested| assert!(rested.is_none(), "nobody has asked for the place"))
+    }
+    fn session(&self, local: EndPoint, n: u8) -> (End, Reports) {
         let follower = self.worker.sync.as_ref().unwrap().places.enter().unwrap();
         self.with_follower(local, n, follower)
     }
@@ -433,30 +499,27 @@ impl Host {
         local: EndPoint,
         n: u8,
         follower: Arc<super::places::Follower>,
-    ) -> (Session, Reports) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let mut session = self
-            .worker
-            .sync
-            .as_ref()
-            .unwrap()
-            .session(
-                &self.worker.queue,
-                Binding::fixture(n),
-                local,
-                self.retry.clone(),
-                move |out, p| {
-                    let _ = tx.send((out, p.clone()));
-                },
-                follower,
-            )
-            .unwrap();
+    ) -> (End, Reports) {
+        let (report, rx) = mpsc::unbounded_channel();
+        let sync = self.worker.sync.as_ref().unwrap();
+        let mut session = sync.session(&self.worker.queue, follower).unwrap();
         session.slots = 1;
-        (session, rx)
+        // Only the tests of rest are to see it.
+        session.quiet = Duration::from_secs(3600);
+        let end = End {
+            session,
+            local,
+            binding: n,
+            retry: self.retry.clone(),
+            report,
+            handoff: Box::new(|_| true),
+            ignore: Box::new(|_| false),
+        };
+        (end, rx)
     }
 }
 fn start(
-    session: Session,
+    session: End,
     link: Link,
     server: bool,
 ) -> tokio::task::JoinHandle<Result<(), deve_model::wire::sync::Abort>> {
@@ -574,7 +637,7 @@ fn consumed_prefix_publishes_only_admissions() {
     });
 }
 
-fn run(f: impl Future<Output = ()>) {
+pub(in crate::host) fn run(f: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

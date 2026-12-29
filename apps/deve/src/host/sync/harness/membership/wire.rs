@@ -319,9 +319,7 @@ fn end<'a>(
         expected,
         channel: Channel::Direct([1; 32]),
     };
-    let sync = host.worker.sync.as_ref().unwrap();
-    let queue = host.worker.queue.clone();
-    Box::pin(sync.connect(queue, link, contact, host.retry.clone(), |_, _| {}))
+    Box::pin(host.connect(link, contact, |_, _| {}))
 }
 
 /// A batch of grants waits for the engine. Its connection runs out of time,

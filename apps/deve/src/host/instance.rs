@@ -4,9 +4,10 @@ use super::{
     Config, Hooks, Point, Repository, RunError,
     answer::Connection,
     boot::{io_failure, store_failure},
-    engine::{Closed, HostClock, Ready, Services, Work, Worker, Writer},
+    engine::{Closed, HostClock, Queue, Ready, Services, Work, Worker, Writer},
     lease::{Key, Lease},
     log::{Event, Log, OWNER},
+    sync::peer::Peer,
 };
 use crate::device::{DeviceKey, KeyStore};
 use deve_core::Engine;
@@ -33,6 +34,8 @@ impl Eq for Owner {}
 pub(super) struct Instance {
     pub key: Key,
     pub sessions: JoinSet<()>,
+    /// Each ends, or comes back at rest with its lease.
+    pub peers: JoinSet<Option<(Box<Peer>, Queue)>>,
     pub opened: tokio::time::Instant,
     pub clear_at: Option<tokio::time::Instant>,
     pub context: Context,
@@ -78,7 +81,25 @@ impl Instance {
             }));
     }
 
+    /// Go on with a peer that was at rest.
+    pub fn resume(&mut self, peer: Box<Peer>, queue: Queue) {
+        // The path may hold another repository by now.
+        let Some(sync) = self.worker.sync.clone() else {
+            return;
+        };
+        if peer.repo != self.context.repo {
+            return;
+        }
+        self.peers
+            .spawn_local(OWNER.scope(self.key.clone(), async move {
+                let peer = sync.resume(&queue, peer).await?;
+                Some((peer, queue))
+            }));
+    }
+
     pub async fn drain(mut self, end: tokio::time::Instant) -> Self {
+        // A peer asks again. Only local clients get time for their answers.
+        self.peers.shutdown().await;
         let (done, drained) = oneshot::channel();
         self.worker.port.drain(done);
         self.log.event(Event::Draining);
@@ -130,6 +151,8 @@ pub(super) struct Open {
     pub dir: Arc<CheckedDirectory>,
     pub clock: HostClock,
     pub options: Options<'static>,
+    /// Serve other devices. Off until 5-5b listens for them.
+    pub peers: bool,
     pub hooks: Arc<dyn Hooks>,
     pub anchor_clock: fn() -> Instant,
     #[cfg(feature = "testkit")]
@@ -154,6 +177,7 @@ impl Open {
             dir: self.dir.clone(),
             clock: self.clock.clone(),
             options: self.options,
+            peers: self.peers,
             hooks: self.hooks.clone(),
             anchor_clock: self.anchor_clock,
             #[cfg(feature = "testkit")]
@@ -220,6 +244,7 @@ impl Open {
         Ok(Instance {
             key,
             sessions: JoinSet::new(),
+            peers: JoinSet::new(),
             opened,
             clear_at: watch.then(|| opened + std::time::Duration::from_secs(3600)),
             context,
@@ -302,7 +327,7 @@ impl Open {
             &target,
             dir.path(),
             name.as_str(),
-            false,
+            self.peers,
             |r| sweep = Some(r),
         );
         let context = Context {

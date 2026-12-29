@@ -59,7 +59,7 @@ fn batch_edges() {
     assert_eq!(lengths(&slots), [3, 2]);
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
+impl Proof<'_> {
     pub(super) fn verify(&self, wire: &[u8]) -> Result<(OpId, Kind)> {
         let (d, sig) = deve_ledger::decode_frame(wire).map_err(|_| Abort::Copy)?;
         let root = self.auth.root;

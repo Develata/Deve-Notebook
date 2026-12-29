@@ -56,6 +56,11 @@ impl Follow {
         }
     }
 
+    /// Everything up to here has been offered.
+    pub fn position(&self) -> DeliveryPosition {
+        self.at
+    }
+
     /// Fix the tip once. Validate even an idle position. The first row
     /// may use the whole spill quota, later candidates need at most one page.
     pub fn batch(&self, versions: &Bytes) -> Result<Option<Offers>> {

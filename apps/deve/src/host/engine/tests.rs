@@ -559,6 +559,7 @@ fn arrival_order_before_lookup() {
         draining: Cell::default(),
         hooks: Arc::new(()),
         tip: watch::channel(0).1,
+        position: watch::channel(db.engine(db.store()).delivery_position()).1,
         hello: published.clone(),
     })
     .attach(Lease::isolated());

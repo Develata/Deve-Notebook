@@ -73,7 +73,7 @@ thread_local! {
     pub(in crate::host::sync) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn live(term: Option<u64>, now: Option<u64>) -> bool {
+pub(in crate::host::sync) fn live(term: Option<u64>, now: Option<u64>) -> bool {
     term.is_some_and(|end| end == 0 || now.is_some_and(|t| t < end))
 }
 
@@ -281,18 +281,29 @@ impl Rights {
         if self.unavailable || self.blocked_at.is_some() || self.pending.bytes >= RESERVE {
             return Verdict::Full;
         }
-        let has = |key, local| {
-            self.records
-                .values()
-                .any(|r| (local || r.admitted) && self.live(r.slot.id, r.kind, key, now))
-        };
-        if !has(me, true) {
+        if !live(self.latest(me, true), now) {
             Verdict::NoLocalGrant
-        } else if !has(peer, false) {
+        } else if !live(self.latest(peer, false), now) {
             Verdict::NoPeerGrant
         } else {
             Verdict::Yes
         }
+    }
+    /// The last end of a grant to `key`. Our own need not be admitted yet.
+    fn latest(&self, key: SignerKey, local: bool) -> Option<u64> {
+        self.records
+            .values()
+            .filter(|r| local || r.admitted)
+            .filter_map(|r| self.term(r.slot.id, r.kind, key))
+            .max_by_key(|&end| (end == 0, end))
+    }
+    /// Without another change of the rights, the verdict stays Yes until then.
+    pub fn until(&self, me: SignerKey, peer: SignerKey, now: Option<u64>) -> Option<u64> {
+        if self.verdict(me, peer, now) != Verdict::Yes {
+            return None;
+        }
+        let ends = [self.latest(me, true)?, self.latest(peer, false)?];
+        Some(ends.into_iter().filter(|&end| end != 0).min().unwrap_or(0))
     }
 }
 

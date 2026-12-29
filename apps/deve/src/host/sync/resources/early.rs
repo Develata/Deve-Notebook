@@ -2,8 +2,9 @@
 //! A connection that cannot qualify for any disclosure gets no verdict.
 mod roots;
 use super::super::{
+    peer::{Peer, Stream, Watched, upgrade_failed},
     places::Follower,
-    session::{Binding, Progress, Retry, io::Watched},
+    session::{Binding, Progress, Retry},
 };
 use super::{
     Authority, Resources,
@@ -24,11 +25,8 @@ use deve_model::{
     },
 };
 use deve_protocol::sync::{ReadError, Socket};
-use std::{cell::Cell, future::poll_fn, rc::Rc, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    time::{Instant, timeout_at},
-};
+use std::{future::poll_fn, rc::Rc, sync::Arc, time::Duration};
+use tokio::time::{Instant, timeout_at};
 
 type Result<T> = std::result::Result<T, Abort>;
 
@@ -40,13 +38,13 @@ pub(in crate::host) struct Contact<'a> {
     pub expected: Option<SignerKey>,
     pub channel: Channel<'a>,
 }
-struct Proof<'a, S> {
+struct Proof<'a> {
     #[cfg(test)]
     trace: &'a dyn Fn(bool, &mut Msg) -> bool,
     #[cfg(test)]
     listener: bool,
     auth: &'a Arc<Authority>,
-    socket: Socket<S>,
+    socket: Socket<Watched>,
     queue: &'a Queue,
     place: Arc<Follower>,
     peer: Option<SignerKey>,
@@ -61,14 +59,15 @@ impl Drop for Cancel {
 }
 
 impl Resources {
-    pub(in crate::host) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
+    /// Serve a new connection until it ends or, as `Some`, can be put away.
+    pub(in crate::host) async fn connect(
         &self,
-        queue: Queue,
-        io: S,
+        queue: &Queue,
+        io: impl Stream + 'static,
         contact: Contact<'_>,
         retry: Rc<Retry>,
         report: impl Fn(bool, &Progress) + 'static,
-    ) -> Result<()> {
+    ) -> Result<Option<Box<Peer>>> {
         let auth = self.authority.as_ref().ok_or(Abort::Authority)?;
         if auth.me != contact.key.public_key() || auth.me == auth.root {
             return Err(Abort::Authority);
@@ -79,24 +78,19 @@ impl Resources {
         }
         let guard = Cancel(place.clone());
         let listener = contact.expected.is_none();
-        let last = Cell::new(Instant::now());
-        let deadline = last.get() + Duration::from_secs(5);
-        let socket = timeout_at(
-            deadline,
-            Socket::upgrade(Watched(io, &last), listener, "ws://localhost/sync"),
-        )
-        .await
-        .map_err(|_| Abort::Timeout)?
-        .map_err(|e| match e {
-            deve_protocol::transport::Error::Timeout(_) => Abort::Timeout,
-            _ => Abort::Reset,
-        })?;
+        let (io, last_read) = Watched::new(io);
+        let deadline = last_read.get() + Duration::from_secs(5);
+        let upgrade = Socket::upgrade(io, listener, "ws://localhost/sync");
+        let socket = timeout_at(deadline, upgrade)
+            .await
+            .map_err(|_| Abort::Timeout)?
+            .map_err(upgrade_failed)?;
         let mut p = Proof {
             #[cfg(test)]
             trace: contact.trace,
             #[cfg(test)]
             listener,
-            queue: &queue,
+            queue,
             auth,
             place,
             socket,
@@ -169,30 +163,24 @@ impl Resources {
             .ok_or(Abort::Busy)
             .and_then(|follower| {
                 auth.attach(&follower.attempt, peer)?;
-                self.session(&queue, Binding(binding), local, retry, report, follower)
+                self.session(queue, follower)
             });
+        let wire = (p.socket, last_read);
+        let name = (peer, auth.reader.repo());
+        let mut connection = Peer::new(name, local, Binding(binding), wire, retry, report);
         if matches!(session, Err(Abort::Busy)) {
-            if auth.inspect(|r, t| r.verdict(auth.me, peer, t) == Verdict::Yes) {
-                let _ = p
-                    .socket
-                    .start(&deve_model::wire::sync::Push::Abort(binding, Abort::Busy));
-                poll_fn(|cx| {
-                    let _ = p.socket.poll_flush(cx);
-                    std::task::Poll::Ready(())
-                })
-                .await;
+            if auth.until(peer).is_some() {
+                connection.wire.leave(Abort::Busy).await;
             }
             return Err(Abort::Busy);
         };
         drop(guard);
-        let socket = p.socket;
         drop(p.place);
-        drop(queue);
-        session?.connected(socket, &last).await
+        session?.run(connection).await
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
+impl Proof<'_> {
     fn failed(&self, e: deve_ledger::store::StoreError) -> Abort {
         self.queue.send(crate::host::engine::Work::StoreFailed(e));
         Abort::Store

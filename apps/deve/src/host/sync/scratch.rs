@@ -256,7 +256,7 @@ mod common;
 mod lanes;
 #[cfg(test)]
 #[path = "../../../../../crates/deve-ledger/tests/support/mod.rs"]
-pub(super) mod support;
+pub(in crate::host) mod support;
 
 fn storage(e: io::Error) -> Error {
     match e.kind() {

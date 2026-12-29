@@ -8,7 +8,12 @@ use std::{
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 enum State {
     Opening,
-    Open { leases: usize, since: Instant },
+    Open {
+        leases: usize,
+        since: Instant,
+        /// Its peers have been asked to go. True until one lease more, or none.
+        leaving: bool,
+    },
     Closing,
     Stuck,
 }
@@ -32,7 +37,11 @@ pub(super) struct Table<K, W> {
 pub(super) enum Order<K, W> {
     Open(K),
     Attach(K, W),
+    /// The store has no lease. The caller looks for a peer to wake one last
+    /// time, then either calls [`Table::closing`] or issues a lease.
     Close(K),
+    /// Only peers that have everything still hold leases. They can go.
+    Park(K),
     Busy(W),
     Stuck(W),
 }
@@ -64,16 +73,21 @@ impl<K: Ord + Clone, W> Table<K, W> {
 
     /// The opening itself and background work also have a lease.
     pub fn acquire(&mut self, key: &K) {
-        let Some(State::Open { leases, .. }) = self.rows.get_mut(key) else {
+        let Some(State::Open {
+            leases, leaving, ..
+        }) = self.rows.get_mut(key)
+        else {
             unreachable!("issuing a lease outside an open instance")
         };
         *leases += 1;
+        *leaving = false;
     }
 
-    /// A fatal store has already stopped. Its clients must drain before
-    /// the writer can finish. They cannot delay a later opening by sending
-    /// a return for the old instance.
-    pub fn failed(&mut self, key: &K) {
+    /// The store is on its way out: an order to close it, or a fatal error
+    /// that has stopped it already. Its clients must drain before the writer
+    /// can finish. They cannot delay a later opening by sending a return for
+    /// the old instance.
+    pub fn closing(&mut self, key: &K) {
         let state = self.rows.get_mut(key).expect("running instance");
         assert!(matches!(state, State::Open { .. }));
         *state = State::Closing;
@@ -86,8 +100,8 @@ impl<K: Ord + Clone, W> Table<K, W> {
             .map(|w| &w.request)
     }
 
-    pub fn len(&self) -> usize {
-        self.line.len()
+    pub fn requests(&self) -> impl Iterator<Item = &W> {
+        self.line.iter().map(|w| &w.request)
     }
 
     /// The shared attempt answered some of its callers. A different
@@ -125,16 +139,23 @@ impl<K: Ord + Clone, W> Table<K, W> {
         *state = State::Open {
             leases: 0,
             since: now,
+            leaving: false,
         };
     }
 
     pub fn release(&mut self, key: &K, now: Instant) -> bool {
-        let Some(State::Open { leases, since }) = self.rows.get_mut(key) else {
+        let Some(State::Open {
+            leases,
+            since,
+            leaving,
+        }) = self.rows.get_mut(key)
+        else {
             unreachable!("a lease bars closing")
         };
         *leases = leases.checked_sub(1).expect("lease returned once");
         if *leases == 0 {
             *since = now;
+            *leaving = false;
         }
         *leases == 0
     }
@@ -165,7 +186,9 @@ impl<K: Ord + Clone, W> Table<K, W> {
         self.rows
             .iter()
             .filter_map(|(k, s)| match s {
-                State::Open { leases: 0, since } => Some((k, *since)),
+                State::Open {
+                    leases: 0, since, ..
+                } => Some((k, *since)),
                 _ => None,
             })
             .min_by_key(|(_, t)| *t)
@@ -184,15 +207,21 @@ impl<K: Ord + Clone, W> Table<K, W> {
 
     /// Drain orders before accepting another event. Existing openings share
     /// one result. Only new openings compete for K and they do so in FIFO order.
-    pub fn next(&mut self, now: Instant) -> Option<Order<K, W>> {
+    /// `at_tip` ranks a store whose leases, given in number, all belong to
+    /// peers that have everything: the lower, the longer.
+    pub fn next(
+        &mut self,
+        now: Instant,
+        at_tip: impl Fn(&K, usize) -> Option<u64>,
+    ) -> Option<Order<K, W>> {
         let mut head = None;
         for (i, w) in self.line.iter().enumerate() {
             match self.rows.get_mut(&w.key) {
                 Some(State::Opening) => continue,
                 Some(State::Stuck) => return Some(Order::Stuck(self.line.remove(i)?.request)),
-                Some(State::Open { leases, .. }) => {
-                    *leases += 1;
+                Some(State::Open { .. }) => {
                     let w = self.line.remove(i)?;
+                    self.acquire(&w.key);
                     return Some(Order::Attach(w.key, w.request));
                 }
                 _ if now >= w.until => return Some(Order::Busy(self.line.remove(i)?.request)),
@@ -206,14 +235,25 @@ impl<K: Ord + Clone, W> Table<K, W> {
             self.rows.insert(key.clone(), State::Opening);
             return Some(Order::Open(key.clone()));
         }
-        let (key, since) = self.oldest()?;
         let pressure = head.is_some() && !self.rows.values().any(|s| *s == State::Closing);
-        if pressure || now >= since + self.grace {
-            let key = key.clone();
-            self.rows.insert(key.clone(), State::Closing);
-            return Some(Order::Close(key));
+        if let Some((key, since)) = self.oldest() {
+            let due = pressure || now >= since + self.grace;
+            return due.then(|| Order::Close(key.clone()));
         }
-        None
+        let asked = |s: &State| matches!(s, State::Open { leaving: true, .. });
+        if !pressure || self.rows.values().any(asked) {
+            return None;
+        }
+        let idle = self.rows.iter().filter_map(|(key, s)| match s {
+            State::Open { leases, .. } => Some((at_tip(key, *leases)?, key)),
+            _ => None,
+        });
+        let key = idle.min()?.1.clone();
+        let Some(State::Open { leaving, .. }) = self.rows.get_mut(&key) else {
+            unreachable!("just seen open")
+        };
+        *leaving = true;
+        Some(Order::Park(key))
     }
 }
 

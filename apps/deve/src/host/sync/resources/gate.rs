@@ -10,7 +10,7 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 pub(in crate::host) struct Authority {
     pub(super) root: SignerKey,
@@ -20,6 +20,8 @@ pub(in crate::host) struct Authority {
     state: Mutex<Published>,
     dirty: AtomicBool,
     changes: watch::Sender<()>,
+    /// The same, for peers that have no session.
+    moved: Arc<Notify>,
 }
 struct Published {
     rights: Rights,
@@ -32,8 +34,15 @@ pub(in crate::host) struct Lease {
     peer: SignerKey,
 }
 impl Authority {
-    pub(super) fn new(reader: Reader, root: SignerKey, me: SignerKey, clock: HostClock) -> Self {
+    pub(super) fn new(
+        reader: Reader,
+        root: SignerKey,
+        me: SignerKey,
+        clock: HostClock,
+        moved: Arc<Notify>,
+    ) -> Self {
         Self {
+            moved,
             root,
             me,
             reader,
@@ -93,6 +102,11 @@ impl Authority {
             !a.cancelled()
         });
         self.changes.send_replace(());
+        self.moved.notify_one();
+    }
+    /// When the right of this peer ends (0: never), if it has one now.
+    pub(in crate::host) fn until(&self, peer: SignerKey) -> Option<u64> {
+        self.inspect(|r, now| r.until(self.me, peer, now))
     }
     // Keep attempt history only. A dial still needs a fresh ledger verdict.
     pub(in crate::host) fn begin_dial(&self) -> bool {

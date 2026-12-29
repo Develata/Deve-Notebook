@@ -236,7 +236,10 @@ fn seven_followers() {
             let (x, _) = a.with_follower(EndPoint::Acceptor, i, follower.clone());
             let (y, mut reports) = b.session(EndPoint::Dialler, i);
             let [tx, rx] = Link::pair();
-            let first = start(x, tx, true);
+            let first = tokio::task::spawn_local(async move {
+                let (session, peer) = x.meet(tx).await?;
+                session.run(peer).await
+            });
             let second = start(y, rx, false);
             observation(&mut reports, false, 2).await;
             for _ in 0..200_000 {
@@ -249,8 +252,11 @@ fn seven_followers() {
             peers.push((b, first, second, reports));
         }
         let (old, here, there, _) = peers.remove(0);
-        assert_eq!(here.await.unwrap(), Err(Abort::Busy));
-        assert_eq!(there.await.unwrap(), Err(Abort::Busy));
+        let rested = here.await.unwrap().unwrap();
+        assert!(rested.is_some(), "the longest idle one gives its place");
+        assert!(!there.is_finished(), "its peer has not noticed");
+        drop(rested);
+        assert_eq!(there.await.unwrap(), Err(Abort::Reset));
         old.close();
         let w = support::World::build();
         a.append(frame(w.get("t0"))).await;

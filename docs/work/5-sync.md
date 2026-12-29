@@ -50,7 +50,7 @@ whole (D153), with this answer and the four given there.
 
 | Question | Answer | Cost and alternative |
 |---|---|---|
-| How many devices can stay connected, and what happens to the next one? | Six. For a seventh, retire the longest idle connection. If all six are working, the newcomer sees Busy and retries later. | An idle device may need to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers, and a large exchange of grants would need 2 MiB of its own. |
+| How many devices can be at work at once, and what happens to the next one? | Six. For a seventh, the longest idle connection comes to rest: it stays connected and gives its place. If all six are working, the newcomer sees Busy and retries later. | A device at rest may wait for a place when something happens. The number at rest is bounded too, and the oldest of them has to compare again. Seven would fit the same buffer allowance with only one large receiving place, so a single stalled upload could block all other large transfers, and a large exchange of grants would need 2 MiB of its own. |
 
 ### Settled without a question
 
@@ -158,6 +158,8 @@ ahead of tip or new generation requires a fresh cut. Never invent an empty
 row. A store error stops the attempt. A slow catch-up cannot pin the cache.
 After either recovery, a lost cut, uncertain commit, disconnect or change
 of support, retire the session and reconnect from the actual ledgers.
+A connection that wakes from rest (§7) starts at step 1 with the position
+that the peer confirmed before. The same checks hold for it.
 Ordinary open may retain delivery rows. Rebuild starts a new generation.
 Recovery may lose a confirmed commit (D119), or a restore may reuse its
 number. Keep **no persistent peer cursor**. After upgrade rediscover with
@@ -619,6 +621,8 @@ No in-session retries. Zero counts close empty sequences explicitly.
    the latest value before sleeping. Coalesce wakes. Wake on
    teardown too. Keep no snapshot or per-peer backlog. Any §1 invalidation
    ends the session. A later connection starts at Open from both ledgers.
+   With nothing left on either lane and no gap the connection comes to
+   rest, and goes on here when it wakes (§7).
 
 ### What survives
 
@@ -748,13 +752,37 @@ places even if free. Retain the follower charge until the last
 owner releases it, including jobs left after disconnect. A failed
 second endpoint releases the first. Release by attempt, so a delayed
 close cannot cancel its successor.
-At capacity offer the place occupied by the longest idle connection
-to the authority procedure. Retire it before reuse. Idle starts when
-both lanes wait at the tip with no queued work, outstanding credit,
-grant or pending wake. Recheck at handoff. Polling does not reset idle
-time. If all six are working there is no spare place. The displaced
-peer sees Stop if possible and backs off before comparing again.
+At capacity ask the longest idle connection to come to rest and hand
+its place to the newcomer. Idle starts when both lanes wait at the tip
+with no queued work, outstanding credit, grant, gap or pending wake.
+Polling does not reset idle time. If all six are working there is no
+spare place. The newcomer sees Busy and backs off before asking again.
 There is no fairness promise for an excluded connection.
+
+A connection that has been idle for 10 s (provisional), or is asked to,
+comes **to rest** ([ADR 0029](../adr/0029-one-process-per-device.md) §3).
+This end does it alone. It sends nothing, and the other end does not
+notice. The place, the reader, the scratch and the buffers go back, and
+with the last user the store closes. The position that the peer has
+confirmed stays, with its rules, the binding, the counters of both
+lanes, the end of its right and a message that has come in part. Pings,
+answers and the 30 s clock of silence go on.
+
+It wakes when the peer speaks, or when its store says something else than
+was noted: another position, compared as a whole and not by its number,
+or another end of the peer's right. The process looks when it takes the
+connection, after each commit or change of the rights, after each opening
+and before each closing. A wake holds the store open. It waits for a
+place in a line that no newcomer passes, has the right judged anew,
+validates its position (§1) and goes on with both lanes. Without a right
+the connection ends and nothing more is said. It also ends if its store
+fails, or if a wake takes longer than the clocks of the other end.
+
+For each 512 MB of the allowance 128 connections can rest, 32 at least
+and 1,024 at most (provisional). The oldest makes room and sees Busy.
+A silent one keeps about 32 KiB, one that has begun to speak a message
+more: 4 MiB for 128, and 20 MiB at the worst. [Inferred] from the
+buffers of the codec, outside the allowance above.
 
 Each **receiving process** runs one FIFO across its repositories for plans above 64 KiB. Give each
 connection attempt at most one ticket, held or waiting. At the tip,
@@ -904,7 +932,7 @@ For `sync_resume`, also require these real cases.
 
 - Connect six followers, keep two busy, stall or drop a holder and a
   waiter. Try a seventh with everyone busy, then with several idle.
-  Check Busy, longest-idle retirement, retry, page handoff, bounded
+  Check Busy, the longest idle one coming to rest, retry, page handoff, bounded
   use under full duplex, the reverse lane and local edits becoming
   runnable during a writer visit. Withdraw permission at idle, after
   queueing and during a transaction. Check disk and publications.

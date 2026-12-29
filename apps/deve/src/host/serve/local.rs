@@ -1,5 +1,5 @@
 //! Bounded admission without any handle to a store.
-use super::{Process, Request};
+use super::{Greeting, Process, Request};
 use crate::host::{Point, Repository};
 use deve_local::key_file::uid;
 use deve_model::{code::Code, wire::StartFailure};
@@ -10,7 +10,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use tokio::{net::UnixStream, time::Instant};
+use tokio::net::UnixStream;
 
 const WAITERS: usize = 16;
 const PER_PATH: usize = WAITERS / 2;
@@ -36,7 +36,7 @@ fn reject(stream: UnixStream, hooks: &dyn crate::host::Hooks) {
     hooks.reached(Point::Rejected)
 }
 
-fn repository(request: &server::Greeting<UnixStream>) -> Result<Repository, StartFailure> {
+fn repository(request: &Greeting) -> Result<Repository, StartFailure> {
     let store = Path::new(std::ffi::OsStr::from_bytes(&request.instance.0));
     if !store.is_absolute()
         || request.instance.0.len() > libc::PATH_MAX as usize
@@ -70,7 +70,8 @@ impl Process {
             Ok(peer) => return self.process_log.event(super::Event::Peer(peer)),
             Err(_) => return self.process_log.event(super::Event::Credentials),
         }
-        if self.pools.admission.full() || self.greetings.len() + self.table.len() >= WAITERS {
+        let waiting = self.table.requests().filter(|(_, r)| r.local()).count();
+        if self.pools.admission.full() || self.greetings.len() + waiting >= WAITERS {
             return reject(stream, &*self.open.hooks);
         }
         let limits = self.open.config.limits.clone();
@@ -84,26 +85,36 @@ impl Process {
     }
 
     pub(super) fn refuse(&mut self, request: Request, failure: StartFailure) {
+        let request = match request {
+            Request::Local(request) => request,
+            // A store that cannot open has nothing to say to another device.
+            Request::Peer(peer) => {
+                if matches!(failure.code, Code::DeviceBusy | Code::FolderStopping) {
+                    self.parked.leave(peer);
+                }
+                return;
+            }
+            #[cfg(test)]
+            Request::Hold(_) => return,
+        };
         self.greetings.spawn_local(async move {
             let _ = request.refuse(failure).await;
             None
         });
     }
 
-    pub(super) fn queue(&mut self, request: Request) {
+    pub(super) fn queue(&mut self, request: Greeting) {
         let target = match repository(&request) {
             Ok(target) => target,
-            Err(failure) => return self.refuse(request, failure),
+            Err(failure) => return self.refuse(Request::Local(request), failure),
         };
         let path = Arc::from(target.store.as_path());
-        if self.table.waiting(&path).count() >= PER_PATH {
-            return self.refuse(request, StartFailure::new(Code::DeviceBusy));
+        let waiting = self.table.waiting(&path).filter(|(_, r)| r.local());
+        if waiting.count() >= PER_PATH {
+            let busy = StartFailure::new(Code::DeviceBusy);
+            return self.refuse(Request::Local(request), busy);
         }
-        self.table.wait(
-            path,
-            (target, request),
-            (Instant::now() + super::CAPACITY_WAIT).into_std(),
-        );
+        self.wait_for(path, target, Request::Local(request));
         self.open.hooks.reached(Point::Waiting);
     }
 
@@ -112,12 +123,26 @@ impl Process {
         // Order::Attach has issued one lease, also if the pin or admission
         // fails. Bind its return to this exact opening.
         let lease = super::Lease::new(instance.key.clone(), self.returns.clone());
+        let request = match request {
+            Request::Local(request) => request,
+            Request::Peer(peer) => {
+                instance.resume(peer, instance.worker.port.attach(lease));
+                return Ok(());
+            }
+            #[cfg(test)]
+            Request::Hold(tx) => {
+                let _ = tx.send(instance.worker.port.attach(lease));
+                return Ok(());
+            }
+        };
         if instance.context.repo != request.repo || instance.context.instance != request.instance {
-            self.refuse(request, StartFailure::new(Code::PinMismatch));
+            let failure = StartFailure::new(Code::PinMismatch);
+            self.refuse(Request::Local(request), failure);
             return Ok(());
         }
         let Some(reservation) = self.pools.admission.reserve_for(instance.worker.whole_text) else {
-            self.refuse(request, StartFailure::new(Code::DeviceBusy));
+            let failure = StartFailure::new(Code::DeviceBusy);
+            self.refuse(Request::Local(request), failure);
             return Ok(());
         };
         let mut challenge = [0; 32];

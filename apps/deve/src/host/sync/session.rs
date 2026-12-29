@@ -1,25 +1,22 @@
-//! One Open, two independent flows. A borrowed future owns the entire
-//! connection so dropping it also drops partial input and pending replies.
+//! One Open, two independent flows, over a connection that can outlive it.
+//! Dropping the future drops the connection, with partial input and pending
+//! replies.
 pub(super) mod io;
-use self::io::Port;
+use self::io::{Port, Settled};
+use super::parking::can_park;
+use super::peer::{Lanes, Peer, Rested, Wire};
 use super::places::{Follower, Ticket};
 use super::{intake::Intake, scratch::Witness};
 use crate::host::engine::Queue;
-use deve_core::sync::{Error, Frozen, Offers, Receiver, Scratch, Source, want};
+use deve_core::sync::{Error, Follow, Frozen, Offers, Receiver, Scratch, Source, want};
 use deve_ledger::{
     State,
-    store::{PeerFrame, Pending, Reader},
+    store::{DeliveryPosition, PeerFrame, Pending, Reader},
 };
 use deve_model::wire::{Bytes, Digest, sync::*};
-use deve_protocol::{
-    server::Admission,
-    sync::{Assembly, Socket},
-};
+use deve_protocol::{server::Admission, sync::Assembly};
 use std::{cell::Cell, future::poll_fn, sync::Arc, task::Poll};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    sync::watch,
-};
+use tokio::sync::watch;
 
 type Result<T> = std::result::Result<T, Abort>;
 
@@ -27,6 +24,17 @@ enum Exit {
     Local,
     Peer(Result<()>),
     Displaced,
+    /// Both ends have everything.
+    Rest,
+}
+
+async fn first<T>(a: impl Future<Output = T>, b: impl Future<Output = T>) -> T {
+    let (mut a, mut b) = (std::pin::pin!(a), std::pin::pin!(b));
+    poll_fn(|cx| match a.as_mut().poll(cx) {
+        Poll::Pending => b.as_mut().poll(cx),
+        done => done,
+    })
+    .await
 }
 
 pub(super) struct Binding(pub(super) Digest);
@@ -63,23 +71,16 @@ impl Retry {
         std::time::Duration::from_secs(1 << n)
     }
 }
-type Report = Box<dyn Fn(bool, &Progress)>;
 
+/// What one peer takes of an open store and of the process while it is served.
 pub(super) struct Session {
     pub comparison: super::comparison::Comparison,
-    pub retry: std::rc::Rc<Retry>,
-    pub binding: Binding,
-    #[cfg(test)]
-    pub handoff: Box<dyn Fn(&Push) -> bool>,
-    #[cfg(test)]
-    pub ignore: Box<dyn Fn(&Push) -> bool>,
     #[cfg(test)]
     pub after_empty: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     pub before_slice: Option<Arc<dyn Fn() + Send + Sync>>,
-    pub local: EndPoint,
     pub queue: Queue,
-    pub tip: watch::Receiver<u64>,
+    pub tip: watch::Receiver<DeliveryPosition>,
     pub opening: watch::Receiver<crate::host::engine::Opening>,
     pub reader: Reader,
     #[cfg(test)]
@@ -89,7 +90,8 @@ pub(super) struct Session {
     pub admission: Admission,
     pub caps: Pending,
     pub slots: usize,
-    pub report: Report,
+    /// How long nothing happens before the peer is put away.
+    pub quiet: std::time::Duration,
     // The place outlives the reader, scratch pool and codec reservation.
     pub follower: Arc<Follower>,
 }
@@ -101,10 +103,10 @@ impl Drop for Session {
     }
 }
 
-async fn subscribed<T>(
-    tip: &watch::Receiver<u64>,
+async fn subscribed<P, T>(
+    tip: &watch::Receiver<P>,
     capture: impl Future<Output = Result<T>>,
-) -> Result<(watch::Receiver<u64>, T)> {
+) -> Result<(watch::Receiver<P>, T)> {
     let mut subscription = tip.clone();
     subscription.borrow_and_update();
     let cut = capture.await?;
@@ -145,27 +147,10 @@ impl Session {
             _ => Abort::Reset,
         }
     }
-    #[cfg(test)]
-    pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(self, stream: S) -> Result<()> {
-        let last_read = Cell::new(tokio::time::Instant::now());
-        let socket = io::within(
-            5,
-            Socket::upgrade(
-                io::Watched(stream, &last_read),
-                self.local == EndPoint::Acceptor,
-                "ws://localhost/sync",
-            ),
-        )
-        .await?
-        .map_err(|_| Abort::Reset)?;
-        self.connected(socket, &last_read).await
-    }
-    pub(super) async fn connected<S: AsyncRead + AsyncWrite + Unpin>(
-        self,
-        mut socket: Socket<S>,
-        last_read: &Cell<tokio::time::Instant>,
-    ) -> Result<()> {
-        let attempt = &self.follower.attempt;
+    /// Serve the peer until the connection ends or, as `Some`, until nothing
+    /// is left to exchange and it can be put away.
+    pub async fn run(self, mut peer: Box<Peer>) -> Result<Option<Box<Peer>>> {
+        let attempt = self.follower.attempt.clone();
         let mut changes = attempt.changes();
         let mut withdrawn = std::pin::pin!(async {
             if let Some(watch) = changes.as_mut() {
@@ -182,22 +167,14 @@ impl Session {
             }
             std::future::pending::<Result<Exit>>().await
         });
-        let remote = match self.local {
-            EndPoint::Dialler => EndPoint::Acceptor,
-            EndPoint::Acceptor => EndPoint::Dialler,
-        };
-        let ports =
-            [self.local.clone(), remote].map(|e| Port::new(self.binding.0, e, self.queue.repo));
+        let rested = peer.rested.take();
         let result = {
+            let Peer { wire, lanes, .. } = &mut *peer;
+            let lanes = &*lanes;
             let mut opening = self.opening.clone();
             let mut stopped = std::pin::pin!(opening.wait_for(|v| v.is_err()));
-            let mut io = std::pin::pin!(io::pump(
-                &mut socket,
-                last_read,
-                &ports,
-                self.exchange(&ports),
-                &self
-            ));
+            let work = self.exchange(lanes, rested);
+            let mut io = std::pin::pin!(io::pump(wire, lanes, work, &self));
             poll_fn(|cx| {
                 if stopped.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(Err(Abort::Store));
@@ -211,53 +188,65 @@ impl Session {
             .await
         };
         attempt.allowed()?;
+        if matches!(result, Ok(Exit::Rest)) {
+            let settled = peer.lanes.ports[0].settled.take();
+            peer.rested = Some(settled.expect("nothing left to offer").rested);
+            // The place first: somebody may be waiting for it.
+            drop(self);
+            return Ok(Some(peer.put_away().await));
+        }
         if attempt.lease.get().is_some() {
             // With both lanes retired there is no further authenticated use.
             return match result? {
                 Exit::Peer(r) => r,
                 Exit::Displaced => Err(Abort::Busy),
-                Exit::Local => Ok(()),
-            };
+                Exit::Local | Exit::Rest => Ok(()),
+            }
+            .map(|()| None);
         }
-        self.follower.attempt.cancel();
+        attempt.cancel();
         self.pool.cancel();
         let result = match result {
-            Ok(Exit::Peer(answer)) => return answer,
+            Ok(Exit::Peer(answer)) => return answer.map(|()| None),
             Ok(Exit::Displaced) => {
-                // The successor waits for our last reference. Never await writable space.
-                poll_fn(|cx| {
-                    if matches!(socket.poll_flush(cx), Poll::Ready(Ok(())))
-                        && socket
-                            .start(&Push::Abort(self.binding.0, Abort::Busy))
-                            .is_ok()
-                    {
-                        let _ = socket.poll_flush(cx);
-                    }
-                    Poll::Ready(())
-                })
-                .await;
+                // The successor waits for our last reference.
+                peer.wire.leave(Abort::Busy).await;
                 return Err(Abort::Busy);
             }
-            Ok(Exit::Local) => Ok(()),
+            Ok(Exit::Local | Exit::Rest) => Ok(()),
             Err(reason) => Err(reason),
         };
-        let terminal = match &result {
-            Err(Abort::Reset | Abort::Store) => return result,
-            Err(reason) => Push::Abort(self.binding.0, reason.clone()),
-            Ok(()) => Push::Stop(self.binding.0),
-        };
-        let _ = io::within(5, async {
-            poll_fn(|cx| socket.poll_flush(cx)).await?;
-            socket.start(&terminal)?;
-            poll_fn(|cx| socket.poll_flush(cx)).await
-        })
-        .await;
-        result
+        if !matches!(result, Err(Abort::Reset | Abort::Store)) {
+            peer.wire.finish(&result).await;
+        }
+        result.map(|()| None)
     }
-    async fn exchange(&self, [tx, rx]: &[Port; 2]) -> Result<()> {
+
+    async fn exchange(&self, lanes: &Lanes, rested: Option<Rested>) -> Result<()> {
+        let [tx, rx] = &lanes.ports;
         let mut supported = Bytes(vec![0; 8192]);
         for &v in self.reader.supported_versions() {
             supported.0[v as usize / 8] |= 1 << (v % 8)
+        }
+        if let Some(Rested { at, versions }) = rested {
+            for port in [tx, rx] {
+                port.release(self).await?
+            }
+            let follow = Follow::from(
+                self.reader.clone(),
+                self.pool.clone(),
+                at,
+                self.slots,
+                WINDOW,
+            );
+            // This checks the position, before the peer's next word counts.
+            let mut tip = self.tip.clone();
+            let next = self.batch(follow, &versions, &mut tip).await?;
+            return first(
+                self.following(lanes, next, versions, tip),
+                self.units(lanes, None, supported),
+            )
+            .await;
         }
         tx.send(
             Body::Hello {
@@ -294,26 +283,22 @@ impl Session {
         }
         tx.send(cut.cut(), None).await?;
         let (m, peer) = rx.recv().await?;
-        let incoming = Progress::default();
-        (self.report)(false, &incoming);
-        let mut sending = std::pin::pin!(self.source(tx, cut.clone(), peer.clone(), versions, tip));
-        let mut receiving = std::pin::pin!(self.receive(rx, cut, peer, m, supported, incoming));
-        poll_fn(|cx| {
-            if let Poll::Ready(r) = sending.as_mut().poll(cx) {
-                return Poll::Ready(r);
-            }
-            receiving.as_mut().poll(cx)
-        })
+        (lanes.report)(false, &rx.progress.borrow());
+        first(
+            self.source(lanes, cut.clone(), peer.clone(), Arc::new(versions), tip),
+            self.receive(lanes, cut, peer, m, supported),
+        )
         .await
     }
     async fn source(
         &self,
-        port: &Port,
+        lanes: &Lanes,
         cut: Arc<Frozen>,
         peer: Body,
-        versions: Bytes,
-        mut tip: watch::Receiver<u64>,
+        versions: Arc<Bytes>,
+        mut tip: watch::Receiver<DeliveryPosition>,
     ) -> Result<()> {
+        let port = &lanes.ports[0];
         let diff = if matches!(
             cut.cut(),
             Body::Cut {
@@ -351,45 +336,72 @@ impl Session {
         let plan = self
             .compare(move || source.plan(&hint, &supported, width, WINDOW))
             .await?;
-        let mut progress = Progress::default();
-        let mut follow = self.offer(port, plan, &mut progress).await?;
-        loop {
-            tip.borrow_and_update();
-            let supported = versions.clone();
-            let batch;
+        let follow = self.offer(lanes, plan).await?;
+        let next = self.batch(follow, &versions, &mut tip).await?;
+        self.following(lanes, next, versions, tip).await
+    }
+
+    /// The rows after the position, if there are any. The tip is looked at
+    /// first, so a commit from here on is seen as a change of it.
+    async fn batch(
+        &self,
+        follow: Follow,
+        versions: &Arc<Bytes>,
+        tip: &mut watch::Receiver<DeliveryPosition>,
+    ) -> Result<(Follow, Option<Offers>)> {
+        tip.borrow_and_update();
+        let supported = versions.clone();
+        #[cfg(test)]
+        let after_empty = self.after_empty.clone();
+        self.compare(move || {
+            let b = follow.batch(&supported)?;
             #[cfg(test)]
-            let after_empty = self.after_empty.clone();
-            (follow, batch) = self
-                .compare(move || {
-                    let b = follow.batch(&supported)?;
-                    #[cfg(test)]
-                    if b.is_none()
-                        && let Some(stop) = after_empty
-                    {
-                        stop();
+            if b.is_none()
+                && let Some(stop) = after_empty
+            {
+                stop();
+            }
+            Ok((follow, b))
+        })
+        .await
+    }
+
+    async fn following(
+        &self,
+        lanes: &Lanes,
+        mut next: (Follow, Option<Offers>),
+        versions: Arc<Bytes>,
+        mut tip: watch::Receiver<DeliveryPosition>,
+    ) -> Result<()> {
+        let port = &lanes.ports[0];
+        loop {
+            let follow = match next {
+                (_, Some(plan)) => self.offer(lanes, plan).await?,
+                (follow, None) => {
+                    // A commit during batch invalidates this empty observation.
+                    if !tip.has_changed().map_err(|_| Abort::Reset)? {
+                        port.settled.replace(Some(Settled {
+                            tip: tip.clone(),
+                            rested: Rested {
+                                at: follow.position(),
+                                versions: versions.clone(),
+                            },
+                        }));
+                        tip.changed().await.map_err(|_| Abort::Reset)?;
+                        port.settled.take();
                     }
-                    Ok((follow, b))
-                })
-                .await?;
-            if let Some(plan) = batch {
-                follow = self.offer(port, plan, &mut progress).await?;
-                continue;
-            }
-            // A commit during batch invalidates this empty observation.
-            if tip.has_changed().map_err(|_| Abort::Reset)? {
-                continue;
-            }
-            port.park(Some(tip.clone()));
-            tip.changed().await.map_err(|_| Abort::Reset)?;
-            port.park(None);
+                    follow
+                }
+            };
+            next = self.batch(follow, &versions, &mut tip).await?;
         }
     }
-    async fn offer(
-        &self,
-        port: &Port,
-        mut plan: Offers,
-        progress: &mut Progress,
-    ) -> Result<deve_core::sync::Follow> {
+    async fn offer(&self, lanes: &Lanes, mut plan: Offers) -> Result<Follow> {
+        let port = &lanes.ports[0];
+        let waiting = |waiting| {
+            port.progress.borrow_mut().waiting = waiting;
+            (lanes.report)(true, &port.progress.borrow());
+        };
         let declaration = plan.declaration().map_err(|e| self.failure(e))?;
         let Body::Plan {
             pages,
@@ -400,17 +412,15 @@ impl Session {
         else {
             return Err(Abort::Protocol);
         };
-        progress.skipped = Some(skipped_versions.clone());
+        port.progress.borrow_mut().skipped = Some(skipped_versions.clone());
         port.send(declaration, None).await?;
         for _ in 0..pages {
             if bytes > PART as u64 {
                 let mut ready = port.recv().await?.1;
                 if matches!(ready, Body::Queued { .. }) {
-                    progress.waiting = true;
-                    (self.report)(true, progress);
+                    waiting(true);
                     ready = port.wait().await.1;
-                    progress.waiting = false;
-                    (self.report)(true, progress);
+                    waiting(false);
                 }
                 if !matches!(ready, Body::Ready { .. }) {
                     return Err(Abort::Protocol);
@@ -451,7 +461,7 @@ impl Session {
                 port.send(part, None).await?;
             }
             if matches!(port.wait().await.1, Body::Deferred { .. }) {
-                progress.gap = true
+                port.progress.borrow_mut().gap = true
             }
         }
         let (end, follow) = self
@@ -459,37 +469,31 @@ impl Session {
             .await?;
         port.send(end, None).await?;
         port.release(self).await?;
-        let position = match port.recv().await?.1 {
+        let (position, states, head_gap) = match port.recv().await?.1 {
             Body::Done {
                 position,
                 states,
                 head_gap,
-            } => {
-                progress.states = states.0[0];
-                progress.head_gap = head_gap;
-                position
-            }
-            Body::Incomplete { position } => {
-                progress.states = 0;
-                progress.head_gap = None;
-                position
-            }
+            } => (position, states.0[0], head_gap),
+            Body::Incomplete { position } => (position, 0, None),
             _ => return Err(Abort::Protocol),
         };
+        let mut progress = port.progress.borrow_mut();
+        (progress.states, progress.head_gap) = (states, head_gap);
         progress.finish(position);
-        (self.report)(true, progress);
+        (lanes.report)(true, &progress);
         Ok(follow)
     }
 
     async fn receive(
         &self,
-        port: &Port,
+        lanes: &Lanes,
         cut: Arc<Frozen>,
         peer: Body,
         m: u64,
         supported: Bytes,
-        mut progress: Progress,
     ) -> Result<()> {
+        let port = &lanes.ports[1];
         let (mut receiver, diff) = self.compare(move || Receiver::start(cut, &peer)).await?;
         if let Some(diff) = diff {
             port.send(diff, Some(m)).await?
@@ -518,7 +522,22 @@ impl Session {
                 port.send(answer, Some(m)).await?
             }
         }
-        let mut initial = Some(receiver);
+        self.units(lanes, Some(receiver), supported).await
+    }
+
+    /// The first unit after a comparison follows at once. Any other comes when
+    /// the peer has something new.
+    async fn units(
+        &self,
+        lanes: &Lanes,
+        mut initial: Option<Receiver>,
+        supported: Bytes,
+    ) -> Result<()> {
+        let port = &lanes.ports[1];
+        let waiting = |waiting| {
+            port.progress.borrow_mut().waiting = waiting;
+            (lanes.report)(false, &port.progress.borrow());
+        };
         loop {
             let (
                 plan,
@@ -551,11 +570,9 @@ impl Session {
                 if bytes > PART as u64 {
                     if ticket.queued() {
                         port.send(Body::Queued { index }, Some(plan)).await?;
-                        progress.waiting = true;
-                        (self.report)(false, &progress);
+                        waiting(true);
                         ticket.ready().await;
-                        progress.waiting = false;
-                        (self.report)(false, &progress);
+                        waiting(false);
                     }
                     port.send(Body::Ready { index }, Some(plan)).await?
                 }
@@ -563,7 +580,7 @@ impl Session {
                 let (mask, seen) = self.page(port, m, page, ticket).await?;
                 states |= seen;
                 let receipt = if mask.0.iter().any(|&b| b != 0) {
-                    progress.gap = true;
+                    port.progress.borrow_mut().gap = true;
                     Body::Deferred { page: index, mask }
                 } else {
                     Body::Recorded { page: index }
@@ -579,10 +596,7 @@ impl Session {
             } else {
                 None
             };
-            progress.skipped = Some(skipped_versions);
-            progress.states = states;
-            progress.head_gap = head_gap;
-            let reply = if progress.gap {
+            let reply = if port.progress.borrow().gap {
                 Body::Incomplete {
                     position: position.clone(),
                 }
@@ -594,8 +608,11 @@ impl Session {
                 }
             };
             port.send(reply, Some(end)).await?;
+            let mut progress = port.progress.borrow_mut();
+            progress.skipped = Some(skipped_versions);
+            (progress.states, progress.head_gap) = (states, head_gap);
             progress.finish(position);
-            (self.report)(false, &progress);
+            (lanes.report)(false, &progress);
         }
     }
 

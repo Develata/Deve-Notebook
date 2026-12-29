@@ -13,7 +13,7 @@ fn signed(op: deve_model::Op) -> (OpId, Vec<u8>) {
         deve_ledger::encode_frame(&body, &deve_ledger::sign_op(&support::seed("R"), &body)),
     )
 }
-fn grant(key: SignerKey, n: u64, end: u64) -> (OpId, Vec<u8>) {
+pub(in crate::host) fn grant(key: SignerKey, n: u64, end: u64) -> (OpId, Vec<u8>) {
     let mut op = support::World::build().get("g1").op.clone();
     op.intent = IntentId::from_u64(n);
     let Payload::Grant(g) = &mut op.payload else {
@@ -23,7 +23,7 @@ fn grant(key: SignerKey, n: u64, end: u64) -> (OpId, Vec<u8>) {
     g.lease_term = end;
     signed(op)
 }
-fn revoke(id: OpId, past: OpId) -> (OpId, Vec<u8>) {
+pub(in crate::host) fn revoke(id: OpId, past: OpId) -> (OpId, Vec<u8>) {
     let mut op = support::World::build().get("rv1").op.clone();
     op.parents = [past].into();
     let Payload::Revocation(r) = &mut op.payload else {
@@ -92,8 +92,7 @@ async fn exchange(
     let ka = device(a);
     let kb = device(b);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut first = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-        a.worker.queue.clone(),
+    let mut first = std::pin::pin!(a.connect(
         x,
         Contact {
             trace,
@@ -101,13 +100,11 @@ async fn exchange(
             expected: Some(pin),
             channel: local
         },
-        a.retry.clone(),
         move |out, p| {
             let _ = tx.send((out, p.clone()));
         }
     ));
-    let mut second = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-        b.worker.queue.clone(),
+    let mut second = std::pin::pin!(b.connect(
         y,
         Contact {
             trace,
@@ -115,7 +112,6 @@ async fn exchange(
             expected: None,
             channel: remote
         },
-        b.retry.clone(),
         |_, _| {}
     ));
     let mut messages = 0;
@@ -552,8 +548,7 @@ fn root_deadline_and_idle_loss() {
                 };
                 let done = Rc::new(std::cell::Cell::new(0u8));
                 let status = done.clone();
-                let mut dial = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                    a.worker.queue.clone(),
+                let mut dial = std::pin::pin!(a.connect(
                     x,
                     Contact {
                         key: &ka,
@@ -561,13 +556,11 @@ fn root_deadline_and_idle_loss() {
                         channel: Channel::Direct([1; 32]),
                         trace: &|_, _| true
                     },
-                    a.retry.clone(),
                     move |out, p| if p.covered.is_some() {
                         status.set(status.get() | 1 << u8::from(out))
                     }
                 ));
-                let mut listen = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                    b.worker.queue.clone(),
+                let mut listen = std::pin::pin!(b.connect(
                     y,
                     Contact {
                         key: &kb,
@@ -575,7 +568,6 @@ fn root_deadline_and_idle_loss() {
                         channel: Channel::Direct([1; 32]),
                         trace: &stop
                     },
-                    b.retry.clone(),
                     |_, _| {}
                 ));
                 let mut polls = 0;
@@ -616,8 +608,7 @@ fn proof_timeout() {
         let k = device(&h);
         let [x, _other] = Link::pair();
         tokio::time::pause();
-        let mut proof = std::pin::pin!(h.worker.sync.as_ref().unwrap().connect(
-            h.worker.queue.clone(),
+        let mut proof = std::pin::pin!(h.connect(
             x,
             Contact {
                 key: &k,
@@ -625,7 +616,6 @@ fn proof_timeout() {
                 channel: Channel::Direct([0; 32]),
                 trace: &|_, _| true
             },
-            h.retry.clone(),
             |_, _| {}
         ));
         poll_fn(|cx| {
@@ -677,8 +667,7 @@ fn kill_root_batch() {
             b.append(revoke(id, id).1).await;
             armed.store(true, Ordering::Release);
             let [x, y] = Link::pair();
-            let mut first = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                a.worker.queue.clone(),
+            let mut first = std::pin::pin!(a.connect(
                 x,
                 Contact {
                     key: &ka,
@@ -686,11 +675,9 @@ fn kill_root_batch() {
                     channel: Channel::Direct([1; 32]),
                     trace: &|_, _| true
                 },
-                a.retry.clone(),
                 |_, _| {}
             ));
-            let mut second = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                b.worker.queue.clone(),
+            let mut second = std::pin::pin!(b.connect(
                 y,
                 Contact {
                     key: &kb,
@@ -698,7 +685,6 @@ fn kill_root_batch() {
                     channel: Channel::Direct([1; 32]),
                     trace: &|_, _| true
                 },
-                b.retry.clone(),
                 |_, _| {}
             ));
             poll_fn(|cx| {
@@ -1070,8 +1056,7 @@ fn both_ends_see_busy_before_hello() {
                 .map(|n| exhausted.session(EndPoint::Dialler, n))
                 .collect();
             let [x, y] = Link::pair();
-            let mut left = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                a.worker.queue.clone(),
+            let mut left = std::pin::pin!(a.connect(
                 x,
                 Contact {
                     trace: &|_, _| true,
@@ -1079,11 +1064,9 @@ fn both_ends_see_busy_before_hello() {
                     expected: Some(kb.public_key()),
                     channel: Channel::Direct([1; 32])
                 },
-                a.retry.clone(),
                 |_, _| panic!()
             ));
-            let mut right = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                b.worker.queue.clone(),
+            let mut right = std::pin::pin!(b.connect(
                 y,
                 Contact {
                     trace: &|_, _| true,
@@ -1091,7 +1074,6 @@ fn both_ends_see_busy_before_hello() {
                     expected: None,
                     channel: Channel::Direct([1; 32])
                 },
-                b.retry.clone(),
                 |_, _| panic!()
             ));
             let mut ends = [None, None];

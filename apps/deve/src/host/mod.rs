@@ -21,10 +21,10 @@ mod table;
 pub mod sync {
     mod comparison;
     #[cfg(all(test, feature = "testkit"))]
-    mod harness;
+    pub(super) mod harness;
     mod intake;
-    #[cfg(test)]
-    mod parking;
+    pub(super) mod parking;
+    pub(super) mod peer;
     mod places;
     pub(super) mod resources;
     pub mod scratch;
@@ -116,6 +116,8 @@ pub struct Config {
     pub spawned: bool,
     /// Time after the last lease. Capacity pressure can end it earlier.
     pub grace: Duration,
+    /// Time after which a device that has everything keeps no store open.
+    pub quiet: Duration,
     /// Continuous time with no instances or connections.
     pub idle: Duration,
     /// Shared deadline for flushing replies and closing transports.
@@ -149,6 +151,7 @@ impl Config {
             memory: None,
             spawned: false,
             grace: Duration::from_secs(5),
+            quiet: Duration::from_secs(10),
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
         }
