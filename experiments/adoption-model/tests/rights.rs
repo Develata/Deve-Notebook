@@ -50,6 +50,54 @@ fn take(t: &mut Trace, who: Actor, source: Branch) -> Result<Set, Reject> {
 }
 
 #[test]
+fn a_proposal_delete_of_main_text_is_not_a_hand_correction() {
+    let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+    append(&mut t, P, MAIN, insert(0, "x"));
+    let deletion = append(&mut t, AGENT, B, delete(0, 1));
+    take(&mut t, R, B).unwrap();
+    let key = t.h.op(deletion).key();
+    let u = append(&mut t, D, MAIN, Kind::Undo { key });
+    assert_eq!(t.h.needs(u), ANY);
+    assert_eq!(reading(&t, t.h.all()), "x");
+}
+
+#[test]
+fn same_proposal_can_take_back_an_adopted_refusal() {
+    let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+    let x = append(&mut t, AGENT, B, insert(0, "x"));
+    let piece = Piece { op: x, k: 0 };
+    let status = |t: &Trace| t.review(Design::C1Ranges).status(piece, t.h.all());
+    let d = append(&mut t, P, B, decline_x(x));
+    take(&mut t, P, B).unwrap();
+    let rv = append(&mut t, A2, B, cancel(d));
+    needs(&t, "cancel on source", Set::one(rv), &[(B, ANY)]);
+    let live = |branch| {
+        t.review(Design::C1Ranges)
+            .live_declines(piece, t.h.view(t.h.all(), branch))
+    };
+    assert_eq!(live(MAIN), Set::one(d));
+    assert_eq!(live(B), Set::EMPTY);
+    assert_eq!(status(&t), Status::Declined(vec![P]));
+    assert_eq!(reading(&t, t.h.all()), "");
+
+    // Take must renew the refusal. R cannot sign that extra Decline.
+    let mut kept = t.clone();
+    assert_eq!(take(&mut kept, R, B), Err(Reject::Unauthorized));
+    take(&mut kept, Q, B).unwrap();
+    assert_eq!(status(&kept), Status::Declined(vec![Q]));
+    assert_eq!(reading(&kept, kept.h.all()), "");
+
+    // Merge needs only the receipt since rv already cancels d on B.
+    let known = t.h.all();
+    let second = merge_in_full(&mut t, Design::C1Ranges, R, known, B).unwrap();
+    assert_eq!(second, t.h.receipts(second));
+    assert_eq!(t.h.len(), 5);
+    needs(&t, "same source", second, &[(MAIN, ADOPT)]);
+    assert_eq!(status(&t), Status::Adopted);
+    assert_eq!(reading(&t, t.h.all()), "x");
+}
+
+#[test]
 fn receipts_count_foreign_controls_even_without_foreign_undo_covers() {
     // A decline on B is already on MAIN. A second proposal cancels it.
     // Or an Undo on MAIN covers just B's insert and B cancels that Undo.
