@@ -74,10 +74,12 @@ pub(super) struct Open {
 }
 
 impl Open {
-    pub async fn start(self) -> Result<Instance, RunError> {
+    pub async fn start(
+        self,
+        pools: std::rc::Rc<super::sync::resources::Pools>,
+    ) -> Result<Instance, RunError> {
         let (tx, rx) = oneshot::channel();
-        let config = self.config.clone();
-        let owner = Arc::from(config.store.as_path());
+        let owner = Arc::from(self.config.store.as_path());
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || {
@@ -104,7 +106,7 @@ impl Open {
         let (ready, context, log) = rx.await.expect("engine startup")?;
         Ok(Instance {
             context,
-            worker: ready(&config, thread),
+            worker: ready(pools, thread),
             trimming: None,
             log,
         })

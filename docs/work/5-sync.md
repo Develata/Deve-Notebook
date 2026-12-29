@@ -756,7 +756,7 @@ time. If all six are working there is no spare place. The displaced
 peer sees Stop if possible and backs off before comparing again.
 There is no fairness promise for an excluded connection.
 
-Each **receiver** runs one FIFO for plans above 64 KiB. Give each
+Each **receiving process** runs one FIFO across its repositories for plans above 64 KiB. Give each
 connection attempt at most one ticket, held or waiting. At the tip,
 during comparison and between units it has none. Release the page
 after its last owner, including the writer, before waiting for further

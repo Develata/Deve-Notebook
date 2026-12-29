@@ -7,10 +7,7 @@ use super::{
     log::{Event, Log},
 };
 use deve_local::key_file::uid;
-use deve_protocol::{
-    limits::HostLimits,
-    server::{self, Admission},
-};
+use deve_protocol::{limits::HostLimits, server};
 use std::{
     future::{pending, poll_fn},
     io,
@@ -31,7 +28,7 @@ pub(super) struct Process {
     pub budgets: std::sync::Arc<super::size::Budgets>,
     pub process_log: Log,
     pub device: crate::device::DeviceKey,
-    pub admission: Admission,
+    pub pools: std::rc::Rc<super::sync::resources::Pools>,
     pub peer_uid: fn(&UnixStream) -> io::Result<u32>,
     pub challenge: fn(&mut [u8; 32]) -> io::Result<()>,
     pub stop: oneshot::Receiver<()>,
@@ -163,8 +160,10 @@ impl Process {
                             continue;
                         }
                     }
-                    let Some(reservation) =
-                        self.admission.reserve_for(self.instance.worker.whole_text)
+                    let Some(reservation) = self
+                        .pools
+                        .admission
+                        .reserve_for(self.instance.worker.whole_text)
                     else {
                         reject(stream, self.config.limits.clone(), &*queue.hooks).await;
                         continue;

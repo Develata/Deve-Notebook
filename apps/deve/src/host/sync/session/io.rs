@@ -121,10 +121,10 @@ impl Port {
             })
             .await
     }
-    pub fn assemble(&self, permit: &Reservation) -> Result<Assembly> {
+    pub fn assemble(&self, admission: &Admission) -> Result<Assembly> {
         Assembly::new(
             self.lane.borrow().as_ref().ok_or(Abort::Protocol)?,
-            permit,
+            admission,
             0,
         )
     }

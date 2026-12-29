@@ -1,6 +1,6 @@
 //! A ticket stays charged through the last writer reference. Waiting is
 //! cancellation-safe: dropping the ticket removes it from the same FIFO.
-use super::super::engine::turns::Attempt;
+use super::super::{engine::turns::Attempt, instance::Owner};
 use std::{
     collections::VecDeque,
     future::poll_fn,
@@ -10,7 +10,7 @@ use std::{
 use tokio::sync::watch;
 
 #[derive(Clone)]
-pub(super) struct Places(Arc<Mutex<State>>);
+pub(super) struct Places(Arc<Mutex<State>>, Owner);
 struct State {
     limit: usize,
     next: u64,
@@ -19,6 +19,7 @@ struct State {
     queue: VecDeque<Request>,
 }
 struct Entry {
+    owner: Owner,
     id: u64,
     proof: bool,
     connection: Option<(deve_model::SignerKey, bool, u64)>,
@@ -59,13 +60,19 @@ pub(super) struct Ticket {
 
 impl Places {
     pub fn new(limit: usize) -> Self {
-        Self(Arc::new(Mutex::new(State {
-            limit,
-            next: 0,
-            followers: Vec::new(),
-            available: 2,
-            queue: VecDeque::new(),
-        })))
+        Self(
+            Arc::new(Mutex::new(State {
+                limit,
+                next: 0,
+                followers: Vec::new(),
+                available: 2,
+                queue: VecDeque::new(),
+            })),
+            Owner::default(),
+        )
+    }
+    pub fn for_instance(&self, owner: Owner) -> Self {
+        Self(self.0.clone(), owner)
     }
     #[cfg(test)]
     pub fn enter(&self) -> Option<Arc<Follower>> {
@@ -118,10 +125,9 @@ impl Places {
                 return None;
             }
         } else if let Some((peer, preferred, start)) = connection
-            && let Some(i) = state
-                .followers
-                .iter()
-                .position(|e| matches!(e.connection, Some((key,..)) if key == peer))
+            && let Some(i) = state.followers.iter().position(|e| {
+                e.owner == self.1 && matches!(e.connection, Some((key,..)) if key == peer)
+            })
         {
             let e = &state.followers[i];
             let (_, winner, first) = e.connection?;
@@ -167,6 +173,7 @@ impl Places {
         });
         let attempt = Arc::new(Attempt::default());
         state.followers.push(Entry {
+            owner: self.1.clone(),
             proof,
             connection,
             predecessor,
@@ -315,6 +322,39 @@ impl Drop for Ticket {
             .ticket = false;
         state.grant();
     }
+}
+#[test]
+fn same_peer_in_two_repositories_shares_capacity_only() {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let a = Places::new(2);
+            let b = a.for_instance(Owner::default());
+            let peer = deve_model::SignerKey([1; 32]);
+            let proofs = [
+                a.proof().unwrap(),
+                b.proof().unwrap(),
+                a.proof().unwrap(),
+                b.proof().unwrap(),
+            ];
+            assert!(a.proof().is_none() && b.proof().is_none());
+            let x = a.replace(&proofs[0], peer, false).await.unwrap();
+            // A wrong retirement would wait forever on x.
+            let mut claim = std::pin::pin!(b.replace(&proofs[1], peer, false));
+            let y = poll_fn(|cx| match claim.as_mut().poll(cx) {
+                Poll::Ready(result) => Poll::Ready(result.unwrap()),
+                Poll::Pending => panic!("unrelated peer displaced"),
+            })
+            .await;
+            assert!(!x.attempt.cancelled());
+            assert!(a.enter().is_none() && b.enter().is_none());
+            let rights = x.ticket(65537, true).unwrap();
+            let page = y.ticket(65537, false).unwrap();
+            assert!(page.queued());
+            drop(rights);
+            assert!(!page.queued());
+        })
 }
 #[test]
 fn replacement_and_proof_limit() {

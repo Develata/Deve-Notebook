@@ -9827,6 +9827,9 @@ covers = ["A1", "A5", "scratch"]
 state = "required"
 lane = "linux+macos"
 tests = [
+  { binary = "deve", test = "host::sync::places::same_peer_in_two_repositories_shares_capacity_only" },
+  { binary = "deve", test = "host::sync::scratch::sharing::one_floor_per_file_system_even_after_unwind" },
+  { binary = "deve-protocol::sync_wire", test = "charge_copy_and_fixed_clock" },
   { binary = "deve", test = "host::sync::harness::locked_sweep_and_exhaustion" },
   { binary = "deve", test = "host::sync::harness::startup_never_sweeps_a_live_owner" },
   { binary = "deve", test = "host::sync::scratch::tests::interrupted_create" },

@@ -63,6 +63,9 @@ impl Admission {
             }))
         })
     }
+    pub(crate) fn charge(&self, n: u64) -> Option<Charge> {
+        Charge::take(&self.budget, n)
+    }
     /// Payload bytes still available, including the effect of queued writes.
     pub fn available_payload(&self) -> u64 {
         self.budget.payload.load(Relaxed)
@@ -101,11 +104,7 @@ impl Reservation {
         self.0.whole_text
     }
     pub(crate) fn charge(&self, n: u64) -> Option<Charge> {
-        let budget = &self.0.budget;
-        take(&budget.payload, n).then(|| Charge {
-            budget: budget.clone(),
-            n,
-        })
+        Charge::take(&self.0.budget, n)
     }
     pub(super) fn owns(&self, t: &Ticket) -> bool {
         Arc::ptr_eq(&self.0, &t.0.permit)
@@ -115,6 +114,14 @@ impl Reservation {
 pub(crate) struct Charge {
     budget: Arc<Budget>,
     n: u64,
+}
+impl Charge {
+    fn take(budget: &Arc<Budget>, n: u64) -> Option<Self> {
+        take(&budget.payload, n).then(|| Self {
+            budget: budget.clone(),
+            n,
+        })
+    }
 }
 impl Drop for Charge {
     fn drop(&mut self) {

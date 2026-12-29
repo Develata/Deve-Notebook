@@ -3,7 +3,7 @@
 use super::{
     comparison::Comparison,
     places::Places,
-    scratch::Files,
+    scratch::{Files, Mounts},
     session::{Binding, Progress, Retry, Session},
 };
 use crate::host::{Config, engine::Worker};
@@ -11,7 +11,7 @@ use deve_core::sync::MemoryShare;
 use deve_ledger::store::{Pending, Reader, Store};
 use deve_model::wire::sync::{Abort, EndPoint, ITEMS};
 use deve_protocol::server::Admission;
-use std::{io, path::Path, rc::Rc};
+use std::{cell::RefCell, io, path::Path, rc::Rc, sync::Weak};
 
 pub(in crate::host) mod early;
 mod gate;
@@ -32,12 +32,20 @@ pub(in crate::host) struct Resources {
     pub(in crate::host) authority: Option<Arc<Authority>>,
     files: Files,
     reader: Reader,
-    memory: MemoryShare,
-    writer: std::sync::Arc<deve_core::sync::Reservation>,
-    disk: usize,
     pub(super) places: Places,
+    pools: Rc<Pools>,
+    writer: RefCell<Weak<deve_core::sync::Reservation>>,
+}
+
+/// The process owns the only comparison FIFO, work space and page queue.
+/// The per-store handles below have no way to discover another store.
+pub(in crate::host) struct Pools {
+    pub(in crate::host) admission: Admission,
+    memory: MemoryShare,
+    disk: usize,
+    places: Places,
     comparison: Comparison,
-    admission: Admission,
+    mounts: RefCell<Mounts>,
 }
 impl Prepared {
     #[cfg(test)]
@@ -76,29 +84,51 @@ impl Resources {
         })
     }
 
-    pub(in crate::host) fn attach(prepared: Prepared, cfg: &Config) -> Option<Self> {
+    pub(in crate::host) fn attach(
+        mut prepared: Prepared,
+        pools: Rc<Pools>,
+        owner: crate::host::instance::Owner,
+    ) -> Self {
+        prepared.files.join(&mut pools.mounts.borrow_mut());
+        Self {
+            authority: prepared.authority,
+            files: prepared.files,
+            reader: prepared.reader,
+            places: pools.places.for_instance(owner),
+            pools,
+            writer: Default::default(),
+        }
+    }
+
+    // Only one batch runs on a writer at a time. Hold room until its last
+    // follower and the last slice already sent to that writer are gone.
+    fn writer(&self) -> Result<Arc<deve_core::sync::Reservation>, Abort> {
+        let mut slot = self.writer.borrow_mut();
+        if let Some(charge) = slot.upgrade() {
+            return Ok(charge);
+        }
+        let bytes = ITEMS
+            * (std::mem::size_of::<deve_ledger::store::PeerFrame>()
+                + std::mem::size_of::<Option<deve_ledger::Response>>());
+        let charge = Arc::new(self.pools.memory.reserve(bytes).map_err(|_| Abort::Busy)?);
+        *slot = Arc::downgrade(&charge);
+        Ok(charge)
+    }
+}
+impl Pools {
+    pub(in crate::host) fn new(cfg: &Config, admission: Admission) -> Rc<Self> {
         let allowance = cfg
             .memory
             .map_or(512_000_000, |m| m.bytes.clamp(128_000_000, 4_096_000_000));
         let scale = |n: u64| (n * allowance / 512_000_000) as usize;
         let followers = scale(6);
-        // The writer is serial. Reserve its largest input vector and
-        // outcomes before scratch runs can fill the entire allowance.
-        let memory = MemoryShare::new(scale(4 << 20));
-        let allowance = ITEMS
-            * (std::mem::size_of::<deve_ledger::store::PeerFrame>()
-                + std::mem::size_of::<Option<deve_ledger::Response>>());
-        let writer = std::sync::Arc::new(memory.reserve(allowance).ok()?);
-        Some(Self {
-            authority: prepared.authority,
-            files: prepared.files,
-            reader: prepared.reader,
-            memory,
-            writer,
+        Rc::new(Self {
+            admission,
             disk: scale(384 << 20) / followers,
+            memory: MemoryShare::new(scale(4 << 20)),
             places: Places::new(followers),
             comparison: Comparison::start(followers),
-            admission: Admission::new(cfg.limits.clone()).ok()?,
+            mounts: Default::default(),
         })
     }
 }
@@ -133,7 +163,7 @@ impl Resources {
             #[cfg(test)]
             before_slice: None,
             retry,
-            comparison: self.comparison.clone(),
+            comparison: self.pools.comparison.clone(),
             binding,
             local,
             queue: worker.queue.clone(),
@@ -143,9 +173,12 @@ impl Resources {
             follower,
             #[cfg(test)]
             witness_pool: None,
-            pool: self.memory.follower(self.disk, self.files.clone()),
-            writer: self.writer.clone(),
-            permit: self.admission.reserve().ok_or(Abort::Busy)?,
+            pool: self
+                .pools
+                .memory
+                .follower(self.pools.disk, self.files.clone()),
+            writer: self.writer()?,
+            admission: self.pools.admission.clone(),
             caps: Pending::PEER_LIMITS,
             slots: ITEMS,
             report: Box::new(report),

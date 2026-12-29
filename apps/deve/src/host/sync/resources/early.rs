@@ -157,11 +157,21 @@ impl Resources {
         // The five-second clock bounds the two decisions. After both
         // answers the only wait is for local owners, including a writer
         // already in a transaction. Its release belongs to one successor.
-        let Some(follower) = self
+        let local = if listener {
+            EndPoint::Acceptor
+        } else {
+            EndPoint::Dialler
+        };
+        let session = self
             .places
             .replace(&p.place, peer, (auth.me < peer) != listener)
             .await
-        else {
+            .ok_or(Abort::Busy)
+            .and_then(|follower| {
+                auth.attach(&follower.attempt, peer)?;
+                self.session(worker, Binding(binding), local, retry, report, follower)
+            });
+        if matches!(session, Err(Abort::Busy)) {
             if auth.inspect(|r, t| r.verdict(auth.me, peer, t) == Verdict::Yes) {
                 let _ = p
                     .socket
@@ -174,16 +184,9 @@ impl Resources {
             }
             return Err(Abort::Busy);
         };
-        auth.attach(&follower.attempt, peer)?;
         drop(guard);
         drop(p.place);
-        let local = if listener {
-            EndPoint::Acceptor
-        } else {
-            EndPoint::Dialler
-        };
-        let session = self.session(worker, Binding(binding), local, retry, report, follower)?;
-        session.connected(p.socket, &last).await
+        session?.connected(p.socket, &last).await
     }
 }
 

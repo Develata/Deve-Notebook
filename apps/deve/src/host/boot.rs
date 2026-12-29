@@ -220,7 +220,8 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         #[cfg(feature = "testkit")]
         opening_scope: env.opening_scope,
     };
-    let instance = env.runtime.block_on(open.start())?;
+    let pools = super::sync::resources::Pools::new(&config, admission);
+    let instance = env.runtime.block_on(open.start(pools.clone()))?;
     let log = instance.log.clone();
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
@@ -277,7 +278,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         device,
         process_log,
         config,
-        admission,
+        pools,
         peer_uid: env.peer_uid,
         challenge: {
             #[cfg(feature = "testkit")]

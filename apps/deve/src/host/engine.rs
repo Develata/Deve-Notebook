@@ -8,6 +8,7 @@ use super::{
     read::{self, Reads},
     receipt, settle,
     stream::{Binding, Streams},
+    sync::resources::Pools,
 };
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
@@ -182,7 +183,7 @@ pub(super) type EngineThread = thread::JoinHandle<Result<(), StoreError>>;
 
 /// Only Send values cross the startup channel. Construct the local handles
 /// (including the queue's drain switch) on the I/O thread.
-pub(super) type Ready = Box<dyn FnOnce(&Config, EngineThread) -> Worker + Send>;
+pub(super) type Ready = Box<dyn FnOnce(Rc<Pools>, EngineThread) -> Worker + Send>;
 
 impl Worker {
     /// `session` is the host key's, as `engine` opens it now.
@@ -214,7 +215,9 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || writer.serve())?;
-        Ok(ready(config, thread))
+        let admission = deve_protocol::server::Admission::new(config.limits.clone())
+            .map_err(io::Error::other)?;
+        Ok(ready(Pools::new(config, admission), thread))
     }
 
     pub fn prepare(
@@ -265,11 +268,13 @@ impl Worker {
         let sender = tx.clone();
         let listener = hooks.clone();
         let whole_text = engine.accepts_whole_text();
-        let ready: Ready = Box::new(move |cfg, thread| Worker {
+        let missing = Missing::shared(config.missing, budgets.missing.clone(), owner.clone());
+        let repo = config.repo;
+        let ready: Ready = Box::new(move |pools, thread| Worker {
             whole_text,
-            sync: sync.and_then(|s| super::sync::resources::Resources::attach(s, cfg)),
+            sync: sync.map(|s| super::sync::resources::Resources::attach(s, pools, owner)),
             queue: Queue {
-                repo: cfg.repo,
+                repo,
                 tx,
                 activity: local,
                 draining: Rc::default(),
@@ -292,7 +297,7 @@ impl Worker {
             projection: None,
             pending: Default::default(),
             engine,
-            missing: Missing::shared(config.missing, budgets.missing.clone(), owner),
+            missing,
             reads,
             binding,
             tip,

@@ -12,7 +12,7 @@ use deve_ledger::{
 };
 use deve_model::wire::{Bytes, Digest, sync::*};
 use deve_protocol::{
-    server::Reservation,
+    server::Admission,
     sync::{Assembly, Socket},
 };
 use std::{cell::Cell, future::poll_fn, sync::Arc, task::Poll};
@@ -86,7 +86,7 @@ pub(super) struct Session {
     pub witness_pool: Option<Scratch>,
     pub pool: Scratch,
     pub writer: Arc<deve_core::sync::Reservation>,
-    pub permit: Reservation,
+    pub admission: Admission,
     pub caps: Pending,
     pub slots: usize,
     pub report: Report,
@@ -636,7 +636,7 @@ impl Session {
             .sum::<usize>();
         let mut page_state = Intake::new(slots.len(), selected);
         if size > 0 {
-            let mut assembly = port.assemble(&self.permit)?;
+            let mut assembly = port.assemble(&self.admission)?;
             let start = tokio::time::Instant::now();
             let end = start + std::time::Duration::from_millis(assembly.deadline());
             for _ in 0..size.div_ceil(PART) {

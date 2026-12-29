@@ -465,6 +465,11 @@ fn two_cuts_and_reconnect() {
             let (y, mut right) = b.session(EndPoint::Acceptor, n);
             let pool = x.pool.clone();
             let baseline = pool.usage().0;
+            assert!(baseline > 0, "first follower reserves the writer");
+            let (another, _) = a.session(EndPoint::Dialler, 3);
+            assert_eq!(pool.usage().0, baseline, "one serial writer");
+            drop(another);
+            assert_eq!(pool.usage().0, baseline);
             let [tx, rx] = Link::pair();
             let first = start(x, tx, false);
             let second = start(y, rx, true);
@@ -493,7 +498,7 @@ fn two_cuts_and_reconnect() {
             first.abort();
             assert!(first.await.is_err());
             assert!(second.await.unwrap().is_err());
-            assert_eq!((pool.usage().0, pool.usage().1), (baseline, 0));
+            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
             assert!(deve_core::sync::Frozen::capture(&a.reader, &pool).is_err());
         }
         let w = support::World::build();

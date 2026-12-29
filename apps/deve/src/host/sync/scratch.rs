@@ -4,10 +4,12 @@ use deve_core::sync::{Block, Error, Spill, Tape};
 use deve_ledger::store::Store;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, FileExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 const PREFIX: &str = ".deve-compare-";
@@ -18,18 +20,24 @@ pub struct Files(Arc<Directory>);
 struct Directory {
     path: PathBuf,
     floor: u64,
-    growth: std::sync::Mutex<()>,
+    device: u64,
+    growth: Arc<AtomicU64>,
+}
+pub(super) type Mounts = BTreeMap<u64, Weak<AtomicU64>>;
+struct Growth<'a>(&'a AtomicU64);
+impl Drop for Growth<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
 }
 impl Directory {
-    // Serialize the free-space check with the growth it permits. Other
-    // processes can still consume space, so writes remain fallible.
+    // Claim before checking. Each later writer sees either the completed
+    // growth or an outstanding block. No lock spans a file operation.
     #[allow(unsafe_code)]
-    fn growing(&self, file: &File) -> io::Result<std::sync::MutexGuard<'_, ()>> {
+    fn growing(&self, file: &File) -> io::Result<Growth<'_>> {
         use std::os::fd::AsRawFd;
-        let guard = self
-            .growth
-            .lock()
-            .map_err(|_| io::Error::other("scratch unavailable"))?;
+        let blocks = self.growth.fetch_add(1, Ordering::AcqRel) + 1;
+        let guard = Growth(&self.growth);
         if self.floor != 0 {
             let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
             // SAFETY: the fd is borrowed and success initializes stats.
@@ -44,7 +52,7 @@ impl Directory {
             #[allow(clippy::unnecessary_cast)]
             let free = (stats.f_bavail as u64).saturating_mul(block);
             if free
-                .checked_sub(block.max(4096))
+                .checked_sub(block.max(4096).saturating_mul(blocks))
                 .is_none_or(|n| n < self.floor)
             {
                 return Err(io::ErrorKind::StorageFull.into());
@@ -54,6 +62,15 @@ impl Directory {
     }
 }
 impl Files {
+    pub(super) fn join(&mut self, mounts: &mut Mounts) {
+        let dir = Arc::get_mut(&mut self.0).expect("first attachment");
+        mounts.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(counter) = mounts.get(&dir.device).and_then(Weak::upgrade) {
+            dir.growth = counter;
+        } else {
+            mounts.insert(dir.device, Arc::downgrade(&dir.growth));
+        }
+    }
     /// The caller holds the corresponding open store's exclusive lock.
     /// Report the retained count or reason for disabling sync to the host log.
     pub fn prepare(
@@ -101,6 +118,7 @@ impl Files {
         Ok(Self(Arc::new(Directory {
             path: path.to_owned(),
             floor,
+            device: meta.dev(),
             growth: Default::default(),
         })))
     }
@@ -394,6 +412,33 @@ mod tests {
 #[cfg(test)]
 mod sharing {
     use super::*;
+    #[test]
+    fn one_floor_per_file_system_even_after_unwind() {
+        let root = tempfile::tempdir().unwrap();
+        let mut mounts = Mounts::new();
+        let mut a = Files::sweep(&root.path().join("a")).unwrap();
+        let mut b = Files::sweep(&root.path().join("b")).unwrap();
+        let mut other = Files::sweep(&root.path().join("other")).unwrap();
+        Arc::get_mut(&mut other.0).unwrap().device ^= 1;
+        for files in [&mut a, &mut b, &mut other] {
+            files.join(&mut mounts)
+        }
+        let file = File::open(root.path()).unwrap();
+        let first = a.0.growing(&file).unwrap();
+        assert!(
+            std::panic::catch_unwind(|| {
+                let _second = b.0.growing(&file).unwrap();
+                assert_eq!(b.0.growth.load(Ordering::Acquire), 2);
+                panic!("interrupted write")
+            })
+            .is_err()
+        );
+        assert_eq!(b.0.growth.load(Ordering::Acquire), 1);
+        assert_eq!(other.0.growth.load(Ordering::Acquire), 0);
+        drop(first);
+        assert_eq!(b.0.growth.load(Ordering::Acquire), 0);
+        assert!(b.open().is_ok());
+    }
     #[test]
     fn second_follower_never_sweeps() {
         let root = tempfile::tempdir().unwrap();
