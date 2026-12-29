@@ -55,7 +55,8 @@ pub enum SignError {
 }
 
 /// A device key backed by an owner-only PKCS#8 PEM file.
-pub struct DeviceKey(SigningKey);
+#[derive(Clone)]
+pub struct DeviceKey(std::sync::Arc<SigningKey>);
 
 /// Failure opening or creating a device key file.
 #[derive(Debug, Error)]
@@ -266,5 +267,5 @@ fn read_key(file: &mut File) -> Result<DeviceKey, DeviceKeyError> {
     }
     let pem = std::str::from_utf8(&pem).map_err(|_| DeviceKeyError::InvalidKey)?;
     let key = SigningKey::from_pkcs8_pem(pem).map_err(|_| DeviceKeyError::InvalidKey)?;
-    Ok(DeviceKey(key))
+    Ok(DeviceKey(key.into()))
 }

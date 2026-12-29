@@ -2,13 +2,14 @@
 use super::{
     Config, Point,
     answer::Connection,
-    engine::{Job, Worker},
+    engine::Job,
+    instance::Instance,
     log::{Event, Log},
 };
 use deve_local::key_file::uid;
 use deve_protocol::{
     limits::HostLimits,
-    server::{self, Admission, Context},
+    server::{self, Admission},
 };
 use std::{
     future::{pending, poll_fn},
@@ -24,14 +25,14 @@ use tokio::{
     time::{Instant, sleep, sleep_until, timeout_at},
 };
 
-pub(super) struct Server<'a> {
+pub(super) struct Process {
     pub config: Config,
-    pub context: Context,
+    pub instance: Instance,
+    pub process_log: Log,
+    pub device: crate::device::DeviceKey,
     pub admission: Admission,
     pub peer_uid: fn(&UnixStream) -> io::Result<u32>,
     pub challenge: fn(&mut [u8; 32]) -> io::Result<()>,
-    pub worker: &'a mut Worker,
-    pub log: &'a Log,
     pub stop: oneshot::Receiver<()>,
 }
 
@@ -60,13 +61,17 @@ async fn reject(stream: UnixStream, mut limits: HostLimits, hooks: &dyn super::H
     hooks.reached(Point::Rejected);
 }
 
-impl Server<'_> {
-    pub async fn run(mut self, listener: UnixListener) -> io::Result<()> {
+impl Process {
+    pub async fn run(&mut self, listener: UnixListener) -> io::Result<()> {
+        debug_assert_eq!(
+            self.instance.context.host_key,
+            crate::device::KeyStore::public_key(&self.device)
+        );
         let mut tasks = JoinSet::new();
         let mut next = 0;
         let mut deadline = None;
         let result = loop {
-            let queue = &self.worker.queue;
+            let queue = &self.instance.worker.queue;
             let empty = tasks.is_empty();
             let idle = self.config.spawned && empty && queue.idle();
             if !idle {
@@ -88,8 +93,10 @@ impl Server<'_> {
                 if Pin::new(&mut self.stop).poll(cx).is_ready() {
                     return Poll::Ready(Wake::Stop);
                 }
-                if let Poll::Ready(cause) = Pin::new(&mut self.worker.stopped).poll(cx) {
-                    self.log.event(Event::StoreFailed(cause.unwrap_or("?")));
+                if let Poll::Ready(cause) = Pin::new(&mut self.instance.worker.stopped).poll(cx) {
+                    self.instance
+                        .log
+                        .event(Event::StoreFailed(cause.unwrap_or("?")));
                     return Poll::Ready(Wake::Stop);
                 }
                 if !empty && let Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {
@@ -121,7 +128,8 @@ impl Server<'_> {
                 }
                 Wake::Changed => continue,
                 Wake::Accepted(Err(e)) => {
-                    self.log.event(Event::Accept(e.raw_os_error().unwrap_or(0)));
+                    self.process_log
+                        .event(Event::Accept(e.raw_os_error().unwrap_or(0)));
                     if matches!(
                         e.raw_os_error(),
                         Some(libc::EMFILE | libc::ENFILE | libc::ECONNABORTED | libc::EINTR)
@@ -136,11 +144,11 @@ impl Server<'_> {
                     match (self.peer_uid)(&stream) {
                         Ok(peer) if same_user(peer) => (),
                         Ok(peer) => {
-                            self.log.event(Event::Peer(peer));
+                            self.process_log.event(Event::Peer(peer));
                             continue;
                         }
                         Err(_) => {
-                            self.log.event(Event::Credentials);
+                            self.process_log.event(Event::Credentials);
                             continue;
                         }
                     }
@@ -149,7 +157,7 @@ impl Server<'_> {
                         continue;
                     };
                     queue.hooks.reached(Point::Reserved);
-                    let mut context = self.context.clone();
+                    let mut context = self.instance.context.clone();
                     if let Err(e) = (self.challenge)(&mut context.challenge.0) {
                         drop(listener);
                         break Err(e);
@@ -157,7 +165,7 @@ impl Server<'_> {
                     next += 1;
                     let conn = next;
                     let (tx, inbox) = server::channel();
-                    let inbox = inbox.with_tip(self.worker.tip.clone());
+                    let inbox = inbox.with_tip(self.instance.worker.tip.clone());
                     let opening = Some(tx.clone());
                     queue.send(Job::Register {
                         conn,
@@ -168,25 +176,26 @@ impl Server<'_> {
                         conn,
                         queue: queue.clone(),
                         closed: false,
-                        binding: self.worker.binding,
-                        hello: self.worker.hello.clone(),
+                        binding: self.instance.worker.binding,
+                        hello: self.instance.worker.hello.clone(),
                         opening,
                     };
-                    self.log.event(Event::Connected(conn));
-                    tasks.spawn_local(async move {
+                    self.instance.log.event(Event::Connected(conn));
+                    let owner = std::sync::Arc::from(self.config.store.as_path());
+                    tasks.spawn_local(super::log::OWNER.scope(owner, async move {
                         let _ = server::serve(stream, reservation, context, host, inbox).await;
-                    });
+                    }));
                 }
             }
         };
 
-        let queue = &self.worker.queue;
+        let queue = &self.instance.worker.queue;
         queue.draining.set(true);
         let end = Instant::now() + self.config.drain;
         let (done, drained) = oneshot::channel();
         queue.send(Job::Drain(done));
         queue.hooks.reached(Point::Draining);
-        self.log.event(Event::Draining);
+        self.instance.log.event(Event::Draining);
         let flush = async {
             while let Some(task) = tasks.join_next().await {
                 task.expect("connection task");

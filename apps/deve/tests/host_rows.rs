@@ -128,8 +128,7 @@ fn host_child() {
         "open" | "plain" | "filesystem" => (),
         _ => panic!("unknown host role {role}"),
     }
-    let run = || host::run(cfg, services);
-    let result = match role.as_str() {
+    services.opening_scope = Some(Box::new(move |run| match role.as_str() {
         "open" => with_crash_observer(
             |event| match event {
                 CrashEvent::Barrier {
@@ -171,8 +170,8 @@ fn host_child() {
             run,
         ),
         _ => run(),
-    };
-    match result {
+    }));
+    match host::run(cfg, services) {
         Err(host::RunError::Start { .. }) => std::process::exit(1),
         other => other.unwrap(),
     }
@@ -239,7 +238,15 @@ impl Host {
 
 fn empty(dir: &Path) {
     assert_eq!(
-        fs::read_dir(dir).unwrap().count(),
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| !e
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .ends_with(b".process.log"))
+            .count(),
         0,
         "unexpected socket or log in {dir:?}"
     );
@@ -752,7 +759,7 @@ fn ipc_idle_exit_real() {
 const UPGRADE: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: deve.v1\r\n\r\n";
 
 fn refused_log(f: &Fixture, uid: u32) {
-    let log = f.log();
+    let log = f.process_log();
     let expected = format!("peer_refused uid={uid}");
     assert_eq!(
         log.lines().filter(|line| *line == expected).count(),
@@ -877,9 +884,9 @@ fn ipc_peer_uid_refusal_server() {
     let verdict = || fs::read_to_string(dir.join("verdict")).unwrap();
     if !control {
         until(end, || {
-            f.log().contains("peer_refused") || !verdict().is_empty()
+            f.process_log().contains("peer_refused") || !verdict().is_empty()
         });
-        if f.log().contains("peer_refused") {
+        if f.process_log().contains("peer_refused") {
             refused_log(&f, uid);
             assert_eq!(reservations.0.load(SeqCst), 0);
             check_unread();

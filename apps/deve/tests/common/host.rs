@@ -201,14 +201,10 @@ impl Fixture {
         let (tx, ready) = mpsc::channel();
         env.hooks = Arc::new(Ready(tx, env.hooks));
         let limits = config.limits.clone();
-        let worker = thread::spawn(move || {
-            let run = || host::run(config, env);
-            if cold {
-                store::damage::trace(&[], run).0
-            } else {
-                run()
-            }
-        });
+        if cold {
+            env.opening_scope = Some(Box::new(|open| store::damage::trace(&[], open).0));
+        }
+        let worker = thread::spawn(move || host::run(config, env));
         let host = Host {
             fixture: self,
             limits,

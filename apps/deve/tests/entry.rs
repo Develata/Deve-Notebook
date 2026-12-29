@@ -278,6 +278,15 @@ fn cli_start_refused() {
     }
 }
 
+fn no_instance_files(f: &Fixture) {
+    for entry in fs::read_dir(&f.run).unwrap() {
+        assert_eq!(
+            entry.unwrap().path(),
+            f.socket().with_extension("process.log")
+        );
+    }
+}
+
 fn check_start_refusal(f: &Fixture) -> String {
     let keys = hashes(&f.device);
     let ledger = f.store.join("ledger.redb");
@@ -286,7 +295,7 @@ fn check_start_refusal(f: &Fixture) -> String {
     let (line, events) = failed(f.command(&["repo", "status"]));
     assert!(events.is_empty());
     assert!(!f.socket().try_exists().unwrap());
-    assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+    no_instance_files(f);
     assert_eq!(hashes(&f.device), keys);
     assert_eq!(inode(), before);
     line
@@ -610,7 +619,10 @@ fn cli_spawn_race() {
                 .collect();
             signal(pid, libc::SIGTERM);
             until(end, || writes::ended(pid));
-            assert_eq!(logs, [f.socket().with_extension("log")]);
+            assert_eq!(logs.len(), 2);
+            for ext in ["log", "process.log"] {
+                assert!(logs.contains(&f.socket().with_extension(ext)));
+            }
             assert_eq!(log.lines().filter(|l| *l == "ready").count(), 1);
         });
         f.closed();
@@ -679,7 +691,7 @@ fn manual_host_and_locked_start() {
          another process holds the store, and answers at no endpoint here\n"
     );
     assert!(events.is_empty());
-    assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
+    no_instance_files(&f);
     f.run = original;
     signal(host.child().id() as i32, libc::SIGTERM);
     let out = host.output(Instant::now() + WAIT);

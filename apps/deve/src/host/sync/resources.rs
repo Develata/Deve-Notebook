@@ -20,9 +20,16 @@ pub(in crate::host) use gate::{Authority, Lease};
 use std::sync::Arc;
 
 const FLOOR: u64 = 256_000_000;
+/// Constructed under the store lock, on its writer thread.
+pub(in crate::host) struct Prepared {
+    authority: Option<Arc<Authority>>,
+    root: deve_model::SignerKey,
+    files: Files,
+    reader: Reader,
+}
+
 pub(in crate::host) struct Resources {
     pub(in crate::host) authority: Option<Arc<Authority>>,
-    root: deve_model::SignerKey,
     files: Files,
     reader: Reader,
     memory: MemoryShare,
@@ -32,7 +39,7 @@ pub(in crate::host) struct Resources {
     comparison: Comparison,
     admission: Admission,
 }
-impl Resources {
+impl Prepared {
     #[cfg(test)]
     pub(super) fn exhausted(&mut self) -> bool {
         let pool = MemoryShare::new(0).follower(0, self.files.clone());
@@ -41,6 +48,8 @@ impl Resources {
             Err(deve_core::sync::Error::Limit)
         )
     }
+}
+impl Resources {
     pub(in crate::host) fn prepare(
         store: &Store,
         cfg: &Config,
@@ -48,7 +57,7 @@ impl Resources {
         token: &str,
         enabled: bool,
         report: impl FnOnce(io::Result<usize>),
-    ) -> Option<Self> {
+    ) -> Option<Prepared> {
         let path = runtime.join(format!("{token}.sync"));
         if !enabled && matches!(path.try_exists(), Ok(false)) {
             return None;
@@ -59,6 +68,15 @@ impl Resources {
             return None;
         }
         let files = Files::prepare(store, &path, FLOOR, report)?;
+        Some(Prepared {
+            root: store.root_key(),
+            authority: None,
+            files,
+            reader: store.reader(),
+        })
+    }
+
+    pub(in crate::host) fn attach(prepared: Prepared, cfg: &Config) -> Option<Self> {
         let allowance = cfg
             .memory
             .map_or(512_000_000, |m| m.bytes.clamp(128_000_000, 4_096_000_000));
@@ -72,10 +90,9 @@ impl Resources {
                 + std::mem::size_of::<Option<deve_ledger::Response>>());
         let writer = std::sync::Arc::new(memory.reserve(allowance).ok()?);
         Some(Self {
-            root: store.root_key(),
-            authority: None,
-            files,
-            reader: store.reader(),
+            authority: prepared.authority,
+            files: prepared.files,
+            reader: prepared.reader,
             memory,
             writer,
             disk: scale(384 << 20) / followers,
@@ -84,6 +101,8 @@ impl Resources {
             admission: Admission::new(cfg.limits.clone()).ok()?,
         })
     }
+}
+impl Prepared {
     pub(in crate::host) fn activate(
         &mut self,
         me: deve_model::SignerKey,
@@ -93,6 +112,8 @@ impl Resources {
         self.authority = Some(a.clone());
         a
     }
+}
+impl Resources {
     #[cfg(test)]
     pub(super) fn open(
         &self,

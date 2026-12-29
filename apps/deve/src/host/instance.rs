@@ -1,0 +1,204 @@
+//! One owner for the store, from open through the last close. The I/O
+//! thread receives only the handles needed to attach connections.
+use super::{
+    Config, Hooks, Point, RunError,
+    boot::{io_failure, store_failure},
+    engine::{HostClock, Ready, Services, Worker, Writer},
+    log::{Event, Log, OWNER},
+};
+use crate::device::{DeviceKey, KeyStore};
+use deve_core::Engine;
+use deve_ledger::store::{Options, Store, StoreError};
+use deve_local::endpoint::{CheckedDirectory, Refusal, SocketName};
+use deve_model::wire::{Bytes, Bytes32, StartFailure};
+use deve_protocol::server::Context;
+use std::{os::unix::ffi::OsStrExt, sync::Arc, thread, time::Instant};
+use tokio::sync::oneshot;
+
+pub(super) struct Instance {
+    pub context: Context,
+    pub worker: Worker,
+    pub log: Log,
+}
+
+pub(super) struct Open {
+    pub config: Config,
+    pub device: DeviceKey,
+    pub dir: Arc<CheckedDirectory>,
+    pub clock: HostClock,
+    pub options: Options<'static>,
+    pub hooks: Arc<dyn Hooks>,
+    pub anchor_clock: fn() -> Instant,
+    #[cfg(feature = "testkit")]
+    pub wrap_signer: Option<super::SignerWrapper>,
+    #[cfg(feature = "testkit")]
+    pub tune_engine: Option<super::EngineTuner>,
+    #[cfg(feature = "testkit")]
+    pub scope: Option<super::EngineScope>,
+    #[cfg(feature = "testkit")]
+    pub opening_scope: Option<super::EngineScope>,
+}
+
+impl Open {
+    pub async fn start(self) -> Result<Instance, RunError> {
+        let (tx, rx) = oneshot::channel();
+        let config = self.config.clone();
+        let owner = Arc::from(config.store.as_path());
+        let thread = thread::Builder::new()
+            .name("deve-engine".into())
+            .spawn(move || {
+                OWNER.sync_scope(owner, || {
+                    #[cfg(feature = "testkit")]
+                    let built = self.observed_build();
+                    #[cfg(not(feature = "testkit"))]
+                    let built = self.build();
+                    match built {
+                        Ok((ready, context, log, writer)) => {
+                            if tx.send(Ok((ready, context, log))).is_err() {
+                                return writer.close();
+                            }
+                            writer.serve()
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(e));
+                            Ok(())
+                        }
+                    }
+                })
+            })
+            .map_err(|e| io_failure("Worker::start", e))?;
+        let (ready, context, log) = rx.await.expect("engine startup")?;
+        Ok(Instance {
+            context,
+            worker: ready(&config, thread),
+            log,
+        })
+    }
+
+    #[cfg(feature = "testkit")]
+    fn observed_build(mut self) -> Result<(Ready, Context, Log, Writer), RunError> {
+        let Some(scope) = self.opening_scope.take() else {
+            return self.build();
+        };
+        let mut result = None;
+        let mut open = Some(self);
+        scope(&mut || result = Some(open.take().unwrap().build()));
+        result.expect("opening scope must open once")
+    }
+
+    fn build(self) -> Result<(Ready, Context, Log, Writer), RunError> {
+        let config = self.config;
+        let hooks = self.hooks;
+        let device = self.device;
+        let host_key = device.public_key();
+        let dir = &*self.dir;
+        let store_dir = &config.store;
+        let name =
+            SocketName::new(config.repo, store_dir).map_err(|e| io_failure("instance name", e))?;
+        hooks.reached(Point::Opening);
+        // Only `init` hands the host a descriptor, and only then may it publish a
+        // store. `create` checks the descriptor against the pin only when it
+        // publishes, and opens an existing store exactly as `open` does, so the
+        // binding is checked here first: a descriptor of another repository is
+        // refused whether or not a store exists.
+        let mut options = self.options;
+        options.replica_budget = config.replica_budget;
+        options.cache_bytes = config.cache_bytes;
+        let store = match &config.descriptor {
+            Some(descriptor)
+                if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
+            {
+                Err(StoreError::Descriptor(
+                    deve_ledger::LedgerError::DescriptorMismatch,
+                ))
+            }
+            Some(descriptor) => {
+                Store::create(store_dir, descriptor, config.repo, options, &*self.clock)
+            }
+            None => Store::open(store_dir, config.repo, options, &*self.clock),
+        }
+        .map_err(store_failure)?;
+        hooks.reached(Point::StoreOpened);
+        let mut sweep = None;
+        // Only a previously enabled host has a directory before 5-5.
+        let resources = super::sync::resources::Resources::prepare(
+            &store,
+            &config,
+            dir.path(),
+            name.as_str(),
+            false,
+            |r| sweep = Some(r),
+        );
+        let context = Context {
+            repo: config.repo,
+            host_key,
+            root_key: store.root_key(),
+            instance: Bytes(store_dir.as_os_str().as_bytes().to_vec()),
+            challenge: Bytes32([0; 32]),
+        };
+        let clock = self.clock;
+        let command_clock = clock.clone();
+        #[cfg(feature = "testkit")]
+        let signer: Box<dyn deve_core::DeviceSigner + Send> = match self.wrap_signer {
+            Some(wrap) => wrap(device),
+            None => Box::new(device),
+        };
+        #[cfg(not(feature = "testkit"))]
+        let signer: Box<dyn deve_core::DeviceSigner + Send> = Box::new(device);
+        let mut engine = Engine::new(
+            store,
+            store_dir,
+            config.view_budget,
+            signer,
+            Box::new(move || command_clock()),
+        )
+        .map_err(store_failure)?;
+        // The CLI validates this capability before contacting the host.
+        debug_assert_eq!(engine.accepts_whole_text(), super::WHOLE_TEXT);
+        // For the log's anchor report: two clock reads per check.
+        engine.time_anchor_checks(self.anchor_clock);
+        #[cfg(feature = "testkit")]
+        if let Some(tune) = self.tune_engine {
+            tune(&mut engine);
+        }
+        let session = engine.open_session(host_key).map_err(store_failure)?;
+        hooks.reached(Point::EngineBuilt);
+        let log = match Log::open(dir, &name) {
+            Ok(log) => log,
+            Err(e) => {
+                let _ = engine.close();
+                return Err(StartFailure::from(Refusal::io(
+                    &dir.path().join(name.as_str()).with_extension("log"),
+                    e,
+                ))
+                .into());
+            }
+        };
+        if let Some(result) = sweep {
+            log.event(Event::SyncScratch(result.map_err(|e| e.kind())))
+        }
+        let device_dir = config.device_dir.clone();
+        let agent_log = log.clone();
+        engine.set_agent_keys(move |key| {
+            crate::device::agent::find(&device_dir, key, |failure| {
+                agent_log.event(Event::AgentKey(failure));
+            })
+            .map(|device| Box::new(device) as Box<dyn deve_core::DeviceSigner>)
+        });
+        let reports = Some(log.clone());
+        let instance = &context.instance.0;
+        let services = Services {
+            clock,
+            hooks: hooks.clone(),
+            log: reports,
+            #[cfg(feature = "testkit")]
+            scope: self.scope,
+        };
+
+        let (ready, writer) = Worker::prepare(
+            engine, session, host_key, &config, instance, services, resources,
+        )
+        .map_err(|e| io_failure("Worker::start", e))?;
+        Ok((ready, context, log, writer))
+    }
+}

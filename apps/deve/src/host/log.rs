@@ -27,9 +27,26 @@ struct Sink {
 #[derive(Clone)]
 pub(super) struct Log(Arc<Mutex<Sink>>);
 
-// Only the entry installs a hook, for one host per process. Independent
-// library invocations without a hook never publish a log globally.
+// Only the executable installs a hook. Library callers can run independent
+// devices with independently scoped task and thread owners.
 static PANIC_LOG: OnceLock<OnceLock<Weak<Mutex<Sink>>>> = OnceLock::new();
+
+tokio::task_local! {
+    /// The scope of each poll, including a panic before that poll returns.
+    pub(super) static OWNER: Arc<std::path::Path>;
+}
+
+pub(super) fn owner() -> Option<Arc<std::path::Path>> {
+    OWNER.try_with(Arc::clone).ok()
+}
+
+pub(super) fn inherit<T>(f: impl FnOnce() -> T) -> impl FnOnce() -> T {
+    let path = owner();
+    move || match path {
+        Some(p) => OWNER.sync_scope(p, f),
+        None => f(),
+    }
+}
 
 thread_local! {
     static IN_COMPARISON: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -62,7 +79,13 @@ pub fn install_panic_hook() {
 fn panic_line(log: &Mutex<Sink>, file: &str, line: u32) {
     if let Ok(mut sink) = log.try_lock() {
         let file = file.rsplit('/').next().unwrap_or("?");
-        let _ = sink.line(format_args!("panic {file}:{line}"));
+        if let Some(path) = owner() {
+            use sha2::{Digest as _, Sha256};
+            let id = Sha256::digest(path.as_os_str().as_encoded_bytes());
+            let _ = sink.line(format_args!("panic {file}:{line} instance={}", Hex(&id)));
+        } else {
+            let _ = sink.line(format_args!("panic {file}:{line}"));
+        }
     }
 }
 
@@ -107,7 +130,19 @@ impl Log {
     }
 
     pub(super) fn open(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
-        let name = CString::new(format!("{}.log", name.as_str())).unwrap();
+        Self::named(dir, format!("{}.log", name.as_str()))
+    }
+
+    pub(super) fn process(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
+        let log = Self::named(dir, format!("{}.process.log", name.as_str()))?;
+        if let Some(target) = PANIC_LOG.get() {
+            let _ = target.set(Arc::downgrade(&log.0));
+        }
+        Ok(log)
+    }
+
+    fn named(dir: &CheckedDirectory, name: String) -> io::Result<Self> {
+        let name = CString::new(name).unwrap();
         // Directory::open_at adds O_NOFOLLOW and O_CLOEXEC and uses 0600.
         // Never truncate an existing hard link before validating its descriptor.
         let flags = libc::O_WRONLY | libc::O_NONBLOCK;
@@ -128,11 +163,7 @@ impl Log {
             file.set_len(0)?;
         }
         file.set_permissions(Permissions::from_mode(0o600))?;
-        let log = Self(Arc::new(Mutex::new(Sink::new(file))));
-        if let Some(target) = PANIC_LOG.get() {
-            let _ = target.set(Arc::downgrade(&log.0));
-        }
-        Ok(log)
+        Ok(Self(Arc::new(Mutex::new(Sink::new(file)))))
     }
     pub(super) fn memory(&self, config: &super::Config) {
         let Some(a) = config.memory else { return };

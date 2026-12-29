@@ -169,8 +169,14 @@ pub(super) struct Worker {
     /// `hello` is answered from it without the engine's thread, which a write
     /// may hold for minutes.
     pub hello: watch::Receiver<Opening>,
-    thread: thread::JoinHandle<Result<(), StoreError>>,
+    thread: EngineThread,
 }
+
+pub(super) type EngineThread = thread::JoinHandle<Result<(), StoreError>>;
+
+/// Only Send values cross the startup channel. Construct the local handles
+/// (including the queue's drain switch) on the I/O thread.
+pub(super) type Ready = Box<dyn FnOnce(&Config, EngineThread) -> Worker + Send>;
 
 impl Worker {
     /// `session` is the host key's, as `engine` opens it now.
@@ -185,15 +191,33 @@ impl Worker {
     ) -> io::Result<Self> {
         Self::start_sync(engine, session, host, config, instance, services, None)
     }
+    #[cfg(test)]
     pub fn start_sync(
+        engine: Engine,
+        session: Session,
+        host: SignerKey,
+        config: &Config,
+        instance: &[u8],
+        services: Services,
+        sync: Option<super::sync::resources::Prepared>,
+    ) -> io::Result<Self> {
+        let (ready, writer) =
+            Self::prepare(engine, session, host, config, instance, services, sync)?;
+        let thread = thread::Builder::new()
+            .name("deve-engine".into())
+            .spawn(move || writer.serve())?;
+        Ok(ready(config, thread))
+    }
+
+    pub fn prepare(
         mut engine: Engine,
         session: Session,
         host: SignerKey,
         config: &Config,
         instance: &[u8],
         services: Services,
-        mut sync: Option<super::sync::resources::Resources>,
-    ) -> io::Result<Self> {
+        mut sync: Option<super::sync::resources::Prepared>,
+    ) -> io::Result<(Ready, Writer)> {
         let authority = sync
             .as_mut()
             .map(|s| s.activate(host, services.clock.clone()));
@@ -222,82 +246,61 @@ impl Worker {
         let (opening, hello) = watch::channel(Ok(session));
         let snapshot_bytes = config.limits.wire.snapshot_bytes;
         let units = config.reads.units.view;
-        let queue = Queue {
-            repo: config.repo,
-            tx,
-            // Opening the binding is work. A spawned host cannot
-            // arm the idle timer before the writer knows its state.
-            activity: Arc::new(Activity {
-                folder: AtomicBool::new(true),
-                ..Activity::default()
-            }),
-            draining: Rc::default(),
-            hooks: hooks.clone(),
-        };
-        let activity = queue.activity.clone();
+        let activity = Arc::new(Activity {
+            folder: AtomicBool::new(true),
+            ..Activity::default()
+        });
+        let local = activity.clone();
         let store = config.store.clone();
-        let sender = queue.tx.clone();
-        let thread = thread::Builder::new()
-            .name("deve-engine".into())
-            .spawn(move || {
-                let mut writer = Writer {
-                    authority,
-                    folders: None,
-                    store,
-                    sender,
-                    link: None,
-                    projection: None,
-                    pending: Default::default(),
-                    engine,
-                    missing: Missing::new(limits),
-                    reads,
-                    binding,
-                    tip,
-                    opening,
-                    snapshot_bytes,
-                    units,
-                    clock,
-                    host,
-                    log,
-                    rx,
-                    ring: VecDeque::new(),
-                    turns: Default::default(),
-                    activity,
-                    hooks,
-                    stop: Some(stop),
-                    failure: None,
-                    drain: None,
-                    closing: false,
-                };
-                #[cfg(feature = "testkit")]
-                match scope {
-                    Some(scope) => scope(&mut || writer.run()),
-                    None => writer.run(),
-                }
-                #[cfg(not(feature = "testkit"))]
-                writer.run();
-                writer.stop_folder();
-                let closed = writer.engine.close();
-                if let Some(thread) = writer.link.take() {
-                    thread.finish();
-                }
-                if closed.is_err()
-                    && let Some(log) = &writer.log
-                {
-                    log.event(Event::CloseFailed);
-                }
-                // The first cause outranks what closing answers.
-                writer.failure.map_or(closed, Err)
-            })?;
-        Ok(Self {
-            sync,
-            queue,
+        let sender = tx.clone();
+        let listener = hooks.clone();
+        let ready: Ready = Box::new(move |cfg, thread| Worker {
+            sync: sync.and_then(|s| super::sync::resources::Resources::attach(s, cfg)),
+            queue: Queue {
+                repo: cfg.repo,
+                tx,
+                activity: local,
+                draining: Rc::default(),
+                hooks: listener,
+            },
             stopped,
             binding,
             tip: seen,
             hello,
             thread,
-        })
+        });
+        let writer = Writer {
+            #[cfg(feature = "testkit")]
+            scope,
+            authority,
+            folders: None,
+            store,
+            sender,
+            link: None,
+            projection: None,
+            pending: Default::default(),
+            engine,
+            missing: Missing::new(limits),
+            reads,
+            binding,
+            tip,
+            opening,
+            snapshot_bytes,
+            units,
+            clock,
+            host,
+            log,
+            rx,
+            ring: VecDeque::new(),
+            turns: Default::default(),
+            activity,
+            hooks,
+            stop: Some(stop),
+            failure: None,
+            drain: None,
+            closing: false,
+        };
+        Ok((ready, writer))
     }
     pub fn shutdown(self) -> Result<(), StoreError> {
         self.queue.send(Job::Shutdown);
@@ -356,7 +359,9 @@ impl Client {
     }
 }
 
-struct Writer {
+pub(super) struct Writer {
+    #[cfg(feature = "testkit")]
+    scope: Option<super::EngineScope>,
     authority: Option<Arc<super::sync::resources::Authority>>,
     folders: Option<deve_core::folder::Controls>,
     store: std::path::PathBuf,
@@ -411,6 +416,33 @@ pub(super) mod faults {
 }
 
 impl Writer {
+    pub fn serve(mut self) -> Result<(), StoreError> {
+        #[cfg(feature = "testkit")]
+        match self.scope.take() {
+            Some(scope) => scope(&mut || self.run()),
+            None => self.run(),
+        }
+        #[cfg(not(feature = "testkit"))]
+        self.run();
+        self.close()
+    }
+
+    pub fn close(mut self) -> Result<(), StoreError> {
+        self.stop_folder();
+        let closed = self.engine.close();
+        self.hooks.reached(Point::StoreClosed);
+        if let Some(thread) = self.link.take() {
+            thread.finish();
+        }
+        if closed.is_err()
+            && let Some(log) = &self.log
+        {
+            log.event(Event::CloseFailed);
+        }
+        // The first cause outranks what closing answers.
+        self.failure.map_or(closed, Err)
+    }
+
     fn folder_thread(&mut self, requested: bool) -> bool {
         if self.closing || self.failure.is_some() {
             return false;

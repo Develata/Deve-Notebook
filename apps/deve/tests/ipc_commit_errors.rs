@@ -367,7 +367,8 @@ fn ipc_engine_panic() {
             assert_eq!(subscriber.rest().await, b"");
             let output = running.output(Instant::now() + WAIT);
             assert_eq!(output.status.signal(), Some(libc::SIGABRT));
-            assert!(f.log().contains("panic "), "{}", f.log());
+            assert!(f.process_log().contains("panic "), "{}", f.process_log());
+            assert!(f.process_log().contains("instance="));
             assert!(open_repairs(&f), "{cut}: the store was closed as if clean");
 
             let host = f.start();

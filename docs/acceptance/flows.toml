@@ -6058,7 +6058,7 @@ tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_view_update_failure" 
 
 [[flows]]
 id = "ipc_engine_panic"
-outcome = "When the engine thread panics, every connection closes, the process aborts without closing the store as if it were clean, and a resend to the next host settles once."
+outcome = "The same writer opens, serves and closes its store. If it panics, the process records the instance and aborts without a clean close. All connections end and the next host settles a resend once."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Failures (part 8)"
@@ -6066,7 +6066,7 @@ quote = "An unwinding thread would drop the store, and that drop closes redb"
 covers = ["fatal"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_engine_panic" }]
+tests = [{ binary = "deve::ipc_commit_errors", test = "ipc_engine_panic" }, { binary = "deve::host", test = "one_writer_from_open_through_close" }, { binary = "deve::host", test = "panic_aborts" }]
 
 [[flows]]
 id = "ipc_fatal_idle_subscriber"

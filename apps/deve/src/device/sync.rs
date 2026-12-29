@@ -53,7 +53,7 @@ impl DeviceKey {
     }
     #[cfg(test)]
     pub(crate) fn fixture(seed: [u8; 32]) -> Self {
-        Self(super::SigningKey::from_bytes(&seed))
+        Self(super::SigningKey::from_bytes(&seed).into())
     }
 }
 

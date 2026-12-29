@@ -79,10 +79,10 @@ impl Comparison {
         pool.tx
             .as_ref()
             .unwrap()
-            .try_send(Box::new(move || {
+            .try_send(Box::new(crate::host::log::inherit(move || {
                 let _active = active;
                 work()
-            }))
+            })))
             .map_err(|_| Abort::Busy)
     }
     pub fn dispatch<T: Send + 'static>(

@@ -316,6 +316,11 @@ impl Fixture {
         cmd
     }
 
+    #[allow(dead_code)]
+    pub fn process_log(&self) -> String {
+        fs::read_to_string(self.socket().with_extension("process.log")).unwrap()
+    }
+
     pub fn log(&self) -> String {
         fs::read_to_string(self.socket().with_extension("log")).unwrap()
     }

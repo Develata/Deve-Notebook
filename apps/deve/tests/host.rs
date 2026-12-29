@@ -126,6 +126,7 @@ fn reopen(cfg: &Config, repair: bool) {
 }
 
 struct Hit {
+    thread: thread::ThreadId,
     point: Point,
     _release: Option<mpsc::Sender<()>>,
     task: Option<tokio::task::Id>,
@@ -140,6 +141,7 @@ impl Hooks for Trace {
         let gate = self.gates.contains(&point).then(mpsc::channel);
         let (tx, rx) = gate.unzip();
         let _ = self.tx.send(Hit {
+            thread: thread::current().id(),
             point,
             _release: tx,
             task: tokio::task::try_id(),
@@ -387,6 +389,26 @@ fn clean_close(s: &mut UnixStream) {
 }
 
 #[test]
+fn one_writer_from_open_through_close() {
+    if !private() {
+        return;
+    }
+    let (_dir, cfg) = fixture();
+    let mut run = Running::start(&cfg, Env::product().unwrap(), &[]);
+    let writer = run.until(Point::StoreOpened).thread;
+    assert_eq!(run.until(Point::EngineBuilt).thread, writer);
+    assert_ne!(run.until(Point::Ready).thread, writer);
+    let (mut socket, _) = frames(&cfg);
+    send(&mut socket, "2", &Call::RepoStatus(Empty {}));
+    result(&mut socket, "2", Method::RepoStatus);
+    assert_eq!(run.until(Point::Status).thread, writer);
+    drop(socket);
+    run.request();
+    assert_eq!(run.until(Point::StoreClosed).thread, writer);
+    run.join();
+}
+
+#[test]
 fn bind_follows_queued_status() {
     if !private() {
         return;
@@ -571,7 +593,7 @@ fn peer_before_reservation() {
             .any(|hit| hit.point == Point::Reserved)
     );
     run.finish();
-    let log = fs::read_to_string(path(&cfg).with_extension("log")).unwrap();
+    let log = fs::read_to_string(path(&cfg).with_extension("process.log")).unwrap();
     let uid = cfg.store.metadata().unwrap().uid().wrapping_add(1);
     assert_eq!(
         log.lines()
@@ -962,10 +984,11 @@ fn crash_child(base: &Path, role: &str) {
     env.stop = Stop::Channel(rx);
     let (ready, go) = mpsc::channel();
     env.hooks = Arc::new(Crash {
-        point: if role == "io" {
-            Point::Ready
-        } else {
-            Point::Status
+        point: match role {
+            "io" => Point::Ready,
+            "task" => Point::Queued,
+            "open" => Point::StoreOpened,
+            _ => Point::Status,
         },
         ready,
     });
@@ -991,7 +1014,7 @@ fn panic_aborts() {
         );
         return;
     }
-    for role in ["engine", "io"] {
+    for role in ["engine", "io", "open", "task"] {
         let (dir, cfg) = fixture();
         let status = child("panic_aborts")
             .env("DEVE_HOST_CRASH_DIR", dir.path())
@@ -1001,16 +1024,28 @@ fn panic_aborts() {
             .unwrap()
             .status;
         assert_eq!(status.signal(), Some(libc::SIGABRT), "{role}: {status}");
-        assert!(path(&cfg).exists());
-        let log = fs::read_to_string(path(&cfg).with_extension("log")).unwrap();
+        assert_eq!(path(&cfg).exists(), role != "open");
+        let log = fs::read_to_string(path(&cfg).with_extension("process.log")).unwrap();
         let panic = log.lines().last().unwrap();
         assert!(panic.starts_with("panic host.rs:"), "{log}");
-        assert!(panic["panic host.rs:".len()..].parse::<u32>().is_ok());
+        let site = panic.split_ascii_whitespace().nth(1).unwrap();
+        assert!(site["host.rs:".len()..].parse::<u32>().is_ok());
+        assert_eq!(panic.contains("instance="), role != "io");
+        if role != "io" {
+            use sha2::{Digest, Sha256};
+            let owner = Sha256::digest(cfg.store.canonicalize().unwrap().as_os_str().as_bytes());
+            assert!(panic.ends_with(&format!("instance={owner:x}")), "{panic}");
+        }
+        assert!(!panic.contains("payload"));
         assert_eq!(
             log.lines().filter(|line| line.starts_with("panic")).count(),
             1
         );
-        assert_eq!(log.contains("connected id=1"), role == "engine");
+        if role != "open" {
+            let instance_log = fs::read_to_string(path(&cfg).with_extension("log")).unwrap();
+            assert!(!instance_log.contains("panic "));
+            assert_eq!(instance_log.contains("connected id=1"), role != "io");
+        }
         reopen(&cfg, true);
     }
 }

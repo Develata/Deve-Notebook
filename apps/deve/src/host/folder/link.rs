@@ -73,7 +73,7 @@ impl Link {
         let flag = stop.clone();
         thread::Builder::new()
             .name("deve-folder".into())
-            .spawn(move || {
+            .spawn(super::super::log::inherit(move || {
                 #[cfg(feature = "testkit")]
                 hooks.folder_start();
                 Worker::new(
@@ -91,7 +91,7 @@ impl Link {
                 )
                 .run();
                 let _ = exit.send(());
-            })?;
+            }))?;
         Ok(Self {
             queue,
             stop,

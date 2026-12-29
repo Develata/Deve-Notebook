@@ -3,6 +3,7 @@ mod answer;
 mod boot;
 mod engine;
 mod folder;
+mod instance;
 pub mod log;
 mod missing;
 mod read;
@@ -162,6 +163,7 @@ pub enum Point {
     Device,
     Opening,
     StoreOpened,
+    StoreClosed,
     EngineBuilt,
     BeforePublish,
     Published,
@@ -261,6 +263,10 @@ pub struct Env {
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub engine_scope: Option<EngineScope>,
+    /// Test-only thread-local observers surrounding the physical open.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub opening_scope: Option<EngineScope>,
     /// Ledger startup policy.
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
@@ -297,6 +303,8 @@ impl Env {
             tune_engine: None,
             #[cfg(feature = "testkit")]
             engine_scope: None,
+            #[cfg(feature = "testkit")]
+            opening_scope: None,
             options: Options::default(),
             clock: Box::new(|| {
                 SystemTime::now()
