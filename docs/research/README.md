@@ -4,6 +4,7 @@ Historical records of the rebuild. Start with the [document map](../README.md) f
 
 | Path | What |
 |---|---|
+| [2026-12-30-patch-algebra/](2026-12-30-patch-algebra/README.md) | Research note in Chinese on partial inverses, patch commutation, version navigation and what future selective undo can distinguish. Includes standalone Lean proofs and finite checks. No change to Op v1 or the adoption draft. |
 | `2026-11-18-decision-log.md` | Owner decisions, proposals and open questions. The latest decision on a point governs conflicting older text. |
 | `2026-11-architecture-audit/` | Two independent audits of the legacy implementation: Claude (`claude-read.md`) and GPT-6.2 (`gpt62-audit.md`) |
 | `2026-11-19-competitor-survey.md` | Competitor survey (Obsidian, Logseq, SilverBullet, Joplin, Zettlr and others) ranked by format standards, then performance and architecture, then features; proposals R1–R11, a "deliberately not copying" list, and local comrak/RaTeX measurements |
