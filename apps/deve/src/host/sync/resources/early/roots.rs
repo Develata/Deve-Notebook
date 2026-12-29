@@ -80,20 +80,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
     }
     pub(super) async fn offer(&mut self) -> Result<()> {
         let peer = self.peer.ok_or(Abort::Protocol)?;
-        let (trust, slots, revocations) = self.auth.inspect(|r, t| {
-            let trust = self.class(r, t);
+        let mut revisions = self.auth.changes();
+        let (mut disclosure, trust, slots, revocations) = self.auth.inspect(|r, t| {
+            revisions.borrow_and_update();
+            let disclosure = r.disclosure(peer, &self.shown);
+            let trust = disclosure(t);
             let slots = r.offer(peer, trust);
             let revocations = slots
                 .iter()
                 .take_while(|s| matches!(r.records[&s.id].kind, Kind::Revoke(_)))
                 .count() as u64;
-            (trust, slots, revocations)
+            (disclosure, trust, slots, revocations)
         });
         if trust == Trust::Stranger {
             return Err(Abort::Authority);
         }
-        let allowed = |p: &Self, r: &Rights, t| {
-            p.class(r, t) == trust && slots.iter().all(|s| r.records.contains_key(&s.id))
+        let mut allowed = |p: &Self, r: &Rights, t| {
+            if revisions.has_changed().unwrap_or(true) {
+                revisions.borrow_and_update();
+                if !r.has_offer(&slots) {
+                    return false;
+                }
+                disclosure = r.disclosure(peer, &p.shown);
+            }
+            disclosure(t) == trust
         };
         let hash = digest(&slots.iter().map(|s| s.id).collect());
         self.write(
@@ -102,7 +112,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 count: slots.len() as u64,
                 revocations,
             },
-            allowed,
+            &mut allowed,
         )
         .await?;
         for page in pages(&slots) {
@@ -110,7 +120,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 Msg::RootIds {
                     slots: page.to_vec(),
                 },
-                allowed,
+                &mut allowed,
             )
             .await?;
             let Msg::RootWant { mask } = self.read().await? else {
@@ -140,7 +150,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                     if bytes.0.is_empty() {
                         return Err(Abort::Reset);
                     }
-                    self.write(Msg::RootPart { bytes }, allowed).await?;
+                    self.write(Msg::RootPart { bytes }, &mut allowed).await?;
                 }
             }
         }

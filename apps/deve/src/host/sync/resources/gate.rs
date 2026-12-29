@@ -48,6 +48,13 @@ impl Authority {
             }),
         }
     }
+    #[cfg(test)]
+    pub(in crate::host::sync) fn check_callback(&self) {
+        assert!(
+            self.state.try_lock().is_ok(),
+            "transport called under the rights lock"
+        );
+    }
     pub(in crate::host) fn changed(&self) {
         self.dirty.store(true, Ordering::Release)
     }
@@ -105,6 +112,9 @@ impl Authority {
         state.tried.extend(grants);
         true
     }
+    pub(super) fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
     pub(super) fn inspect<T>(&self, f: impl FnOnce(&Rights, Option<u64>) -> T) -> T {
         let state = self.state.lock().unwrap();
         f(&state.rights, (self.clock)())
@@ -143,9 +153,9 @@ impl Authority {
 }
 
 impl Attempt {
-    pub(in crate::host) fn allowed<T>(&self, action: impl FnOnce() -> T) -> Result<T, Abort> {
+    pub(in crate::host) fn allowed(&self) -> Result<(), Abort> {
         let Some(lease) = self.lease.get() else {
-            return Ok(action());
+            return Ok(());
         };
         let auth = &lease.authority;
         let mut state = auth.state.lock().unwrap();
@@ -157,7 +167,7 @@ impl Attempt {
             self.cancel();
             Err(Abort::Authority)
         } else {
-            Ok(action())
+            Ok(())
         }
     }
     // Split an Open page at a root original. The reserve can never
@@ -203,6 +213,6 @@ impl Attempt {
         Ok((caps, root.unwrap_or(input.len())))
     }
     pub(in crate::host) fn changes(&self) -> Option<watch::Receiver<()>> {
-        self.lease.get().map(|l| l.authority.changes.subscribe())
+        self.lease.get().map(|l| l.authority.changes())
     }
 }

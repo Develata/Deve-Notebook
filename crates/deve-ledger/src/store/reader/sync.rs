@@ -125,6 +125,22 @@ impl ReadCut<'_> {
         Ok(())
     }
 
+    /// State and display time of a retained grant or revocation, if either.
+    /// The pending index also contains ordinary edits. Inspect just their
+    /// primary header when rebuilding the projection of rights.
+    pub fn authority_record(&self, id: OpId) -> Result<Option<(State, Option<u64>)>> {
+        use crate::rules::OpKind;
+        charge_rows(1);
+        let record = self
+            .rows
+            .record(&id)?
+            .ok_or(StoreError::StoreCorrupt("missing authority record"))?;
+        Ok(
+            matches!(record.header.kind, OpKind::Grant | OpKind::Revocation)
+                .then_some((record.state, record.received)),
+        )
+    }
+
     /// One primary lookup. None only for an unrecorded original.
     pub fn record_state(&self, id: OpId) -> Result<Option<State>> {
         charge_rows(1);

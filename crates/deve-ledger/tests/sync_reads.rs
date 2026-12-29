@@ -276,6 +276,17 @@ fn raw_rows_and_prefix_match_scan() {
                         Reader::take_sync_row_reads(),
                         3 + usize::from(state.is_some()) + usize::from(admitted(s.id))
                     );
+                    if let Some(state) = state {
+                        let root = matches!(
+                            s.op.payload,
+                            deve_model::Payload::Grant(_) | deve_model::Payload::Revocation(_)
+                        );
+                        assert_eq!(
+                            cut.authority_record(s.id)?,
+                            root.then_some((state, Some(1)))
+                        );
+                        assert_eq!(Reader::take_sync_row_reads(), 1);
+                    }
                     assert_eq!(query.contains(s.id)?, admitted(s.id).then_some(true));
                 }
                 let work = query.work();

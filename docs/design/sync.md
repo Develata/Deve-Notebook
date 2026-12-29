@@ -5,8 +5,9 @@
 The ledger owns original bytes, admission and pending state. The host's
 authority owns the published projection of root records and the clock.
 It alone evaluates membership. A connection holds identities and its binding,
-never a cached permission. Check both keys at each use under the publication
-lock. Publish before stream wakes, even without a tip change. Withdrawal is
+never a cached permission. Decide each use under the publication lock. Release
+it before a socket call, including a poll or a callback. Recheck before the next
+handoff and on each flush. Publish before stream wakes, even without a tip change. Withdrawal is
 terminal for an attempt. The writer owns dispatched batches and their places
 to completion. Places owns replacement, proof slots and the shared receive FIFO.
 Only the device backend signs. Transport supplies the channel and expected
@@ -24,7 +25,7 @@ deve-notebook.sync-v1\0 || RepoId ||
 ~~~
 
 Use fresh independent challenges. SHA-256 over all these bytes is the
-binding. Reject a peer showing our key or the root. Origin canonicalization
+binding. Reject a peer showing our key or the root and reject non-ASCII origins. Origin canonicalization
 belongs to the transport. These encoding vectors use repeated octets,
 independent of key validity. RepoId, dialler key and challenge, listener key
 and challenge are respectively 32 copies each of 01,02,03,04,05.
@@ -63,12 +64,17 @@ The listener offers first. Hash all permitted raw IDs in ascending order
 with SHA-256. Even on equality send the list, in two individually sorted
 runs, revocations first. The first run length is revocations. Pack whole
 slots through 256 and 4 MiB, then repeat RootIds, RootWant and requested
-parts. Each selected frame carries the time in its slot, including absence.
+parts. Compare the hash as soon as the last IDs arrive, before the last
+RootWant, or immediately on an empty list. This single hash cannot vouch
+for a prefix. Prior batches of checked root originals stand on their own.
+Each selected frame carries the time in its slot, including absence.
 Each page is verified in memory before one engine visit with the soft
 slice clock disabled. A proof keeps its private 64 KiB, borrowing both
 page places together once from the first larger batch through the end
 of reception or its last writer, whichever comes later. Send one part
-at a time from the retained original.
+at a time from the retained original. The sending end checks the list
+once per publication and the current clock at every handoff. No change
+of the rights projection means no second walk of the list.
 The 30 second clock includes the FIFO and writer queue. Cancellation
 cannot roll back dispatched work. A fresh exchange starts from retained IDs.
 
@@ -80,10 +86,11 @@ exchange roots, including a smaller batch that fills the gap. This can refuse a
 batch that would free space inside its transaction. Open visits separate root originals from ordinary slots.
 The pool signals every committed root grant or revocation transition,
 including entry to waiting or rejection. Refresh from one committed cut.
-The provisional host projection stops at 32768 root IDs or 131072 edges
-and refuses sync on overflow or more than 32768 pending IDs. Metadata,
+The provisional host projection includes up to 32768 root IDs and 131072
+edges and refuses sync on overflow or more than 32768 pending IDs. Metadata,
 including the sorted offer and seen IDs, is separate from raw batch space.
-Rebuilding costs a scan of repository history and pending rows on a change.
+Rebuilding scans repository history and pending headers on a change.
+Only grants and revocations need a frame read.
 The authority clock is checked on every use and at least once a second
 at idle. If the last local grant ends, suppress further dials until
 a live grant not yet tried in this process appears. An overlapping

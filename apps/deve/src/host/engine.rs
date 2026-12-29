@@ -661,7 +661,7 @@ impl Writer {
                     .filter(|c| !c.busy && !c.jobs.is_empty())
                     .map(|c| c.conn),
             ) {
-                if !visit.peer.cancelled() && visit.peer.allowed(|| ()).is_ok() {
+                if !visit.peer.cancelled() && visit.peer.allowed().is_ok() {
                     let answer = (visit.work)(&mut self.engine);
                     match answer {
                         Ok(reply) => {

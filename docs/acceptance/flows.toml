@@ -9933,6 +9933,10 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::one_ticket_across_batches" },
   { binary = "deve", test = "host::sync::harness::membership::refused_batch_still_accepts_the_missing_grant" },
   { binary = "deve", test = "host::sync::harness::membership::both_ends_see_busy_before_hello" },
+  { binary = "deve", test = "device::sync::reject_non_ascii_origin" },
+  { binary = "deve", test = "host::sync::resources::rights::tests::projection_includes_the_last_slot" },
+  { binary = "deve", test = "host::sync::harness::membership::proof_callbacks_run_outside_publication" },
+  { binary = "deve", test = "host::sync::harness::membership::waiting_text_only_costs_its_header" },
 ]
 
 [[flows]]
@@ -9954,6 +9958,7 @@ tests = [
   { binary = "deve", test = "host::sync::harness::membership::queued_loss_and_started_slice" },
   { binary = "deve", test = "host::sync::harness::membership::publication_before_tip" },
   { binary = "deve", test = "host::sync::harness::membership::full_pool_still_takes_root" },
+  { binary = "deve", test = "host::sync::harness::membership::open_io_runs_outside_publication" },
 ]
 
 [[flows]]

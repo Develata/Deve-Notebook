@@ -170,7 +170,7 @@ impl Session {
         let mut withdrawn = std::pin::pin!(async {
             if let Some(watch) = changes.as_mut() {
                 loop {
-                    attempt.allowed(|| ())?;
+                    attempt.allowed()?;
                     if matches!(
                         tokio::time::timeout(std::time::Duration::from_secs(1), watch.changed())
                             .await,
@@ -205,12 +205,12 @@ impl Session {
                 if let Poll::Ready(r) = withdrawn.as_mut().poll(cx) {
                     return Poll::Ready(r);
                 }
-                attempt.allowed(|| ())?;
+                attempt.allowed()?;
                 io.as_mut().poll(cx)
             })
             .await
         };
-        attempt.allowed(|| ())?;
+        attempt.allowed()?;
         if attempt.lease.get().is_some() {
             // With both lanes retired there is no further authenticated use.
             return match result? {
@@ -276,12 +276,12 @@ impl Session {
         };
         let pool = self.pool.clone();
         let reader = self.reader.clone();
-        self.follower.attempt.allowed(|| ())?;
+        self.follower.attempt.allowed()?;
         let capture_attempt = self.follower.attempt.clone();
         let (tip, cut) = subscribed(
             &self.tip,
             self.compare(move || {
-                capture_attempt.allowed(|| ()).map_err(|_| Error::Invalid)?;
+                capture_attempt.allowed().map_err(|_| Error::Invalid)?;
                 Frozen::capture(&reader, &pool).map(Arc::new)
             }),
         )

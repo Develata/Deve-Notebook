@@ -378,9 +378,10 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 .is_ready();
         // A peer can send a bound Busy and close immediately after Decision.
         // Consume a waiting terminal before attempting our first Hello write.
+        follower.attempt.allowed()?;
         if pending.is_none()
             && ports.iter().all(|p| p.input.borrow().is_none())
-            && let Poll::Ready(input) = follower.attempt.allowed(|| socket.poll_read(cx))?
+            && let Poll::Ready(input) = socket.poll_read(cx)
         {
             let push = input.map_err(|e| match e {
                 ReadError::Abort(a) => a,
@@ -408,7 +409,8 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         }
         let quiet = pending.is_none() && ports.iter().all(|p| p.quiet(by));
         let parked = ports[0].parked.borrow();
-        let flushed = follower.attempt.allowed(|| socket.poll_flush(cx))?;
+        follower.attempt.allowed()?;
+        let flushed = socket.poll_flush(cx);
         follower.observe(
             quiet && !gap && parked.is_some() && flushed.is_ready(),
             parked.as_ref().unwrap_or(&session.tip),
@@ -424,10 +426,8 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                 return Poll::Ready(Ok(Exit::Local));
             }
             if ping.as_mut().poll(cx).is_ready() {
-                follower
-                    .attempt
-                    .allowed(|| socket.ping())?
-                    .map_err(|_| Abort::Reset)?;
+                follower.attempt.allowed()?;
+                socket.ping().map_err(|_| Abort::Reset)?;
                 ping.as_mut()
                     .reset(Instant::now() + Duration::from_secs(10));
                 cx.waker().wake_by_ref();
@@ -440,10 +440,8 @@ pub(super) async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
                         if !(session.handoff)(&p) {
                             return Poll::Ready(Err(Abort::Reset));
                         }
-                        follower
-                            .attempt
-                            .allowed(|| socket.start(&p))?
-                            .map_err(|_| Abort::Reset)?;
+                        follower.attempt.allowed()?;
+                        socket.start(&p).map_err(|_| Abort::Reset)?;
                         first = 1 - i;
                         cx.waker().wake_by_ref();
                         if !credit {

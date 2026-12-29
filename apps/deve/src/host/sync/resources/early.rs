@@ -200,25 +200,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
     async fn write(
         &mut self,
         msg: Msg,
-        allowed: impl Fn(&Self, &Rights, Option<u64>) -> bool,
+        mut allowed: impl FnMut(&Self, &Rights, Option<u64>) -> bool,
     ) -> Result<()> {
-        let auth = self.auth;
-        auth.inspect(|r, t| {
-            if Instant::now() >= self.deadline {
+        let mut check = |p: &Self| {
+            if Instant::now() >= p.deadline {
                 return Err(Abort::Timeout);
             }
-            if !allowed(self, r, t) {
-                return Err(Abort::Authority);
-            }
-            #[cfg(test)]
-            if !(self.trace)(self.listener, &msg) {
-                return Err(Abort::Reset);
-            }
-            self.socket.before(&msg).map_err(|_| Abort::Reset)
-        })?;
-        poll_fn(|cx| self.socket.poll_flush(cx))
-            .await
-            .map_err(|_| Abort::Reset)
+            p.auth
+                .inspect(|r, t| allowed(p, r, t))
+                .then_some(())
+                .ok_or(Abort::Authority)
+        };
+        check(self)?;
+        #[cfg(test)]
+        if !(self.trace)(self.listener, &msg) {
+            return Err(Abort::Reset);
+        }
+        self.socket.before(&msg).map_err(|_| Abort::Reset)?;
+        poll_fn(|cx| {
+            check(self)?;
+            self.socket.poll_flush(cx).map_err(|_| Abort::Reset)
+        })
+        .await
     }
     async fn send(&mut self, msg: Msg) -> Result<()> {
         self.write(msg, |_, _, _| true).await
@@ -235,9 +238,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             })
     }
     fn class(&self, r: &Rights, t: Option<u64>) -> Trust {
-        if r.unavailable {
-            return Trust::Stranger;
-        }
         self.peer
             .map_or(Trust::Stranger, |key| r.trust(key, &self.shown, t))
     }

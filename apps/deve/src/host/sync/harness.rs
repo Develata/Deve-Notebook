@@ -706,7 +706,11 @@ impl Host {
 
 type GateState = (usize, bool, Option<Waker>);
 #[derive(Clone, Default)]
-struct Gate(Rc<RefCell<GateState>>, Rc<std::cell::Cell<usize>>);
+struct Gate(
+    Rc<RefCell<GateState>>,
+    Rc<std::cell::Cell<usize>>,
+    Option<Arc<super::resources::Authority>>,
+);
 impl Gate {
     fn set(&self, bytes: usize, cut: bool) {
         let wake = self.0.replace((bytes, cut, None)).2;
@@ -732,12 +736,18 @@ impl AsyncRead for Link {
         cx: &mut Context<'_>,
         b: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if let Some(auth) = &self.1.2 {
+            auth.check_callback();
+        }
         Pin::new(&mut self.0).poll_read(cx, b)
     }
 }
 impl AsyncWrite for Link {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if let Some(auth) = &this.1.2 {
+            auth.check_callback();
+        }
         let mut gate = this.1.0.borrow_mut();
         if gate.0 == 0 {
             if gate.1 {

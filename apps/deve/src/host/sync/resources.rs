@@ -15,7 +15,7 @@ use std::{cell::RefCell, io, path::Path, rc::Rc, sync::Weak};
 
 pub(in crate::host) mod early;
 mod gate;
-mod rights;
+pub(super) mod rights;
 pub(in crate::host) use gate::{Authority, Lease};
 use std::sync::Arc;
 
