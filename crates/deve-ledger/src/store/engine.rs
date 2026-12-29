@@ -647,6 +647,7 @@ pub(super) fn project_admission(
         let h = super::command_cut::height(rows, *dep)?;
         height = height.max(h.checked_add(1).ok_or(StoreError::CounterOverflow)?);
     }
+    rows.project_history(op, id, height, record)?;
 
     #[cfg(feature = "testkit")]
     let index_admission = Point::IndexAdmissionBegin.enter();
@@ -676,7 +677,7 @@ pub(super) fn project_admission(
         });
         rows.put(Tab::Levels, &id.0, &w.finish())?;
     }
-    rows.project_history(op, id, height, record)
+    Ok(())
 }
 
 pub(super) struct Text {
