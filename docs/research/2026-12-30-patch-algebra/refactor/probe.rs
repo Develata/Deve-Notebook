@@ -1,5 +1,9 @@
 //! Standalone v1 observations. No new operation type, storage format or mock admission.
+#[path = "../../../../crates/deve-ledger/tests/common/allocations.rs"]
+mod allocations;
+mod cost;
 mod fixture;
+mod projection;
 mod transfer;
 
 use deve_core::{At, DeviceSigner, Scope, SnapshotPage};

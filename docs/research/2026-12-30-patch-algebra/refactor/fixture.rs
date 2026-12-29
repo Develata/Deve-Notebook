@@ -1,14 +1,15 @@
 //! Public v1 fixtures and requests issued through the engine.
 use deve_core::{At, CommandAnswer, DeviceSignError, DeviceSigner, Engine, Scope, SnapshotPage};
 use deve_ledger::{
-    Descriptor, Response, State, encode_frame, op_id, parse_frame, public_key, repo_id, sign_op,
+    Descriptor, Response, State, encode, encode_frame, op_id, parse_frame, public_key, repo_id,
+    sign_op,
     store::{
         CommandSettlement, DeliverySliceLimits, PeerFrame, Pending, Receipt, ReceiptState,
         Settlement, Store,
     },
 };
 use deve_model::{
-    ActorId, BranchId, DocId, Frontier, IntentId, NodeId, OpId, RepoId, SignerKey,
+    ActorId, BranchId, DocId, Frontier, IntentId, NodeId, Op, OpId, Payload, RepoId, SignerKey,
     request::{Command, CommandBase, EditInput, RequestV1, Splice},
 };
 use std::{fs, num::NonZeroUsize, path::Path, time::Duration};
@@ -219,4 +220,37 @@ pub(super) fn receive(e: &mut Engine, raw: &[Vec<u8>], limit: usize, duplicate: 
         let expected: Vec<_> = raw[..limit].iter().map(|f| id(f)).collect();
         assert_eq!(got, expected);
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Edge {
+    Absent,
+    Evidence,
+    Parent,
+}
+
+pub(super) fn insertion(
+    seed: &Op,
+    line: BranchId,
+    intent: u64,
+    c: char,
+    parents: Frontier,
+    auth_deps: Frontier,
+) -> Vec<u8> {
+    original(&Op {
+        branch: line,
+        intent: IntentId::from_u64(intent),
+        payload: Payload::Insert {
+            pos: 0,
+            text: c.into(),
+        },
+        parents,
+        auth_deps,
+        ..seed.clone()
+    })
+}
+
+pub(super) fn original(op: &Op) -> Vec<u8> {
+    let body = encode(op);
+    encode_frame(&body, &sign_op(&[3; 32], &body))
 }
