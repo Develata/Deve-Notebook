@@ -1,6 +1,6 @@
 # The ledger, the engine and the host
 
-- **Status: draft (2026-12-27).** It describes `claude/phase2-next` at `cb0ef033f`. It becomes the lasting text when Phase 2 closes (D43).
+- **Status: the lasting text of Phase 2 (D43), which is accepted (D175).** It describes the code at `cb0ef033f`. A later phase that changes something here changes this text with it.
 - **For:** someone who opens the code for the first time. It says what is there and why. The signed specs hold the exact rules, and each section links to them.
 - **Not here:** the operation format ([ADR 0025](../adr/0025-op-v1.md)), the merge algorithms (`crates/deve-crdt`), what each command does ([the guide](../guide/cli.md)), and what later phases add.
 
