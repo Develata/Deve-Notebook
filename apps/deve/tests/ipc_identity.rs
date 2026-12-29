@@ -262,6 +262,9 @@ type Between = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 fn adopt_returns_the_devices_author_from_pages_of_one_row() {
     run(async {
         let mut f = Fixture::initialized();
+        let genesis = f.genesis();
+        f.device = f.base.path().join("device-b");
+        DeviceKey::open_or_create(&f.device).unwrap();
         let between = Between::default();
         let due = between.clone();
         // Adopt reads through a relay, and the test writes to the host itself.
@@ -281,7 +284,7 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         let payload = RootPayload::from_seed(&[9; 32], [2; 16]);
         root_file::seal(&root, &payload.encode(), passphrase()).unwrap();
         let config = f.base.path().join("config");
-        let device = f.base.path().join("device-b");
+        let device = f.device.clone();
         let adopt = || {
             let places = Locations {
                 device: &device,
@@ -311,14 +314,14 @@ fn adopt_returns_the_devices_author_from_pages_of_one_row() {
         };
         let read = |has_grant, author: Option<ActorId>| AuthorRead { has_grant, author };
 
-        // None: adopt makes the key, which no grant names.
+        // None of the grants names this device yet.
         assert_eq!(adopt(), read(false, None));
         let key = DeviceKey::open(&device).unwrap().public_key();
         // A live grant containing only external editors still names this
         // device. Neither a cut nor adopt may lose that grant on an empty
         // page of candidates. Its two entries are on separate pages.
         let two = [actor(3), actor(4)];
-        let editors = with_editors(grant_to(&f, 58, &[f.genesis()], key, &two), &two);
+        let editors = with_editors(grant_to(&f, 58, &[genesis], key, &two), &two);
         commit(&mut ipc, &entry(&f, 58, &editors));
         let mut head = id_of(&editors);
         assert_eq!(adopt(), read(true, None));
@@ -533,6 +536,10 @@ fn a_host_is_started_for_a_store_that_is_there_or_is_to_be_made() {
         assert!(made.empty().unwrap());
         assert_eq!(made.repo(), f.repo);
         made.close().unwrap();
-        assert_eq!(spawner.pids().len(), 2, "one refused, one serving");
+        assert_eq!(
+            spawner.pids().len(),
+            1,
+            "one listener answers both requests"
+        );
     });
 }

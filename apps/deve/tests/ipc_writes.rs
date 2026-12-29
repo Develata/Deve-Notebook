@@ -330,8 +330,10 @@ fn ipc_default_connections() {
         let stream = || async { UnixStream::connect(f.socket()).await.unwrap() };
         let connect = |io| Client::connect(io, &limits, f.repo, f.instance());
         let greet = async |peer: &mut Peer| {
-            let Response::Result(Reply::Hello(h)) =
-                peer.call(&common::host::hello()).await.unwrap()
+            let Response::Result(Reply::Hello(h)) = peer
+                .call(&common::host::hello(f.repo, f.instance()))
+                .await
+                .unwrap()
             else {
                 panic!("expected hello")
             };
@@ -450,8 +452,10 @@ fn ipc_candidate_connections() {
             })
             .await
             .expect("a reservation released");
-            let Response::Result(Reply::Hello(h)) =
-                fresh.call(&common::host::hello()).await.unwrap()
+            let Response::Result(Reply::Hello(h)) = fresh
+                .call(&common::host::hello(f.repo, f.instance()))
+                .await
+                .unwrap()
             else {
                 panic!("expected hello")
             };

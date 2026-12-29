@@ -75,22 +75,28 @@ pub use versions::{
 const VIEW_BYTES: u64 = 72 << 20;
 const REPLICA_BYTES: u64 = 96 << 20;
 
-/// Inputs fixed for one host lifetime.
+/// A request to open one repository. Only init can also create it.
 #[derive(Clone)]
-pub struct Config {
+pub struct Repository {
     /// Existing store directory.
     pub store: PathBuf,
     /// External repository pin.
     pub repo: RepoId,
-    /// Directory containing device.key.
-    pub device_dir: PathBuf,
-    /// Only the account default may be created.
-    pub runtime_dir: Option<PathBuf>,
     /// The repository's public descriptor (B2): the root's *public* key and the
     /// nonce, never a secret. Only `init` supplies it. With it the host creates
     /// the store when none exists (S1 §1), with the same pin check as an open;
     /// without it the host only opens one.
     pub descriptor: Option<Descriptor>,
+}
+/// Inputs fixed for one device process.
+#[derive(Clone)]
+pub struct Config {
+    /// A named manual start can request an opening before publication.
+    pub initial: Option<Repository>,
+    /// Directory containing device.key.
+    pub device_dir: PathBuf,
+    /// Only the account default may be created.
+    pub runtime_dir: Option<PathBuf>,
     /// Admission and transport bounds.
     pub limits: HostLimits,
     /// Host-wide waiting judgments.
@@ -119,11 +125,20 @@ impl Config {
     /// A manually started host with the D137 transport and drain defaults.
     pub fn new(store: PathBuf, repo: RepoId, device_dir: PathBuf) -> Self {
         Self {
-            store,
-            repo,
+            initial: Some(Repository {
+                store,
+                repo,
+                descriptor: None,
+            }),
+            ..Self::device(device_dir)
+        }
+    }
+    /// Listen with no open stores until the first hello.
+    pub fn device(device_dir: PathBuf) -> Self {
+        Self {
+            initial: None,
             device_dir,
             runtime_dir: None,
-            descriptor: None,
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),

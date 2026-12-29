@@ -22,10 +22,12 @@ use tokio_tungstenite::{
         protocol::{CloseFrame, WebSocketConfig},
     },
 };
+pub(crate) use tracker::GREETING_BYTES;
 use tracker::Tracked;
 
 const NAME: &str = "deve.v1";
-const BUSY: &[u8] =
+/// A complete HTTP rejection for a listener with no room to upgrade.
+pub const BUSY: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Shared by both endpoints and the allocation probes.
@@ -232,6 +234,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             }
         }
     }
+    pub(crate) fn read_greeting(&mut self, cx: &mut Context<'_>) -> Poll<Result<Event, Error>> {
+        if self.ws.get_mut().prefix.get_or_insert_default().full() {
+            return Poll::Ready(Ok(Event::TooLarge));
+        }
+        let event = self.read(cx);
+        let prefix = self.ws.get_mut().prefix.as_mut().unwrap();
+        if prefix.full() {
+            return Poll::Ready(Ok(Event::TooLarge));
+        }
+        if matches!(event, Poll::Ready(Ok(Event::Text(_) | Event::Binary(_)))) {
+            prefix.ahead -= 1;
+        }
+        event
+    }
+
+    pub(crate) fn named(&mut self) -> Result<(), Error> {
+        self.ws.get_mut().prefix = None;
+        self.reading(false)
+    }
+
     pub fn read(&mut self, cx: &mut Context<'_>) -> Poll<Result<Event, Error>> {
         if self.control {
             return Poll::Pending;
@@ -297,7 +319,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
 
 pub(crate) type Text = Utf8Bytes;
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
-    async fn drained(&mut self) -> Result<(), Error> {
+    pub(crate) async fn drained(&mut self) -> Result<(), Error> {
         std::future::poll_fn(|cx| {
             self.check()?;
             let r = self.flush(cx);

@@ -284,6 +284,7 @@ errors! {
     MessageTooLarge(ByteLimit) => (Some(-32000), false, Some(1009), Closed, Gone),
     InvalidCallId => (None, false, Some(1008), Closed, Gone),
     DuplicateCallId => (None, false, Some(1008), Closed, Gone),
+    OpenFailed(StartFailure) => (Some(-32000), false, Some(1011), Closed, Gone),
     HelloRequired(Empty) => (Some(-32000), false, None, Same, Same),
     IncompatibleClient(IncompatibleDetail) => (Some(-32000), false, Some(1008), Closed, Gone),
     BindNotAllowed(BindDetail) => (Some(-32000), false, None, Same, Same),

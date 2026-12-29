@@ -108,7 +108,7 @@ impl Db {
     fn store(&self) -> Store {
         Store::open(
             self.dir.path(),
-            self.config.repo,
+            self.context.repo,
             Options::default(),
             &|| Some(1),
         )
@@ -281,6 +281,9 @@ fn hello() -> Call<'static> {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo: RepoId([0; 32]),
+        instance: Bytes(vec![]),
+        descriptor: None,
     })
 }
 
@@ -532,7 +535,7 @@ fn arrival_order_before_lookup() {
     let (tx, rx) = mpsc::channel();
     let queue = Queue {
         tx,
-        repo: db.config.repo,
+        repo: db.context.repo,
         activity: Arc::default(),
         draining: Rc::default(),
         hooks: Arc::new(()),
@@ -546,7 +549,7 @@ fn arrival_order_before_lookup() {
         closed: false,
         binding: Binding {
             instance_hash: [0; 32],
-            repo: db.config.repo,
+            repo: db.context.repo,
             generation: [0; 16],
         },
         hello: published,
@@ -581,7 +584,7 @@ fn arrival_order_before_lookup() {
         (
             computed,
             Error::RepositoryMismatch(HostRepo {
-                repo: db.config.repo,
+                repo: db.context.repo,
             }),
         ),
     ] {

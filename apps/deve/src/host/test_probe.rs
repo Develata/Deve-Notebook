@@ -129,7 +129,7 @@ pub(super) fn ready(limits: HostLimits) -> Session<Capture> {
         challenge: Bytes32([4; 32]),
     };
     let mut session = Session::new(permit, context, Capture::default()).unwrap();
-    let hello = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[]}}"#;
+    let hello = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[],"repo":"0101010101010101010101010101010101010101010101010101010101010101","instance":""}}"#;
     session.receive(0, Input::Text(hello)).unwrap();
     let ticket = session.host_mut().ticket.take().unwrap();
     session.opened(ticket, None).unwrap();

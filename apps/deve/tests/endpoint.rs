@@ -256,7 +256,7 @@ fn same_socket_path_across_parent_aliases() {
     let base = scratch();
     let root = base.path().canonicalize().unwrap();
     let uid = owner(&root);
-    let name = SocketName::new(RepoId([4; 32]), &root).unwrap();
+    let name = SocketName::new(&root).unwrap();
     let via_alias = |alias: &str, target: &str| {
         let target = root.join(target);
         private(&target);
@@ -298,16 +298,28 @@ fn resolved_name_and_path_limit() {
     let uid = owner(base.path());
     let real = base.path().canonicalize().unwrap();
     let repo = RepoId([4; 32]);
-    let name = SocketName::new(repo, &real).unwrap();
+    let name = SocketName::new(&real).unwrap();
+    let log = deve_local::endpoint::InstanceName::new(repo, &real).unwrap();
     let alias = real.join("a".repeat(90));
     symlink(&real, &alias).unwrap();
-    assert_eq!(SocketName::new(repo, &alias).unwrap(), name);
-    assert_ne!(SocketName::new(RepoId([5; 32]), &alias).unwrap(), name);
+    assert_eq!(
+        deve_local::endpoint::InstanceName::new(repo, &alias).unwrap(),
+        log
+    );
+    assert!(SocketName::new(&alias).is_err());
+    assert_ne!(
+        deve_local::endpoint::InstanceName::new(RepoId([5; 32]), &alias).unwrap(),
+        log
+    );
     for size in [103, 104] {
         let leaf = format!("é{}", "x".repeat(size - 36 - real.as_os_str().len()));
         let path = real.join(&leaf);
         private(&path);
-        assert_ne!(SocketName::new(repo, &path).unwrap(), name);
+        assert_ne!(SocketName::new(&path).unwrap(), name);
+        assert_eq!(
+            SocketName::new(&path).unwrap(),
+            SocketName::new(&alias.join(&leaf)).unwrap()
+        );
         let dir = check(&alias.join(&leaf), uid).unwrap();
         let full = path.join(name.as_str());
         assert_eq!(full.as_os_str().len(), size);
@@ -515,7 +527,7 @@ fn child(mask: &str, test: &str) -> bool {
 
 fn socket(base: &Path) -> (deve_local::endpoint::CheckedDirectory, SocketName, PathBuf) {
     let dir = check(base, owner(base)).unwrap();
-    let name = SocketName::new(RepoId([7; 32]), base).unwrap();
+    let name = SocketName::new(base).unwrap();
     let path = dir.socket_path(&name).unwrap();
     (dir, name, path)
 }

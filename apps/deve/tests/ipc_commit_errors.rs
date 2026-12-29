@@ -53,7 +53,7 @@ async fn client_to(f: &Fixture) -> Peer {
     let mut client = Client::connect(io, &HostLimits::default(), f.repo, f.instance())
         .await
         .unwrap();
-    client.call(&hello()).await.unwrap();
+    client.call(&hello(f.repo, f.instance())).await.unwrap();
     client
 }
 

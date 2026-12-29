@@ -78,7 +78,7 @@ fn startup_never_sweeps_a_live_owner() {
     let host = Host::new(&["g1"]);
     let repo = host.reader.repo();
     let path = host.dir.path().join("store");
-    let token = deve_local::endpoint::SocketName::new(repo, &path).unwrap();
+    let token = deve_local::endpoint::InstanceName::new(repo, &path).unwrap();
     let mut cfg = Config::new(path, repo, host.dir.path().join("device"));
     cfg.runtime_dir = Some(root.path().to_owned());
     let directory = root.path().join(format!("{}.sync", token.as_str()));
@@ -257,9 +257,14 @@ fn locked_sweep_and_exhaustion() {
         store
             .deliver(&frame(support::World::build().get("g1")), &|| Some(42))
             .unwrap();
-        let mut resources = Resources::prepare(&store, &cfg, &root, "case", true, |r| {
-            assert_eq!(r.unwrap(), 0)
-        })
+        let mut resources = Resources::prepare(
+            &store,
+            cfg.initial.as_ref().unwrap(),
+            &root,
+            "case",
+            true,
+            |r| assert_eq!(r.unwrap(), 0),
+        )
         .unwrap();
         assert!(resources.exhausted());
         use std::os::unix::fs::OpenOptionsExt;
@@ -292,9 +297,14 @@ fn locked_sweep_and_exhaustion() {
     let open = || Store::open(&path, repo, Default::default(), &|| Some(42));
     let restart = || {
         let store = open()?;
-        let _host = Resources::prepare(&store, &cfg, &root, "case", false, |r| {
-            assert_eq!(r.unwrap(), 0)
-        })
+        let _host = Resources::prepare(
+            &store,
+            cfg.initial.as_ref().unwrap(),
+            &root,
+            "case",
+            false,
+            |r| assert_eq!(r.unwrap(), 0),
+        )
         .unwrap();
         Ok::<_, deve_ledger::store::StoreError>(store)
     };
@@ -655,9 +665,14 @@ impl Host {
                 .unwrap();
         }
         let reader = store.reader();
-        let resources = Resources::prepare(&store, &cfg, root, "test", true, |r| {
-            assert_eq!(r.unwrap(), 0)
-        });
+        let resources = Resources::prepare(
+            &store,
+            cfg.initial.as_ref().unwrap(),
+            root,
+            "test",
+            true,
+            |r| assert_eq!(r.unwrap(), 0),
+        );
         let engine =
             Engine::new(store, &path, 1 << 20, Box::new(key), Box::new(|| Some(42))).unwrap();
         let session = engine.open_session(host).unwrap();

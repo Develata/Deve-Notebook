@@ -1,7 +1,7 @@
 //! One owner for the store, from open through the last close. The I/O
 //! thread receives only the handles needed to attach connections.
 use super::{
-    Config, Hooks, Point, RunError,
+    Config, Hooks, Point, Repository, RunError,
     boot::{io_failure, store_failure},
     engine::{HostClock, Ready, Services, Worker, Writer},
     log::{Event, Log, OWNER},
@@ -9,7 +9,7 @@ use super::{
 use crate::device::{DeviceKey, KeyStore};
 use deve_core::Engine;
 use deve_ledger::store::{Options, Store, StoreError};
-use deve_local::endpoint::{CheckedDirectory, Refusal, SocketName};
+use deve_local::endpoint::{CheckedDirectory, InstanceName, Refusal};
 use deve_model::wire::{Bytes, Bytes32, StartFailure};
 use deve_protocol::server::Context;
 use std::{os::unix::ffi::OsStrExt, sync::Arc, thread, time::Instant};
@@ -74,20 +74,43 @@ pub(super) struct Open {
 }
 
 impl Open {
+    // Only the test instrumentation is one-shot. Each open receives
+    // fresh handles to the same immutable settings and shared budgets.
+    pub fn next(&mut self) -> Self {
+        Self {
+            config: self.config.clone(),
+            budgets: self.budgets.clone(),
+            device: self.device.clone(),
+            dir: self.dir.clone(),
+            clock: self.clock.clone(),
+            options: self.options,
+            hooks: self.hooks.clone(),
+            anchor_clock: self.anchor_clock,
+            #[cfg(feature = "testkit")]
+            wrap_signer: self.wrap_signer.take(),
+            #[cfg(feature = "testkit")]
+            tune_engine: self.tune_engine.take(),
+            #[cfg(feature = "testkit")]
+            scope: self.scope.take(),
+            #[cfg(feature = "testkit")]
+            opening_scope: self.opening_scope.take(),
+        }
+    }
     pub async fn start(
         self,
+        target: Repository,
         pools: std::rc::Rc<super::sync::resources::Pools>,
     ) -> Result<Instance, RunError> {
         let (tx, rx) = oneshot::channel();
-        let owner = Arc::from(self.config.store.as_path());
+        let owner = Arc::from(target.store.as_path());
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || {
                 OWNER.sync_scope(owner, || {
                     #[cfg(feature = "testkit")]
-                    let built = self.observed_build();
+                    let built = self.observed_build(target);
                     #[cfg(not(feature = "testkit"))]
-                    let built = self.build();
+                    let built = self.build(target);
                     match built {
                         Ok((ready, context, log, writer)) => {
                             if tx.send(Ok((ready, context, log))).is_err() {
@@ -113,25 +136,46 @@ impl Open {
     }
 
     #[cfg(feature = "testkit")]
-    fn observed_build(mut self) -> Result<(Ready, Context, Log, Writer), RunError> {
+    fn observed_build(
+        mut self,
+        target: Repository,
+    ) -> Result<(Ready, Context, Log, Writer), RunError> {
         let Some(scope) = self.opening_scope.take() else {
-            return self.build();
+            return self.build(target);
         };
         let mut result = None;
-        let mut open = Some(self);
-        scope(&mut || result = Some(open.take().unwrap().build()));
+        let mut open = Some((self, target));
+        scope(&mut || {
+            let (open, target) = open.take().unwrap();
+            result = Some(open.build(target))
+        });
         result.expect("opening scope must open once")
     }
 
-    fn build(self) -> Result<(Ready, Context, Log, Writer), RunError> {
+    fn build(self, target: Repository) -> Result<(Ready, Context, Log, Writer), RunError> {
         let config = self.config;
         let hooks = self.hooks;
         let device = self.device;
         let host_key = device.public_key();
         let dir = &*self.dir;
-        let store_dir = &config.store;
-        let name =
-            SocketName::new(config.repo, store_dir).map_err(|e| io_failure("instance name", e))?;
+        let store_dir = &target.store;
+        // A client sends a real path, never a late-bound link. Check it
+        // here so even slow path resolution stays off the I/O thread.
+        if store_dir
+            .canonicalize()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    RunError::from(super::boot::failure(deve_model::code::Code::StoreMissing))
+                } else {
+                    io_failure("store canonicalize", e)
+                }
+            })?
+            .as_os_str()
+            != store_dir.as_os_str()
+        {
+            return Err(super::boot::failure(deve_model::code::Code::PinMismatch).into());
+        }
+        let name = InstanceName::from_instance(target.repo, store_dir);
         hooks.reached(Point::Opening);
         // Only `init` hands the host a descriptor, and only then may it publish a
         // store. `create` checks the descriptor against the pin only when it
@@ -142,18 +186,18 @@ impl Open {
         // Recovery and limit raises run before the cache joins its pool.
         options.replica_budget = 0;
         options.cache_bytes = config.cache_bytes;
-        let store = match &config.descriptor {
+        let store = match &target.descriptor {
             Some(descriptor)
-                if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
+                if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != target.repo =>
             {
                 Err(StoreError::Descriptor(
                     deve_ledger::LedgerError::DescriptorMismatch,
                 ))
             }
             Some(descriptor) => {
-                Store::create(store_dir, descriptor, config.repo, options, &*self.clock)
+                Store::create(store_dir, descriptor, target.repo, options, &*self.clock)
             }
-            None => Store::open(store_dir, config.repo, options, &*self.clock),
+            None => Store::open(store_dir, target.repo, options, &*self.clock),
         }
         .map_err(store_failure)?;
         hooks.reached(Point::StoreOpened);
@@ -161,14 +205,14 @@ impl Open {
         // Only a previously enabled host has a directory before 5-5.
         let resources = super::sync::resources::Resources::prepare(
             &store,
-            &config,
+            &target,
             dir.path(),
             name.as_str(),
             false,
             |r| sweep = Some(r),
         );
         let context = Context {
-            repo: config.repo,
+            repo: target.repo,
             host_key,
             root_key: store.root_key(),
             instance: Bytes(store_dir.as_os_str().as_bytes().to_vec()),
@@ -239,7 +283,7 @@ impl Open {
             session,
             &self.budgets,
             &config,
-            instance,
+            (target.repo, instance),
             services,
             resources,
         )

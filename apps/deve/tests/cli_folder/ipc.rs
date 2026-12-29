@@ -20,7 +20,7 @@ pub(super) async fn connect(f: &Fixture) -> Peer {
         .await
         .unwrap();
     assert!(matches!(
-        client.call(&hello()).await.unwrap(),
+        client.call(&hello(f.repo, f.instance())).await.unwrap(),
         Response::Result(Reply::Hello(_))
     ));
     client

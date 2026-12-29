@@ -9,7 +9,7 @@ use crate::device::DeviceKey;
 use deve_ledger::store::{ErrorClass, StoreError};
 use deve_local::{
     endpoint::{self, Refusal, SocketName},
-    key_file::uid,
+    key_file::{Directory, uid},
 };
 use deve_model::{
     SignerKey,
@@ -35,16 +35,8 @@ impl Pipe {
     }
 }
 
-fn failure(code: Code) -> StartFailure {
-    StartFailure {
-        code,
-        detail: StartDetail {
-            path: None,
-            reason: None,
-            errno: None,
-            found: None,
-        },
-    }
+pub(super) fn failure(code: Code) -> StartFailure {
+    StartFailure::new(code)
 }
 
 // No arbitrary error payloads (in particular no file or wire contents).
@@ -178,34 +170,45 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     config.limits.whole_text = super::WHOLE_TEXT;
     let admission =
         Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))?;
-    let store_dir = config.store.canonicalize().map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            failure(Code::StoreMissing).into()
-        } else {
-            io_failure("store canonicalize", e)
-        }
-    })?;
-    let name =
-        SocketName::new(config.repo, &store_dir).map_err(|e| io_failure("SocketName::new", e))?;
-    let path = endpoint::socket_path(dir.path(), &name).map_err(StartFailure::from)?;
+    let mut first = config.initial.take();
+    if let Some(r) = &mut first {
+        r.store = r.store.canonicalize().map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                RunError::from(failure(Code::StoreMissing))
+            } else {
+                io_failure("store canonicalize", e)
+            }
+        })?;
+    }
     hooks.reached(Point::Device);
-    // The wire code stays one value. The variants of DeviceKeyError name only
-    // the kind of refusal and an OS error, never key bytes, so the cause that
-    // tells a missing file from a loose mode goes to the diagnostics.
-    let device = DeviceKey::open(&config.device_dir).map_err(|e| RunError::Start {
+    let key_error = |e: crate::device::DeviceKeyError| RunError::Start {
         failure: failure(Code::DeviceKeyUnavailable),
         cause: Some(format!("DeviceKey::open: {e}")),
+    };
+    let lock = Directory::open_private(&config.device_dir)
+        .map_err(|e| key_error(crate::device::directory_error(e)))?;
+    // The directory lock elects a listener only. Every open still has to
+    // obtain redb's own lock. The descriptor is close-on-exec.
+    lock.file().try_lock().map_err(|error| {
+        failure(match error {
+            std::fs::TryLockError::WouldBlock => Code::DeviceLocked,
+            std::fs::TryLockError::Error(_) => Code::LocksUnsupported,
+        })
     })?;
+    let name = SocketName::of(&lock).map_err(|e| io_failure("device identity", e))?;
+    let path = dir.socket_path(&name).map_err(StartFailure::from)?;
+    let device = DeviceKey::open_in(&lock).map_err(key_error)?;
     let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
     let process_log = Log::process(&dir, &name)
         .map_err(|e| StartFailure::from(Refusal::io(&path.with_extension("process.log"), e)))?;
-    pipe.send(PipeEvent::Opening);
-    config.store = store_dir;
+    if first.is_some() {
+        pipe.send(PipeEvent::Opening);
+    }
     let budgets = super::size::Budgets::new(&config).map_err(|e| io_failure("versions", e))?;
-    let open = Open {
-        budgets: budgets.clone(),
-        config: config.clone(),
-        device: device.clone(),
+    let mut open = Open {
+        budgets,
+        config,
+        device,
         dir: dir.clone(),
         clock: env.clock.into(),
         options: env.options,
@@ -220,9 +223,14 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         #[cfg(feature = "testkit")]
         opening_scope: env.opening_scope,
     };
-    let pools = super::sync::resources::Pools::new(&config, admission);
-    let instance = env.runtime.block_on(open.start(pools.clone()))?;
-    let log = instance.log.clone();
+    let pools = super::sync::resources::Pools::new(&open.config, admission);
+    let first_path = first.as_ref().map(|r| r.store.clone());
+    let instance = first
+        .map(|r| env.runtime.block_on(open.next().start(r, pools.clone())))
+        .transpose()?;
+    let log = instance
+        .as_ref()
+        .map_or_else(|| process_log.clone(), |i| i.log.clone());
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
@@ -260,7 +268,9 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Ok(pair) => pair,
         Err(e) => {
             log.event(Event::PublishFailed);
-            let _ = instance.worker.shutdown();
+            if let Some(instance) = instance {
+                let _ = instance.worker.shutdown();
+            }
             return Err(StartFailure::from(e).into());
         }
     };
@@ -269,15 +279,16 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if let Err(error) = hooks.before_ready() {
         drop(listener);
         let _ = remove(meta.as_ref());
-        let _ = instance.worker.shutdown();
+        if let Some(instance) = instance {
+            let _ = instance.worker.shutdown();
+        }
         return Err(io_failure("before ready", error));
     }
     let mut server = serve::Process {
-        budgets,
-        instance,
-        device,
+        open,
+        instances: first_path.zip(instance).into_iter().collect(),
+        _lock: lock,
         process_log,
-        config,
         pools,
         peer_uid: env.peer_uid,
         challenge: {
@@ -291,7 +302,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     };
     let served = LocalSet::new().block_on(&env.runtime, async {
         log.event(Event::Ready);
-        log.memory(&server.config);
+        log.memory(&server.open.config);
         pipe.send(PipeEvent::Ready);
         pipe.0.take();
         hooks.reached(Point::Ready);
@@ -301,9 +312,15 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if matches!(removed, Ok(true)) {
         hooks.reached(Point::SocketRemoved);
     }
-    let closed = server.instance.worker.shutdown();
-    if closed.is_ok() {
-        log.event(Event::Closed(start.elapsed().as_millis()));
+    let mut closed = Ok(());
+    for instance in server.instances.into_values() {
+        match instance.worker.shutdown() {
+            Ok(()) => instance
+                .log
+                .event(Event::Closed(start.elapsed().as_millis())),
+            Err(error) if closed.is_ok() => closed = Err(error),
+            Err(_) => (),
+        }
     }
     hooks.reached(Point::Closed);
     closed?;

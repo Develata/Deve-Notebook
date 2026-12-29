@@ -40,7 +40,7 @@ pub enum Command {
         state_dir: Option<PathBuf>,
         device_dir: Option<PathBuf>,
     },
-    /// Serve a store.
+    /// Serve all stores of this device.
     Host(Box<host::Config>, Option<OsString>),
     /// Check a stopped store on a private copy.
     Check {
@@ -236,14 +236,16 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
             }
         }
         ("host", args) => {
-            let mut config = host::Config::new(
-                required(args, "store"),
-                repo(args),
-                required(args, "device-dir"),
-            );
+            let mut config = host::Config::device(required(args, "device-dir"));
+            if let Some(store) = optional(args, "store") {
+                config.initial = Some(host::Repository {
+                    store,
+                    repo: repo(args),
+                    descriptor: args.get_one("descriptor").copied(),
+                });
+            }
             config.runtime_dir = optional(args, "runtime-dir");
             config.spawned = args.get_flag("spawned");
-            config.descriptor = args.get_one("descriptor").copied();
             Command::Host(
                 Box::new(config),
                 args.get_one::<OsString>("memory").cloned(),
@@ -643,9 +645,10 @@ fn tree() -> Clap {
         )
         .subcommand(
             Clap::new("host")
-                .about("Serve a local store")
-                .arg(store())
-                .arg(pin().required(true))
+                .visible_alias("serve")
+                .about("Serve this device, optionally opening a store at startup")
+                .arg(directory("store").requires("repo"))
+                .arg(pin().requires("store"))
                 .arg(directory("device-dir").required(true))
                 .arg(directory("runtime-dir"))
                 .arg(
@@ -659,6 +662,7 @@ fn tree() -> Clap {
                 .arg(
                     Arg::new("descriptor")
                         .long("descriptor")
+                        .requires("store")
                         .value_name("HEX")
                         .value_parser(launch::descriptor_from_hex)
                         .help(

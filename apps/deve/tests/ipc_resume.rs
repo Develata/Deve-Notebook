@@ -358,7 +358,10 @@ async fn connect(f: &Fixture) -> Peer {
     let mut client = Client::connect(io, &HostLimits::default(), f.repo, f.instance())
         .await
         .unwrap();
-    client.call(&common::host::hello()).await.unwrap();
+    client
+        .call(&common::host::hello(f.repo, f.instance()))
+        .await
+        .unwrap();
     client
 }
 
@@ -574,7 +577,7 @@ async fn holding(f: &Fixture, host: &Host<'_>, most: u32) -> Peer {
     let mut c = Client::connect(io, &limits, f.repo, f.instance())
         .await
         .unwrap();
-    accepted(&mut c, &hello()).await;
+    accepted(&mut c, &hello(f.repo, f.instance())).await;
     c
 }
 

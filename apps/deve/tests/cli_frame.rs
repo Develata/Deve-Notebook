@@ -555,9 +555,10 @@ fn end(f: &Fixture) {
 /// Without `--device-dir` the key is the state root's, and the host is started with it.
 #[test]
 fn the_device_key_of_the_state_root() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     configure(&f, &f.store, &f.repo.0);
     fs::rename(&f.device, root(&f).join("device")).unwrap();
+    f.device = root(&f).join("device");
     let spawner = Spawner::new(f.base.path());
     let mut command = Command::new(&spawner.exe);
     command
@@ -642,6 +643,7 @@ fn the_last_line() {
         "notices": {"orphaned": 0, "hint": command},
     });
     assert_eq!((exit, line), (1, expected));
+    common::async_test(common::writes::end_host(&f));
 }
 
 /// The answer to a client of another version.
@@ -843,7 +845,7 @@ fn a_host_that_cannot_be_used() {
         )
         .unwrap();
         let seen = relay(&f, &other.run, |_| Fate::Pass);
-        refused(status(&f, &args), "RepositoryMismatch");
+        refused(status(&f, &args), "StoreLocked");
         assert_eq!(seen.methods(), ["hello"], "it is that host which answered");
     }
     fs::remove_file(f.socket()).unwrap();
@@ -943,6 +945,7 @@ fn a_refused_start_has_the_hosts_code() {
     assert!(line.get("repo").is_none(), "no host was reached: {line}");
     assert_eq!(fs::read_dir(&f.store).unwrap().count(), 0, "a wrong place");
 
+    common::async_test(common::writes::end_host(&f));
     // The reason stands in the wire's detail, and for people beside the code.
     mode(&f.run, 0o755);
     let (exit, line, message) = failed_line(status(&f, &args));

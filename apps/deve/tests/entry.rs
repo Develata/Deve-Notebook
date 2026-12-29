@@ -135,7 +135,7 @@ fn refused(f: &Fixture, reason: EndpointReason) {
             assert_eq!(e.kind(), io::ErrorKind::NotADirectory);
             false
         }));
-        assert!(!f.socket().with_extension("log").exists());
+        assert!(!f.log_path().exists());
     }
     if f.run.is_dir() && f.run.starts_with(f.base.path()) {
         assert_eq!(fs::read_dir(&f.run).unwrap().count(), 0);
@@ -308,7 +308,13 @@ fn check_start_refusal(f: &Fixture) -> String {
     let before = inode();
     let (line, events) = failed(f.command(&["repo", "status"]));
     assert!(events.is_empty());
-    assert!(!f.socket().try_exists().unwrap());
+    if let Ok(name) = deve_local::endpoint::SocketName::new(&f.device)
+        && f.run.join(name.as_str()).exists()
+    {
+        // A refusal of a store leaves the listener available to other stores.
+        assert!(f.device.join("device.key").exists());
+        async_test(writes::end_host(f));
+    }
     no_instance_files(f);
     assert_eq!(hashes(&f.device), keys);
     assert_eq!(inode(), before);
@@ -378,21 +384,23 @@ fn ipc_signal_shutdown() {
         let f = Fixture::new();
         stop(&f, ready(&f, deve()), sig, connected);
     }
-    // A silent peer holds the connection task in the HTTP upgrade, so the
-    // drain must wait for us (or its deadline) before closing the host.
+    // An upgraded peer has sent no hello. Even this task is owed its
+    // time to drain. The instance knows nothing about it.
     let f = Fixture::new();
     let mut host = ready(&f, deve());
     let pid = host.child().id() as i32;
-    let held = std::os::unix::net::UnixStream::connect(f.socket()).unwrap();
-    let end = Instant::now() + WAIT;
-    until(end, || {
-        f.log().lines().any(|l| l.starts_with("connected id="))
+    async_test(async {
+        let io = UnixStream::connect(f.socket()).await.unwrap();
+        let held = common::host::over(io, &f, &deve_protocol::limits::HostLimits::default()).await;
+        assert!(!f.log().contains("connected id="));
+        signal(pid, libc::SIGHUP);
+        until(Instant::now() + WAIT, || {
+            f.log().lines().any(|l| l == "draining")
+        });
+        assert!(host.child().try_wait().unwrap().is_none());
+        signal(pid, libc::SIGTERM);
+        drop(held);
     });
-    signal(pid, libc::SIGHUP);
-    until(end, || f.log().lines().any(|l| l == "draining"));
-    assert!(host.child().try_wait().unwrap().is_none());
-    signal(pid, libc::SIGTERM);
-    drop(held);
     let output = host.output(Instant::now() + WAIT);
     assert!(output.status.success(), "{output:?}");
     f.closed();
@@ -499,7 +507,7 @@ fn spawned_host_releases_the_commands_pipes() {
 #[test]
 fn spawned_survives_closed_stderr() {
     let f = Fixture::new();
-    let mut host = ready(&f, deve());
+    let mut host = listener(&f);
     let stderr = host.child().stderr.take().unwrap();
     // A nonblocking read at ready must see EOF, even with the host alive.
     let detached = hung_up(&stderr);
@@ -575,7 +583,7 @@ fn ipc_server_build_host() {
 #[test]
 fn cli_spawn_race() {
     let binary = deve();
-    for _ in 0..3 {
+    for _ in 0..10 {
         let f = Fixture::new();
         let end = Instant::now() + WAIT;
         let (read, release) = io::pipe().unwrap();
@@ -617,10 +625,10 @@ fn cli_spawn_race() {
             ps.args(["-axww", "-o", "pid=,command="]);
             let processes = Running::spawn(ps).output(end);
             assert!(processes.status.success());
-            let store = f.store.to_str().unwrap();
+            let device = f.device.to_str().unwrap();
             let hosts: Vec<i32> = String::from_utf8_lossy(&processes.stdout)
                 .lines()
-                .filter(|line| line.contains(" host --spawned ") && line.contains(store))
+                .filter(|line| line.contains(" host --spawned ") && line.contains(device))
                 .map(|line| line.split_whitespace().next().unwrap().parse().unwrap())
                 .collect();
             assert!(hosts.contains(&pid));
@@ -634,10 +642,14 @@ fn cli_spawn_race() {
             signal(pid, libc::SIGTERM);
             until(end, || writes::ended(pid));
             assert_eq!(logs.len(), 2);
-            for ext in ["log", "process.log"] {
-                assert!(logs.contains(&f.socket().with_extension(ext)));
-            }
+            assert!(logs.contains(&f.log_path()));
+            assert!(logs.contains(&f.socket().with_extension("process.log")));
             assert_eq!(log.lines().filter(|l| *l == "ready").count(), 1);
+            assert_eq!(
+                log.lines().filter(|l| l.starts_with("connected ")).count(),
+                8,
+                "{log}"
+            );
         });
         f.closed();
         let expected = format!(
@@ -684,13 +696,13 @@ fn manual_host_and_locked_start() {
     let mut cmd = f.command(&["host"]);
     let inherited = inherited_pipe(&mut cmd, 3);
     let mut host = Running::spawn(cmd);
-    let log = f.socket().with_extension("log");
+    let log = f.log_path();
     until(Instant::now() + WAIT, || {
         fs::read_to_string(&log).is_ok_and(|s| s.lines().next() == Some("ready"))
     });
     assert!(!hung_up(&inherited), "a manual host keeps the pipe");
     // Contact the existing host, then try the same store via a second
-    // runtime directory. There the only possible child report is StoreLocked.
+    // runtime directory. Only the device election can fail here.
     let out = Running::spawn(f.command(&["repo", "status"])).output(Instant::now() + WAIT);
     assert!(out.status.success(), "{out:?}");
     let original = f.run.clone();
@@ -699,11 +711,13 @@ fn manual_host_and_locked_start() {
     let mut cmd = f.command(&["repo", "status"]);
     cmd.args(["--deadline-ms", "1500"]);
     let (line, events) = failed(cmd);
-    assert_eq!(
-        line,
-        "deve repo status: StoreLocked\n\
-         another process holds the store, and answers at no endpoint here\n"
+    assert!(
+        line.starts_with("deve repo status: DeviceLocked\n"),
+        "{line}"
     );
+    for dir in [&f.device, &f.run] {
+        assert!(line.contains(dir.to_str().unwrap()), "{line}");
+    }
     assert!(events.is_empty());
     no_instance_files(&f);
     f.run = original;

@@ -355,6 +355,9 @@ pub async fn connected(key: SignerKey, author: Option<ActorId>) -> (Peer, Link<G
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo: REPO,
+        instance: store(),
+        descriptor: None,
     });
     assert!(matches!(
         client.call(&call).await.unwrap(),

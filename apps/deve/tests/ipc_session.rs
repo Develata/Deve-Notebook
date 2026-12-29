@@ -46,6 +46,68 @@ fn bind(f: &Fixture, h: &HelloResult) -> Call<'static> {
 }
 
 #[test]
+fn a_waiter_has_no_place_until_it_attaches() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start_with(|cfg, _| cfg.limits.connections = 1);
+        let mut waiting = host.raw().await;
+        let (mut taken, _) = host.connected().await;
+        waiting.call("1", &hello(f.repo, f.instance())).await;
+        waiting
+            .error(
+                Some("1"),
+                Error::OpenFailed(StartFailure::new(deve_model::code::Code::DeviceBusy)),
+            )
+            .await;
+        waiting.close(1011, "OpenFailed").await;
+        next(&mut taken, "2").await;
+    });
+}
+
+#[test]
+fn a_waiting_socket_is_small_only_until_hello() {
+    run(async {
+        const LIMIT: usize = 64 << 10;
+        let f = Fixture::initialized();
+        let host = f.start();
+        for split in [false, true] {
+            let mut raw = host.raw().await;
+            if split {
+                raw.frame_prefix(0x01, LIMIT, &vec![b' '; LIMIT]).await;
+                raw.frame_prefix(0x80, 1, &[]).await;
+            } else {
+                raw.frame_prefix(0x81, LIMIT + 1, &[]).await;
+            }
+            // Just the header is enough. No oversized allocation, including
+            // when the first fragment used up the entire allowance.
+            raw.error(
+                None,
+                Error::MessageTooLarge(ByteLimit {
+                    limit: LIMIT as u32,
+                }),
+            )
+            .await;
+            raw.close(1009, "MessageTooLarge").await;
+        }
+        let mut raw = host.raw().await;
+        let hello = Outgoing::Call("1", &hello(f.repo, f.instance())).to_json();
+        let status = Outgoing::Call("2", &Call::RepoStatus(Empty {})).to_json();
+        let big = format!("{status}{}", " ".repeat(LIMIT));
+        // Upgrade and attachment must not drop read-ahead. The second
+        // header can arrive with hello, but the other limit applies.
+        raw.pipeline(&[&hello, &big]).await;
+        assert!(matches!(
+            result(&raw.text().await, "1", Method::Hello),
+            Reply::Hello(_)
+        ));
+        assert!(matches!(
+            result(&raw.text().await, "2", Method::RepoStatus),
+            Reply::RepoStatus(_)
+        ));
+    });
+}
+
+#[test]
 fn ipc_hello() {
     run(async {
         let f = Fixture::new();
@@ -135,7 +197,7 @@ async fn incompatible(params: &str, reason: IncompatibleReason) {
 
 #[test]
 fn ipc_version_refusal() {
-    let params = hello()
+    let params = hello(deve_model::RepoId([1; 32]), Bytes(vec![b'/']))
         .to_json()
         .replacen(r#""version":1"#, r#""version":2"#, 1);
     run(async move {
@@ -150,7 +212,9 @@ fn ipc_version_refusal() {
 #[test]
 fn ipc_capability_missing() {
     run(async {
-        let params = hello().to_json().replace("[]", r#"["missing"]"#);
+        let params = hello(deve_model::RepoId([1; 32]), Bytes(vec![b'/']))
+            .to_json()
+            .replace("[]", r#"["missing"]"#);
         incompatible(
             &params,
             IncompatibleReason::Capability(MissingCapability { index: 0 }),

@@ -60,7 +60,7 @@ impl Prepared {
 impl Resources {
     pub(in crate::host) fn prepare(
         store: &Store,
-        cfg: &Config,
+        cfg: &crate::host::Repository,
         runtime: &Path,
         token: &str,
         enabled: bool,

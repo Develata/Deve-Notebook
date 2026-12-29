@@ -308,7 +308,9 @@ async fn replayed(barrier: Barrier) {
         let mut peer = Peer::connect(io, &limits, f.repo, f.instance())
             .await
             .unwrap();
-        peer.call(&common::host::hello()).await.unwrap();
+        peer.call(&common::host::hello(f.repo, f.instance()))
+            .await
+            .unwrap();
         let before = text(&mut peer, edited.doc).await;
         let durable = !matches!(barrier, Barrier::BeforeCommit);
         assert_eq!(before, if durable { "new base" } else { "base" });

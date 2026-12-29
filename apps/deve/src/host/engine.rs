@@ -210,8 +210,15 @@ impl Worker {
     ) -> io::Result<Self> {
         let budgets = super::size::Budgets::new(config)?;
         debug_assert_eq!(session.key(), host);
-        let (ready, writer) =
-            Self::prepare(engine, session, &budgets, config, instance, services, sync)?;
+        let (ready, writer) = Self::prepare(
+            engine,
+            session,
+            &budgets,
+            config,
+            (config.initial.as_ref().unwrap().repo, instance),
+            services,
+            sync,
+        )?;
         let thread = thread::Builder::new()
             .name("deve-engine".into())
             .spawn(move || writer.serve())?;
@@ -225,7 +232,7 @@ impl Worker {
         session: Session,
         budgets: &super::size::Budgets,
         config: &Config,
-        instance: &[u8],
+        (repo, instance): (RepoId, &[u8]),
         services: Services,
         mut sync: Option<super::sync::resources::Prepared>,
     ) -> io::Result<(Ready, Writer)> {
@@ -252,7 +259,7 @@ impl Worker {
         let position = engine.delivery_position();
         let binding = Binding {
             instance_hash: Sha256::digest(instance).into(),
-            repo: config.repo,
+            repo,
             generation: position.generation,
         };
         let (tip, seen) = watch::channel(position.number);
@@ -264,12 +271,11 @@ impl Worker {
             ..Activity::default()
         });
         let local = activity.clone();
-        let store = config.store.clone();
+        let store = std::path::PathBuf::from(std::ffi::OsString::from_vec(instance.to_vec()));
         let sender = tx.clone();
         let listener = hooks.clone();
         let whole_text = engine.accepts_whole_text();
         let missing = Missing::shared(config.missing, budgets.missing.clone(), owner.clone());
-        let repo = config.repo;
         let ready: Ready = Box::new(move |pools, thread| Worker {
             whole_text,
             sync: sync.map(|s| super::sync::resources::Resources::attach(s, pools, owner)),

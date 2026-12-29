@@ -86,7 +86,11 @@ fn config(base: &Path) -> Config {
 fn fixture() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let cfg = config(dir.path());
-    for path in [dir.path(), cfg.runtime_dir.as_ref().unwrap(), &cfg.store] {
+    for path in [
+        dir.path(),
+        cfg.runtime_dir.as_ref().unwrap(),
+        &cfg.initial.as_ref().unwrap().store,
+    ] {
         fs::create_dir_all(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -99,21 +103,44 @@ fn fixture() -> (tempfile::TempDir, Config) {
     // allocator after an abort without ever invoking the repair observer.
     let mut initial = Options::default();
     initial.limits.chars -= 1;
-    Store::create(&cfg.store, &descriptor, cfg.repo, initial, &|| Some(1))
-        .unwrap()
-        .close()
-        .unwrap();
+    Store::create(
+        &cfg.initial.as_ref().unwrap().store,
+        &descriptor,
+        cfg.initial.as_ref().unwrap().repo,
+        initial,
+        &|| Some(1),
+    )
+    .unwrap()
+    .close()
+    .unwrap();
     (dir, cfg)
 }
 fn path(cfg: &Config) -> PathBuf {
     endpoint::socket_path(
         cfg.runtime_dir.as_ref().unwrap(),
-        &SocketName::new(cfg.repo, &cfg.store).unwrap(),
+        &SocketName::new(&cfg.device_dir).unwrap(),
     )
     .unwrap()
 }
+fn instance_log(cfg: &Config) -> PathBuf {
+    let r = cfg.initial.as_ref().unwrap();
+    cfg.runtime_dir
+        .as_ref()
+        .unwrap()
+        .join(
+            deve_local::endpoint::InstanceName::new(r.repo, &r.store)
+                .unwrap()
+                .as_str(),
+        )
+        .with_extension("log")
+}
 fn open(cfg: &Config) -> Result<Store, StoreError> {
-    Store::open(&cfg.store, cfg.repo, Options::default(), &|| Some(2))
+    Store::open(
+        &cfg.initial.as_ref().unwrap().store,
+        cfg.initial.as_ref().unwrap().repo,
+        Options::default(),
+        &|| Some(2),
+    )
 }
 fn reopen(cfg: &Config, repair: bool) {
     let repaired = Arc::new(AtomicBool::new(false));
@@ -224,7 +251,7 @@ fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().unwrap()
 }
 
-fn hello() -> Call<'static> {
+fn hello(repo: deve_model::RepoId, instance: Bytes) -> Call<'static> {
     Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
@@ -232,6 +259,9 @@ fn hello() -> Call<'static> {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo,
+        instance,
+        descriptor: None,
     })
 }
 async fn connect(cfg: &Config) -> (Client<tokio::net::UnixStream>, UnixStream, HelloResult) {
@@ -239,17 +269,29 @@ async fn connect(cfg: &Config) -> (Client<tokio::net::UnixStream>, UnixStream, H
     raw.set_nonblocking(true).unwrap();
     let stream = tokio::net::UnixStream::from_std(raw.try_clone().unwrap()).unwrap();
     let instance = Bytes(
-        cfg.store
+        cfg.initial
+            .as_ref()
+            .unwrap()
+            .store
             .canonicalize()
             .unwrap()
             .as_os_str()
             .as_bytes()
             .to_vec(),
     );
-    let mut client = Client::connect(stream, &cfg.limits, cfg.repo, instance)
+    let mut client = Client::connect(
+        stream,
+        &cfg.limits,
+        cfg.initial.as_ref().unwrap().repo,
+        instance.clone(),
+    )
+    .await
+    .unwrap();
+    let Response::Result(Reply::Hello(h)) = client
+        .call(&hello(cfg.initial.as_ref().unwrap().repo, instance))
         .await
-        .unwrap();
-    let Response::Result(Reply::Hello(h)) = client.call(&hello()).await.unwrap() else {
+        .unwrap()
+    else {
         panic!("hello")
     };
     let h = h.clone();
@@ -420,7 +462,11 @@ fn bind_follows_queued_status() {
     let key = DeviceKey::open_or_create(&dir.path().join("other")).unwrap();
     send(&mut s, "2", &Call::RepoStatus(Empty {}));
     let held = run.until(Point::Status);
-    let proof = proof_message(cfg.repo, &h.challenge.0, key.public_key());
+    let proof = proof_message(
+        cfg.initial.as_ref().unwrap().repo,
+        &h.challenge.0,
+        key.public_key(),
+    );
     send(
         &mut s,
         "3",
@@ -594,7 +640,15 @@ fn peer_before_reservation() {
     );
     run.finish();
     let log = fs::read_to_string(path(&cfg).with_extension("process.log")).unwrap();
-    let uid = cfg.store.metadata().unwrap().uid().wrapping_add(1);
+    let uid = cfg
+        .initial
+        .as_ref()
+        .unwrap()
+        .store
+        .metadata()
+        .unwrap()
+        .uid()
+        .wrapping_add(1);
     assert_eq!(
         log.lines()
             .filter(|s| *s == format!("peer_refused uid={uid}"))
@@ -766,7 +820,16 @@ fn failure(cfg: &Config, mut env: Env, code: Code, opening: bool) -> StartDetail
     }
     expected.push(PipeEvent::Failed(error.clone()));
     assert_eq!(pipe.events(), expected);
-    assert!(!path(cfg).exists());
+    if cfg.device_dir.exists() {
+        assert!(!path(cfg).exists());
+    } else {
+        assert_eq!(
+            fs::read_dir(cfg.runtime_dir.as_ref().unwrap())
+                .unwrap()
+                .count(),
+            0
+        );
+    }
     error.detail
 }
 #[test]
@@ -791,16 +854,16 @@ fn failures_before_publication() {
     );
     assert!(!bad.device_dir.exists());
     let mut bad = cfg.clone();
-    bad.store = dir.path().join("empty");
-    fs::create_dir(&bad.store).unwrap();
+    bad.initial.as_mut().unwrap().store = dir.path().join("empty");
+    fs::create_dir(&bad.initial.as_ref().unwrap().store).unwrap();
     failure(&bad, Env::product().unwrap(), Code::StoreMissing, true);
-    let file = bad.store.join("ledger.redb");
+    let file = bad.initial.as_ref().unwrap().store.join("ledger.redb");
     assert!(!file.exists());
     fs::write(&file, []).unwrap();
     failure(&bad, Env::product().unwrap(), Code::StoreCorrupt, true);
     assert_eq!(file.metadata().unwrap().len(), 0);
     let mut bad = cfg.clone();
-    bad.repo.0[0] ^= 1;
+    bad.initial.as_mut().unwrap().repo.0[0] ^= 1;
     failure(&bad, Env::product().unwrap(), Code::PinMismatch, true);
     let mut env = Env::product().unwrap();
     env.options.limits.events -= 1;
@@ -809,24 +872,27 @@ fn failures_before_publication() {
     failure(&cfg, Env::product().unwrap(), Code::StoreLocked, true);
     held.close().unwrap();
     for fault in [LockFault::Lock, LockFault::Unlock] {
-        let file = cfg.store.join("ledger.redb");
+        let file = cfg.initial.as_ref().unwrap().store.join("ledger.redb");
         let before = fs::read(&file).unwrap();
         let mut env = Env::product().unwrap();
         env.options.lock_fault = Some(fault);
         failure(&cfg, env, Code::LocksUnsupported, true);
         assert_eq!(before, fs::read(file).unwrap());
     }
-    let log = path(&cfg).with_extension("log");
+    let log = instance_log(&cfg);
     assert!(!log.exists());
     fs::create_dir(&log).unwrap();
     let detail = failure(&cfg, Env::product().unwrap(), Code::EndpointRefused, true);
     assert_eq!(detail.reason, Some(EndpointReason::Io));
-    assert_eq!(detail.path.unwrap().0, log.as_os_str().as_bytes());
+    assert_eq!(
+        detail.path.unwrap().0,
+        log.canonicalize().unwrap().as_os_str().as_bytes()
+    );
     assert!(detail.errno.is_some());
     reopen(&cfg, false);
     // This edit models what a writer could commit through redb alone.
-    std::fs::remove_file(cfg.store.join("ledger.sums")).unwrap();
-    let db = redb::Database::open(cfg.store.join("ledger.redb")).unwrap();
+    std::fs::remove_file(cfg.initial.as_ref().unwrap().store.join("ledger.sums")).unwrap();
+    let db = redb::Database::open(cfg.initial.as_ref().unwrap().store.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     let meta = redb::TableDefinition::<&[u8], &[u8]>::new("meta");
     txn.open_table(meta)
@@ -871,10 +937,14 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
     }
     let (dir, cfg) = fixture();
     let mut fresh = cfg.clone();
-    fresh.store = dir.path().join("fresh");
-    fs::create_dir(&fresh.store).unwrap();
-    fs::set_permissions(&fresh.store, fs::Permissions::from_mode(0o700)).unwrap();
-    let ledger = fresh.store.join("ledger.redb");
+    fresh.initial.as_mut().unwrap().store = dir.path().join("fresh");
+    fs::create_dir(&fresh.initial.as_ref().unwrap().store).unwrap();
+    fs::set_permissions(
+        &fresh.initial.as_ref().unwrap().store,
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let ledger = fresh.initial.as_ref().unwrap().store.join("ledger.redb");
     let right = Descriptor {
         root_key: deve_ledger::public_key(&[9; 32]),
         nonce: [2; 16],
@@ -894,13 +964,13 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
         },
     ] {
         let mut bad = fresh.clone();
-        bad.descriptor = Some(wrong);
+        bad.initial.as_mut().unwrap().descriptor = Some(wrong);
         failure(&bad, Env::product().unwrap(), Code::StoreCorrupt, true);
         assert!(!ledger.exists());
     }
     // The matching one publishes the store and serves it.
     let mut good = fresh.clone();
-    good.descriptor = Some(right);
+    good.initial.as_mut().unwrap().descriptor = Some(right);
     let run = Running::start(&good, Env::product().unwrap(), &[]);
     run.until(Point::Ready);
     run.finish();
@@ -914,7 +984,7 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
     // exists, and the existing store is left as it is.
     let before = fs::read(&ledger).unwrap();
     let mut stranger = fresh.clone();
-    stranger.descriptor = Some(Descriptor {
+    stranger.initial.as_mut().unwrap().descriptor = Some(Descriptor {
         nonce: [3; 16],
         ..right
     });
@@ -1033,7 +1103,16 @@ fn panic_aborts() {
         assert_eq!(panic.contains("instance="), role != "io");
         if role != "io" {
             use sha2::{Digest, Sha256};
-            let owner = Sha256::digest(cfg.store.canonicalize().unwrap().as_os_str().as_bytes());
+            let owner = Sha256::digest(
+                cfg.initial
+                    .as_ref()
+                    .unwrap()
+                    .store
+                    .canonicalize()
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+            );
             assert!(panic.ends_with(&format!("instance={owner:x}")), "{panic}");
         }
         assert!(!panic.contains("payload"));
@@ -1042,7 +1121,7 @@ fn panic_aborts() {
             1
         );
         if role != "open" {
-            let instance_log = fs::read_to_string(path(&cfg).with_extension("log")).unwrap();
+            let instance_log = fs::read_to_string(instance_log(&cfg)).unwrap();
             assert!(!instance_log.contains("panic "));
             assert_eq!(instance_log.contains("connected id=1"), role != "io");
         }
@@ -1066,7 +1145,7 @@ fn broken_pipe_and_replaced_socket() {
     }
     let (_dir, cfg) = fixture();
     let socket = path(&cfg);
-    let log = socket.with_extension("log");
+    let log = instance_log(&cfg);
     fs::write(&log, b"old log").unwrap();
     let mut env = Env::product().unwrap();
     env.pipe = Some(Box::new(BrokenPipe));
@@ -1094,7 +1173,7 @@ fn log_refuses_links_without_truncating() {
     let (dir, cfg) = fixture();
     let target = dir.path().join("keep");
     fs::write(&target, b"keep").unwrap();
-    let log = path(&cfg).with_extension("log");
+    let log = instance_log(&cfg);
     fs::hard_link(&target, &log).unwrap();
     let detail = failure(&cfg, Env::product().unwrap(), Code::EndpointRefused, true);
     assert_eq!(detail.reason, Some(EndpointReason::Io));
@@ -1112,8 +1191,8 @@ fn diagnostics_precede_failure_and_stay_off_wire() {
             bad.limits.calls = 0;
         } else {
             fs::create_dir(&blocked).unwrap();
-            bad.store = blocked.join("store");
-            fs::create_dir(&bad.store).unwrap();
+            bad.initial.as_mut().unwrap().store = blocked.join("store");
+            fs::create_dir(&bad.initial.as_ref().unwrap().store).unwrap();
             fs::set_permissions(&blocked, fs::Permissions::from_mode(0o600)).unwrap();
         }
         let trace = Pipe::default();

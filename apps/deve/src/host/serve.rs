@@ -1,16 +1,20 @@
 //! One local task owns both the listener and the idle decision.
 use super::{
-    Config, Point,
+    Point, Repository, RunError,
     answer::Connection,
     engine::Job,
-    instance::Instance,
+    instance::{Instance, Open},
     log::{Event, Log},
 };
 use deve_local::key_file::uid;
-use deve_protocol::{limits::HostLimits, server};
+use deve_model::{code::Code, wire::StartFailure};
+use deve_protocol::{server, transport};
 use std::{
+    collections::BTreeMap,
     future::{pending, poll_fn},
-    io,
+    io::{self, Write},
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
     pin::{Pin, pin},
     task::Poll,
     time::Duration,
@@ -23,18 +27,21 @@ use tokio::{
 };
 
 pub(super) struct Process {
-    pub config: Config,
-    pub instance: Instance,
-    pub budgets: std::sync::Arc<super::size::Budgets>,
+    pub open: Open,
+    pub instances: BTreeMap<PathBuf, Instance>,
+    pub _lock: deve_local::key_file::Directory,
     pub process_log: Log,
-    pub device: crate::device::DeviceKey,
     pub pools: std::rc::Rc<super::sync::resources::Pools>,
     pub peer_uid: fn(&UnixStream) -> io::Result<u32>,
     pub challenge: fn(&mut [u8; 32]) -> io::Result<()>,
     pub stop: oneshot::Receiver<()>,
 }
 
+type Request = Box<server::Greeting<UnixStream>>;
+type Tasks = JoinSet<Option<Request>>;
+
 enum Wake {
+    Named(Request),
     Stop,
     Expired,
     Changed,
@@ -54,30 +61,133 @@ fn ipc_peer_uid_refusal_decision() {
     assert!(!same_user(local.wrapping_sub(1)));
 }
 
-async fn reject(stream: UnixStream, mut limits: HostLimits, hooks: &dyn super::Hooks) {
-    limits.handshake_ms = 1000;
-    let _ = server::reject(stream, &limits).await;
-    hooks.reached(Point::Rejected);
+fn reject(stream: UnixStream, hooks: &dyn super::Hooks) {
+    // A single small write on a nonblocking socket. A peer unable to
+    // take even that sees a disconnect. Never wait in the accept loop.
+    if let Ok(mut stream) = stream.into_std() {
+        let _ = stream.write_all(transport::BUSY);
+    }
+    hooks.reached(Point::Rejected)
+}
+
+fn refuse(tasks: &mut Tasks, request: Request, failure: StartFailure) {
+    tasks.spawn_local(async move {
+        let _ = request.refuse(failure).await;
+        None
+    });
+}
+
+fn repository(request: &server::Greeting<UnixStream>) -> Result<Repository, StartFailure> {
+    let store = Path::new(std::ffi::OsStr::from_bytes(&request.instance.0));
+    if !store.is_absolute()
+        || request.instance.0.len() > libc::PATH_MAX as usize
+        || request.instance.0.contains(&0)
+    {
+        return Err(StartFailure::new(Code::StoreMissing));
+    }
+    let descriptor = request
+        .descriptor
+        .as_ref()
+        .map(|d| deve_ledger::Descriptor {
+            root_key: d.root_key,
+            nonce: d.nonce,
+        });
+    if let Some(d) = &descriptor
+        && deve_ledger::repo_id(&d.root_key, &d.nonce) != request.repo
+    {
+        return Err(StartFailure::new(Code::StoreCorrupt));
+    }
+    Ok(Repository {
+        repo: request.repo,
+        store: store.to_owned(),
+        descriptor,
+    })
 }
 
 impl Process {
+    async fn attach(&mut self, request: Request, tasks: &mut Tasks, conn: u64) -> io::Result<()> {
+        let target = match repository(&request) {
+            Ok(t) => t,
+            Err(e) => {
+                refuse(tasks, request, e);
+                return Ok(());
+            }
+        };
+        let path = target.store.clone();
+        if !self.instances.contains_key(&path) {
+            if self.instances.len() >= self.open.config.instances() {
+                refuse(tasks, request, StartFailure::new(Code::DeviceBusy));
+                return Ok(());
+            }
+            match self.open.next().start(target, self.pools.clone()).await {
+                Ok(i) => {
+                    i.log.event(Event::Ready);
+                    i.log.memory(&self.open.config);
+                    self.instances.insert(path.clone(), i);
+                }
+                Err(RunError::Start { failure, .. }) => {
+                    refuse(tasks, request, failure);
+                    return Ok(());
+                }
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+        let instance = &self.instances[&path];
+        if instance.context.repo != request.repo || instance.context.instance != request.instance {
+            refuse(tasks, request, StartFailure::new(Code::PinMismatch));
+            return Ok(());
+        }
+        let worker = &instance.worker;
+        let Some(reservation) = self.pools.admission.reserve_for(worker.whole_text) else {
+            refuse(tasks, request, StartFailure::new(Code::DeviceBusy));
+            return Ok(());
+        };
+        let queue = &worker.queue;
+        queue.hooks.reached(Point::Reserved);
+        let mut context = instance.context.clone();
+        (self.challenge)(&mut context.challenge.0)?;
+        let (tx, inbox) = server::channel();
+        let inbox = inbox.with_tip(worker.tip.clone());
+        let opening = Some(tx.clone());
+        queue.send(Job::Register {
+            conn,
+            tx,
+            guard: reservation.codec_guard(),
+        });
+        let host = Connection {
+            conn,
+            queue: queue.clone(),
+            closed: false,
+            binding: worker.binding,
+            hello: worker.hello.clone(),
+            opening,
+        };
+        instance.log.event(Event::Connected(conn));
+        let owner =
+            std::sync::Arc::from(Path::new(std::ffi::OsStr::from_bytes(&context.instance.0)));
+        tasks.spawn_local(super::log::OWNER.scope(owner, async move {
+            let _ = request.serve(reservation, context, host, inbox).await;
+            None
+        }));
+        Ok(())
+    }
     pub async fn run(&mut self, listener: UnixListener) -> io::Result<()> {
-        debug_assert_eq!(
-            self.instance.context.host_key,
-            crate::device::KeyStore::public_key(&self.device)
-        );
-        let mut tasks = JoinSet::new();
+        let mut tasks = Tasks::new();
         let mut next = 0;
         let mut deadline = None;
         let result = loop {
-            let queue = &self.instance.worker.queue;
+            let queue = self
+                .instances
+                .values()
+                .find(|i| !i.worker.queue.idle())
+                .map(|i| i.worker.queue.clone());
             let empty = tasks.is_empty();
-            let idle = self.config.spawned && empty && queue.idle();
+            let idle = self.open.config.spawned && empty && queue.is_none();
             if !idle {
                 deadline = None;
             } else if deadline.is_none() {
-                deadline = Some(Instant::now() + self.config.idle);
-                queue.hooks.reached(Point::IdleArmed);
+                deadline = Some(Instant::now() + self.open.config.idle);
+                self.open.hooks.reached(Point::IdleArmed);
             }
             let wake = {
                 let mut timer = pin!(async {
@@ -87,25 +197,33 @@ impl Process {
                         pending().await
                     }
                 });
-                let mut pressure = pin!(self.budgets.pressure.notified());
-                let mut retired = pin!(queue.wait_idle());
+                let mut pressure = pin!(self.open.budgets.pressure.notified());
+                let mut retired = pin!(async {
+                    if let Some(q) = &queue {
+                        q.wait_idle().await
+                    }
+                });
                 // Poll controls first even under a continuous stream of accepts.
                 poll_fn(|cx| {
                     if Pin::new(&mut self.stop).poll(cx).is_ready() {
                         return Poll::Ready(Wake::Stop);
                     }
-                    if let Poll::Ready(cause) = Pin::new(&mut self.instance.worker.stopped).poll(cx)
-                    {
-                        self.instance
-                            .log
-                            .event(Event::StoreFailed(cause.unwrap_or("?")));
-                        return Poll::Ready(Wake::Stop);
+                    for i in self.instances.values_mut() {
+                        if let Poll::Ready(cause) = Pin::new(&mut i.worker.stopped).poll(cx) {
+                            i.log.event(Event::StoreFailed(cause.unwrap_or("?")));
+                            return Poll::Ready(Wake::Stop);
+                        }
                     }
                     if !empty && let Poll::Ready(Some(done)) = tasks.poll_join_next(cx) {
-                        done.expect("connection task");
-                        return Poll::Ready(Wake::Changed);
+                        return Poll::Ready(
+                            done.expect("connection task")
+                                .map_or(Wake::Changed, Wake::Named),
+                        );
                     }
-                    if self.config.spawned && empty && !idle && retired.as_mut().poll(cx).is_ready()
+                    if self.open.config.spawned
+                        && empty
+                        && !idle
+                        && retired.as_mut().poll(cx).is_ready()
                     {
                         return Poll::Ready(Wake::Changed);
                     }
@@ -128,13 +246,22 @@ impl Process {
                 }
                 Wake::Expired => {
                     drop(listener);
-                    queue.hooks.reached(Point::IdleExpired);
-                    // Only this task can accept and register new work.
-                    assert!(tasks.is_empty() && queue.idle());
+                    self.open.hooks.reached(Point::IdleExpired);
                     break Ok(());
                 }
                 Wake::Changed => continue,
-                Wake::Pressure => self.instance.trim(&self.config, 1),
+                Wake::Pressure => {
+                    let count = self.instances.len();
+                    for i in self.instances.values_mut() {
+                        i.trim(&self.open.config, count)
+                    }
+                }
+                Wake::Named(request) => {
+                    next += 1;
+                    if let Err(e) = self.attach(request, &mut tasks, next).await {
+                        break Err(e);
+                    }
+                }
                 Wake::Accepted(Err(e)) => {
                     self.process_log
                         .event(Event::Accept(e.raw_os_error().unwrap_or(0)));
@@ -160,54 +287,36 @@ impl Process {
                             continue;
                         }
                     }
-                    let Some(reservation) = self
-                        .pools
-                        .admission
-                        .reserve_for(self.instance.worker.whole_text)
-                    else {
-                        reject(stream, self.config.limits.clone(), &*queue.hooks).await;
+                    let limits = &self.open.config.limits;
+                    if self.pools.admission.full()
+                        || tasks.len() >= limits.connections as usize + 16
+                    {
+                        reject(stream, &*self.open.hooks);
                         continue;
-                    };
-                    queue.hooks.reached(Point::Reserved);
-                    let mut context = self.instance.context.clone();
-                    if let Err(e) = (self.challenge)(&mut context.challenge.0) {
-                        drop(listener);
-                        break Err(e);
                     }
-                    next += 1;
-                    let conn = next;
-                    let (tx, inbox) = server::channel();
-                    let inbox = inbox.with_tip(self.instance.worker.tip.clone());
-                    let opening = Some(tx.clone());
-                    queue.send(Job::Register {
-                        conn,
-                        tx,
-                        guard: reservation.codec_guard(),
+                    let limits = limits.clone();
+                    tasks.spawn_local(async move {
+                        server::greet(stream, &limits)
+                            .await
+                            .ok()
+                            .flatten()
+                            .map(Box::new)
                     });
-                    let host = Connection {
-                        conn,
-                        queue: queue.clone(),
-                        closed: false,
-                        binding: self.instance.worker.binding,
-                        hello: self.instance.worker.hello.clone(),
-                        opening,
-                    };
-                    self.instance.log.event(Event::Connected(conn));
-                    let owner = std::sync::Arc::from(self.config.store.as_path());
-                    tasks.spawn_local(super::log::OWNER.scope(owner, async move {
-                        let _ = server::serve(stream, reservation, context, host, inbox).await;
-                    }));
                 }
             }
         };
 
-        let queue = &self.instance.worker.queue;
-        queue.draining.set(true);
-        let end = Instant::now() + self.config.drain;
-        let (done, drained) = oneshot::channel();
-        queue.send(Job::Drain(done));
-        queue.hooks.reached(Point::Draining);
-        self.instance.log.event(Event::Draining);
+        let end = Instant::now() + self.open.config.drain;
+        let mut replies = Vec::new();
+        for instance in self.instances.values() {
+            let queue = &instance.worker.queue;
+            queue.draining.set(true);
+            let (done, drained) = oneshot::channel();
+            queue.send(Job::Drain(done));
+            replies.push(drained);
+            queue.hooks.reached(Point::Draining);
+            instance.log.event(Event::Draining);
+        }
         let flush = async {
             while let Some(task) = tasks.join_next().await {
                 task.expect("connection task");
@@ -217,7 +326,9 @@ impl Process {
             tasks.shutdown().await;
         }
         // Transport cancellation is bounded. Durable work has no such cutoff.
-        drained.await.expect("engine drain");
+        for drained in replies {
+            drained.await.expect("engine drain");
+        }
         result
     }
 }

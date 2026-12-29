@@ -49,6 +49,11 @@ impl Admission {
             }),
         })
     }
+    /// Fast refusal before upgrade when no client could attach now.
+    /// The actual admission decision belongs to reserve_for.
+    pub fn full(&self) -> bool {
+        self.budget.slots.load(Relaxed) == 0
+    }
     /// Take one connection place using the default decoder.
     pub fn reserve(&self) -> Option<Reservation> {
         self.reserve_for(self.budget.limits.whole_text)

@@ -285,7 +285,8 @@ def closed(code, reason):
 
 
 def sessions():
-    hello = {"version": 1, "client": {"name": "deve", "version": "0.1.0"}, "required_capabilities": []}
+    hello = {"version": 1, "client": {"name": "deve", "version": "0.1.0"}, "required_capabilities": [],
+             "repo": REPO.hex(), "instance": b64(INSTANCE)}
     limits = {"message_bytes": 2097152, "request_bytes": 16777216, "part_bytes": 262144, "parts": 64,
               "assemblies_bytes": "67108864", "assembly_ms": 60000, "snapshot_bytes": str(SNAPSHOT_BYTES),
               "window_min_bytes": 2097152, "read_deadline_ms": READ_DEADLINE_MS}

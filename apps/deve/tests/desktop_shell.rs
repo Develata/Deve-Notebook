@@ -83,11 +83,11 @@ fn connect_at(f: &Fixture, home: std::path::PathBuf) -> (deve_client::Client, Jo
         async move {
             let result = match UnixStream::connect(path).await {
                 Ok(io) => {
-                    let mut p = Peer::connect(io, &HostLimits::default(), repo, store)
+                    let mut p = Peer::connect(io, &HostLimits::default(), repo, store.clone())
                         .await
                         .unwrap();
                     assert!(matches!(
-                        p.call(&hello()).await.unwrap(),
+                        p.call(&hello(repo, store)).await.unwrap(),
                         Response::Result(Reply::Hello(_))
                     ));
                     Ok(p)
@@ -157,7 +157,7 @@ async fn make_doc(f: &Fixture, p: &mut Peer, text: &'static str) -> (OpId, OpId)
 #[test]
 fn live_changes_reconnect_read_only_and_idle() {
     run(async {
-        let f = Fixture::initialized();
+        let mut f = Fixture::initialized();
         let host = f.start();
         let (mut author, _) = host.client().await;
         let (doc, last) = make_doc(&f, &mut author, "first\nsecond").await;
@@ -187,7 +187,8 @@ fn live_changes_reconnect_read_only_and_idle() {
         drop(restarted);
         let other = f.base.path().join("other");
         deve_app::device::DeviceKey::open_or_create(&other).unwrap();
-        let _host = f.start_with(|config, _| config.device_dir = other);
+        f.device = other;
+        let _host = f.start();
         let (mut shell, task) = window(&f, doc);
         until(&mut shell, |text, msg| {
             !text.is_empty() && msg.contains("AuthorNotBound")

@@ -360,7 +360,9 @@ pub async fn resumed(f: &Fixture, prepared: &Prepared, edits: usize) -> (String,
     let mut peer = Client::connect(io, &limits, f.repo, f.instance())
         .await
         .unwrap();
-    peer.call(&super::host::hello()).await.unwrap();
+    peer.call(&super::host::hello(f.repo, f.instance()))
+        .await
+        .unwrap();
     let call = resume(scope, prepared.cursor.clone(), prepared.fingerprint);
     subscribe(&mut peer, &call).await;
     let mut held = HeldText {

@@ -1,7 +1,9 @@
 use super::{Child, Decision, FinalError, Observation, Poll, State, TimeoutReason, step};
 use crate::endpoint::{self, SocketName};
 use deve_model::{
-    RepoId, json,
+    RepoId,
+    code::Code,
+    json,
     wire::{
         Bytes, Call, ClientInfo, EndpointReason, Error, ErrorCode, Hello, IncompatibleDetail,
         IncompatibleReason, MESSAGE_BYTES, PipeEvent, StartFailure,
@@ -13,11 +15,10 @@ use deve_protocol::{
     transport,
 };
 use std::{
-    ffi::OsStr,
     fs::File,
     future::{pending, poll_fn},
     io::{self, Read},
-    os::unix::{ffi::OsStrExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     pin::pin,
     process::{self, Command, ExitStatus, Stdio},
@@ -31,11 +32,8 @@ use tokio::{
 /// One launch, including all attempts to contact or start a host.
 #[derive(Clone)]
 pub struct Config {
-    /// Repository pin.
-    pub repo: RepoId,
-    /// Raw bytes of the resolved store path, exactly as in hello. Empty
-    /// means resolution failed and only the child's diagnosis is available.
-    pub instance: Bytes,
+    /// Private directory containing the device key.
+    pub device_dir: PathBuf,
     /// None uses the OS account's default. Only the host creates it.
     pub runtime_dir: Option<PathBuf>,
     /// Total time budget.
@@ -48,23 +46,28 @@ pub struct Config {
     pub growth: u32,
     /// Maximum backoff delay.
     pub max_backoff: Duration,
-    /// Maximum time for one connect, upgrade and hello together.
+    /// Maximum time for one connect and upgrade. Only the total deadline bounds opening.
     pub attempt_timeout: Duration,
     /// Client transport limits.
     pub limits: HostLimits,
     /// Expected peer UID.
     pub uid: u32,
-    /// Protocol version and capabilities to negotiate.
+    /// Repository, public creation material, version and capabilities.
     pub hello: Hello<'static>,
 }
 
 impl Config {
     /// A v1 client with the polling and transport limits that part 9 keeps
     /// (`docs/work/2-p6-9.md`, section 4).
-    pub fn new(repo: RepoId, instance: Bytes, uid: u32, deadline: Duration) -> Self {
+    pub fn new(
+        repo: RepoId,
+        instance: Bytes,
+        device_dir: PathBuf,
+        uid: u32,
+        deadline: Duration,
+    ) -> Self {
         Self {
-            repo,
-            instance,
+            device_dir,
             uid,
             deadline,
             runtime_dir: None,
@@ -75,6 +78,9 @@ impl Config {
             attempt_timeout: Duration::from_secs(5),
             limits: HostLimits::default(),
             hello: Hello {
+                repo,
+                instance,
+                descriptor: None,
                 version: 1,
                 client: ClientInfo {
                     name: "deve".into(),
@@ -109,7 +115,7 @@ pub enum StartError {
         /// Last 4 KiB of this attempt's standard error, if any.
         diagnostic: Option<String>,
     },
-    /// A child reported contention and no host answered by the deadline.
+    /// An exclusive opener elsewhere holds this store.
     #[error("StoreLocked")]
     StoreLocked,
     /// No successful hello in time.
@@ -139,21 +145,24 @@ type Connection = Client<UnixStream>;
 enum Answer {
     Hello(Box<Connection>),
     Incompatible(IncompatibleDetail),
+    Refused(StartFailure),
 }
 
 async fn hello(
-    stream: UnixStream,
+    mut client: Connection,
     config: &Config,
     answer: &mut Option<Answer>,
 ) -> Result<Poll, Failure> {
-    let mut client =
-        Client::connect(stream, &config.limits, config.repo, config.instance.clone()).await?;
     match client.call(&Call::Hello(config.hello.clone())).await? {
         Response::Result(_) => {
             *answer = Some(Answer::Hello(Box::new(client)));
             Ok(Poll::HelloByDeadline)
         }
-        // It is about to end, and another one can then be started.
+        Response::Error(Error::OpenFailed(failure)) => {
+            *answer = Some(Answer::Refused(failure));
+            Ok(Poll::Final(FinalError::Repository))
+        }
+        // This instance is stopping. A new greeting can open it again.
         Response::Error(Error::StoreStopped(stop)) => Ok(match stop.cause {
             ErrorCode::StoreCorrupt => Poll::StoreDamaged,
             _ => Poll::Disconnected,
@@ -173,15 +182,15 @@ async fn hello(
 async fn probe(
     config: &Config,
     dir: &Path,
-    name: &SocketName,
+    attempt: Instant,
+    deadline: Instant,
     answer: &mut Option<Answer>,
 ) -> Result<Option<Poll>, StartError> {
-    if config.instance.0.is_empty() {
-        // Resolution failed. Only the child can diagnose startup, never
-        // connect to a guessed name.
+    let Ok(name) = SocketName::new(&config.device_dir) else {
+        // The child supplies the precise diagnosis of an unusable directory.
         return Ok(Some(Poll::Missing));
-    }
-    let path = match endpoint::socket_path(dir, name) {
+    };
+    let path = match endpoint::socket_path(dir, &name) {
         Ok(path) => path,
         // The default directory's parent may not exist until spawn.
         Err(e)
@@ -199,7 +208,10 @@ async fn probe(
             });
         }
     };
-    let stream = match UnixStream::connect(path).await {
+    let Ok(connected) = timeout_at(attempt, UnixStream::connect(path)).await else {
+        return Ok(None);
+    };
+    let stream = match connected {
         Ok(stream) => stream,
         Err(e) => {
             return match e.raw_os_error() {
@@ -225,7 +237,25 @@ async fn probe(
         return Ok(Some(Poll::Final(FinalError::Peer)));
     }
     use transport::Error as Transport;
-    Ok(Some(match hello(stream, config, answer).await {
+    let h = &config.hello;
+    let Ok(upgrade) = timeout_at(
+        attempt,
+        Client::connect(stream, &config.limits, h.repo, h.instance.clone()),
+    )
+    .await
+    else {
+        return Ok(None);
+    };
+    let result = match upgrade {
+        Ok(client) => timeout_at(deadline, hello(client, config, answer))
+            .await
+            .map_err(|_| StartError::HostStartTimeout {
+                reason: TimeoutReason::Opening,
+                diagnostic: None,
+            })?,
+        Err(failure) => Err(failure),
+    };
+    Ok(Some(match result {
         Ok(result) => result,
         Err(Failure::Identity) => Poll::Final(FinalError::Repository),
         // It answers, and speaks another version of the protocol (P6: final).
@@ -455,18 +485,14 @@ impl Attempt {
 async fn poll_endpoint(
     config: &Config,
     dir: &Path,
-    name: &SocketName,
     deadline: Instant,
 ) -> Result<(Option<Poll>, Option<Answer>), StartError> {
     let now = Instant::now();
     if now < deadline {
         let end = deadline.min(now + config.attempt_timeout);
         let mut answer = None;
-        if let Ok(result) = timeout_at(end, probe(config, dir, name, &mut answer)).await
-            && Instant::now() <= end
-        {
-            return Ok((result?, answer));
-        }
+        let result = probe(config, dir, end, deadline, &mut answer).await?;
+        return Ok((result, answer));
     }
     Ok((None, None))
 }
@@ -489,16 +515,18 @@ pub async fn start_after(
         Some(dir) => dir.clone(),
         None => endpoint::default_directory()?,
     };
-    let name = SocketName::from_instance(
-        config.repo,
-        Path::new(OsStr::from_bytes(&config.instance.0)),
-    );
+    if config.hello.instance.0.is_empty() {
+        return Err(StartError::Failed {
+            failure: StartFailure::new(Code::StoreMissing),
+            diagnostic: None,
+        });
+    }
     let mut state = State::default();
     let mut child = None;
     let mut diagnostics = Diagnostics::default();
     let mut backoff_until = Instant::now();
     let mut delay = config.backoff.min(config.max_backoff);
-    let mut request = pin!(poll_endpoint(&config, &dir, &name, deadline));
+    let mut request = pin!(poll_endpoint(&config, &dir, deadline));
     loop {
         // Check the endpoint first on a simultaneous wake. Keep an in-flight
         // hello across progress lines instead of dropping a live connection.
@@ -538,6 +566,13 @@ pub async fn start_after(
             Decision::Final(error) => {
                 return Err(match answer {
                     Some(Answer::Incompatible(detail)) => StartError::Incompatible(detail),
+                    Some(Answer::Refused(failure)) if failure.code == Code::StoreLocked => {
+                        StartError::StoreLocked
+                    }
+                    Some(Answer::Refused(failure)) => StartError::Failed {
+                        failure,
+                        diagnostic: None,
+                    },
                     _ => StartError::Final(error),
                 });
             }
@@ -553,7 +588,15 @@ pub async fn start_after(
                     diagnostic: diagnostics.finish(),
                 });
             }
-            Decision::StoreLocked => return Err(StartError::StoreLocked),
+            Decision::DeviceLocked => {
+                return Err(StartError::Failed {
+                    failure: StartFailure::new(Code::DeviceLocked),
+                    diagnostic: Some(format!(
+                        "device directory {:?} is locked but no process answered in runtime directory {:?}",
+                        config.device_dir, dir
+                    )),
+                });
+            }
             Decision::HostStartTimeout(reason) => {
                 return Err(StartError::HostStartTimeout {
                     reason,
@@ -572,11 +615,14 @@ pub async fn start_after(
             Decision::StartBackoff => {
                 backoff_until = now + delay;
                 delay = delay.saturating_mul(config.growth).min(config.max_backoff);
+                if in_flight {
+                    continue;
+                }
             }
-            Decision::Poll if in_flight && child.is_some() => continue,
+            Decision::Poll if in_flight => continue,
             Decision::Poll => {}
         }
-        request.set(poll_endpoint(&config, &dir, &name, deadline));
+        request.set(poll_endpoint(&config, &dir, deadline));
         if decision != Decision::Spawn {
             let mut wake = deadline.min(now + config.poll_interval);
             if now < backoff_until {

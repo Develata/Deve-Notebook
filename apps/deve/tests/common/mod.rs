@@ -45,7 +45,7 @@ use deve_ledger::{
     Descriptor,
     store::{Options, Store, with_repair_observer},
 };
-use deve_local::endpoint::SocketName;
+use deve_local::endpoint::{InstanceName, SocketName};
 use deve_model::{RepoId, json, wire::*};
 use deve_protocol::{
     client::{Client, Response},
@@ -290,7 +290,7 @@ impl Fixture {
 
     pub fn socket(&self) -> PathBuf {
         self.run
-            .join(SocketName::new(self.repo, &self.store).unwrap().as_str())
+            .join(SocketName::new(&self.device).unwrap().as_str())
     }
 
     /// The places. Only a command that has a state root gets one, which is not there: a
@@ -321,8 +321,14 @@ impl Fixture {
         fs::read_to_string(self.socket().with_extension("process.log")).unwrap()
     }
 
+    pub fn log_path(&self) -> PathBuf {
+        self.run
+            .join(InstanceName::new(self.repo, &self.store).unwrap().as_str())
+            .with_extension("log")
+    }
+
     pub fn log(&self) -> String {
-        fs::read_to_string(self.socket().with_extension("log")).unwrap()
+        fs::read_to_string(self.log_path()).unwrap()
     }
 
     pub fn closed(&self) {
@@ -427,6 +433,30 @@ pub fn hashes(dir: &Path) -> BTreeMap<PathBuf, [u8; 32]> {
         .collect()
 }
 
+/// A real device listener with no startup store. A successful `hello`
+/// is the only operation that can give this server a store.
+pub fn listener(f: &Fixture) -> Running {
+    let mut cmd = Command::new(deve());
+    cmd.env_clear()
+        .current_dir(f.base.path())
+        .args(["serve", "--spawned", "--device-dir"])
+        .arg(&f.device)
+        .arg("--runtime-dir")
+        .arg(&f.run);
+    let mut host = Running::spawn(cmd);
+    let rx = lines(host.child().stdout.take().unwrap());
+    let line = rx.recv_timeout(WAIT).unwrap();
+    assert_eq!(json::pipe(&line).unwrap().event, PipeEvent::Ready);
+    assert!(
+        f.socket()
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_socket()
+    );
+    host
+}
+
 pub fn ready(f: &Fixture, binary: &Path) -> Running {
     let mut cmd = Command::new(binary);
     cmd.env_clear()
@@ -512,6 +542,9 @@ pub async fn check_status(f: &Fixture, expected: RepoState) -> (Client<UnixStrea
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo: f.repo,
+        instance: instance.clone(),
+        descriptor: None,
     });
     let Response::Result(Reply::Hello(h)) = client.call(&hello).await.unwrap() else {
         panic!("expected hello")

@@ -353,7 +353,6 @@ impl Failure {
             Stopped::Store(error) => error.into(),
             Stopped::Start(error) => Self::start(error, store, repo),
             Stopped::Deadline => Self::deadline(),
-            Stopped::Refused(refusal) => Self::call(CallError::Refused(refusal)),
             Stopped::Call(error) => Self::call(error),
             Stopped::Damaged(refusal) => {
                 let way = advice(Code::StoreCorrupt, store, repo).expect("it has one");
@@ -366,7 +365,6 @@ impl Failure {
                     ..Start::default()
                 })
             }
-            Stopped::Device(error) => error.into(),
         }
     }
 
@@ -602,7 +600,13 @@ fn quoted(path: &Path) -> String {
 fn explained(code: Code) -> &'static str {
     match code {
         Code::StoreMissing => "there is no ledger at this path",
-        Code::StoreLocked => "another process holds the store, and answers at no endpoint here",
+        Code::StoreLocked => {
+            "another process holds this store. Use its device directory or wait for it to close"
+        }
+        Code::DeviceLocked => "the device is locked and no host answered in this runtime directory",
+        Code::DeviceBusy => {
+            "the device is busy. Try again after a connection or folder is released"
+        }
         Code::LocksUnsupported => "the store's file system has no file locks",
         Code::SchemaUnsupported => "this version cannot read the store's schema",
         Code::StoreCorrupt => "the store is damaged",

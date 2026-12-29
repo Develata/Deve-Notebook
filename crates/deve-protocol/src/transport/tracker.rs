@@ -10,6 +10,32 @@ use tokio::{
     time::Instant,
 };
 
+/// A WebSocket codec can reserve the declared frame size as soon as it
+/// sees the header. Before admission a socket can hold only a greeting.
+/// Count complete messages *ahead* of an oversize header: the first may
+/// be a valid hello, making the second an ordinary, larger call.
+pub(crate) const GREETING_BYTES: u32 = 64 << 10;
+
+#[derive(Default)]
+pub(super) struct Prefix {
+    declared: u64,
+    pub ahead: usize,
+}
+
+impl Prefix {
+    fn frame(&mut self, n: u64, last: bool) {
+        self.declared = self.declared.saturating_add(n);
+        if last && self.declared <= u64::from(GREETING_BYTES) {
+            self.declared = 0;
+            self.ahead += 1;
+        }
+    }
+
+    pub fn full(&self) -> bool {
+        self.ahead == 0 && self.declared > u64::from(GREETING_BYTES)
+    }
+}
+
 #[derive(Default)]
 struct Frames {
     header: [u8; 10],
@@ -24,7 +50,7 @@ impl Frames {
     }
 
     // Consume at most one frame. Count the mask with the payload.
-    fn advance(&mut self, bytes: &mut &[u8]) {
+    fn advance(&mut self, bytes: &mut &[u8], prefix: Option<&mut Prefix>) {
         if self.remaining == 0 {
             while let Some((&b, rest)) = bytes.split_first() {
                 *bytes = rest;
@@ -47,6 +73,9 @@ impl Frames {
                 self.used = 0;
                 if self.header[0] & 8 == 0 {
                     self.fragmented = self.header[0] & 128 == 0;
+                    if let Some(prefix) = prefix {
+                        prefix.frame(len, !self.fragmented);
+                    }
                 }
                 self.remaining = len.saturating_add(if self.header[1] & 128 != 0 { 4 } else { 0 });
                 break;
@@ -68,6 +97,7 @@ pub(super) struct Tracked<S> {
     client_upgrade: bool,
     write_error: Option<io::Error>,
     pub reads: usize,
+    pub prefix: Option<Prefix>,
 }
 
 impl<S> Tracked<S> {
@@ -82,6 +112,7 @@ impl<S> Tracked<S> {
             client_upgrade: false,
             write_error: None,
             reads: usize::MAX,
+            prefix: None,
         }
     }
     pub fn client_upgrade(&mut self) {
@@ -133,7 +164,7 @@ impl<S> Tracked<S> {
             if self.frames.idle() {
                 self.deadline = Some(now + self.budget);
             }
-            self.frames.advance(&mut bytes);
+            self.frames.advance(&mut bytes, self.prefix.as_mut());
             if self.frames.idle() {
                 self.deadline = None;
             }
@@ -165,6 +196,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Tracked<S> {
             return Poll::Pending;
         }
         self.observe(&buf.filled()[start..], now);
+        if self.prefix.as_ref().is_some_and(Prefix::full) {
+            // read_greeting returns TooLarge on this same poll. Keep the
+            // header from the codec, leaving the write side usable.
+            buf.set_filled(start);
+            return Poll::Pending;
+        }
         Poll::Ready(Ok(()))
     }
 }

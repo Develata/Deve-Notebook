@@ -231,7 +231,7 @@ impl Hooks for Ready {
 }
 
 pub struct Host<'a> {
-    fixture: &'a Fixture,
+    pub fixture: &'a Fixture,
     pub limits: HostLimits,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<Result<(), host::RunError>>>,
@@ -381,7 +381,7 @@ pub async fn untouched(f: &Fixture, host: Host<'_>, id: RequestId, digest: Diges
     store.close().unwrap();
 }
 
-pub fn hello() -> Call<'static> {
+pub fn hello(repo: deve_model::RepoId, instance: Bytes) -> Call<'static> {
     Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
@@ -389,6 +389,9 @@ pub fn hello() -> Call<'static> {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo,
+        instance,
+        descriptor: None,
     })
 }
 
@@ -402,7 +405,7 @@ impl Host<'_> {
         let mut c = Client::connect(self.stream().await, &self.limits, f.repo, f.instance())
             .await
             .unwrap();
-        match c.call(&hello()).await.unwrap() {
+        match c.call(&hello(f.repo, f.instance())).await.unwrap() {
             Response::Result(Reply::Hello(h)) => (c, h),
             other => panic!("expected hello, got {other:?}"),
         }
@@ -420,6 +423,8 @@ impl Host<'_> {
 }
 
 pub struct Raw {
+    repo: deve_model::RepoId,
+    instance: Bytes,
     io: UnixStream,
     max: usize,
 }
@@ -438,6 +443,8 @@ pub async fn over(mut io: UnixStream, f: &Fixture, limits: &HostLimits) -> Raw {
             .unwrap(),
     );
     Raw {
+        repo: f.repo,
+        instance: f.instance(),
         io,
         max: limits.wire.message_bytes as usize,
     }
@@ -587,7 +594,8 @@ impl Raw {
     }
 
     pub async fn hello(&mut self) -> HelloResult {
-        self.call("hello", &hello()).await;
+        self.call("hello", &hello(self.repo, self.instance.clone()))
+            .await;
         let text = self.text().await;
         let Reply::Hello(h) = result(&text, "hello", Method::Hello) else {
             unreachable!()

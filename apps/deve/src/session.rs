@@ -8,26 +8,8 @@ pub use link::{Beside, Heard, Link, Stopped, Worked, within};
 pub(crate) use link::{HOST_WAIT, heard};
 pub use pages::{Start, ask, pages};
 
-use crate::host;
-use deve_local::launch;
-
-pub(crate) fn host_command(program: &Path, child: &host::Config) -> std::process::Command {
-    let extra = child.descriptor.as_ref().map(|descriptor| {
-        [
-            "--descriptor".into(),
-            crate::launch::descriptor_to_hex(descriptor).into(),
-        ]
-    });
-    launch::host_command(launch::Host {
-        program,
-        store: &child.store,
-        repo: child.repo,
-        device_dir: &child.device_dir,
-        runtime_dir: child.runtime_dir.as_deref(),
-        extra: extra.as_slice().as_flattened(),
-    })
-}
 use deve_ledger::Descriptor;
+use deve_local::launch;
 use deve_model::{
     BranchId, Frontier, NodeId, NodeKind, OpId, RepoId,
     json::Encode,
@@ -58,9 +40,8 @@ pub struct Place {
     pub exe: PathBuf,
     /// The store as the user named it.
     pub store: PathBuf,
-    /// Its real path. Empty if it has none: no host is then asked, and the one that is
-    /// started says what is wrong. Otherwise this is what a host opens and what the user is
-    /// told of, so that a link that changes meanwhile leads to no other store.
+    /// The raw real path to request. Empty after failed resolution. Never
+    /// follow the user's link again to choose another store at retry.
     pub instance: Bytes,
     /// Its repository.
     pub repo: RepoId,
@@ -91,14 +72,26 @@ pub async fn start(
     limit: Duration,
     damaged: &mut bool,
 ) -> Result<Client, launch::StartError> {
-    let store = place.real().to_owned();
-    let mut config = launch::Config::new(place.repo, place.instance, place.uid, limit);
+    let mut config = launch::Config::new(
+        place.repo,
+        place.instance,
+        place.device_dir.clone(),
+        place.uid,
+        limit,
+    );
     config.runtime_dir = place.runtime_dir.clone();
-    let mut child = host::Config::new(store, place.repo, place.device_dir);
-    child.runtime_dir = place.runtime_dir;
-    child.descriptor = place.descriptor;
+    config.hello.descriptor = place.descriptor.map(|d| wire::Creation {
+        root_key: d.root_key,
+        nonce: d.nonce,
+    });
     let env = launch::Env {
-        child: Box::new(move || host_command(&place.exe, &child)),
+        child: Box::new(move || {
+            launch::host_command(launch::Host {
+                program: &place.exe,
+                device_dir: &place.device_dir,
+                runtime_dir: place.runtime_dir.as_deref(),
+            })
+        }),
     };
     launch::start_after(config, env, damaged).await
 }

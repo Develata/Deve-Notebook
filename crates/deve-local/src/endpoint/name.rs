@@ -1,6 +1,7 @@
+use crate::key_file::Directory;
 use std::fmt::Write;
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
 use std::path::{Path, PathBuf};
 
 use deve_model::{RepoId, wire::EndpointReason};
@@ -11,17 +12,39 @@ use super::{CheckedDirectory, Refusal, resolve};
 /// Shared by macOS and Linux, excluding the terminating NUL.
 pub const MAX_PATH_BYTES: usize = 103;
 
-/// A basename derived from a database instance. Cannot contain a separator.
+/// The only socket of a device. Neither the spelling of the directory nor
+/// the choice of store affects its name.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SocketName(String);
 
 impl SocketName {
+    /// Open the private directory following the same rules as the host.
+    pub fn new(device: &Path) -> io::Result<Self> {
+        Self::of(&Directory::open_private(device)?)
+    }
+    /// Take the host name from exactly the descriptor it locked.
+    pub fn of(dir: &Directory) -> io::Result<Self> {
+        let meta = dir.file().metadata()?;
+        Ok(Self(format!("{:016x}{:016x}", meta.dev(), meta.ino())))
+    }
+    /// The two sixteen-digit hexadecimal numbers, without any extension.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Stable basename of a repository log and scratch directory. Never a socket.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InstanceName(String);
+
+impl InstanceName {
     /// Resolve the store directory as in S2 §1.1 before hashing its raw bytes.
     pub fn new(repo: RepoId, store: &Path) -> io::Result<Self> {
         Ok(Self::from_instance(repo, &store.canonicalize()?))
     }
 
-    pub(crate) fn from_instance(repo: RepoId, resolved: &Path) -> Self {
+    /// Hash a store path that the opener already resolved.
+    pub fn from_instance(repo: RepoId, resolved: &Path) -> Self {
         let digest = Sha256::new()
             .chain_update(b"deve-notebook.endpoint\0")
             .chain_update(repo.0)
@@ -72,7 +95,7 @@ mod tests {
         let repo = RepoId(std::array::from_fn(|i| i as u8));
         let store = Path::new(OsStr::from_bytes(b"/var/deve/\xffstore"));
         assert_eq!(
-            SocketName::from_instance(repo, store).as_str(),
+            InstanceName::from_instance(repo, store).as_str(),
             "d89da0d6f30d695a7d2ccec49c18fc32"
         );
     }

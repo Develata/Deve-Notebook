@@ -120,7 +120,7 @@ impl DeviceKey {
         Self::open_in(&directory)
     }
 
-    fn open_in(directory: &Directory) -> Result<Self, DeviceKeyError> {
+    pub(crate) fn open_in(directory: &Directory) -> Result<Self, DeviceKeyError> {
         let mut file = directory
             .open_input(c"device.key")
             .map_err(|error| key_file_error(error.into()))?;
@@ -173,7 +173,7 @@ impl DeviceKey {
     }
 }
 
-fn directory_error(error: io::Error) -> DeviceKeyError {
+pub(crate) fn directory_error(error: io::Error) -> DeviceKeyError {
     if error.kind() == io::ErrorKind::PermissionDenied
         || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
     {

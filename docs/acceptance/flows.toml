@@ -3840,11 +3840,11 @@ tests = [{ binary = "deve::ipc_fatal", test = "ipc_counter_overflow_stop" }]
 
 [[flows]]
 id = "cli_start_refused"
-outcome = "With no host running, deve repo status reports the spawned host's failed code for a missing device key (DeviceKeyUnavailable), absent ledger (StoreMissing), wrong repository pin (PinMismatch), any lowered replica limit (LimitsLowered) or a schema version the fixture rewrote (SchemaUnsupported with found), and independent checks find no ready endpoint or newly created key or ledger."
+outcome = "A missing key refuses the process with DeviceKeyUnavailable. With the listener ready, hello returns StoreMissing, PinMismatch, LimitsLowered or SchemaUnsupported with found for the corresponding store. A refused request creates no key or database."
 surface = "cli"
 due = "P6"
 spec = "docs/work/2-p6.md#The CLI's side"
-quote = "a `failed` report with a code other than `StoreLocked` | Report the error"
+quote = "a `failed` report with a code other than `DeviceLocked` | Report the error"
 covers = ["DeviceKeyUnavailable", "StoreMissing", "PinMismatch", "LimitsLowered", "SchemaUnsupported"]
 state = "required"
 lane = "linux+macos"
@@ -3894,15 +3894,15 @@ tests = [{ binary = "deve::entry", test = "cli_runtime_dir" }]
 
 [[flows]]
 id = "ipc_default_connections"
-outcome = "Given a finished host using the signed production defaults, clients observe the published limits in hello, reaching the connection reservation bound yields HTTP 503, and releasing a reservation lets a new client read the same repository without restarting the host."
+outcome = "Given a finished host using the signed production defaults, clients observe the published limits in hello, a full listener returns HTTP 503, an upgraded waiter reaching a full pool gets DeviceBusy, and releasing a reservation lets a new client read the same repository without restarting the host."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2-p6.md#Limits"
 quote = "The shipped defaults are set in part 9 and signed there."
-covers = ["H14", "O10"]
+covers = ["H14", "O10", "DeviceBusy"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_writes", test = "ipc_default_connections" }]
+tests = [{ binary = "deve::ipc_writes", test = "ipc_default_connections" }, { binary = "deve::ipc_session", test = "a_waiter_has_no_place_until_it_attaches" }]
 
 # P6 — Exact protocol refusals and recovery
 
@@ -4356,7 +4356,7 @@ tests = [{ binary = "deve::ipc_resume", test = "ipc_stream_version_reset" }]
 
 [[flows]]
 id = "ipc_hello"
-outcome = "Given a client on the matching local endpoint, upgrading with deve.v1 and exchanging hello establishes the negotiation required to send requests, and a new connection is answered while the engine is occupied with another."
+outcome = "An idle device socket accepts an upgrade without opening a store. The 64 KiB pre-attachment message limit applies at the frame header and across fragments, and leaves a pipelined application call its full limit. A valid hello names the repository and real path and may supply public creation material. The answer verifies the pin and path. An open instance answers a new connection while its engine is occupied."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
@@ -4364,15 +4364,15 @@ quote = "WebSocket over the Unix socket, with `deve.v1`, the `hello` exchange an
 covers = ["hello"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::ipc_session", test = "ipc_hello" }]
+tests = [{ binary = "deve::ipc_session", test = "ipc_hello" }, { binary = "deve::ipc_session", test = "a_waiting_socket_is_small_only_until_hello" }, { binary = "deve::host_rows", test = "no_store_before_a_valid_name" }, { binary = "deve::ipc_identity", test = "a_host_is_started_for_a_store_that_is_there_or_is_to_be_made" }]
 
 [[flows]]
 id = "ipc_idle_exit"
-outcome = "A CLI-spawned host exits after ten minutes with no client and no work."
+outcome = "A CLI-spawned host exits after ten minutes with no instance and no connection."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
-quote = "a host the CLI spawned exits after 10 minutes with no client and no work."
+quote = "A spawned process exits after ten minutes with no instance and no connection."
 covers = ["host-idle"]
 state = "required"
 lane = "linux+macos"
@@ -4434,11 +4434,11 @@ control = { spec = "docs/work/2-damaged-store.md#D138, 2026-12-26", quote = "no 
 
 [[flows]]
 id = "ipc_stale_socket"
-outcome = "When a stale socket file exists, only the process holding the matching database lock can remove it and publish the endpoint, while a file, or a listener that holds no database lock, at the name gets EndpointRefused:NameInUse and stays."
+outcome = "When a stale socket file exists, only the process holding the device directory lock can remove it and publish the endpoint, while a file, or a live listener, at the name gets EndpointRefused:NameInUse and stays."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
-quote = "a socket file is removed only by the process that holds the redb lock"
+quote = "only the process that holds the device lock can remove it"
 covers = ["host-lock"]
 state = "required"
 lane = "linux+macos"
@@ -4631,7 +4631,7 @@ tests = [{ binary = "deve::ipc_session", test = "ipc_batch_refusal" }]
 
 [[flows]]
 id = "ipc_macos_socket_limit"
-outcome = "Linux and macOS use the same database-instance derivation for socket names, with macOS accepting a 103-byte path and refusing a 104-byte path with EndpointRefused:TooLong."
+outcome = "Linux and macOS use the device and inode of the same device directory for socket names, with macOS accepting a 103-byte path and refusing a 104-byte path with EndpointRefused:TooLong."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
@@ -4756,7 +4756,7 @@ tests = [{ binary = "deve::host_rows", test = "ipc_one_database_two_paths" }]
 
 [[flows]]
 id = "ipc_two_databases_one_repo_id"
-outcome = "Opening two independent database files with the same RepoId keeps their endpoints and observed states distinct."
+outcome = "Opening two independent database files with the same RepoId keeps their connections and observed states distinct. A matching RepoId alone cannot attach a connection to the wrong path."
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
@@ -4764,19 +4764,19 @@ quote = "two databases with one `RepoId`"
 covers = ["instance-binding"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::host_rows", test = "ipc_two_databases_one_repo_id" }]
+tests = [{ binary = "deve::host_rows", test = "ipc_two_databases_one_repo_id" }, { binary = "deve::host_rows", test = "one_device_routes_restored_copies_by_path" }]
 
 [[flows]]
 id = "ipc_host_lock_before_endpoint"
-outcome = "When the database lock is held before the endpoint is ready, a second process opening the same database gets StoreLocked."
+outcome = "Before publication the device lock excludes a second host, even through a different runtime directory. Its launcher waits through backoff and reports DeviceLocked with both directories. A different device still has to obtain redb's lock, including on takeover after a kill."
 surface = "ipc"
 due = "P6"
-spec = "docs/work/2-s1.md#§1 Files, opening and isolation"
-quote = "A second process gets `DatabaseAlreadyOpen`"
-covers = ["host-lock", "StoreLocked"]
+spec = "docs/work/2-p6.md#The CLI's side"
+quote = "One locks the device directory. A loser reports `DeviceLocked` and exits."
+covers = ["host-lock", "StoreLocked", "DeviceLocked"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::host_rows", test = "ipc_host_lock_before_endpoint" }, { binary = "deve::host_rows", test = "ipc_host_lock_takeover" }]
+tests = [{ binary = "deve::host_rows", test = "ipc_host_lock_before_endpoint" }, { binary = "deve::host_rows", test = "ipc_host_lock_takeover" }, { binary = "deve::entry", test = "manual_host_and_locked_start" }]
 
 [[flows]]
 id = "ipc_snapshot_handover"
@@ -4828,7 +4828,7 @@ tests = [{ binary = "deve::ipc_kills", test = "ipc_rejected_resend" }]
 
 [[flows]]
 id = "cli_spawn_race"
-outcome = "When no host is running and N real processes invoke the production CLI auto-spawn path simultaneously, they connect to exactly one host for that database instance."
+outcome = "When no host is running and N real processes invoke the production CLI auto-spawn path simultaneously, they connect to exactly one host for the device. A process losing the directory lock never makes its client fail. A client arriving after the old listener closed starts its successor."
 surface = "cli"
 due = "P6"
 spec = "docs/work/2.md#P6 — Host and IPC (`deve-protocol`, `deve host`)"
@@ -4838,6 +4838,7 @@ state = "required"
 lane = "linux+macos"
 tests = [
   { binary = "deve::entry", test = "cli_spawn_race" },
+  { binary = "deve::host_rows", test = "a_client_arriving_during_exit_starts_the_successor" },
   { binary = "deve::entry", test = "spawned_host_releases_the_commands_pipes" },
 ]
 
@@ -4848,7 +4849,7 @@ surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
 quote = "one shared table of wire examples is checked by both adapters"
-covers = ["S2", "JSON"]
+covers = ["S2", "JSON", "OpenFailed"]
 state = "required"
 lane = "linux+macos"
 tests = [{ binary = "deve::ipc_wire", test = "ipc_wire_examples" }]
@@ -4965,7 +4966,7 @@ outcome = "Starting a host on a filesystem with no supported lock fails with Loc
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
-quote = "P6 refuses to start on one that supports none."
+quote = "P6 refuses a file system without the required locks."
 covers = ["host-lock", "LocksUnsupported", "H13"]
 state = "planned"
 mode = "automated"
@@ -4977,7 +4978,7 @@ outcome = "With the lock call, and then the unlock call, replaced by one that fa
 surface = "ipc"
 due = "P6"
 spec = "docs/work/2.md#Decisions needed (owner)"
-quote = "P6 refuses to start on one that supports none."
+quote = "P6 refuses a file system without the required locks."
 covers = ["host-lock", "LocksUnsupported"]
 state = "required"
 lane = "linux+macos"
@@ -6256,7 +6257,7 @@ external = { artifact = "evidence/{source_sha}/p6/{os}/ipc_joint_unlock_measurem
 
 [[flows]]
 id = "cli_journal_resend"
-outcome = "When the host durably records a terminal receipt but the reply is lost and the path or input file changes, restarting the real CLI replays the frozen journal request and returns the original receipt with one effect on an independent read."
+outcome = "When the host durably records a terminal receipt but the reply is lost and the path or input file changes, restarting the real CLI replays the frozen journal request and returns the original receipt with one effect on an independent read. After a competing device releases the store, the original device queries the same key and resends identical bytes only for an unknown request."
 surface = "cli"
 due = "P7"
 spec = "docs/work/2.md#P7 — CLI"
@@ -6264,7 +6265,7 @@ quote = "the original receipt where a terminal record exists"
 covers = ["A1", "G25", "D62"]
 state = "required"
 lane = "linux+macos"
-tests = [{ binary = "deve::cli_kills", test = "cli_journal_resend" }]
+tests = [{ binary = "deve::cli_kills", test = "cli_journal_resend" }, { binary = "deve::cli_journal", test = "the_same_journal_bytes_wait_for_the_device_to_get_the_store_back" }]
 
 [[flows]]
 id = "cli_journal_resend_before_commit"
@@ -7470,7 +7471,7 @@ outcome = "A raw Unix peer reads the server driver's MessageTooLarge error with 
 surface = "library"
 due = "P6"
 spec = "docs/work/2-p6-wire.md#The order of checks"
-quote = "by the frame header or the sum of the frames: `MessageTooLarge` with `id` null, then Close."
+quote = "The frame header or the sum of the fragments exceeding the limit causes `MessageTooLarge` with `id` null, then Close."
 covers = ["deve-protocol"]
 state = "required"
 lane = "pr"

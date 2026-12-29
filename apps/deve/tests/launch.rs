@@ -89,14 +89,20 @@ fn host_config(base: &Path) -> host::Config {
 fn fixture() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let host = host_config(dir.path());
-    for path in [dir.path(), &host.store, host.runtime_dir.as_ref().unwrap()] {
+    for path in [
+        dir.path(),
+        &host.initial.as_ref().unwrap().store,
+        &host.device_dir,
+        host.runtime_dir.as_ref().unwrap(),
+    ] {
         fs::create_dir_all(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
-    let store = host.store.canonicalize().unwrap();
+    let store = host.initial.as_ref().unwrap().store.canonicalize().unwrap();
     let mut cfg = Config::new(
-        host.repo,
+        host.initial.as_ref().unwrap().repo,
         Bytes(store.as_os_str().as_bytes().to_vec()),
+        host.device_dir,
         store.metadata().unwrap().uid(),
         WAIT,
     );
@@ -114,9 +120,9 @@ fn init(base: &Path) -> host::Config {
         nonce: [2; 16],
     };
     Store::create(
-        &cfg.store,
+        &cfg.initial.as_ref().unwrap().store,
         &descriptor,
-        cfg.repo,
+        cfg.initial.as_ref().unwrap().repo,
         Options::default(),
         &|| Some(1),
     )
@@ -128,11 +134,7 @@ fn init(base: &Path) -> host::Config {
 fn path(cfg: &Config) -> PathBuf {
     endpoint::socket_path(
         cfg.runtime_dir.as_ref().unwrap(),
-        &SocketName::new(
-            cfg.repo,
-            Path::new(std::ffi::OsStr::from_bytes(&cfg.instance.0)),
-        )
-        .unwrap(),
+        &SocketName::new(&cfg.device_dir).unwrap(),
     )
     .unwrap()
 }
@@ -214,7 +216,7 @@ fn entry() {
             thread::sleep(ms(100));
         }
         "locked" | "locked_full" => {
-            report(PipeEvent::Failed(failure(Code::StoreLocked)));
+            report(PipeEvent::Failed(failure(Code::DeviceLocked)));
             if role == "locked_full" {
                 fs::rename(base.join("hidden"), base.join("run")).unwrap();
             }
@@ -427,29 +429,12 @@ fn final_hello_errors() {
     if !private() {
         return;
     }
-    with_host(8, |base, cfg, _| {
+    with_host(8, |_, cfg, _| {
         runtime().block_on(async {
             let mut repo = cfg.clone();
-            repo.repo = RepoId([77; 32]);
-            let mut instance = cfg.clone();
-            let other = base.join("other");
-            fs::create_dir(&other).unwrap();
-            instance.instance = Bytes(
-                other
-                    .canonicalize()
-                    .unwrap()
-                    .as_os_str()
-                    .as_bytes()
-                    .to_vec(),
-            );
-            for wrong in [repo, instance] {
-                // Route both names to the real host, keeping its hello unchanged.
-                symlink(path(&cfg), path(&wrong)).unwrap();
-                assert!(matches!(
-                    launch::start(wrong, no_spawn()).await,
-                    Err(StartError::Final(FinalError::Repository))
-                ));
-            }
+            repo.hello.repo = RepoId([77;32]);
+            assert_eq!(path(&cfg),path(&repo));
+            assert!(matches!(launch::start(repo,no_spawn()).await,Err(StartError::Failed{failure,..}) if failure.code==Code::PinMismatch));
             // With what the host said of it.
             let mut version = cfg.clone();
             version.hello.version = 2;
@@ -604,7 +589,7 @@ fn remembered_lock_and_backoff_deadline() {
     let start = Instant::now();
     assert!(matches!(
         runtime().block_on(launch::start(cfg, env)),
-        Err(StartError::StoreLocked)
+        Err(StartError::Failed{failure,diagnostic:Some(note)}) if failure.code==Code::DeviceLocked && note.contains("device") && note.contains("run")
     ));
     assert!((ms(1800)..ms(3000)).contains(&start.elapsed()));
     assert_eq!(count.get(), 2);
@@ -663,7 +648,7 @@ fn stalled_hello_after_upgrade() {
         assert!(matches!(
             result,
             Err(StartError::HostStartTimeout {
-                reason: TimeoutReason::NoProgress,
+                reason: TimeoutReason::Opening,
                 ..
             })
         ));

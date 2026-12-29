@@ -3,7 +3,7 @@ use deve_model::{RepoId, SignerKey, wire::*};
 use deve_protocol::{parts::Payload, server::*};
 use tokio::sync::mpsc;
 pub const HTTP: &str = "GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: deve.v1\r\n\r\n";
-pub const HELLO: &str = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[]}}"#;
+pub const HELLO: &str = r#"{"jsonrpc":"2.0","id":"h","method":"hello","params":{"version":1,"client":{"name":"","version":""},"required_capabilities":[],"repo":"0909090909090909090909090909090909090909090909090909090909090909","instance":"/w=="}}"#;
 pub const STATUS: &str = r#"{"jsonrpc":"2.0","id":"s","method":"repo.status","params":{}}"#;
 
 pub fn context() -> Context {

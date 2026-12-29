@@ -46,7 +46,7 @@
 
 The host takes one message through these steps, and the first that applies answers it:
 
-1. **Size.** Over 2 MiB, by the frame header or the sum of the frames: `MessageTooLarge` with `id` null, then Close.
+1. **Size.** Before a valid local `hello`, each message is limited to 64 KiB to bound waiting sockets. After that the limit is 2 MiB. The frame header or the sum of the fragments exceeding the limit causes `MessageTooLarge` with `id` null, then Close. A call pipelined behind a valid `hello` uses the second limit, even if both headers were read together.
 2. **A binary message:** `InvalidRequest` (`Binary`), `id` null.
 3. **JSON syntax** (RFC 8259): `ParseError`, `id` null. So is nesting deeper than 127 arrays and objects, counting the message's own. Check this on every path, including raw values and skipped members. An escaped lone surrogate is legal syntax. It keeps its identity, so two names that differ in one are two names, and step 10 refuses it in a value.
 4. **One object.** An array is `InvalidRequest` (`Batch`), another value `NotObject`, a member name that occurs twice at the top level `Duplicate`. `id` is null in all three.
@@ -1138,6 +1138,11 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `version` | `u32` | 1, or `IncompatibleClient` |
 | `client` | `ClientInfo` | Informational |
 | `required_capabilities` | `list<Text>` | One the host lacks is `IncompatibleClient` |
+| `repo` | `RepoId` | Client's external pin |
+| `instance` | `Bytes` | Raw absolute real path of the store directory |
+| `descriptor?` | `Creation` | Only when the client may create a missing store |
+
+`Creation` has `root_key` (the public `SignerKey`) and `nonce` (16 bytes as 32 lowercase hex digits). They must derive `repo`. A store that already exists is always opened and checked, never replaced.
 
 **Result:**
 
@@ -1447,6 +1452,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 | `DuplicateCallId` | close | — | — | Step 5 | closed | gone |
 | `HelloRequired` | error | -32000 | `Empty` | Step 7 | same | same |
 | `IncompatibleClient` | error, close | -32000 | `IncompatibleDetail` | `hello` | closed | gone |
+| `OpenFailed` | error, close | -32000 | `StartFailure` | `hello`, including `StoreLocked` or `DeviceBusy` | closed | gone |
 | `BindNotAllowed` | error | -32000 | `BindDetail` | `session.bind` | same | same |
 | `BadSessionProof` | error, close | -32000 | `Empty` | `session.bind` | closed | gone |
 | `RequestTooLarge` | error | -32000 | `ByteLimit` | `write.begin` | same | same |
@@ -1677,7 +1683,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 
 ### Type `PipeLine`
 
-One JSON line for each event, in the compact form, on the standard output of `deve host --spawned`.
+One compact JSON line for each event on the standard output of `deve host --spawned`. An automatic launch starts the device listener without an initial store. A later store opening succeeds or fails on its own `hello`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1687,8 +1693,8 @@ One JSON line for each event, in the compact form, on the standard output of `de
 
 | Variant | Content | Meaning |
 |---|---|---|
-| `opening` | — | The store is about to be opened |
-| `ready` | — | The socket accepts |
+| `opening` | — | Only for a store explicitly named at startup |
+| `ready` | — | The device socket accepts |
 | `failed` | `StartFailure` | The host exits |
 
 ### Type `StartFailure`
@@ -1734,11 +1740,11 @@ The CLI prints the path, the reason and the remedy. For `TooLong` it adds the pa
 
 | Start code | Detail |
 |---|---|
-| `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
+| `DeviceLocked`, `DeviceBusy`, `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
 | `SchemaUnsupported` | `found` |
 | `EndpointRefused` | `path`, `reason`, and `errno` for `Io` |
 
-`HostStartTimeout` and `HostDied` are the CLI's own reports.
+A losing child reports `DeviceLocked` and its client keeps polling. `StoreLocked` is an exclusive store refusal. `DeviceBusy` is a capacity refusal. `HostStartTimeout` and `HostDied` are the CLI's own reports.
 
 ## Tokens
 

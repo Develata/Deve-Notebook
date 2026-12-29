@@ -1,7 +1,7 @@
 //! A bounded, single-write event log. No user-supplied strings.
 use crate::device::agent;
 use deve_local::{
-    endpoint::{CheckedDirectory, SocketName},
+    endpoint::{CheckedDirectory, InstanceName, SocketName},
     key_file::uid,
 };
 
@@ -129,7 +129,7 @@ impl Log {
         (Self(Arc::new(Mutex::new(Sink::new(file)))), reader)
     }
 
-    pub(super) fn open(dir: &CheckedDirectory, name: &SocketName) -> io::Result<Self> {
+    pub(super) fn open(dir: &CheckedDirectory, name: &InstanceName) -> io::Result<Self> {
         Self::named(dir, format!("{}.log", name.as_str()))
     }
 
