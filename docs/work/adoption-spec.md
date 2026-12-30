@@ -537,7 +537,9 @@ so rank and split/join implement both cycle checks and moves in O(log(2+nodes)) 
 For each piece merge releasing IDs by union. For eligible single approvals keep a candidate from one cut unless it is in
 the other cut and absent from its candidates. Precisely then a later refusal there excluded it. Apply the same operation to
 maximal decisions (a later decision excludes it). At an approval replace maxima for decided pieces, empty singles on refusal
-and add eligible releases on keep. This proves the incremental rules by union and single-op extension. Share equal runs.
+and add eligible releases on keep. That step extends the approval's own past L(z) alone. A cut that already holds concurrent
+approvals joins L⁺(z) by the rule above: replacing or emptying its sets would drop approvals that z never saw.
+This proves the incremental rules by union and single-op extension. Share equal runs.
 Use indexed membership and a linear merge on common CharIds for hunks, reverse links to accumulate touches.
 
 Count n source ops, scalar slots and edges, f relevant heads and grant candidates, q listed branches, k selected ranges or controls,
