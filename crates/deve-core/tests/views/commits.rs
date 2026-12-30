@@ -1087,7 +1087,20 @@ fn a_cold_subscription_keeps_the_main_head_seen_only_through_auth() {
     let mut client = scalars(&before);
     for (op, expected) in [(&u, "Xab"), (&r, "XXab")] {
         assert!(e.test_cache_state(b, scope).is_none());
+        let prior = heads(&e);
+        e.take_view_work();
         let slice = deliver(&mut e, &[op]);
+        let work = e.take_view_work();
+        // Replay at the same new cut, with the old R heads. The L closure
+        // of q alone yields the same characters but needs fewer probes.
+        let replay =
+            |heads: &Frontier| e.test_reader().text_view(doc, heads, b).unwrap().unwrap().1;
+        let reference = replay(&prior);
+        if op.id == u.id {
+            assert_ne!(reference.membership, replay(&[q.id].into()).membership);
+        }
+        assert_eq!(work.loads, 1);
+        assert_eq!(work.membership, reference.membership);
         let event = stream.try_recv().unwrap();
         admitted_event(&slice, &event);
         let view = event
