@@ -5,10 +5,12 @@
 mod common;
 
 use common::{
-    Fixture, Running, WAIT,
-    cli::{bare, done, said},
-    hashes,
+    Fixture, Running, WAIT, async_test,
+    cli::{bare, done, refused_as, said},
+    deve, hashes,
     host::grant::{AUTHOR, grant},
+    ready,
+    writes::end_host,
 };
 use deve_app::{
     device::{DeviceKey, Domain, KeyStore},
@@ -313,6 +315,38 @@ fn backup_reopens_with_text_receipt_and_pending_original() {
     }
     original.close().unwrap();
     copy.close().unwrap();
+}
+
+/// The process of a device and an offline copy need the same store, and the later one gives way.
+#[test]
+fn a_running_host_and_an_offline_copy_exclude_each_other() {
+    let f = Fixture::initialized();
+    let host = ready(&f, deve());
+    for name in ["export", "backup"] {
+        let (exit, out, err) = said(offline(&f, name));
+        assert_eq!((exit, out.as_str()), (1, ""));
+        assert!(err.contains("StoreLocked"), "{err}");
+    }
+    drop(host);
+
+    let status = || f.command(&["repo", "status"]);
+    Store::with_checked_reader(
+        &f.store,
+        f.repo,
+        |_| tempfile::tempfile_in(f.base.path()),
+        |reader| {
+            refused_as(status(), "repo status", "StoreLocked");
+            // The process that it started goes on without this store.
+            async_test(end_host(&f));
+            snapshot::export(reader, &mut Vec::new())
+        },
+    )
+    .unwrap();
+
+    for name in ["export", "backup"] {
+        done(offline(&f, name));
+    }
+    assert!(f.base.path().join("saved copy/ledger.redb").exists());
 }
 
 // Commit after the reader pins its snapshot but before it visits any row.
