@@ -73,8 +73,8 @@ struct Derived {
     covers: Set,
     /// Receipt: the ops it makes visible on `MAIN`.
     adopted: Set,
-    /// Control op: its undo level.
-    level: Caps,
+    /// Control op: undo level, inherited approval and cross-branch effects.
+    control: rights::Control,
     /// Control op, under the uncover rule: what it uncovers.
     uncovers: Vec<CharId>,
 }
@@ -355,7 +355,11 @@ impl History {
     }
 
     pub fn level(&self, control: Ix) -> Caps {
-        self.derived[control].level
+        self.control(control).level
+    }
+
+    pub(crate) fn control(&self, i: Ix) -> rights::Control {
+        self.derived[i].control
     }
 
     /// The primary ops a control op can affect: what an `Undo` covers, or
@@ -695,7 +699,7 @@ impl History {
 
     /// The capabilities that the op `i` needs on its branch.
     pub fn needs(&self, i: Ix) -> Caps {
-        let needs = rights::needs(self, self.op(i), self.adopted(i), self.covers(i));
+        let needs = rights::needs(self, self.op(i), self.adopted(i), self.control(i));
         if self.uncovers(i).is_empty() {
             needs
         } else {
@@ -752,7 +756,7 @@ impl History {
             targets: Vec::new(),
             covers: Set::EMPTY,
             adopted: Set::EMPTY,
-            level: rights::level(self, op),
+            control: rights::Control::default(),
             uncovers: Vec::new(),
         };
         match &op.kind {
@@ -818,7 +822,8 @@ impl History {
         {
             return Err(Reject::InvalidCopy);
         }
-        let needs = rights::needs(self, op, derived.adopted, derived.covers);
+        derived.control = rights::control(self, op, derived.covers);
+        let needs = rights::needs(self, op, derived.adopted, derived.control);
         if !(self.rights)(op.author, op.branch).covers(needs) {
             return Err(Reject::Unauthorized);
         }

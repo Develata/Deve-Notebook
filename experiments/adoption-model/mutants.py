@@ -41,7 +41,11 @@ MUTANTS = {
     "receipts-need-no-closure": ("src/judge.rs", "if set.iter().all(closed) {", "if set.iter().all(closed) || !set.is_empty() {", "controls"),
     "empty-frontiers": ("src/judge.rs", "|| is_frontier && named.is_empty()", "|| is_frontier && named.len() > 99", "judge"),
     "receipts-adopt-the-past": ("src/judge.rs", "Ok(set)\n", "Ok(self.closure(set).filter(on_source))\n", "controls"),
-    "adoption-needs-no-undo-level": ("src/rights.rs", "Kind::Receipt(receipt) => Caps::ADOPT.and(reaching(adopted, receipt.source)),", "Kind::Receipt(_) => Caps::ADOPT,", "rights"),
+    "adoption-needs-no-undo-level": ("src/rights.rs", "Kind::Receipt(_) => Caps::ADOPT.and(reaching(adopted)),", "Kind::Receipt(_) => Caps::ADOPT,", "rights"),
+    "only-direct-restores": ("src/rights.rs", "targets.iter().any(|t| h.control(t).guarded)", "targets.iter().any(|t| h.op(t).branch != MAIN)", "rights"),
+    "all-targets-must-be-guarded": ("src/rights.rs", "targets.iter().any(|t| h.control(t).guarded)", "targets.iter().all(|t| h.control(t).guarded)", "rights"),
+    "ignore-foreign-controls": ("src/rights.rs", "foreign(t) || h.control(t).external", "h.control(t).external", "rights"),
+    "only-direct-crossings": ("src/rights.rs", "foreign(t) || h.control(t).external", "foreign(t)", "rights"),
     # Status and detectors.
     "declined-without-a-receipt": ("src/review.rs", "if adopting.is_empty() {", "if adopting.is_empty() && self.live_declines(p, v).is_empty() {", "controls"),
     "controls-report-disputes": ("src/review.rs", "!matches!(self, Self::R1 | Self::R2)", "!matches!(self, Self::R1)", "controls"),
@@ -84,8 +88,8 @@ MUTANTS = {
     "copies-at-the-end": ("src/copies.rs", "found.next().map_or(0, |p| p + 1)", "found.next().map_or(0, |_| visible.len())", "candidates"),
     "a-single-copied-delete-uses-its-left-gap": ("src/copies.rs", "if len > 1 || !is_left_gap_clean(t, *op, &visible, pos) {", "if len > 1 {", "candidates"),
     # Rights.
-    "own-undos-need-undo-any": ("src/rights.rs", "Kind::Undo { key } if key.author == op.author => Caps::UNDO_OWN,", "Kind::Undo { key } if key.author == op.author => Caps::UNDO_ANY,", "rights"),
-    "copies-need-no-adopt": ("src/rights.rs", "return Caps::ADOPT.and(reaching(Set::one(link.source), source));", "return reaching(Set::one(link.source), source);", "rights"),
+    "own-undos-need-undo-any": ("src/rights.rs", "level: if key.author == op.author {", "level: if key.author == op.author && false {", "rights"),
+    "copies-need-no-adopt": ("src/rights.rs", "return Caps::ADOPT.and(reaching(Set::one(link.source)));", "return reaching(Set::one(link.source));", "rights"),
     # The interference detector.
     "alarms-see-later-ops": ("src/interference.rs", "v.filter(|o| !review.h.past_plus(o).meets(batch))", "v - batch", "candidates"),
     "insertions-need-one-neighbour": ("src/interference.rs", "after_left.is_some() && after_left == right", "after_left.is_some()", "candidates"),

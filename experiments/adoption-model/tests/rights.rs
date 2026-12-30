@@ -1,19 +1,18 @@
 //! P8(a): each command passes with its row of DESIGN.md §4, and with no set
-//! of capabilities that does not cover the row. One row is wrong, see "undo an
-//! adoption".
+//! of capabilities that does not cover the row.
 //!
 //! The judge accepts a command iff what its author holds on each branch
 //! covers what each of its ops needs there. So it is enough to compare the
 //! needs with the row, for each of the 32 sets of capabilities.
 
 use adoption_model::candidates::{decline, redo, restore, undo, undo_adoption, withdraw};
-use adoption_model::commands::{A2, AGENT, D, P, Q, adopt, merge_in_full, undo_agent};
+use adoption_model::commands::{A2, AGENT, D, P, Q, R, adopt, merge_in_full, undo_agent};
 use adoption_model::judge::Reject;
-use adoption_model::op::{Branch, CharId, Kind, MAIN, Piece, Set};
-use adoption_model::review::Design;
+use adoption_model::op::{Actor, Branch, CharId, Ix, Kind, MAIN, Piece, Set};
+use adoption_model::review::{Design, Status};
 use adoption_model::rights::Caps;
 use adoption_model::scenarios::{
-    B, DOC, Edit, Setting, Splice, delete, insert, propose, spike_4, write,
+    B, DOC, Edit, Setting, Splice, delete, insert, propose, reading, roles, spike_4, write,
 };
 use adoption_model::trace::{Deps, Draft, Ids, Purpose, Role, Trace};
 
@@ -21,6 +20,224 @@ const TEXT: Caps = Caps::TEXT;
 const OWN: Caps = Caps::UNDO_OWN;
 const ANY: Caps = Caps::UNDO_ANY;
 const ADOPT: Caps = Caps::ADOPT;
+
+fn append(t: &mut Trace, who: Actor, branch: Branch, kind: Kind) -> Ix {
+    let mut w = t.begin(who, t.h.all(), Purpose::Other);
+    let role = match kind {
+        Kind::Insert { .. } if who == AGENT => Role::Agent,
+        Kind::Insert { .. } => Role::Person,
+        Kind::Decline { .. } | Kind::Delete { .. } => Role::Review,
+        _ => Role::Control,
+    };
+    t.write(&mut w, Draft::new(branch, DOC, role, kind))
+        .expect("valid step")
+}
+
+fn cancel(i: Ix) -> Kind {
+    Kind::Revert {
+        targets: Set::one(i),
+    }
+}
+
+fn decline_x(x: Ix) -> Kind {
+    Kind::Decline {
+        pieces: vec![Piece { op: x, k: 0 }],
+    }
+}
+
+fn take(t: &mut Trace, who: Actor, source: Branch) -> Result<Set, Reject> {
+    adopt(t, Design::C1Ranges, who, t.h.all(), source, &[])
+}
+
+#[test]
+fn a_proposal_delete_of_main_text_is_not_a_hand_correction() {
+    let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+    append(&mut t, P, MAIN, insert(0, "x"));
+    let deletion = append(&mut t, AGENT, B, delete(0, 1));
+    take(&mut t, R, B).unwrap();
+    let key = t.h.op(deletion).key();
+    let u = append(&mut t, D, MAIN, Kind::Undo { key });
+    assert_eq!(t.h.needs(u), ANY);
+    assert_eq!(reading(&t, t.h.all()), "x");
+}
+
+#[test]
+fn same_proposal_can_take_back_an_adopted_refusal() {
+    let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+    let x = append(&mut t, AGENT, B, insert(0, "x"));
+    let piece = Piece { op: x, k: 0 };
+    let status = |t: &Trace| t.review(Design::C1Ranges).status(piece, t.h.all());
+    let d = append(&mut t, P, B, decline_x(x));
+    take(&mut t, P, B).unwrap();
+    let rv = append(&mut t, A2, B, cancel(d));
+    needs(&t, "cancel on source", Set::one(rv), &[(B, ANY)]);
+    let live = |branch| {
+        t.review(Design::C1Ranges)
+            .live_declines(piece, t.h.view(t.h.all(), branch))
+    };
+    assert_eq!(live(MAIN), Set::one(d));
+    assert_eq!(live(B), Set::EMPTY);
+    assert_eq!(status(&t), Status::Declined(vec![P]));
+    assert_eq!(reading(&t, t.h.all()), "");
+
+    // Take must renew the refusal. R cannot sign that extra Decline.
+    let mut kept = t.clone();
+    assert_eq!(take(&mut kept, R, B), Err(Reject::Unauthorized));
+    take(&mut kept, Q, B).unwrap();
+    assert_eq!(status(&kept), Status::Declined(vec![Q]));
+    assert_eq!(reading(&kept, kept.h.all()), "");
+
+    // Merge needs only the receipt since rv already cancels d on B.
+    let known = t.h.all();
+    let second = merge_in_full(&mut t, Design::C1Ranges, R, known, B).unwrap();
+    assert_eq!(second, t.h.receipts(second));
+    assert_eq!(t.h.len(), 5);
+    needs(&t, "same source", second, &[(MAIN, ADOPT)]);
+    assert_eq!(status(&t), Status::Adopted);
+    assert_eq!(reading(&t, t.h.all()), "x");
+}
+
+#[test]
+fn receipts_count_foreign_controls_even_without_foreign_undo_covers() {
+    // A decline on B is already on MAIN. A second proposal cancels it.
+    // Or an Undo on MAIN covers just B's insert and B cancels that Undo.
+    for source in [Branch(2), B] {
+        let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+        let x = append(&mut t, AGENT, B, insert(0, "x"));
+        let target = if source == B {
+            take(&mut t, R, B).unwrap();
+            let key = t.h.op(x).key();
+            append(&mut t, D, MAIN, Kind::Undo { key })
+        } else {
+            let d = append(&mut t, Q, B, decline_x(x));
+            take(&mut t, R, B).unwrap();
+            d
+        };
+        let r = append(&mut t, A2, source, cancel(target));
+        assert_eq!(
+            t.h.reach(r),
+            if source == B { Set::one(x) } else { Set::EMPTY }
+        );
+        assert_eq!(reading(&t, t.h.all()), "");
+        assert_eq!(take(&mut t, R, source), Err(Reject::Unauthorized));
+        let receipt = take(&mut t, P, source).unwrap();
+        needs(
+            &t,
+            "cross-branch receipt",
+            receipt,
+            &[(MAIN, ADOPT.and(ANY))],
+        );
+        assert_eq!(reading(&t, t.h.all()), "x");
+        assert_eq!(t.h.len(), 5);
+    }
+
+    // The first crossing costs P only OWN. Q's further, same-branch
+    // cancellation raises the receipt level, even after the first adoption.
+    let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+    let x = append(&mut t, P, B, insert(0, "x"));
+    take(&mut t, R, B).unwrap();
+    let key = t.h.op(x).key();
+    let u = append(&mut t, P, MAIN, Kind::Undo { key });
+    let r = append(&mut t, P, B, cancel(u));
+    let first = take(&mut t, P, B).unwrap();
+    needs(&t, "return to source", first, &[(MAIN, ADOPT.and(OWN))]);
+    append(&mut t, Q, B, cancel(r));
+    let next = take(&mut t, P, B).unwrap();
+    needs(&t, "indirect crossing", next, &[(MAIN, ADOPT.and(ANY))]);
+}
+
+#[test]
+fn approval_follows_controls_instead_of_the_signers_grant() {
+    // The last step of each chain cancels a MAIN control. D has ANY but no ADOPT.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Case {
+        Decline,
+        Revert,
+        Edit,
+        Ordinary,
+    }
+    use Case::*;
+    for refusal in [Decline, Revert, Edit, Ordinary] {
+        let mut t = Trace::new(roles, Deps::Full, Ids::Rising);
+        let guarded = refusal != Ordinary;
+        let x = if guarded {
+            append(&mut t, AGENT, B, insert(0, "x"))
+        } else {
+            append(&mut t, P, MAIN, insert(0, "x"))
+        };
+        let key = t.h.op(x).key();
+        let (previous, before, after, count) = match refusal {
+            Decline => {
+                let d = append(&mut t, Q, B, decline_x(x));
+                let a = append(&mut t, Q, B, cancel(d));
+                take(&mut t, R, B).unwrap();
+                (append(&mut t, P, MAIN, cancel(a)), "", "x", 6)
+            }
+            Revert => {
+                let u = append(&mut t, AGENT, B, Kind::Undo { key });
+                let s = append(&mut t, AGENT, B, cancel(u));
+                let q = append(&mut t, Q, B, cancel(s));
+                take(&mut t, R, B).unwrap();
+                let b1 = append(&mut t, P, MAIN, cancel(q));
+                let b2 = append(&mut t, P, MAIN, cancel(b1));
+                let piece = Piece { op: s, k: 0 };
+                assert_eq!(
+                    t.review(Design::C1Ranges).status(piece, t.h.all()),
+                    Status::Declined(vec![Q])
+                );
+                (b2, "", "x", 8)
+            }
+            Edit => {
+                let d = append(&mut t, Q, B, delete(0, 1));
+                take(&mut t, R, B).unwrap();
+                let key = t.h.op(d).key();
+                let u = append(&mut t, P, MAIN, Kind::Undo { key });
+                assert_eq!(t.h.needs(u), ANY.and(ADOPT));
+                (append(&mut t, P, MAIN, cancel(u)), "", "x", 6)
+            }
+            Ordinary => {
+                let u = append(&mut t, P, MAIN, Kind::Undo { key });
+                assert_eq!(t.h.needs(u), OWN);
+                (append(&mut t, P, MAIN, cancel(u)), "x", "", 4)
+            }
+        };
+        let known = t.h.all();
+        assert_eq!(reading(&t, known), before);
+        let expected = if guarded { ANY.and(ADOPT) } else { OWN };
+        assert_eq!(t.h.needs(previous), expected, "{refusal:?}");
+        if guarded {
+            assert_eq!(
+                redo(&mut t, D, known, Set::one(previous)),
+                Err(Reject::Unauthorized),
+                "{refusal:?}"
+            );
+        }
+        let last = append(&mut t, P, MAIN, cancel(previous));
+        assert_eq!(t.h.needs(last), expected, "{refusal:?}");
+        assert_eq!(t.h.len(), count);
+        let all = t.h.all();
+        assert_eq!(reading(&t, all), after);
+        let review = t.review(Design::C1Ranges);
+        assert_eq!(review.approving(all).has(last), guarded);
+        if guarded {
+            // Undoing a hand deletion changes visibility, not the Insert's
+            // activity. Clearing a warning need not make P its approver.
+            let piece = Piece { op: x, k: 0 };
+            assert_eq!(review.releases(last, piece), refusal != Edit);
+            assert_eq!(
+                review.approvers(piece, all).who.contains(&P),
+                refusal != Edit
+            );
+            let y = append(&mut t, P, MAIN, insert(0, "y"));
+            let key = t.h.op(y).key();
+            let plain = append(&mut t, P, MAIN, Kind::Undo { key });
+            assert_eq!(t.h.needs(plain), OWN);
+            let targets = Set::one(plain).with(last);
+            let mixed = append(&mut t, P, MAIN, Kind::Revert { targets });
+            assert_eq!(t.h.needs(mixed), ANY.and(ADOPT));
+        }
+    }
+}
 
 /// Exactly the sets that cover `row` are enough for `ops`, on each branch.
 #[track_caller]
@@ -119,9 +336,7 @@ fn each_command_needs_its_row() {
         let again = redo(&mut t, D, known | undone, undone).expect("a redo");
         needs(&t, "redo", again, &[(MAIN, ANY)]);
 
-        // §4 says `UNDO_ANY` for every design. C2 fails its row: the
-        // adoption brought the decline edit, and an `Undo` that covers it is
-        // a restore by the `ADOPT` rule.
+        // The C2 adoption brought a decline edit. An Undo covering it is guarded.
         let last = adopted.iter().last().expect("a receipt");
         let by_device = undo_adoption(&mut t, D, known, last);
         if design == Design::C2 {

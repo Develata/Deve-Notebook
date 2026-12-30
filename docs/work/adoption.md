@@ -2,7 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status:** steps 1 and 2 of the method are done. The owner approved the design as the basis for the spec (D96, 2026-12-22). Next is step 3.
+- **Status:** steps 1 and 2 are done. D96 approved the design. Step 3 is done: the [text of rules 2](adoption-spec.md) is signed (D177). Before it is built, an amendment adds grouped controls and forks (D178).
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
@@ -27,7 +27,7 @@ All six designs of the study pass this, so D96 adds five scenarios, on the same 
 2. The person edits at the start of the kept paragraph too. After the merge in full, their text stays with what stood before it (`ab3112`).
 3. A device receives the decline without its receipt.
 4. Two reviewers make opposite choices. Neither part shows, the dispute is reported, and a restore brings each part back.
-5. Someone without `ADOPT` tries to restore a part, and every peer refuses the op. They try to undo the agent's own delete, and the engine refuses to sign.
+5. Someone without `ADOPT` tries to restore a part, directly or through a chain of Reverts, and every peer refuses the restoring op. They try to undo the agent's own delete where it first reveals deleted proposal text, and the engine refuses to sign.
 
 ## Method
 
@@ -42,16 +42,16 @@ Validate the design with a model before specifying its bytes.
 
 ## What the spec has to settle
 
-The design is `C1r` of the study, with the choices of D96. The study states the fields, validity and rights of both kinds. It leaves open:
+The draft specifies the study's `C1r` with the choices of D96 and D176. It covers the following questions.
 
 - **The format:** the tag of `Decline`, the bytes of both kinds, the rules version, the `ADOPT` bit, the order of `OpId`s in a set, error codes and stages.
-- **`reviewed`:** what else it may hold besides heads of `MAIN` that the signer saw.
+- **Receipt evidence.** The engine includes the approver's MAIN heads for Tree and each affected Doc in the signed past (§6). The receipt payload contains just the source and frontier.
 - **Witnesses:** which receipt an op names if several adopted its parent, and whether it must list one that it reaches through another parent.
-- **The undo horizon:** whether a `Decline` of an op below it is invalid or does nothing. An open question from the earlier epoch design is whether the horizon may pass a proposal that still has pending or declined pieces.
+- **Local deletion.** §8 uses 5b starts in place of an undo horizon. Proposal ops remain outside the deletable prefix.
 - **What is no admission rule** but the engine's or a client's duty:
   - the order of the ops in *merge in full*, *adopt* and *undo the agent*;
   - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4), with the signed fact that says whether an op's signer held `ADOPT`: the model has no grants;
-  - showing what a receipt declines, a declined part before it is restored, and open disputes before a signature.
+  - before a person or agent confirms any of the six writes, showing the plan, remaining controls, receipt refusals, declined originals before restoration, open disputes and changes to text and tree. Part F checks the preview against the actual write (§10).
 
 ## Input: what failed, and why
 

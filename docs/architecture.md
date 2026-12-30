@@ -56,7 +56,7 @@
 | Branch | 一条命名的操作线；主线与提案都是分支 |
 | Anchor | 命名检查点（一个 Frontier 加消息与作者）；agent 与自动设置不能删到它之前 |
 | Proposal | 等待审阅的分支，带审阅状态 |
-| Adoption receipt | 指明提案 Frontier 的采纳记录。设计已定，格式未签，v1 无效（D33、D96） |
+| Adoption receipt | 指明提案 Frontier 的采纳记录。格式已签，未冻结，v1 无效（D33、D96、D177） |
 | Start | 在这台设备上，一篇文档的历史从哪里开始；之前的已从本机删除（ADR 0028）。它是本机的记录，不是 Op，各设备可以不同 |
 | Archive | 保存全部签名原件的冷存储；首次发布没有（ADR 0028） |
 | Projection | 某个 Repo 的 Markdown 工作目录，派生自账本；含路径消歧绑定 |
@@ -206,5 +206,5 @@ host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通
 | O8 | 浏览器用户的签名方式 | 见 §7 |
 | 规则版本 | Op v1 表达不了的需求各进哪个版本，包括随文档数变宽的锚点 | [审计](research/2026-12-22-architecture-audit/README.md) §1；Phase 3 不需要新版本（D125），其余未定 |
 | Phase 5 | 图片等附件不入账本，由账本之外的内置模块在设备间同步【定 D160】；模块的规格与 ADR 在两台设备能同步正文之后写 | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
-| Phase 4 | 部分采纳的规格（设计已由 D96 确定）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
+| Phase 4 | 规则版本 2 的增补：整段撤销与固定起点的分叉（D178）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
 | L2、L3、L5 | 见决策日志 | 首版 MCP 按 D150，其余未决部分待所有者确认 |

@@ -3,7 +3,6 @@
 
 use crate::judge::{Fault, History};
 use crate::op::{Actor, CharId, Ix, Kind, MAIN, Piece, Set};
-use crate::rights;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum Design {
@@ -269,16 +268,9 @@ impl Review<'_> {
             let op = self.h.op(z);
             op.is_receipt()
                 || op.link.is_some()
-                || op.is_control() && rights::restores(self.h, op, self.covers(z))
+                || op.branch == MAIN && self.h.control(z).guarded
                 || !self.h.uncovers(z).is_empty()
         })
-    }
-
-    fn covers(&self, z: Ix) -> Set {
-        match self.h.op(z).kind {
-            Kind::Undo { .. } => self.h.covers(z),
-            _ => Set::EMPTY,
-        }
     }
 
     /// `Z(z)`: `z`, and in C3 what its command wrote before it.
