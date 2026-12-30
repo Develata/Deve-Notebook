@@ -622,8 +622,15 @@ fn a_restored_machine_adopts_its_repository() {
         fs::write(&record, forged).unwrap();
         assert_eq!(adopted()["old_record"], "unreadable");
 
-        // The machine that made the repository has its author.
-        f.device = f.base.path().join("device");
+        // The original device cannot take the store until this one releases it.
+        let restored = std::mem::replace(&mut f.device, f.base.path().join("device"));
+        let mut rival = owner(&f, &["init"], &["--adopt", &f.pin()]);
+        with_passphrase(&mut rival);
+        let refused = tells(rival);
+        assert_eq!(refused.code(), "StoreLocked", "{refused:?}");
+        let original = std::mem::replace(&mut f.device, restored);
+        end_host(&f).await;
+        f.device = original;
         let mut command = owner(&f, &["init"], &["--adopt", &f.pin()]);
         with_passphrase(&mut command);
         assert_eq!(tells(command).last["result"]["author"], first["person"]);
@@ -680,6 +687,7 @@ fn an_adopted_repository_is_never_begun_again() {
                 assert_eq!((told.exit, told.code()), (1, "LedgerLost"), "{told:?}");
                 assert!(!lost.exists() && !config.join("init.request").exists());
             }
+            end_host(&f).await;
         }
     });
 }

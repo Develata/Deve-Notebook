@@ -195,7 +195,7 @@ fn incompatible() {
             json!({"version":{"supported":[1]}}),
         ),
         (
-            json!({"version":1,"client":{"name":"","version":""},"required_capabilities":["","x"]}),
+            json!({"version":1,"client":{"name":"","version":""},"required_capabilities":["","x"],"repo":"0909090909090909090909090909090909090909090909090909090909090909","instance":"/w=="}),
             json!({"capability":{"index":0}}),
         ),
     ] {

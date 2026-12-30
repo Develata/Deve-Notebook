@@ -690,7 +690,9 @@ mod cases {
         )
         .await
         .unwrap();
-        p.call(&common::host::hello()).await.unwrap();
+        p.call(&common::host::hello(f.repo, f.instance()))
+            .await
+            .unwrap();
         p
     }
 

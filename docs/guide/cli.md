@@ -30,7 +30,7 @@ deve view --path /notes/today
 - A path is taken as it is: no `.` or `..`, and capitals count.
 - An ID is never looked up as a name, nor a name as an ID.
 - Paths are printed in the encoded form, for `--path-encoded`.
-- `ref:` is what one host has given out. It ends after a while, and means nothing to another host. `heads:` is good everywhere and for good.
+- `ref:` is what the host has given out for a version with more than 64 heads. It ends when the store closes, a minute after its last use, or earlier, and means nothing to another host. `heads:` is good everywhere and for good.
 
 ## Editing
 
@@ -103,12 +103,12 @@ Use `--json` except with `host`, `recover`, `check`, `export` and `backup`. `exp
 - **One JSON object on each line of standard output,** and nothing on standard error.
 - **`{"page": …}`** is a part of a listing, **`{"settled": …}`** the result of one write, also of an earlier one that this command has settled.
 - **The last line has `outcome`.** If there is none, the output was cut short. Its `error.code` is stable, and so are the exit codes. `error.message` is for people and can change.
-- **For an edit,** take the version from the `page` line of `view --json`: its `heads`, or its `frontier_ref` for an edit soon after. After an edit, `next_base` in the `settled` line has the version for the next one.
+- **For an edit,** take the version from the `page` line of `view --json`: its `heads`. A version with more than 64 of them comes without, and has a `frontier_ref` for an edit soon after. After an edit, `next_base` in the `settled` line has the version for the next one.
 - **After exit 3,** run the same command with the same arguments and the same input.
 - **`BaseConflict`** is an answer and no fault: read again, and decide again.
 
 ```bash
-deve view --path /notes/today --json | head -1 | jq -r .page.version.frontier_ref
+deve view --path /notes/today --json | head -1 | jq -r '"heads:" + (.page.version.heads | join(","))'
 ```
 
 `deve checkout --repository --output FILE` writes one version of everything to a new file. Its first line has the version, so the same version always gives the same file.

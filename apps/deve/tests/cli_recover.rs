@@ -13,6 +13,7 @@ use common::{
     host::{grant::grant, raw_to, result},
     ready,
     recovery::{Unresolved, status},
+    writes::end_host,
 };
 use deve_model::{
     json::{self, Incoming},
@@ -88,6 +89,8 @@ fn refused_start(f: &Fixture, code: &str) -> String {
     let advice = format!("copy the store directory, then run `{command}`");
     let (line, _) = failed(f.command(&["repo", "status"]));
     assert_eq!(line, format!("deve repo status: {code}\n{advice}\n"));
+    // The process it started goes on without this store, and has the device.
+    async_test(end_host(f));
     let (line, _) = failed(f.command(&["host"]));
     assert_eq!(line, format!("deve host: {code}\n{advice}\n"));
     command
@@ -293,7 +296,7 @@ fn cli_recover_derived() {
         }
     });
     succeeded(recover(&f));
-    let mut host = ready(&f, deve());
+    let host = ready(&f, deve());
     async_test(async {
         let mut raw = raw_to(&f).await;
         let (id, digest) = common::faults::request(&call);
@@ -311,9 +314,11 @@ fn cli_recover_derived() {
             "{error:?}"
         );
     });
-    let end = Instant::now() + WAIT;
-    common::until(end, || host.child().try_wait().unwrap().is_some());
-    assert_eq!(host.output(end).status.code(), Some(1));
+    // Only this store ends. The process says so, and stops when it is told to.
+    common::until(Instant::now() + WAIT, || {
+        f.process_log().contains("store_failed cause=StoreCorrupt ")
+    });
+    stop(host);
 
     // A damaged primary row that the rebuild reads stops it, with that code.
     let f = fixture();
@@ -348,4 +353,33 @@ fn cli_recover_derived() {
     fs::create_dir(&f.store).unwrap();
     refused("there is no ledger at this path");
     assert_eq!(fs::read_dir(&f.store).unwrap().count(), 0);
+    async_test(end_host(&f));
+}
+
+/// ADR 0029 §5, as its user meets it: the command names the way out, and the
+/// process that refused has the device until it is stopped.
+#[test]
+fn a_store_blamed_for_three_crashes_opens_when_a_host_names_it() {
+    use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
+    let f = fixture();
+    let store = f.store.canonicalize().unwrap();
+    let blamed = serde_json::json!([
+        { "path": store.as_os_str().as_bytes(), "strikes": 3, "opening": false }
+    ]);
+    let note = f.device.join(".deve-suspects.json");
+    fs::write(&note, blamed.to_string()).unwrap();
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
+    let (line, _) = failed(f.command(&["repo", "status"]));
+    assert_eq!(
+        line,
+        "deve repo status: RepeatedCrash\nthis store has been involved in three crashes. Stop \
+         the device host and start deve host with --store and --repo to open it explicitly\n"
+    );
+    let (line, _) = failed(f.command(&["host"]));
+    assert!(line.starts_with("deve host: DeviceLocked\n"), "{line}");
+    async_test(end_host(&f));
+    let host = ready(&f, deve());
+    let out = run(f.command(&["repo", "status"]));
+    assert!(out.status.success(), "{out:?}");
+    stop(host);
 }

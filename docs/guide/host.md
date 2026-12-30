@@ -1,6 +1,9 @@
-# Running a repository's host
+# Running the host
 
-One host process serves one store directory. It runs on the same machine as its clients and listens on a local socket. `<hex>` below is the repository's `RepoId`, 64 hex digits.
+One process, the host, serves all repositories of a device: those that you use with one device directory. It runs on the same machine as its clients and listens on one local socket. Each client says which store it wants. A server runs the same program. `<hex>` below is a repository's `RepoId`, 64 hex digits.
+
+- **A store is open while somebody uses it:** a client, an attached folder, or work that is not finished. A minute after the last use it is closed and its memory is given back. The next client opens it again.
+- **One program at a time has a store.** Another host with another device directory, `deve recover` and `deve check` all keep it from others while they use it.
 
 ## Starting
 
@@ -13,22 +16,30 @@ deve repo status --store <dir> --repo <hex> --device-dir <dir>
 To run a host in the foreground instead:
 
 ```bash
-deve host --store <dir> --repo <hex> --device-dir <dir>
+deve host --device-dir <dir>
 ```
 
-Both take `--runtime-dir <dir>`, a private directory for the socket and the log. The default is `.deve/run` under your account's home directory.
+`deve serve` is the same command. With `--store <dir> --repo <hex>` it also opens that store at once, and does not start if the store cannot be opened.
 
-`StoreLocked` means that a host, `deve recover` or an offline check, export or backup holds the store.
+Both take `--runtime-dir <dir>`, a private directory for the socket and the logs. The default is `.deve/run` under your account's home directory. All commands for one device must name the same one.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `StoreLocked` | Another process has the store: a host with another device directory, `deve recover` or an offline check, export or backup | Use that device directory, or wait until the process is done |
+| `DeviceLocked` | A host for this device runs and does not answer in this runtime directory | Name the runtime directory it was started with, or stop it |
+| `DeviceBusy` | All places for open stores or for clients are taken | Close a client or detach a folder, then try again |
+| `FolderStopping` | The store was closed, and a folder attached to it still waits for its file system | Look at the disk or the network share that the folder is on |
+| `RepeatedCrash` | The host crashed three times over this store | [See below](#when-the-host-crashes-over-one-store) |
 
 ## Memory
 
-The first host to open a store sets its sizes until it stops. A second client joins that host even if it has a different `DEVE_MEMORY`. To change the allowance, stop the host first.
+The host sets its sizes when it starts, once for all stores. A second client joins that host even if it has a different `DEVE_MEMORY`. To change the allowance, stop the host first.
 
 - For a foreground host, add `--memory 1GB` to `deve host`. For a host started by a client, set `DEVE_MEMORY=1GB` in the client's environment. A flag takes precedence.
 - Use whole bytes or an integer followed by `MB`, `GB`, `MiB` or `GiB`. 512 MB is 512,000,000 bytes. Explicit values below 128 MB are refused.
 - Otherwise the host takes the tightest readable Linux memory limit on its cgroup or an ancestor, at most 4 GB. Without a limit, or with one above what the machine has, it takes one eighth of the machine's memory, between 512 MB and 1 GB. On a machine with less than 512 MB it takes all of it. Below 128 MB it logs a warning and starts with the smallest sizes. If it cannot read either, it uses 512 MB.
 
-The [log](#stopping) records the allowance, source and sizes in bytes and slots. The host accepts 12 connections at 512 MB and 23 at 1 GB. Growth stops at eight times the 512 MB sizes. The allowance sizes caches and admission. It does not cap the process's memory use. Large edits can still run out of memory, especially at 128 MB. Unlocking the owner's key needs memory in a separate process.
+A store's [log](#logs) records the allowance, source and sizes in bytes and slots. The host accepts 12 connections at 512 MB and 23 at 1 GB. Growth stops at eight times the 512 MB sizes. The log shows how many stores can be open at the same time (`instances`) and how many redb cache bytes each gets (`redb`). At 512 MB each of two stores gets 32 MiB. The view and judging caches are shared. When all places are taken, the store that has been without use the longest is closed for the next one. If all are in use, the next one waits five seconds and is then told `DeviceBusy`. The allowance sizes caches and admission. It does not cap the process's memory use. Large edits can still run out of memory, especially at 128 MB. Unlocking the owner's key needs memory in a separate process.
 
 ## Your private directories
 
@@ -44,31 +55,52 @@ Nothing is repaired for you.
 
 ## Stopping
 
-There is no stop command. A host that a command started stops by itself after ten minutes without a client. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It finishes the writes it has accepted and exits 0. It gives the answers five seconds to go out; a client that has not received one by then asks again. To find the process:
+There is no stop command. A host that a command started stops by itself ten minutes after its last store has closed, if nobody is connected. To stop any host now, send its process `SIGTERM` (Ctrl-C for one in the foreground). It finishes the writes it has accepted in every store and exits 0. It gives the answers five seconds to go out; a client that has not received one by then asks again. To find the process:
 
 ```bash
 pgrep -fl "deve host"
 ```
 
-The host has stopped when its socket is gone and the last line of its log begins with `closed`. The log lies in the runtime directory, under the socket's name with `.log`. **The next start empties it,** so copy it first if you want to keep it.
+The host has stopped when its socket is gone and its process has ended.
 
-## When the host stops on its own
+## Logs
 
-A store that fails under a running host stops it with `StoreCorrupt`, `StoreIo` or `CounterOverflow`: every connection is closed with that code and the process exits 1. The log then holds `store_failed cause=<code>`, then `close_failed` if closing the store failed too, and no `closed` line. A write that got no answer may or may not be in the store: the client asks for it again under the same request ID.
+The logs lie in the runtime directory. None holds your text, a name or a path.
 
-- After `StoreIo`, look at the disk, then start again.
-- After `StoreCorrupt`, do not start again yet. A start can rewrite the store, and it empties the log. Go on with [When a store stays closed](#when-a-store-stays-closed).
+- **Each store has its own,** `<name>.log`. This prints the name:
+
+```bash
+printf %s "$(realpath <dir>)" | shasum -a 256
+```
+
+  A store is closed when the last line begins with `closed`. **The next opening empties the log,** so copy it first if you want to keep it.
+- **The process has one,** named after the socket, with `.process.log`. It says which store failed or crashed, by the same name, and which user was refused. The next start of the host empties it.
+
+## When a store fails
+
+A store that fails under a running host is closed with `StoreCorrupt`, `StoreIo` or `CounterOverflow`: each of its connections is closed with that code. **The other stores go on.** The store's log then holds `store_failed cause=<code>`, then `close_failed` if closing the store failed too, and no `closed` line. The log of the process holds the first of them as well. A write that got no answer may or may not be in the store: the client asks for it again under the same request ID. The next client opens the store again.
+
+- After `StoreIo`, look at the disk, then go on.
+- After `StoreCorrupt`, run no command on this store yet. Opening it can rewrite the store, and it empties the store's log. Go on with [When a store stays closed](#when-a-store-stays-closed).
+
+## When the host crashes over one store
+
+A crash ends the process, with all its stores. The next command starts it again, and nothing that was confirmed is lost. A host that crashed three times over the same store no longer opens it by itself, so that the others can be used, and says `RepeatedCrash`. The count starts again after the store has been open for an hour without a break. To open the store all the same, stop the host and name the store at the start:
+
+```bash
+deve host --device-dir <dir> --store <dir> --repo <hex>
+```
 
 ## When a store stays closed
 
-A host that finds a changed page stops with `StoreCorrupt` and leaves in `ledger.sums` what the ledger should hold. As long as the page is wrong, each start, `deve check` and `deve recover` refuse with `StoreCorrupt` as well. That is on purpose: the damaged page may belong to your last edit, and a start without that file could go back to the state before it without a word.
+A host that finds a changed page closes the store with `StoreCorrupt` and leaves in `ledger.sums` what the ledger should hold. As long as the page is wrong, each opening, `deve check` and `deve recover` refuse with `StoreCorrupt` as well. That is on purpose: the damaged page may belong to your last edit, and an opening without that file could go back to the state before it without a word.
 
 A store can also refuse with `StoreCorrupt` when every page is whole and a row in it is wrong. Then `ledger.sums` is not the reason, and moving it away does not help.
 
-Take these steps in this order, and do not start the host before step 4. Most other `deve` commands start it too.
+Take these steps in this order, and do not open the store before step 4. Most other `deve` commands open it, and start the host for that. "Start the host" below means any command that opens this store, for example `deve repo status`.
 
-1. **Stop the host** if it still runs, and wait until its process is gone.
-2. **Copy the store directory and the log,** and keep the copies. Look at the disk too: it may have returned bytes that were not written there.
+1. **Close the programs that use this store and stop the host,** and wait until its process is gone.
+2. **Copy the store directory and both [logs](#logs),** and keep the copies. Look at the disk too: it may have returned bytes that were not written there.
 3. **Look whether `ledger.sums` is in the store directory,** then run [`deve check`](#checking-a-store-offline), which leaves the store as it is.
    - **If the file is not there,** the host was killed before it could leave it, or could not write it, or an earlier start has used it up. Then no answer of the check can tell you whether your last edit is still there. The next start or `deve recover` is like one after a crash: it can go back by an edit without a word. If you have a backup, look at what it holds before you go on. An unreadable or malformed file is as good as none, and the check refuses it.
    - **If the check passes,** every page that the host remembered is whole. This does not say that the contents are the newest, for example if an older copy of the whole directory was put back. Go on with step 4.
@@ -94,7 +126,7 @@ If you know the ledger is the one you want and the checksum file is stale, for e
 
 ## When the host does not start
 
-If the command reports `HostStartTimeout` with `ConnectionLimit`, the last attempt reached a running host whose connection slots were full. The host returns HTTP 503 before opening a new session. The command waits and retries up to its start deadline. Close any clients you no longer need, let large writes finish, then try again. Even a client that has already disconnected can occupy a slot until the host processes the close.
+If the command reports `HostStartTimeout` with `ConnectionLimit`, the last attempt reached a running host that had no place for another connection. The host returns HTTP 503 before it hears which store is asked for. The command waits and retries up to its start deadline. Close any clients you no longer need, let large writes finish, then try again. Even a client that has already disconnected can occupy a slot until the host processes the close.
 
 The command prints the code and exits 1. After `StoreCorrupt` or `DerivedMissing` it adds what to do, for example:
 
@@ -105,7 +137,8 @@ copy the store directory, then run `deve recover --store '/path/to/store' --repo
 
 ## Checking a store offline
 
-Stop the host. The check makes a private copy of the ledger, so it needs
+The store must be closed: wait a minute after its last use, or stop the
+host. The check makes a private copy of the ledger, so it needs
 about that much space in the temporary directory. The variable `TMPDIR`
 chooses the place, which must lie outside the store. On many Linux systems
 `/tmp` is kept in memory: for a large ledger name a directory on a disk,
@@ -125,7 +158,7 @@ edit survived or whether all application data agree.
 On refusal the command exits with 1 and reports the reason on stderr.
 If only the output fails, stderr says that the check passed. The exit
 code is still 1 because the result could not be delivered.
-For `StoreLocked`, stop the other process first. For `PinMismatch`,
+For `StoreLocked`, the store is still open. Close its clients or stop the host. For `PinMismatch`,
 check the path and repository ID. For `StoreIo`, check read access and
 temporary space. An unreadable or malformed checksum file fails this
 diagnostic even if startup could proceed without it. For `StoreCorrupt`,
@@ -145,7 +178,7 @@ A store holds primary data, the signed operations and the receipts, and tables d
 deve recover --store <dir> --repo <hex>
 ```
 
-It exits 0 after a rebuild and 1 with a code otherwise, `StoreLocked` while a host runs.
+It exits 0 after a rebuild and 1 with a code otherwise, `StoreLocked` while a host has the store open.
 
 **A success does not prove that the primary tables are whole.** A damaged row that the rebuild does not read, such as a page of a receipt, is found only when it is read. If the same error returns, restore a backup.
 

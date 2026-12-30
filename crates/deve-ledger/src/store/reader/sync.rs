@@ -5,7 +5,6 @@ use crate::State;
 use crate::store::{DeliveryPosition, bytes, command_cut, commits};
 use deve_model::{BranchId, OpId, Target};
 use redb::ReadableTable;
-use std::sync::Arc;
 
 #[cfg(feature = "testkit")]
 thread_local! {
@@ -23,12 +22,6 @@ impl Reader {
     #[cfg(feature = "testkit")]
     pub fn take_sync_row_reads() -> usize {
         READS.replace(0)
-    }
-
-    /// A position is local to one open store, even across an ordinary reopen
-    /// that happens to preserve every byte of the delivery log.
-    pub fn same_instance(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.gate, &other.gate)
     }
 
     /// Versions understood by this open instance.
@@ -123,6 +116,22 @@ impl ReadCut<'_> {
             }
         }
         Ok(())
+    }
+
+    /// State and display time of a retained grant or revocation, if either.
+    /// The pending index also contains ordinary edits. Inspect just their
+    /// primary header when rebuilding the projection of rights.
+    pub fn authority_record(&self, id: OpId) -> Result<Option<(State, Option<u64>)>> {
+        use crate::rules::OpKind;
+        charge_rows(1);
+        let record = self
+            .rows
+            .record(&id)?
+            .ok_or(StoreError::StoreCorrupt("missing authority record"))?;
+        Ok(
+            matches!(record.header.kind, OpKind::Grant | OpKind::Revocation)
+                .then_some((record.state, record.received)),
+        )
     }
 
     /// One primary lookup. None only for an unrecorded original.

@@ -91,6 +91,41 @@ fn stalled_merge_leaves_ping_and_other_follower_live() {
     });
 }
 
+/// The lane that a worker checks reads scratch of this instance. The store
+/// must not close under it, although its session is gone.
+#[test]
+fn a_blocked_check_of_a_message_keeps_its_instance() {
+    run(async {
+        let a = Host::new(&["g1", "c0", "t0"]);
+        let b = Host::new(&[]);
+        let (mut x, _left) = a.session(EndPoint::Dialler, 1);
+        let (y, _right) = b.session(EndPoint::Acceptor, 1);
+        let (started, blocked) = oneshot::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let slow = Slow(Arc::new(Mutex::new(Some((started, wait)))));
+        x.witness_pool = Some(MemoryShare::new(0).follower(1 << 24, slow));
+        let [tx, rx] = Link::pair();
+        let first = start(x, tx, false);
+        let second = start(y, rx, true);
+        blocked.await.unwrap();
+        first.abort();
+        let _ = first.await;
+        let _ = second.await;
+        // Whatever else the session had started ends by itself.
+        let settle = async || {
+            for _ in 0..20_000 {
+                tokio::task::yield_now().await;
+            }
+            a.worker.queue.alone()
+        };
+        assert!(!settle().await, "the blocked worker holds no lease");
+        release.send(()).unwrap();
+        assert!(settle().await);
+        a.close();
+        b.close();
+    });
+}
+
 use deve_model::wire::sync::Abort;
 #[test]
 fn panic_is_local() {
@@ -191,11 +226,20 @@ fn seven_followers() {
         let mut peers = Vec::new();
         for i in 0..7u8 {
             let b = Host::new(&["g1"]);
-            let (x, _) = a.session(EndPoint::Acceptor, i);
-            let follower = x.follower.clone();
+            let places = &a.worker.sync.as_ref().unwrap().places;
+            let proof = places.proof().unwrap();
+            let follower = places
+                .replace(&proof, deve_model::SignerKey([i; 32]), false)
+                .await
+                .unwrap();
+            drop(proof);
+            let (x, _) = a.with_follower(EndPoint::Acceptor, i, follower.clone());
             let (y, mut reports) = b.session(EndPoint::Dialler, i);
             let [tx, rx] = Link::pair();
-            let first = start(x, tx, true);
+            let first = tokio::task::spawn_local(async move {
+                let (session, peer) = x.meet(tx).await?;
+                session.run(peer).await
+            });
             let second = start(y, rx, false);
             observation(&mut reports, false, 2).await;
             for _ in 0..200_000 {
@@ -208,8 +252,11 @@ fn seven_followers() {
             peers.push((b, first, second, reports));
         }
         let (old, here, there, _) = peers.remove(0);
-        assert_eq!(here.await.unwrap(), Err(Abort::Busy));
-        assert_eq!(there.await.unwrap(), Err(Abort::Busy));
+        let rested = here.await.unwrap().unwrap();
+        assert!(rested.is_some(), "the longest idle one gives its place");
+        assert!(!there.is_finished(), "its peer has not noticed");
+        drop(rested);
+        assert_eq!(there.await.unwrap(), Err(Abort::Reset));
         old.close();
         let w = support::World::build();
         a.append(frame(w.get("t0"))).await;

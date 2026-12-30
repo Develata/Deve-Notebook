@@ -1,4 +1,4 @@
-//! The per-instance Unix socket and the directory trusted to hold it.
+//! The device Unix socket and the directory trusted to hold it.
 
 mod dir;
 mod name;

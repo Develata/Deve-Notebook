@@ -50,6 +50,11 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Socket<S> {
             .await
             .map(Self)
     }
+    /// Give back the buffers that long messages have left behind. Nothing
+    /// that has been read or is still to be written is lost.
+    pub async fn rest(self) -> Self {
+        Self(self.0.rest().await)
+    }
     /// Hand off one pre-Open message on this same upgraded connection.
     pub fn before(&mut self, message: &Before) -> std::result::Result<(), crate::transport::Error> {
         self.0.text(message.to_json())

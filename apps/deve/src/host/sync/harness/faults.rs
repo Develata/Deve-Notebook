@@ -34,7 +34,7 @@ fn folder_save_while_following() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().canonicalize().unwrap();
         let queue = &a.worker.queue;
-        let submit = queue.failure_sender();
+        let submit = queue.route();
         let mut writer = queue
             .visit(&Default::default(), false, move |engine| {
                 engine.test_set_signer(Box::new(Fixture));
@@ -42,7 +42,7 @@ fn folder_save_while_following() {
                 Ok(engine
                     .connect_folder(move |job| {
                         submit
-                            .send(crate::host::engine::Job::Projection(job))
+                            .send(crate::host::engine::Work::Projection(job))
                             .is_ok()
                     })
                     .unwrap())
@@ -75,7 +75,7 @@ fn folder_save_while_following() {
         })
         .await
         .unwrap();
-        let n = *a.worker.tip.borrow();
+        let n = *a.worker.queue.tip.borrow();
         assert!(n > 1);
         observation(&mut right, false, n).await;
         let read = |h: &Host| {
@@ -209,7 +209,7 @@ pub(super) async fn transfer(a: &Host, b: &Host, nonce: u8) {
     let (mut y, mut right) = b.session(EndPoint::Acceptor, nonce);
     x.slots = 1 + usize::from(nonce % 4);
     y.slots = 1 + usize::from(nonce % 3);
-    let target = [*a.worker.tip.borrow(), *b.worker.tip.borrow()];
+    let target = [*a.worker.queue.tip.borrow(), *b.worker.queue.tip.borrow()];
     let [tx, rx] = Link::pair();
     let first = start(x, tx, false);
     let second = start(y, rx, true);

@@ -124,7 +124,7 @@ impl host::Hooks for Spawned {
     }
 }
 
-/// Serve a store until a signal, or until it is idle if it was spawned.
+/// Serve this device until a signal or, for a spawned process, idle exit.
 pub(super) fn serve(
     mut config: host::Config,
     memory: Option<&std::ffi::OsStr>,
@@ -144,16 +144,19 @@ fn served(
     mut config: host::Config,
     run: impl FnOnce(host::Config) -> Result<(), host::RunError>,
 ) -> Result<(), Said> {
-    if let Ok(real) = config.store.canonicalize() {
-        config.store = real;
+    if let Some(first) = &mut config.initial
+        && let Ok(real) = first.store.canonicalize()
+    {
+        first.store = real;
     }
-    let (store, repo, spawned) = (config.store.clone(), config.repo, config.spawned);
+    let spawned = config.spawned;
+    let first = config.initial.clone();
     run(config).map_err(|error| match error {
         // Already reported through the pipe or the local diagnostic writer.
         host::RunError::Start { cause, .. } if spawned || cause.is_some() => Said::new(),
         host::RunError::Start { failure, .. } => {
             let mut said = format!("deve host: {}", line(&failure));
-            if let Some(advice) = advice(failure.code, &store, repo) {
+            if let Some(advice) = first.and_then(|r| advice(failure.code, &r.store, r.repo)) {
                 said.push('\n');
                 said.push_str(&advice);
             }
@@ -184,7 +187,7 @@ mod tests {
         let said = served(config, |config| {
             fs::remove_file(&link).unwrap();
             symlink(&other, &link).unwrap();
-            opened = Some(config.store.canonicalize().unwrap());
+            opened = Some(config.initial.unwrap().store.canonicalize().unwrap());
             let failure = StartFailure {
                 code: Code::StoreCorrupt,
                 detail: StartDetail {

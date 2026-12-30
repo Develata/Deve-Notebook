@@ -21,7 +21,7 @@
 | `u64` | string | `0` or `[1-9][0-9]*`, at most `18446744073709551615` |
 | `Text` | string | Any Unicode scalar values. No normalization. |
 | `OpId`, `NodeId`, `DocId`, `RepoId`, `ActorId`, `SignerKey`, `Digest` | string | 64 lowercase hex digits |
-| `BranchId`, `IntentId`, `RequestId`, `Judgment`, `FrontierRef` | string | 32 lowercase hex digits |
+| `BranchId`, `IntentId`, `RequestId`, `Judgment`, `FrontierRef`, `Nonce` | string | 32 lowercase hex digits |
 | `Bytes` | string | Canonical base64 (S2 §4.2) |
 | `Bytes32`, `Signature` | string | Canonical base64 of exactly 32 and 64 bytes |
 | `Token` | string | Canonical base64 of a token (["Tokens"](#tokens)). Opaque to a client. |
@@ -46,7 +46,7 @@
 
 The host takes one message through these steps, and the first that applies answers it:
 
-1. **Size.** Over 2 MiB, by the frame header or the sum of the frames: `MessageTooLarge` with `id` null, then Close.
+1. **Size.** Before a valid local `hello`, each message is limited to 64 KiB to bound waiting sockets. After that the limit is 2 MiB. The frame header or the sum of the fragments exceeding the limit causes `MessageTooLarge` with `id` null, then Close. A call pipelined behind a valid `hello` uses the second limit, even if both headers were read together.
 2. **A binary message:** `InvalidRequest` (`Binary`), `id` null.
 3. **JSON syntax** (RFC 8259): `ParseError`, `id` null. So is nesting deeper than 127 arrays and objects, counting the message's own. Check this on every path, including raw values and skipped members. An escaped lone surrogate is legal syntax. It keeps its identity, so two names that differ in one are two names, and step 10 refuses it in a value.
 4. **One object.** An array is `InvalidRequest` (`Batch`), another value `NotObject`, a member name that occurs twice at the top level `Duplicate`. `id` is null in all three.
@@ -1138,6 +1138,11 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `version` | `u32` | 1, or `IncompatibleClient` |
 | `client` | `ClientInfo` | Informational |
 | `required_capabilities` | `list<Text>` | One the host lacks is `IncompatibleClient` |
+| `repo` | `RepoId` | Client's external pin |
+| `instance` | `Bytes` | Raw absolute real path of the store directory |
+| `descriptor?` | `Creation` | Only when the client may create a missing store |
+
+`descriptor` must derive `repo`. A store that already exists is always opened and checked, never replaced.
 
 **Result:**
 
@@ -1151,6 +1156,13 @@ A name so long that this call would pass 2 MiB can still be written by multipart
 | `author?` | `ActorId` | The bound author, when there is one |
 | `challenge` | `Bytes32` | Fresh on each connection (S2 §1.2) |
 | `limits` | `Limits` | |
+
+### Type `Creation`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `root_key` | `SignerKey` | The public root key |
+| `nonce` | `Nonce` | Of the repository's descriptor |
 
 ### Type `ClientInfo`
 
@@ -1447,6 +1459,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 | `DuplicateCallId` | close | — | — | Step 5 | closed | gone |
 | `HelloRequired` | error | -32000 | `Empty` | Step 7 | same | same |
 | `IncompatibleClient` | error, close | -32000 | `IncompatibleDetail` | `hello` | closed | gone |
+| `OpenFailed` | error, close | -32000 | `StartFailure` | `hello`, including `StoreLocked` or `DeviceBusy` | closed | gone |
 | `BindNotAllowed` | error | -32000 | `BindDetail` | `session.bind` | same | same |
 | `BadSessionProof` | error, close | -32000 | `Empty` | `session.bind` | closed | gone |
 | `RequestTooLarge` | error | -32000 | `ByteLimit` | `write.begin` | same | same |
@@ -1655,7 +1668,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 
 ### Codes that never cross this wire
 
-`RecoveredPending`, `JournalCorrupt`, `JournalInstanceMismatch`, `JournalKeyUnavailable`, `NeedsConfirmation`, `NotAbandonable`, `RevocationTooLarge`, the codes of P4's key files except the two signer codes above, and P4b's identity refusals except `InitLedgerNotEmpty` are the CLI's own. The codes of a host's start go through the pipe, below.
+`RecoveredPending`, `JournalCorrupt`, `JournalInstanceMismatch`, `JournalKeyUnavailable`, `NeedsConfirmation`, `NotAbandonable`, `RevocationTooLarge`, the codes of P4's key files except the two signer codes above, and P4b's identity refusals except `InitLedgerNotEmpty` are the CLI's own. The pipe reports device startup failures. After upgrade a failed store opening is an `OpenFailed` answer to `hello` with the same `StartFailure` detail.
 
 ## Around the messages
 
@@ -1665,11 +1678,11 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 |---|---|---|
 | 1008 | `InvalidCallId`, `DuplicateCallId`, `IncompatibleClient`, `BadSessionProof` | As in "Errors", after the error if there is one |
 | 1009 | `MessageTooLarge` | After the error, if it can still be sent |
-| 1011 | `StoreCorrupt`, `StoreIo`, `CounterOverflow` | The fatal sequence |
-| 1001 | empty | A clean stop: a signal or the idle exit |
+| 1011 | `OpenFailed`, `StoreCorrupt`, `StoreIo`, `CounterOverflow` | A refused opening or the fatal sequence of this instance |
+| 1001 | empty | A clean stop on a signal. An idle instance has no connections to close |
 
 - **A connection ends** with zero or more answers, then at most one Close. Any of them can be lost at a deadline.
-- **At a fatal stop** (P6, "Failures"), the call whose job failed gets the cause as its error, with `outcome: "unknown"` if it was a settling call. Each call still queued gets `StoreStopped`: it was not tried. A call the host had not read when the failure reached its connection gets no answer, a `hello` among them, as at a clean stop (D121 (2)). Then comes the Close with the cause's code, also on a connection that had no call. A connection whose Close for a clean stop the host had already decided when the store failed is closed with 1001: a Close has the reason that was true when the host issued it (D121 (2)).
+- **At an instance's fatal stop** (P6, "Failures"), the call whose job failed gets the cause as its error, with `outcome: "unknown"` if it was a settling call. Each call still queued gets `StoreStopped`: it was not tried. A call the host had not read when the failure reached its connection gets no answer, a `hello` among them, as at a clean stop (D121 (2)). Then comes the Close with the cause's code, also on an attached connection that had no call. A connection whose Close for a clean stop the host had already decided when the store failed is closed with 1001: a Close has the reason that was true when the host issued it (D121 (2)).
 - **At a clean stop,** the host settles the writes the engine has queued and sends what is ready. A call it has not read gets no answer, and a `hello` that arrives once the stop has begun may get none.
 - **After either, an unanswered write is open.** It can be committed, rejected, waiting or unknown, and the Close does not tell. The client keeps its journal and follows P6's recovery: it connects again, binds the original key, asks `request.status`, and resends the original bytes on `unknown` or `waiting`. A stream resumes from the last installed cursor.
 - **The read, write and handshake deadlines** drop the connection with no Close frame.
@@ -1677,7 +1690,7 @@ The host sends `SnapshotTooLarge` as soon as it knows. The client can then still
 
 ### Type `PipeLine`
 
-One JSON line for each event, in the compact form, on the standard output of `deve host --spawned`.
+One compact JSON line for each event on the standard output of `deve host --spawned`. An automatic launch starts the device listener without an initial store. A later store opening succeeds or fails on its own `hello`.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -1687,8 +1700,8 @@ One JSON line for each event, in the compact form, on the standard output of `de
 
 | Variant | Content | Meaning |
 |---|---|---|
-| `opening` | — | The store is about to be opened |
-| `ready` | — | The socket accepts |
+| `opening` | — | Only for a store explicitly named at startup |
+| `ready` | — | The device socket accepts |
 | `failed` | `StartFailure` | The host exits |
 
 ### Type `StartFailure`
@@ -1734,11 +1747,11 @@ The CLI prints the path, the reason and the remedy. For `TooLong` it adds the pa
 
 | Start code | Detail |
 |---|---|
-| `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
+| `DeviceLocked`, `DeviceBusy`, `FolderStopping`, `RepeatedCrash`, `StoreMissing`, `StoreLocked`, `LocksUnsupported`, `StoreCorrupt`, `StoreIo`, `CounterOverflow`, `PinMismatch`, `LimitsLowered`, `DerivedMissing`, `DeviceKeyUnavailable` | `{}` |
 | `SchemaUnsupported` | `found` |
 | `EndpointRefused` | `path`, `reason`, and `errno` for `Io` |
 
-`HostStartTimeout` and `HostDied` are the CLI's own reports.
+A losing child reports `DeviceLocked` and its client keeps polling. `StoreLocked` is an exclusive store refusal. `DeviceBusy` is a capacity refusal. `FolderStopping` means the preceding instance has closed its store and its folder thread has yet to return. `RepeatedCrash` refuses an automatic open after three attributed crashes. A named initial store on an explicit host start is allowed. `HostStartTimeout` and `HostDied` are the CLI's own reports.
 
 ## Tokens
 

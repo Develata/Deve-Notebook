@@ -44,6 +44,9 @@ fn caught_up() -> Session {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo: REPO,
+        instance: Bytes(vec![255]),
+        descriptor: None,
     });
     s.start(&hello).unwrap();
     let greeting = Reply::Hello(HelloResult {

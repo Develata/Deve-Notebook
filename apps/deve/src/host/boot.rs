@@ -1,16 +1,15 @@
 use super::{
     Config, Env, Point, RunError,
-    engine::{HostClock, Services, Worker},
+    instance::Open,
     log::{Event, Log},
     serve, signals,
     stream::MIN_WINDOW_BYTES,
 };
-use crate::device::{DeviceKey, KeyStore};
-use deve_core::Engine;
-use deve_ledger::store::{ErrorClass, Store, StoreError};
+use crate::device::DeviceKey;
+use deve_ledger::store::{ErrorClass, StoreError};
 use deve_local::{
     endpoint::{self, Refusal, SocketName},
-    key_file::uid,
+    key_file::{Directory, uid},
 };
 use deve_model::{
     SignerKey,
@@ -18,14 +17,11 @@ use deve_model::{
     json::{Encode, Outgoing},
     wire::*,
 };
-use deve_protocol::{
-    limits::HostLimits,
-    server::{Admission, Context},
-};
+use deve_protocol::{limits::HostLimits, server::Admission};
 use std::{
     io::{self, Write},
-    os::unix::{ffi::OsStrExt, fs::MetadataExt},
-    time::Instant,
+    os::unix::fs::MetadataExt,
+    sync::Arc,
 };
 use tokio::{net::UnixListener, task::LocalSet};
 
@@ -38,16 +34,8 @@ impl Pipe {
     }
 }
 
-fn failure(code: Code) -> StartFailure {
-    StartFailure {
-        code,
-        detail: StartDetail {
-            path: None,
-            reason: None,
-            errno: None,
-            found: None,
-        },
-    }
+pub(super) fn failure(code: Code) -> StartFailure {
+    StartFailure::new(code)
 }
 
 // No arbitrary error payloads (in particular no file or wire contents).
@@ -125,7 +113,7 @@ fn check_limits(limits: &HostLimits) -> Result<(), RunError> {
     Ok(())
 }
 
-fn io_failure(step: &str, e: io::Error) -> RunError {
+pub(super) fn io_failure(step: &str, e: io::Error) -> RunError {
     match e.raw_os_error() {
         Some(errno) => local_failure(step, format_args!("{:?} (errno {errno})", e.kind())),
         None => local_failure(step, format_args!("{:?}", e.kind())),
@@ -168,145 +156,103 @@ pub(super) fn store_failure(e: StoreError) -> StartFailure {
     })
 }
 
+fn finish(
+    server: &mut serve::Process,
+    local: LocalSet,
+    runtime: tokio::runtime::Runtime,
+) -> Result<(), StoreError> {
+    let result = local.block_on(&runtime, server.finish());
+    // All writers have joined. Dropping a runtime normally would wait
+    // again, without a deadline, for a stuck folder's blocking join.
+    runtime.shutdown_background();
+    result
+}
+
 pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), RunError> {
-    let start = Instant::now();
     let hooks = &env.hooks;
     hooks.reached(Point::Arguments);
     let runtime_dir = match &config.runtime_dir {
         Some(path) => path.clone(),
         None => endpoint::ensure_default().map_err(StartFailure::from)?,
     };
-    let dir = endpoint::check(&runtime_dir, uid()).map_err(StartFailure::from)?;
+    let dir = Arc::new(endpoint::check(&runtime_dir, uid()).map_err(StartFailure::from)?);
     check_limits(&config.limits)?;
-    let admit = |config: &Config| {
-        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))
-    };
-    // Reject invalid budgets before Opening. Only the engine can supply the
-    // whole-text setting for the admission shared by sessions.
-    admit(&config)?;
-    let store_dir = config.store.canonicalize().map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            failure(Code::StoreMissing).into()
-        } else {
-            io_failure("store canonicalize", e)
-        }
-    })?;
-    let name =
-        SocketName::new(config.repo, &store_dir).map_err(|e| io_failure("SocketName::new", e))?;
-    let path = endpoint::socket_path(dir.path(), &name).map_err(StartFailure::from)?;
+    config.limits.whole_text = super::WHOLE_TEXT;
+    let admission =
+        Admission::new(config.limits.clone()).map_err(|e| local_failure("Admission::new", e))?;
+    let mut first = config.initial.take();
+    if let Some(r) = &mut first {
+        r.store = r.store.canonicalize().map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                RunError::from(failure(Code::StoreMissing))
+            } else {
+                io_failure("store canonicalize", e)
+            }
+        })?;
+    }
     hooks.reached(Point::Device);
-    // The wire code stays one value. The variants of DeviceKeyError name only
-    // the kind of refusal and an OS error, never key bytes, so the cause that
-    // tells a missing file from a loose mode goes to the diagnostics.
-    let device = DeviceKey::open(&config.device_dir).map_err(|e| RunError::Start {
+    let key_error = |e: crate::device::DeviceKeyError| RunError::Start {
         failure: failure(Code::DeviceKeyUnavailable),
         cause: Some(format!("DeviceKey::open: {e}")),
-    })?;
-    let host_key = device.public_key();
-
-    pipe.send(PipeEvent::Opening);
-    hooks.reached(Point::Opening);
-    // Only `init` hands the host a descriptor, and only then may it publish a
-    // store. `create` checks the descriptor against the pin only when it
-    // publishes, and opens an existing store exactly as `open` does, so the
-    // binding is checked here first: a descriptor of another repository is
-    // refused whether or not a store exists.
-    let mut options = env.options;
-    options.replica_budget = config.replica_budget;
-    options.cache_bytes = config.cache_bytes;
-    let store = match &config.descriptor {
-        Some(descriptor)
-            if deve_ledger::repo_id(&descriptor.root_key, &descriptor.nonce) != config.repo =>
-        {
-            Err(StoreError::Descriptor(
-                deve_ledger::LedgerError::DescriptorMismatch,
-            ))
-        }
-        Some(descriptor) => {
-            Store::create(&store_dir, descriptor, config.repo, options, &*env.clock)
-        }
-        None => Store::open(&store_dir, config.repo, options, &*env.clock),
-    }
-    .map_err(store_failure)?;
-    hooks.reached(Point::StoreOpened);
-    let mut sweep = None;
-    // Only a previously enabled host has a directory before 5-5.
-    let resources = super::sync::resources::Resources::prepare(
-        &store,
-        &config,
-        dir.path(),
-        name.as_str(),
-        false,
-        |r| sweep = Some(r),
-    );
-    let context = Context {
-        repo: config.repo,
-        host_key,
-        root_key: store.root_key(),
-        instance: Bytes(store_dir.as_os_str().as_bytes().to_vec()),
-        challenge: Bytes32([0; 32]),
     };
-    let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
-    let clock: HostClock = env.clock.into();
-    let command_clock = clock.clone();
-    #[cfg(feature = "testkit")]
-    let signer: Box<dyn deve_core::DeviceSigner + Send> = match env.wrap_signer {
-        Some(wrap) => wrap(device),
-        None => Box::new(device),
-    };
-    #[cfg(not(feature = "testkit"))]
-    let signer: Box<dyn deve_core::DeviceSigner + Send> = Box::new(device);
-    let mut engine = Engine::new(
-        store,
-        &store_dir,
-        config.view_budget,
-        signer,
-        Box::new(move || command_clock()),
-    )
-    .map_err(store_failure)?;
-    // The CLI validates this capability before contacting the host.
-    debug_assert_eq!(engine.accepts_whole_text(), super::WHOLE_TEXT);
-    // For the log's anchor report: two clock reads per check.
-    engine.time_anchor_checks(env.anchor_clock);
-    #[cfg(feature = "testkit")]
-    if let Some(tune) = env.tune_engine {
-        tune(&mut engine);
-    }
-    config.limits.whole_text = engine.accepts_whole_text();
-    let admission = admit(&config)?;
-    let session = engine.open_session(host_key).map_err(store_failure)?;
-    hooks.reached(Point::EngineBuilt);
-    let log = match Log::open(&dir, &name) {
-        Ok(log) => log,
-        Err(e) => {
-            let _ = engine.close();
-            return Err(StartFailure::from(Refusal::io(&path.with_extension("log"), e)).into());
-        }
-    };
-    if let Some(result) = sweep {
-        log.event(Event::SyncScratch(result.map_err(|e| e.kind())))
-    }
-    let device_dir = config.device_dir.clone();
-    let agent_log = log.clone();
-    engine.set_agent_keys(move |key| {
-        crate::device::agent::find(&device_dir, key, |failure| {
-            agent_log.event(Event::AgentKey(failure));
+    let lock = Directory::open_private(&config.device_dir)
+        .map_err(|e| key_error(crate::device::directory_error(e)))?;
+    // The directory lock elects a listener only. Every open still has to
+    // obtain redb's own lock. The descriptor is close-on-exec.
+    lock.file().try_lock().map_err(|error| {
+        failure(match error {
+            std::fs::TryLockError::WouldBlock => Code::DeviceLocked,
+            std::fs::TryLockError::Error(_) => Code::LocksUnsupported,
         })
-        .map(|device| Box::new(device) as Box<dyn deve_core::DeviceSigner>)
-    });
-    let reports = Some(log.clone());
-    let instance = &context.instance.0;
-    let services = Services {
-        clock,
+    })?;
+    let name = SocketName::of(&lock).map_err(|e| io_failure("device identity", e))?;
+    let path = dir.socket_path(&name).map_err(StartFailure::from)?;
+    let device = DeviceKey::open_in(&lock).map_err(key_error)?;
+    let (stop, _waiter) = signals::start(env.stop).map_err(|e| io_failure("signals::start", e))?;
+    let suspects = super::suspects::File::open(lock);
+    let process_log = Log::process(&dir, &name, &suspects)
+        .map_err(|e| StartFailure::from(Refusal::io(&path.with_extension("process.log"), e)))?;
+    if first.is_some() {
+        pipe.send(PipeEvent::Opening);
+    }
+    let budgets = super::size::Budgets::new(&config).map_err(|e| io_failure("versions", e))?;
+    let open = Open {
+        suspects,
+        budgets,
+        config,
+        device,
+        dir: dir.clone(),
+        clock: env.clock.into(),
+        options: env.options,
+        peers: false,
         hooks: hooks.clone(),
-        log: reports,
+        anchor_clock: env.anchor_clock,
+        #[cfg(feature = "testkit")]
+        wrap_signer: env.wrap_signer,
+        #[cfg(feature = "testkit")]
+        tune_engine: env.tune_engine,
         #[cfg(feature = "testkit")]
         scope: env.engine_scope,
+        #[cfg(feature = "testkit")]
+        opening_scope: env.opening_scope,
     };
-    let mut worker = Worker::start_sync(
-        engine, session, host_key, &config, instance, services, resources,
-    )
-    .map_err(|e| io_failure("Worker::start", e))?;
+    #[cfg(feature = "testkit")]
+    let challenge = env.challenge;
+    #[cfg(not(feature = "testkit"))]
+    let challenge = super::os_challenge;
+    let mut server = serve::Process::new(
+        open,
+        admission,
+        process_log.clone(),
+        env.peer_uid,
+        challenge,
+        stop,
+    );
+    let local = LocalSet::new();
+    let log = match first {
+        Some(r) => local.block_on(&env.runtime, server.first(r))?,
+        None => process_log,
+    };
     let remove = |meta: Option<&std::fs::Metadata>| match meta {
         Some(meta) => crate::endpoint::remove_if_same(&path, meta.dev(), meta.ino()),
         None => Ok(false),
@@ -344,7 +290,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
         Ok(pair) => pair,
         Err(e) => {
             log.event(Event::PublishFailed);
-            let _ = worker.shutdown();
+            let _ = finish(&mut server, local, env.runtime);
             return Err(StartFailure::from(e).into());
         }
     };
@@ -353,28 +299,12 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if let Err(error) = hooks.before_ready() {
         drop(listener);
         let _ = remove(meta.as_ref());
-        let _ = worker.shutdown();
+        let _ = finish(&mut server, local, env.runtime);
         return Err(io_failure("before ready", error));
     }
-    let server = serve::Server {
-        context,
-        config,
-        admission,
-        peer_uid: env.peer_uid,
-        challenge: {
-            #[cfg(feature = "testkit")]
-            let challenge = env.challenge;
-            #[cfg(not(feature = "testkit"))]
-            let challenge = super::os_challenge;
-            challenge
-        },
-        worker: &mut worker,
-        log: &log,
-        stop,
-    };
-    let served = LocalSet::new().block_on(&env.runtime, async {
+    let served = local.block_on(&env.runtime, async {
         log.event(Event::Ready);
-        log.memory(&server.config);
+        log.memory(server.config());
         pipe.send(PipeEvent::Ready);
         pipe.0.take();
         hooks.reached(Point::Ready);
@@ -384,10 +314,7 @@ pub(super) fn run(mut config: Config, env: Env, pipe: &mut Pipe) -> Result<(), R
     if matches!(removed, Ok(true)) {
         hooks.reached(Point::SocketRemoved);
     }
-    let closed = worker.shutdown();
-    if closed.is_ok() {
-        log.event(Event::Closed(start.elapsed().as_millis()));
-    }
+    let closed = finish(&mut server, local, env.runtime);
     hooks.reached(Point::Closed);
     closed?;
     removed?;

@@ -33,10 +33,10 @@ pub async fn dial(
     store: Bytes,
 ) -> Result<Peer, ConnectError> {
     let socket = UnixStream::connect(&addr).await.unwrap();
-    match Peer::connect(socket, &HostLimits::default(), repo, store).await {
+    match Peer::connect(socket, &HostLimits::default(), repo, store.clone()).await {
         Ok(mut c) => {
             assert!(matches!(
-                c.call(&hello()).await.unwrap(),
+                c.call(&hello(repo, store)).await.unwrap(),
                 Response::Result(Reply::Hello(_))
             ));
             Ok(c)

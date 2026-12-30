@@ -118,7 +118,7 @@ fn hello() -> String {
     msg(
         "h",
         "hello",
-        json!({"client":{"name":"","version":""},"version":1,"required_capabilities":[]}),
+        json!({"client":{"name":"","version":""},"version":1,"required_capabilities":[],"repo":"0909090909090909090909090909090909090909090909090909090909090909","instance":"/w=="}),
     )
 }
 fn send(s: &mut S, text: &str) {

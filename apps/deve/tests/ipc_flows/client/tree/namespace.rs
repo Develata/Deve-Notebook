@@ -47,25 +47,17 @@ fn a_different_store_or_key_gets_neither_question_nor_command() {
             app.stop().await;
             drop(other_host);
 
-            let device = if changed_store {
+            if changed_store {
                 let to = f.base.path().join("moved");
                 std::fs::rename(&f.store, &to).unwrap();
                 f.store = to.clone();
                 front.store = to;
-                f.device.clone()
             } else {
                 let (_, key) = common::recovery::other_key(&f);
                 assert_ne!(key, open_entry.key);
-                f.base.path().join("other")
-            };
-            // The socket name includes the instance. Install the relay
-            // at its new name too, before opening the replacement host.
-            let traffic = if changed_store {
-                relay::relay(&front, &f.run, |_| Fate::Pass)
-            } else {
-                traffic
-            };
-            let host = f.start_with(|config, _| config.device_dir = device);
+                f.device = f.base.path().join("other");
+            }
+            let host = f.start();
             let mut p = peer(&host).await;
             let app = Shell::at(&front, &home);
             let mut t = app.client.tree(BranchId::MAIN).unwrap();
@@ -84,10 +76,7 @@ fn a_different_store_or_key_gets_neither_question_nor_command() {
             t.close().await.unwrap();
             app.stop().await;
             let methods = traffic.methods();
-            assert_eq!(
-                methods.iter().filter(|m| *m == "doc.create").count(),
-                usize::from(!changed_store)
-            );
+            assert_eq!(methods.iter().filter(|m| *m == "doc.create").count(), 1);
             assert!(!methods.iter().any(|m| m == "request.status"));
         }
     });

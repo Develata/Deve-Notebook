@@ -398,7 +398,6 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     let mut stalled = [false; 2];
     let mut stage = [None, None];
     let admission = Admission::new(HostLimits::default()).unwrap();
-    let permit = admission.reserve().unwrap();
     let initial = admission.available_payload();
     let total = courses.iter().map(Vec::len).sum::<usize>();
     for turn in 0..total + 4 {
@@ -456,7 +455,7 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
             | Want { .. }
                 if !matches!(&body,Want{mask} if mask.0==[0]) =>
             {
-                stage[k] = Some(Assembly::new(&lanes[1 - k][k], &permit, 7).unwrap());
+                stage[k] = Some(Assembly::new(&lanes[1 - k][k], &admission, 7).unwrap());
             }
             Part { .. } => {
                 let buffer = stage[k].as_mut().unwrap();
@@ -524,7 +523,6 @@ async fn duplex_window() {
     let mut left = [lane(Dialler), lane(Acceptor)];
     let mut right = [lane(Dialler), lane(Acceptor)];
     let admission = Admission::new(HostLimits::default()).unwrap();
-    let permit = admission.reserve().unwrap();
     let mut stage = [None, None];
     for ((by, x), (_, y)) in course(Dialler, WINDOW, true, true, false, 0)
         .into_iter()
@@ -544,7 +542,7 @@ async fn duplex_window() {
             l.receive(&by, &p).unwrap();
             if let Push::Data { body, .. } = p {
                 match body {
-                    Page { .. } => stage[k] = Some(Assembly::new(l, &permit, 0).unwrap()),
+                    Page { .. } => stage[k] = Some(Assembly::new(l, &admission, 0).unwrap()),
                     Part { .. } => stage[k].as_mut().unwrap().stage(&body, 1).unwrap(),
                     _ => (),
                 }
@@ -1006,9 +1004,13 @@ fn charge_copy_and_fixed_clock() {
     let v = course(Dialler, PART + 1, false, true, false, 0);
     let l = walk(&v[..14]).unwrap();
     let admission = Admission::new(HostLimits::default()).unwrap();
-    let permit = admission.reserve().unwrap();
     let initial = admission.available_payload();
-    let new = || Assembly::new(&l, &permit, 10).unwrap();
+    // Local slots and peer places are separate. Both charge the same bytes.
+    let local: Vec<_> = (0..HostLimits::default().connections)
+        .map_while(|_| admission.reserve())
+        .collect();
+    assert!(!local.is_empty() && admission.reserve().is_none());
+    let new = || Assembly::new(&l, &admission, 10).unwrap();
     let mut a = new();
     assert_eq!(admission.available_payload(), initial - (PART + 1) as u64);
     let mut v = v;

@@ -68,7 +68,7 @@ enum State {
 /// The name of a host's answer, if it is one about the request.
 fn status(heard: &Heard) -> Option<&'static str> {
     Some(match heard {
-        Heard::Unknown | Heard::Stranded | Heard::Unbound => "unknown",
+        Heard::Unknown | Heard::Unbound => "unknown",
         Heard::Waiting(_) => "waiting",
         Heard::Conflict => "conflict",
         Heard::Receipt(receipt, _) => match receipt.state {

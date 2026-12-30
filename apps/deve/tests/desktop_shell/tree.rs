@@ -648,6 +648,7 @@ fn command_crash_boundaries() {
             let mut f = Fixture::empty();
             f.store = base.join("store");
             f.run = base.join("run");
+            f.device = base.join("device");
             let doc = OpId(fs::read(base.join("doc")).unwrap().try_into().unwrap());
             let (app, _) = connect_at(&f, base.join("client"));
             let mut s = Shell::new(app, at(doc), vec![]).unwrap();

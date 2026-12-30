@@ -285,7 +285,8 @@ def closed(code, reason):
 
 
 def sessions():
-    hello = {"version": 1, "client": {"name": "deve", "version": "0.1.0"}, "required_capabilities": []}
+    hello = {"version": 1, "client": {"name": "deve", "version": "0.1.0"}, "required_capabilities": [],
+             "repo": REPO.hex(), "instance": b64(INSTANCE)}
     limits = {"message_bytes": 2097152, "request_bytes": 16777216, "part_bytes": 262144, "parts": 64,
               "assemblies_bytes": "67108864", "assembly_ms": 60000, "snapshot_bytes": str(SNAPSHOT_BYTES),
               "window_min_bytes": 2097152, "read_deadline_ms": READ_DEADLINE_MS}
@@ -319,6 +320,12 @@ def sessions():
     ex("hello.after-invalid", session="new", before=["hello.no-version"], volatile=vol,
        note="A refused hello leaves the connection as it was.", send=call("hello", hello, "c2"),
        reply=result(answer_, "c2"))
+    ex("hello.descriptor", session="new", volatile=vol, reply=result(answer_),
+       note="A client that may create the store sends its descriptor. This store exists, so it is opened as it is.",
+       send=call("hello", dict(hello, descriptor={"root_key": KEY["R"].hex(), "nonce": "0" * 32})))
+    ex("hello.refused-store", "codec", session="new", note="The store named by the call did not open. The process and its other stores go on.",
+       send=call("hello", hello), reply=error("OpenFailed", {"code": "StoreLocked", "detail": {}}),
+       close=closed(1011, "OpenFailed"))
     ex("hello.required", session="new", send=call("repo.status", {}), reply=error("HelloRequired"))
     ex("hello.required.write", session="new", note="Nothing is decoded or stored.",
        send=call("doc.create", {}), reply=error("HelloRequired"))
@@ -1597,7 +1604,8 @@ def pipe():
     line("opening", "opening")
     line("ready", "ready")
     for code in ("StoreMissing", "StoreLocked", "LocksUnsupported", "StoreCorrupt", "StoreIo", "CounterOverflow",
-                 "PinMismatch", "LimitsLowered", "DerivedMissing", "DeviceKeyUnavailable"):
+                 "PinMismatch", "LimitsLowered", "DerivedMissing", "DeviceKeyUnavailable", "DeviceLocked", "DeviceBusy",
+                 "FolderStopping", "RepeatedCrash"):
         line(code, {"failed": {"code": code, "detail": {}}})
     line("SchemaUnsupported", {"failed": {"code": "SchemaUnsupported", "detail": {"found": 9}}})
     directory = b"/home/u/.deve/run"

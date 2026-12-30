@@ -265,6 +265,7 @@ impl Expected {
             Error::StoreCorrupt(d) | Error::StoreIo(d) | Error::CounterOverflow(d) => {
                 d.outcome.is_some() == (method.class() == Class::Settling)
             }
+            Error::OpenFailed(_) => method == Method::Hello,
             Error::IncompatibleClient(d) => {
                 method == Method::Hello
                     && match &d.reason {

@@ -13,7 +13,7 @@ use common::{
 };
 use deve_app::{
     device::{DeviceKey, Domain, KeyStore},
-    host::{self, Config, Env, Hooks, Point, RunError, VersionLimits, Versions},
+    host::{self, Config, Env, Hooks, Point, VersionLimits, Versions},
 };
 use deve_ledger::{
     Hold, Response as Delivered, State,
@@ -37,7 +37,7 @@ use std::{
     sync::{Arc, mpsc},
     thread,
 };
-use tokio::{net::UnixStream, sync::oneshot};
+use tokio::net::UnixStream;
 
 async fn peer(host: &Host<'_>) -> Peer {
     host.client().await.0
@@ -100,7 +100,7 @@ fn ipc_resume_applied_cursor() {
 }
 
 #[test]
-fn a_damaged_delivery_row_stops_the_host() {
+fn a_damaged_delivery_row_ends_the_repository() {
     run(async {
         let f = Fixture::initialized();
         let (op, cursor, fingerprint, doc) = {
@@ -113,24 +113,14 @@ fn a_damaged_delivery_row_stops_the_host() {
             (op, follower.cursor, follower.fingerprint, scene.doc)
         };
         damage_delivery(&f, op);
-        let watch = Watch::default();
-        let mut config = Config::new(f.store.clone(), f.repo, f.device.clone());
-        config.runtime_dir = Some(f.run.clone());
-        let mut env = Env::product().unwrap();
-        let (stop, stopped) = oneshot::channel();
-        env.stop = host::Stop::Channel(stopped);
-        env.hooks = Arc::new(watch.clone());
-        let host = thread::spawn(move || host::run(config, env));
-        watch.until(Point::Ready, 1).await;
+        let host = f.start();
         let mut peer = connect(&f).await;
         subscribe(&mut peer, &resume(Scope::Doc(doc), cursor, fingerprint)).await;
         // Nothing of the commit is sent: the connection ends.
         let end = tokio::time::timeout(WAIT, peer.next_event());
         assert!(end.await.expect("the connection ends").is_err());
-        let error = host.join().unwrap().unwrap_err();
-        let corrupt = matches!(error, RunError::Store(StoreError::StoreCorrupt(_)));
-        assert!(corrupt, "{error:?}");
-        drop(stop);
+        let error = host.failed_instance();
+        assert!(matches!(error, StoreError::StoreCorrupt(_)), "{error:?}");
     });
 }
 
@@ -358,7 +348,10 @@ async fn connect(f: &Fixture) -> Peer {
     let mut client = Client::connect(io, &HostLimits::default(), f.repo, f.instance())
         .await
         .unwrap();
-    client.call(&common::host::hello()).await.unwrap();
+    client
+        .call(&common::host::hello(f.repo, f.instance()))
+        .await
+        .unwrap();
     client
 }
 
@@ -574,7 +567,7 @@ async fn holding(f: &Fixture, host: &Host<'_>, most: u32) -> Peer {
     let mut c = Client::connect(io, &limits, f.repo, f.instance())
         .await
         .unwrap();
-    accepted(&mut c, &hello()).await;
+    accepted(&mut c, &hello(f.repo, f.instance())).await;
     c
 }
 

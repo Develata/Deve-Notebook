@@ -2,8 +2,9 @@
 //! A connection that cannot qualify for any disclosure gets no verdict.
 mod roots;
 use super::super::{
+    peer::{Peer, Stream, Watched, upgrade_failed},
     places::Follower,
-    session::{Binding, Progress, Retry, io::Watched},
+    session::{Binding, Progress, Retry},
 };
 use super::{
     Authority, Resources,
@@ -14,7 +15,7 @@ use crate::{
         DeviceKey, KeyStore,
         sync::{Channel, Statement},
     },
-    host::engine::Worker,
+    host::engine::Queue,
 };
 use deve_model::{
     OpId, SignerKey,
@@ -24,30 +25,27 @@ use deve_model::{
     },
 };
 use deve_protocol::sync::{ReadError, Socket};
-use std::{cell::Cell, future::poll_fn, rc::Rc, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    time::{Instant, timeout_at},
-};
+use std::{future::poll_fn, rc::Rc, sync::Arc, time::Duration};
+use tokio::time::{Instant, timeout_at};
 
 type Result<T> = std::result::Result<T, Abort>;
 
 pub(in crate::host) struct Contact<'a> {
     #[cfg(test)]
-    pub trace: &'a dyn Fn(bool, &Msg) -> bool,
+    pub trace: &'a dyn Fn(bool, &mut Msg) -> bool,
     pub key: &'a DeviceKey,
     // Only the dialler has a pinned remote key.
     pub expected: Option<SignerKey>,
     pub channel: Channel<'a>,
 }
-struct Proof<'a, S> {
+struct Proof<'a> {
     #[cfg(test)]
-    trace: &'a dyn Fn(bool, &Msg) -> bool,
+    trace: &'a dyn Fn(bool, &mut Msg) -> bool,
     #[cfg(test)]
     listener: bool,
     auth: &'a Arc<Authority>,
-    socket: Socket<S>,
-    worker: &'a Worker,
+    socket: Socket<Watched>,
+    queue: &'a Queue,
     place: Arc<Follower>,
     peer: Option<SignerKey>,
     shown: Shown,
@@ -61,14 +59,15 @@ impl Drop for Cancel {
 }
 
 impl Resources {
-    pub(in crate::host) async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
+    /// Serve a new connection until it ends or, as `Some`, can be put away.
+    pub(in crate::host) async fn connect(
         &self,
-        worker: &Worker,
-        io: S,
+        queue: &Queue,
+        io: impl Stream + 'static,
         contact: Contact<'_>,
         retry: Rc<Retry>,
         report: impl Fn(bool, &Progress) + 'static,
-    ) -> Result<()> {
+    ) -> Result<Option<Box<Peer>>> {
         let auth = self.authority.as_ref().ok_or(Abort::Authority)?;
         if auth.me != contact.key.public_key() || auth.me == auth.root {
             return Err(Abort::Authority);
@@ -79,24 +78,19 @@ impl Resources {
         }
         let guard = Cancel(place.clone());
         let listener = contact.expected.is_none();
-        let last = Cell::new(Instant::now());
-        let deadline = last.get() + Duration::from_secs(5);
-        let socket = timeout_at(
-            deadline,
-            Socket::upgrade(Watched(io, &last), listener, "ws://localhost/sync"),
-        )
-        .await
-        .map_err(|_| Abort::Timeout)?
-        .map_err(|e| match e {
-            deve_protocol::transport::Error::Timeout(_) => Abort::Timeout,
-            _ => Abort::Reset,
-        })?;
+        let (io, last_read) = Watched::new(io);
+        let deadline = last_read.get() + Duration::from_secs(5);
+        let upgrade = Socket::upgrade(io, listener, "ws://localhost/sync");
+        let socket = timeout_at(deadline, upgrade)
+            .await
+            .map_err(|_| Abort::Timeout)?
+            .map_err(upgrade_failed)?;
         let mut p = Proof {
             #[cfg(test)]
             trace: contact.trace,
             #[cfg(test)]
             listener,
-            worker,
+            queue,
             auth,
             place,
             socket,
@@ -129,7 +123,7 @@ impl Resources {
         // A Decision may be sent only to someone we can still name.
         let end = Instant::now() + Duration::from_secs(5);
         p.deadline = end;
-        let follower = timeout_at(end, async {
+        timeout_at(end, async {
             let verdict = auth.inspect(|r, t| r.verdict(auth.me, peer, t));
             p.write(
                 Msg::Decision {
@@ -150,73 +144,74 @@ impl Resources {
             if verdict != Verdict::Yes || other != Verdict::Yes {
                 return Err(Abort::Authority);
             }
-            // A proved peer can decline. It must not displace a working
-            // follower until both ends have actually said yes.
-            let Some(f) = self
-                .places
-                .replace(&p.place, peer, (auth.me < peer) != listener)
-                .await
-            else {
-                auth.inspect(|r, t| {
-                    if r.verdict(auth.me, peer, t) == Verdict::Yes {
-                        let _ = p
-                            .socket
-                            .start(&deve_model::wire::sync::Push::Abort(binding, Abort::Busy));
-                    }
-                });
-                poll_fn(|cx| {
-                    let _ = p.socket.poll_flush(cx);
-                    std::task::Poll::Ready(())
-                })
-                .await;
-                return Err(Abort::Busy);
-            };
-            auth.attach(&f.attempt, peer)?;
-            Ok(f)
+            Ok(())
         })
         .await
         .map_err(|_| Abort::Timeout)??;
-        drop(guard);
-        drop(p.place);
+        // The five-second clock bounds the two decisions. After both
+        // answers the only wait is for local owners, including a writer
+        // already in a transaction. Its release belongs to one successor.
         let local = if listener {
             EndPoint::Acceptor
         } else {
             EndPoint::Dialler
         };
-        let session = self.session(worker, Binding(binding), local, retry, report, follower)?;
-        session.connected(p.socket, &last).await
+        let session = self
+            .places
+            .replace(&p.place, peer, (auth.me < peer) != listener)
+            .await
+            .ok_or(Abort::Busy)
+            .and_then(|follower| {
+                auth.attach(&follower.attempt, peer)?;
+                self.session(queue, follower)
+            });
+        let wire = (p.socket, last_read);
+        let name = (peer, auth.reader.repo());
+        let mut connection = Peer::new(name, local, Binding(binding), wire, retry, report);
+        if matches!(session, Err(Abort::Busy)) {
+            if auth.until(peer).is_some() {
+                connection.wire.leave(Abort::Busy).await;
+            }
+            return Err(Abort::Busy);
+        };
+        drop(guard);
+        drop(p.place);
+        session?.run(connection).await
     }
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
+impl Proof<'_> {
     fn failed(&self, e: deve_ledger::store::StoreError) -> Abort {
-        self.worker
-            .queue
-            .send(crate::host::engine::Job::StoreFailed(e));
+        self.queue.send(crate::host::engine::Work::StoreFailed(e));
         Abort::Store
     }
     async fn write(
         &mut self,
         msg: Msg,
-        allowed: impl Fn(&Self, &Rights, Option<u64>) -> bool,
+        mut allowed: impl FnMut(&Self, &Rights, Option<u64>) -> bool,
     ) -> Result<()> {
-        let auth = self.auth;
-        auth.inspect(|r, t| {
-            if Instant::now() >= self.deadline {
+        let mut check = |p: &Self| {
+            if Instant::now() >= p.deadline {
                 return Err(Abort::Timeout);
             }
-            if !allowed(self, r, t) {
-                return Err(Abort::Authority);
-            }
-            #[cfg(test)]
-            if !(self.trace)(self.listener, &msg) {
-                return Err(Abort::Reset);
-            }
-            self.socket.before(&msg).map_err(|_| Abort::Reset)
-        })?;
-        poll_fn(|cx| self.socket.poll_flush(cx))
-            .await
-            .map_err(|_| Abort::Reset)
+            p.auth
+                .inspect(|r, t| allowed(p, r, t))
+                .then_some(())
+                .ok_or(Abort::Authority)
+        };
+        check(self)?;
+        #[cfg(test)]
+        let mut msg = msg;
+        #[cfg(test)]
+        if !(self.trace)(self.listener, &mut msg) {
+            return Err(Abort::Reset);
+        }
+        self.socket.before(&msg).map_err(|_| Abort::Reset)?;
+        poll_fn(|cx| {
+            check(self)?;
+            self.socket.poll_flush(cx).map_err(|_| Abort::Reset)
+        })
+        .await
     }
     async fn send(&mut self, msg: Msg) -> Result<()> {
         self.write(msg, |_, _, _| true).await
@@ -233,9 +228,6 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             })
     }
     fn class(&self, r: &Rights, t: Option<u64>) -> Trust {
-        if r.unavailable {
-            return Trust::Stranger;
-        }
         self.peer
             .map_or(Trust::Stranger, |key| r.trust(key, &self.shown, t))
     }

@@ -883,6 +883,9 @@ fn hello() -> Call<'static> {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo: REPO,
+        instance: instance(),
+        descriptor: None,
     })
 }
 

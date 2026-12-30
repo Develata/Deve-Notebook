@@ -31,7 +31,7 @@ fn decide(state: &mut State, observation: Observation) -> Decision {
     };
     let mut locked_this_attempt = false;
     match report {
-        Some(PipeEvent::Failed(error)) if error.code == Code::StoreLocked => {
+        Some(PipeEvent::Failed(error)) if error.code == Code::DeviceLocked => {
             locked_this_attempt = true;
             state.locked = true;
             state.unexpected = 0;
@@ -49,7 +49,7 @@ fn decide(state: &mut State, observation: Observation) -> Decision {
         return if state.last_poll_full {
             Decision::HostStartTimeout(TimeoutReason::ConnectionLimit)
         } else if state.locked {
-            Decision::StoreLocked
+            Decision::DeviceLocked
         } else {
             Decision::HostStartTimeout(state.last)
         };

@@ -59,7 +59,7 @@ fn batch_edges() {
     assert_eq!(lengths(&slots), [3, 2]);
 }
 
-impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
+impl Proof<'_> {
     pub(super) fn verify(&self, wire: &[u8]) -> Result<(OpId, Kind)> {
         let (d, sig) = deve_ledger::decode_frame(wire).map_err(|_| Abort::Copy)?;
         let root = self.auth.root;
@@ -80,20 +80,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
     }
     pub(super) async fn offer(&mut self) -> Result<()> {
         let peer = self.peer.ok_or(Abort::Protocol)?;
-        let (trust, slots, revocations) = self.auth.inspect(|r, t| {
-            let trust = self.class(r, t);
+        let mut revisions = self.auth.changes();
+        let (mut disclosure, trust, slots, revocations) = self.auth.inspect(|r, t| {
+            revisions.borrow_and_update();
+            let disclosure = r.disclosure(peer, &self.shown);
+            let trust = disclosure(t);
             let slots = r.offer(peer, trust);
             let revocations = slots
                 .iter()
                 .take_while(|s| matches!(r.records[&s.id].kind, Kind::Revoke(_)))
                 .count() as u64;
-            (trust, slots, revocations)
+            (disclosure, trust, slots, revocations)
         });
         if trust == Trust::Stranger {
             return Err(Abort::Authority);
         }
-        let allowed = |p: &Self, r: &Rights, t| {
-            p.class(r, t) == trust && slots.iter().all(|s| r.records.contains_key(&s.id))
+        let mut allowed = |p: &Self, r: &Rights, t| {
+            if revisions.has_changed().unwrap_or(true) {
+                revisions.borrow_and_update();
+                if !r.has_offer(&slots) {
+                    return false;
+                }
+                disclosure = r.disclosure(peer, &p.shown);
+            }
+            disclosure(t) == trust
         };
         let hash = digest(&slots.iter().map(|s| s.id).collect());
         self.write(
@@ -102,7 +112,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 count: slots.len() as u64,
                 revocations,
             },
-            allowed,
+            &mut allowed,
         )
         .await?;
         for page in pages(&slots) {
@@ -110,7 +120,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 Msg::RootIds {
                     slots: page.to_vec(),
                 },
-                allowed,
+                &mut allowed,
             )
             .await?;
             let Msg::RootWant { mask } = self.read().await? else {
@@ -140,7 +150,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                     if bytes.0.is_empty() {
                         return Err(Abort::Reset);
                     }
-                    self.write(Msg::RootPart { bytes }, allowed).await?;
+                    self.write(Msg::RootPart { bytes }, &mut allowed).await?;
                 }
             }
         }
@@ -188,10 +198,11 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
                 if !(70..=1048644).contains(&s.length) || offered > RESERVE {
                     return Err(Abort::Limit);
                 }
-                let have = self
-                    .auth
-                    .inspect(|r, _| r.records.contains_key(&s.id) || r.rejected.contains(&s.id));
-                if !have {
+                if let Some(known) = self.auth.inspect(|r, _| r.is_revocation(s.id)) {
+                    if known != rev {
+                        return Err(Abort::Copy);
+                    }
+                } else {
                     mask.0[i / 8] |= 1 << (i % 8);
                     size += s.length as u64;
                     wants.push((rev, s))
@@ -241,8 +252,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Proof<'_, S> {
             let runtime = tokio::runtime::Handle::current();
             let peer = self.peer.ok_or(Abort::Protocol)?;
             let shown = self.shown.clone();
-            self.worker
-                .queue
+            self.queue
                 .visit(&self.place.attempt, false, move |engine| {
                     let _ticket = ticket;
                     let expired = {

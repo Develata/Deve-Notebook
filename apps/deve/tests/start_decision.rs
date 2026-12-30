@@ -23,7 +23,7 @@ fn failure(code: Code) -> StartFailure {
 }
 
 fn locked() -> PipeEvent {
-    PipeEvent::Failed(failure(Code::StoreLocked))
+    PipeEvent::Failed(failure(Code::DeviceLocked))
 }
 
 fn status(n: i32) -> ExitStatus {
@@ -105,7 +105,7 @@ fn deadline_beats_all_child_actions_and_first_spawn() {
     ] {
         sequence([(deadline(input), D::HostStartTimeout(reason))]);
     }
-    sequence([(deadline(exit(1, Some(locked()))), D::StoreLocked)]);
+    sequence([(deadline(exit(1, Some(locked()))), D::DeviceLocked)]);
     sequence([
         (exit(5, None), D::Poll),
         (
@@ -150,7 +150,7 @@ fn reaped_lock_beats_unexpected_exit_and_survives_opening() {
         (exit(3, None), D::Poll),
         (poll(Poll::Refused), D::StartBackoff),
         (poll(Poll::Missing), D::Spawn),
-        (deadline(alive(Some(PipeEvent::Opening))), D::StoreLocked),
+        (deadline(alive(Some(PipeEvent::Opening))), D::DeviceLocked),
     ]);
 }
 
@@ -165,7 +165,7 @@ fn last_503_overrides_lock_until_another_poll() {
             poll(Poll::ConnectionLimit),
             D::HostStartTimeout(T::ConnectionLimit),
         ),
-        (poll(Poll::Refused), D::StoreLocked),
+        (poll(Poll::Refused), D::DeviceLocked),
     ] {
         sequence([
             (exit(1, Some(locked())), D::StartBackoff),
@@ -264,7 +264,7 @@ fn reference(history: &[Observation]) -> D {
         return D::Final(error);
     }
     if let Some(PipeEvent::Failed(error)) = report(now)
-        && error.code != Code::StoreLocked
+        && error.code != Code::DeviceLocked
     {
         return D::Failed(error.clone());
     }
@@ -273,7 +273,7 @@ fn reference(history: &[Observation]) -> D {
             return D::HostStartTimeout(T::ConnectionLimit);
         }
         if history.iter().any(|x| report(x) == Some(&locked())) {
-            return D::StoreLocked;
+            return D::DeviceLocked;
         }
         for x in history.iter().rev() {
             if let Child::Reaped(status, _) = x.child {

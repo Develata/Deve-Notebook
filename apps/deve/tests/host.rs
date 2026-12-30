@@ -86,7 +86,11 @@ fn config(base: &Path) -> Config {
 fn fixture() -> (tempfile::TempDir, Config) {
     let dir = tempfile::tempdir_in("/tmp").unwrap();
     let cfg = config(dir.path());
-    for path in [dir.path(), cfg.runtime_dir.as_ref().unwrap(), &cfg.store] {
+    for path in [
+        dir.path(),
+        cfg.runtime_dir.as_ref().unwrap(),
+        &cfg.initial.as_ref().unwrap().store,
+    ] {
         fs::create_dir_all(path).unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -99,21 +103,38 @@ fn fixture() -> (tempfile::TempDir, Config) {
     // allocator after an abort without ever invoking the repair observer.
     let mut initial = Options::default();
     initial.limits.chars -= 1;
-    Store::create(&cfg.store, &descriptor, cfg.repo, initial, &|| Some(1))
-        .unwrap()
-        .close()
-        .unwrap();
+    Store::create(
+        &cfg.initial.as_ref().unwrap().store,
+        &descriptor,
+        cfg.initial.as_ref().unwrap().repo,
+        initial,
+        &|| Some(1),
+    )
+    .unwrap()
+    .close()
+    .unwrap();
     (dir, cfg)
 }
 fn path(cfg: &Config) -> PathBuf {
     endpoint::socket_path(
         cfg.runtime_dir.as_ref().unwrap(),
-        &SocketName::new(cfg.repo, &cfg.store).unwrap(),
+        &SocketName::new(&cfg.device_dir).unwrap(),
     )
     .unwrap()
 }
+fn instance_log(cfg: &Config) -> PathBuf {
+    let store = &cfg.initial.as_ref().unwrap().store;
+    let name = deve_local::state::name(&store.canonicalize().unwrap());
+    let run = cfg.runtime_dir.as_ref().unwrap();
+    run.join(name).with_extension("log")
+}
 fn open(cfg: &Config) -> Result<Store, StoreError> {
-    Store::open(&cfg.store, cfg.repo, Options::default(), &|| Some(2))
+    Store::open(
+        &cfg.initial.as_ref().unwrap().store,
+        cfg.initial.as_ref().unwrap().repo,
+        Options::default(),
+        &|| Some(2),
+    )
 }
 fn reopen(cfg: &Config, repair: bool) {
     let repaired = Arc::new(AtomicBool::new(false));
@@ -126,20 +147,24 @@ fn reopen(cfg: &Config, repair: bool) {
 }
 
 struct Hit {
+    thread: thread::ThreadId,
     point: Point,
     _release: Option<mpsc::Sender<()>>,
     task: Option<tokio::task::Id>,
     time: tokio::time::Instant,
 }
 struct Trace {
+    observe: Arc<dyn Hooks>,
     tx: mpsc::Sender<Hit>,
     gates: Vec<Point>,
 }
 impl Hooks for Trace {
     fn reached(&self, point: Point) {
+        self.observe.reached(point);
         let gate = self.gates.contains(&point).then(mpsc::channel);
         let (tx, rx) = gate.unzip();
         let _ = self.tx.send(Hit {
+            thread: thread::current().id(),
             point,
             _release: tx,
             task: tokio::task::try_id(),
@@ -163,6 +188,7 @@ impl Running {
         let (tx, events) = mpsc::channel();
         env.stop = Stop::Channel(rx);
         env.hooks = Arc::new(Trace {
+            observe: env.hooks,
             tx,
             gates: gates.to_vec(),
         });
@@ -222,7 +248,7 @@ fn runtime() -> Runtime {
     Builder::new_current_thread().enable_all().build().unwrap()
 }
 
-fn hello() -> Call<'static> {
+fn hello(repo: deve_model::RepoId, instance: Bytes) -> Call<'static> {
     Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
@@ -230,28 +256,47 @@ fn hello() -> Call<'static> {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo,
+        instance,
+        descriptor: None,
     })
 }
-async fn connect(cfg: &Config) -> (Client<tokio::net::UnixStream>, UnixStream, HelloResult) {
+type Connected = (Client<tokio::net::UnixStream>, UnixStream, HelloResult);
+async fn connect(cfg: &Config) -> Connected {
+    greet(cfg).await.unwrap()
+}
+async fn greet(cfg: &Config) -> Result<Connected, StartFailure> {
     let raw = UnixStream::connect(path(cfg)).unwrap();
     raw.set_nonblocking(true).unwrap();
     let stream = tokio::net::UnixStream::from_std(raw.try_clone().unwrap()).unwrap();
     let instance = Bytes(
-        cfg.store
+        cfg.initial
+            .as_ref()
+            .unwrap()
+            .store
             .canonicalize()
             .unwrap()
             .as_os_str()
             .as_bytes()
             .to_vec(),
     );
-    let mut client = Client::connect(stream, &cfg.limits, cfg.repo, instance)
+    let mut client = Client::connect(
+        stream,
+        &cfg.limits,
+        cfg.initial.as_ref().unwrap().repo,
+        instance.clone(),
+    )
+    .await
+    .unwrap();
+    match client
+        .call(&hello(cfg.initial.as_ref().unwrap().repo, instance))
         .await
-        .unwrap();
-    let Response::Result(Reply::Hello(h)) = client.call(&hello()).await.unwrap() else {
-        panic!("hello")
-    };
-    let h = h.clone();
-    (client, raw, h)
+        .unwrap()
+    {
+        Response::Result(Reply::Hello(h)) => Ok((client, raw, h)),
+        Response::Error(Error::OpenFailed(f)) => Err(f),
+        other => panic!("hello: {other:?}"),
+    }
 }
 fn sign(key: &DeviceKey, message: &[u8; 99]) -> Signature {
     Signature(key.sign(Domain::LocalSession, message).unwrap())
@@ -387,6 +432,26 @@ fn clean_close(s: &mut UnixStream) {
 }
 
 #[test]
+fn one_writer_from_open_through_close() {
+    if !private() {
+        return;
+    }
+    let (_dir, cfg) = fixture();
+    let mut run = Running::start(&cfg, Env::product().unwrap(), &[]);
+    let writer = run.until(Point::StoreOpened).thread;
+    assert_eq!(run.until(Point::EngineBuilt).thread, writer);
+    assert_ne!(run.until(Point::Ready).thread, writer);
+    let (mut socket, _) = frames(&cfg);
+    send(&mut socket, "2", &Call::RepoStatus(Empty {}));
+    result(&mut socket, "2", Method::RepoStatus);
+    assert_eq!(run.until(Point::Status).thread, writer);
+    drop(socket);
+    run.request();
+    assert_eq!(run.until(Point::StoreClosed).thread, writer);
+    run.join();
+}
+
+#[test]
 fn bind_follows_queued_status() {
     if !private() {
         return;
@@ -398,7 +463,11 @@ fn bind_follows_queued_status() {
     let key = DeviceKey::open_or_create(&dir.path().join("other")).unwrap();
     send(&mut s, "2", &Call::RepoStatus(Empty {}));
     let held = run.until(Point::Status);
-    let proof = proof_message(cfg.repo, &h.challenge.0, key.public_key());
+    let proof = proof_message(
+        cfg.initial.as_ref().unwrap().repo,
+        &h.challenge.0,
+        key.public_key(),
+    );
     send(
         &mut s,
         "3",
@@ -571,8 +640,16 @@ fn peer_before_reservation() {
             .any(|hit| hit.point == Point::Reserved)
     );
     run.finish();
-    let log = fs::read_to_string(path(&cfg).with_extension("log")).unwrap();
-    let uid = cfg.store.metadata().unwrap().uid().wrapping_add(1);
+    let log = fs::read_to_string(path(&cfg).with_extension("process.log")).unwrap();
+    let uid = cfg
+        .initial
+        .as_ref()
+        .unwrap()
+        .store
+        .metadata()
+        .unwrap()
+        .uid()
+        .wrapping_add(1);
     assert_eq!(
         log.lines()
             .filter(|s| *s == format!("peer_refused uid={uid}"))
@@ -616,20 +693,48 @@ fn advance(run: &Running, ms: u64) {
     });
 }
 #[test]
+fn device_lock_lives_through_the_last_stop_notification() {
+    if !private() {
+        return;
+    }
+    let (_dir, cfg) = fixture();
+    let mut run = Running::start(&empty(&cfg), Env::product().unwrap(), &[Point::Closed]);
+    run.until(Point::Ready);
+    run.request();
+    let end = run.until(Point::Closed);
+    let directory = deve_local::key_file::Directory::open_private(&cfg.device_dir).unwrap();
+    assert!(matches!(
+        directory.file().try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(end);
+    run.join();
+    directory.file().try_lock().unwrap();
+}
+
+#[test]
 fn idle_deadline_and_listener() {
     if !private() {
         return;
     }
     let (_dir, mut cfg) = fixture();
     let manual = Running::start(&cfg, paused(), &[]);
-    manual.until(Point::Ready);
+    manual.until(Point::Grace);
     advance(&manual, 1_200_000);
+    manual.until(Point::StoreClosed);
+    reopen(&cfg, false);
     let (client, _) = frames(&cfg);
     drop(client);
     manual.finish();
 
     cfg.spawned = true;
+    let grace = cfg.grace.as_millis() as u64;
     let run = Running::start(&cfg, paused(), &[Point::IdleExpired]);
+    run.until(Point::Grace);
+    advance(&run, grace - 1);
+    assert!(matches!(open(&cfg), Err(StoreError::StoreLocked)));
+    advance(&run, 1);
+    run.until(Point::StoreClosed);
     let start = run.until(Point::IdleArmed).time;
     advance(&run, 599_999);
     assert!(!run.thread.is_finished());
@@ -655,7 +760,10 @@ fn client_and_engine_reset_idle() {
     let (_dir, mut cfg) = fixture();
     cfg.spawned = true;
     cfg.limits.wire.read_deadline_ms = 2_000_000;
+    let grace = cfg.grace.as_millis() as u64;
     let run = Running::start(&cfg, paused(), &[Point::Status]);
+    run.until(Point::Grace);
+    advance(&run, grace);
     run.until(Point::IdleArmed);
     advance(&run, 599_000);
     let (mut client, _) = frames(&cfg);
@@ -671,6 +779,8 @@ fn client_and_engine_reset_idle() {
             .any(|hit| matches!(hit.point, Point::IdleArmed | Point::Draining))
     );
     drop(held);
+    run.until(Point::Grace);
+    advance(&run, grace);
     let rearmed = run.until(Point::IdleArmed).time;
     advance(&run, 599_999);
     assert!(run.events.try_recv().is_err());
@@ -744,7 +854,16 @@ fn failure(cfg: &Config, mut env: Env, code: Code, opening: bool) -> StartDetail
     }
     expected.push(PipeEvent::Failed(error.clone()));
     assert_eq!(pipe.events(), expected);
-    assert!(!path(cfg).exists());
+    if cfg.device_dir.exists() {
+        assert!(!path(cfg).exists());
+    } else {
+        assert_eq!(
+            fs::read_dir(cfg.runtime_dir.as_ref().unwrap())
+                .unwrap()
+                .count(),
+            0
+        );
+    }
     error.detail
 }
 #[test]
@@ -769,16 +888,16 @@ fn failures_before_publication() {
     );
     assert!(!bad.device_dir.exists());
     let mut bad = cfg.clone();
-    bad.store = dir.path().join("empty");
-    fs::create_dir(&bad.store).unwrap();
+    bad.initial.as_mut().unwrap().store = dir.path().join("empty");
+    fs::create_dir(&bad.initial.as_ref().unwrap().store).unwrap();
     failure(&bad, Env::product().unwrap(), Code::StoreMissing, true);
-    let file = bad.store.join("ledger.redb");
+    let file = bad.initial.as_ref().unwrap().store.join("ledger.redb");
     assert!(!file.exists());
     fs::write(&file, []).unwrap();
     failure(&bad, Env::product().unwrap(), Code::StoreCorrupt, true);
     assert_eq!(file.metadata().unwrap().len(), 0);
     let mut bad = cfg.clone();
-    bad.repo.0[0] ^= 1;
+    bad.initial.as_mut().unwrap().repo.0[0] ^= 1;
     failure(&bad, Env::product().unwrap(), Code::PinMismatch, true);
     let mut env = Env::product().unwrap();
     env.options.limits.events -= 1;
@@ -787,24 +906,27 @@ fn failures_before_publication() {
     failure(&cfg, Env::product().unwrap(), Code::StoreLocked, true);
     held.close().unwrap();
     for fault in [LockFault::Lock, LockFault::Unlock] {
-        let file = cfg.store.join("ledger.redb");
+        let file = cfg.initial.as_ref().unwrap().store.join("ledger.redb");
         let before = fs::read(&file).unwrap();
         let mut env = Env::product().unwrap();
         env.options.lock_fault = Some(fault);
         failure(&cfg, env, Code::LocksUnsupported, true);
         assert_eq!(before, fs::read(file).unwrap());
     }
-    let log = path(&cfg).with_extension("log");
+    let log = instance_log(&cfg);
     assert!(!log.exists());
     fs::create_dir(&log).unwrap();
     let detail = failure(&cfg, Env::product().unwrap(), Code::EndpointRefused, true);
     assert_eq!(detail.reason, Some(EndpointReason::Io));
-    assert_eq!(detail.path.unwrap().0, log.as_os_str().as_bytes());
+    assert_eq!(
+        detail.path.unwrap().0,
+        log.canonicalize().unwrap().as_os_str().as_bytes()
+    );
     assert!(detail.errno.is_some());
     reopen(&cfg, false);
     // This edit models what a writer could commit through redb alone.
-    std::fs::remove_file(cfg.store.join("ledger.sums")).unwrap();
-    let db = redb::Database::open(cfg.store.join("ledger.redb")).unwrap();
+    std::fs::remove_file(cfg.initial.as_ref().unwrap().store.join("ledger.sums")).unwrap();
+    let db = redb::Database::open(cfg.initial.as_ref().unwrap().store.join("ledger.redb")).unwrap();
     let txn = db.begin_write().unwrap();
     let meta = redb::TableDefinition::<&[u8], &[u8]>::new("meta");
     txn.open_table(meta)
@@ -849,10 +971,14 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
     }
     let (dir, cfg) = fixture();
     let mut fresh = cfg.clone();
-    fresh.store = dir.path().join("fresh");
-    fs::create_dir(&fresh.store).unwrap();
-    fs::set_permissions(&fresh.store, fs::Permissions::from_mode(0o700)).unwrap();
-    let ledger = fresh.store.join("ledger.redb");
+    fresh.initial.as_mut().unwrap().store = dir.path().join("fresh");
+    fs::create_dir(&fresh.initial.as_ref().unwrap().store).unwrap();
+    fs::set_permissions(
+        &fresh.initial.as_ref().unwrap().store,
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let ledger = fresh.initial.as_ref().unwrap().store.join("ledger.redb");
     let right = Descriptor {
         root_key: deve_ledger::public_key(&[9; 32]),
         nonce: [2; 16],
@@ -872,13 +998,13 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
         },
     ] {
         let mut bad = fresh.clone();
-        bad.descriptor = Some(wrong);
+        bad.initial.as_mut().unwrap().descriptor = Some(wrong);
         failure(&bad, Env::product().unwrap(), Code::StoreCorrupt, true);
         assert!(!ledger.exists());
     }
     // The matching one publishes the store and serves it.
     let mut good = fresh.clone();
-    good.descriptor = Some(right);
+    good.initial.as_mut().unwrap().descriptor = Some(right);
     let run = Running::start(&good, Env::product().unwrap(), &[]);
     run.until(Point::Ready);
     run.finish();
@@ -892,7 +1018,7 @@ fn descriptor_creates_the_store_only_when_it_matches_the_pin() {
     // exists, and the existing store is left as it is.
     let before = fs::read(&ledger).unwrap();
     let mut stranger = fresh.clone();
-    stranger.descriptor = Some(Descriptor {
+    stranger.initial.as_mut().unwrap().descriptor = Some(Descriptor {
         nonce: [3; 16],
         ..right
     });
@@ -962,10 +1088,11 @@ fn crash_child(base: &Path, role: &str) {
     env.stop = Stop::Channel(rx);
     let (ready, go) = mpsc::channel();
     env.hooks = Arc::new(Crash {
-        point: if role == "io" {
-            Point::Ready
-        } else {
-            Point::Status
+        point: match role {
+            "io" => Point::Ready,
+            "task" => Point::Queued,
+            "open" => Point::StoreOpened,
+            _ => Point::Status,
         },
         ready,
     });
@@ -991,7 +1118,7 @@ fn panic_aborts() {
         );
         return;
     }
-    for role in ["engine", "io"] {
+    for role in ["engine", "io", "open", "task"] {
         let (dir, cfg) = fixture();
         let status = child("panic_aborts")
             .env("DEVE_HOST_CRASH_DIR", dir.path())
@@ -1001,19 +1128,191 @@ fn panic_aborts() {
             .unwrap()
             .status;
         assert_eq!(status.signal(), Some(libc::SIGABRT), "{role}: {status}");
-        assert!(path(&cfg).exists());
-        let log = fs::read_to_string(path(&cfg).with_extension("log")).unwrap();
+        assert_eq!(path(&cfg).exists(), role != "open");
+        let log = fs::read_to_string(path(&cfg).with_extension("process.log")).unwrap();
         let panic = log.lines().last().unwrap();
         assert!(panic.starts_with("panic host.rs:"), "{log}");
-        assert!(panic["panic host.rs:".len()..].parse::<u32>().is_ok());
+        let site = panic.split_ascii_whitespace().nth(1).unwrap();
+        assert!(site["host.rs:".len()..].parse::<u32>().is_ok());
+        assert_eq!(panic.contains("instance="), role != "io");
+        if role != "io" {
+            use sha2::{Digest, Sha256};
+            let owner = Sha256::digest(
+                cfg.initial
+                    .as_ref()
+                    .unwrap()
+                    .store
+                    .canonicalize()
+                    .unwrap()
+                    .as_os_str()
+                    .as_bytes(),
+            );
+            assert!(panic.ends_with(&format!("instance={owner:x}")), "{panic}");
+        }
+        assert!(!panic.contains("payload"));
         assert_eq!(
             log.lines().filter(|line| line.starts_with("panic")).count(),
             1
         );
-        assert_eq!(log.contains("connected id=1"), role == "engine");
+        if role != "open" {
+            let instance_log = fs::read_to_string(instance_log(&cfg)).unwrap();
+            assert!(!instance_log.contains("panic "));
+            assert_eq!(instance_log.contains("connected id=1"), role != "io");
+        }
         reopen(&cfg, true);
     }
 }
+fn second_device_store(first: &Config, other: &Path) -> Config {
+    let mut cfg = config(other);
+    cfg.device_dir = first.device_dir.clone();
+    cfg.runtime_dir = first.runtime_dir.clone();
+    cfg
+}
+
+fn empty(cfg: &Config) -> Config {
+    let mut cfg = cfg.clone();
+    cfg.initial = None;
+    cfg
+}
+
+// The crashed process never unwinds its writer. The other store is held
+// inside open at the actual instant of the crash, on every attempt.
+fn interrupted(a: &Config, b: &Config, role: &str) -> ! {
+    struct PanicAt(Point);
+    impl Hooks for PanicAt {
+        fn reached(&self, p: Point) {
+            if p == self.0 {
+                panic!("interrupted writer or connection")
+            }
+        }
+    }
+    host::log::install_panic_hook();
+    let mut env = paused();
+    env.hooks = Arc::new(PanicAt(if role == "task" {
+        Point::Queued
+    } else {
+        Point::Status
+    }));
+    let run = Running::start(&empty(a), env, &[Point::Opening]);
+    run.until(Point::Ready);
+    let dial = |cfg: &Config| {
+        let cfg = cfg.clone();
+        thread::spawn(move || frames(&cfg))
+    };
+    let first = dial(a);
+    drop(run.until(Point::Opening));
+    let (mut client, _) = first.join().unwrap();
+    advance(&run, 1_800_000);
+    let _second = dial(b);
+    let _held = run.until(Point::Opening);
+    match role {
+        "kill" => {
+            // SAFETY: the child signals only itself and has reached the barrier.
+            #[allow(unsafe_code)]
+            unsafe {
+                libc::raise(libc::SIGKILL);
+            }
+        }
+        "unowned" => panic!("no repository on this thread"),
+        _ => {
+            send(&mut client, "x", &Call::RepoStatus(Empty {}));
+            let _ = client.read(&mut [0]);
+        }
+    }
+    std::process::exit(2)
+}
+
+#[test]
+fn repeated_crashes_stop_only_the_suspect() {
+    const NAME: &str = "repeated_crashes_stop_only_the_suspect";
+    if let Some(base) = std::env::var_os("DEVE_CRASH_FIRST") {
+        let a = config(Path::new(&base));
+        let b = second_device_store(
+            &a,
+            Path::new(&std::env::var_os("DEVE_CRASH_SECOND").unwrap()),
+        );
+        interrupted(&a, &b, &std::env::var("DEVE_CRASH_AT").unwrap());
+    }
+    if !private() {
+        return;
+    }
+    for kind in ["panic", "kill", "unowned"] {
+        let (left, a) = fixture();
+        let (right, _) = fixture();
+        let b = second_device_store(&a, right.path());
+        for attempt in 0..3 {
+            let role = if kind == "panic" && attempt == 1 {
+                "task"
+            } else {
+                kind
+            };
+            let status = child(NAME)
+                .env("DEVE_CRASH_FIRST", left.path())
+                .env("DEVE_CRASH_SECOND", right.path())
+                .env("DEVE_CRASH_AT", role)
+                .current_dir(left.path())
+                .output()
+                .unwrap()
+                .status;
+            assert_eq!(
+                status.signal(),
+                Some(if kind == "kill" {
+                    libc::SIGKILL
+                } else {
+                    libc::SIGABRT
+                }),
+                "{kind} {attempt}"
+            );
+        }
+        let host = Running::start(&empty(&a), paused(), &[]);
+        host.until(Point::Ready);
+        let (suspect, healthy) = if kind == "kill" { (&b, &a) } else { (&a, &b) };
+        let live = frames(healthy);
+        if kind == "unowned" {
+            drop(frames(suspect));
+        } else {
+            assert!(
+                matches!(runtime().block_on(greet(suspect)),
+                Err(failure) if failure.code == Code::RepeatedCrash),
+                "{kind}"
+            );
+        }
+        drop(live);
+        host.finish();
+        if kind == "unowned" {
+            continue;
+        }
+
+        // A named start is the operator's override. Less than an hour
+        // open leaves the strikes, an uninterrupted hour clears them.
+        for enough in [false, true] {
+            let host = Running::start(suspect, paused(), &[]);
+            host.until(Point::Ready);
+            let live = frames(suspect);
+            host.until(Point::SessionOpened);
+            let grace = suspect.grace.as_millis() as u64;
+            advance(&host, 3_600_000 - if enough { grace } else { 1 });
+            drop(live);
+            if enough {
+                // The grace and the hour end at the same instant.
+                host.until(Point::Grace);
+                advance(&host, grace);
+                host.until(Point::StoreClosed);
+            }
+            host.finish();
+            let automatic = Running::start(&empty(suspect), Env::product().unwrap(), &[]);
+            automatic.until(Point::Ready);
+            let result = runtime().block_on(greet(suspect));
+            assert_eq!(result.is_ok(), enough, "{kind}");
+            if let Err(failure) = &result {
+                assert_eq!(failure.code, Code::RepeatedCrash);
+            }
+            drop(result);
+            automatic.finish();
+        }
+    }
+}
+
 struct BrokenPipe;
 impl Write for BrokenPipe {
     fn write(&mut self, _: &[u8]) -> io::Result<usize> {
@@ -1031,7 +1330,7 @@ fn broken_pipe_and_replaced_socket() {
     }
     let (_dir, cfg) = fixture();
     let socket = path(&cfg);
-    let log = socket.with_extension("log");
+    let log = instance_log(&cfg);
     fs::write(&log, b"old log").unwrap();
     let mut env = Env::product().unwrap();
     env.pipe = Some(Box::new(BrokenPipe));
@@ -1059,7 +1358,7 @@ fn log_refuses_links_without_truncating() {
     let (dir, cfg) = fixture();
     let target = dir.path().join("keep");
     fs::write(&target, b"keep").unwrap();
-    let log = path(&cfg).with_extension("log");
+    let log = instance_log(&cfg);
     fs::hard_link(&target, &log).unwrap();
     let detail = failure(&cfg, Env::product().unwrap(), Code::EndpointRefused, true);
     assert_eq!(detail.reason, Some(EndpointReason::Io));
@@ -1077,8 +1376,8 @@ fn diagnostics_precede_failure_and_stay_off_wire() {
             bad.limits.calls = 0;
         } else {
             fs::create_dir(&blocked).unwrap();
-            bad.store = blocked.join("store");
-            fs::create_dir(&bad.store).unwrap();
+            bad.initial.as_mut().unwrap().store = blocked.join("store");
+            fs::create_dir(&bad.initial.as_ref().unwrap().store).unwrap();
             fs::set_permissions(&blocked, fs::Permissions::from_mode(0o600)).unwrap();
         }
         let trace = Pipe::default();

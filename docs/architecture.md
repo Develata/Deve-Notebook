@@ -107,9 +107,9 @@ deve-render          Markdown（comrak 1.4.0，须保持 ADR 0022 的用例数�
 
 **独占打开**：同一仓库同时只有一个写入者。打开前在数据文件上探测 redb 的锁，已被占用报 `StoreLocked`，探测或解锁出错报 `LocksUnsupported`。锁的范围、回退与检查顺序见 [S1 §1](work/2-s1.md#1-files-opening-and-isolation)。
 
-**进程模型**：Phase 2 按每仓库一个 host 验收。Phase 5 每台设备一个进程管全部仓库。进程崩溃时所有仓库一起关闭，已经确认的内容保留。本机连接在 `hello` 里说明要哪个仓库，窗口始终是客户端，没人用的仓库会关闭，内容一致且安静的对端只保留连接（[ADR 0029](adr/0029-one-process-per-device.md)，D171、D173）。
+**进程模型**：每台设备一个 host 进程，管这台设备的全部仓库；一台设备就是一个带设备密钥的私有目录。本机连接在 `hello` 里说明要哪个仓库。有人用的仓库才打开，没人用的会关闭；内容一致且安静的对端只保留连接，不占仓库。一个仓库出错只关闭它自己；进程崩溃时所有仓库一起关闭，已经确认的内容保留【定 ADR 0029，D171、D173】。细节见 [ADR 0029](adr/0029-one-process-per-device.md)。
 
-host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动方案【议】：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。
+host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动方案【议】：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 与 `deve host` 是同一个命令；这台设备已有 host 在运行时，它报 `DeviceLocked` 并退出，不接管。
 
 原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 

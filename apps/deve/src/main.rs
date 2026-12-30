@@ -60,7 +60,9 @@ fn main() -> std::process::ExitCode {
     // The flag can follow the paths. Descriptor arguments to other
     // commands (including --passphrase-fd and --card-fd) are theirs.
     let mut args = std::env::args_os();
-    if args.nth(1).is_some_and(|arg| arg == "host")
+    if args
+        .nth(1)
+        .is_some_and(|arg| arg == "host" || arg == "serve")
         && args.any(|arg| arg == "--spawned")
         && let Err(error) = close_inherited()
     {

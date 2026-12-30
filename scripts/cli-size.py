@@ -46,17 +46,17 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def hosts(store):
-    """The processes that serve this store: the CLI starts them, and they stay a while."""
+def hosts(runtime):
+    """The CLI leaves its device process in this private runtime directory."""
     lines = output("ps", "-A", "-ww", "-o", "pid=,args=").splitlines()
-    return [int(line.split()[0]) for line in lines if " host " in line and store in line]
+    return [int(line.split()[0]) for line in lines if " host --spawned " in line and runtime in line]
 
 
-def end_hosts(store):
-    for pid in hosts(store):
+def end_hosts(runtime):
+    for pid in hosts(runtime):
         os.kill(pid, signal.SIGTERM)
     for _ in range(600):
-        if not hosts(store):
+        if not hosts(runtime):
             return
         time.sleep(0.1)
     fail("the host does not end")
@@ -66,7 +66,8 @@ def measure(deve, base):
     """The peak of the one process that sends the edit. Its host runs already, so no child
     of the CLI is counted."""
     store = os.path.join(base, "store")
-    places = ["--store", store, "--state-dir", f"{base}/state", "--runtime-dir", f"{base}/run"]
+    runtime = os.path.join(base, "run")
+    places = ["--store", store, "--state-dir", f"{base}/state", "--runtime-dir", runtime]
     for private in ("run", "keys"):
         os.mkdir(f"{base}/{private}", 0o700)
     read, write = os.pipe()
@@ -88,7 +89,7 @@ def measure(deve, base):
                 left -= min(left, len(line))
                 if left == 0:
                     break
-        if len(hosts(store)) != 1:
+        if len(hosts(runtime)) != 1:
             fail("no host, or more than one, serves the store")
         edit = ["doc", "edit", *places, "--path", "/large", "--base", "tip", "--file", text]
         with open(f"{base}/said", "wb") as said:
@@ -104,7 +105,7 @@ def measure(deve, base):
             fail("the peak could be this script's own")
         return peak(usage)
     finally:
-        end_hosts(store)
+        end_hosts(runtime)
 
 
 def main():

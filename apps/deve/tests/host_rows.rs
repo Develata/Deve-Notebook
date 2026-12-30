@@ -109,7 +109,7 @@ fn host_child() {
         "built" => services.hooks = Arc::new(Hold(Point::EngineBuilt)),
         "published" => services.hooks = Arc::new(Hold(Point::Published)),
         "ready" => services.hooks = Arc::new(Hold(Point::Ready)),
-        "waiter" => services.hooks = Arc::new(Waiter(cfg.store.clone())),
+        "waiter" => services.hooks = Arc::new(Waiter(cfg.initial.as_ref().unwrap().store.clone())),
         "lock" => services.options.lock_fault = Some(LockFault::Lock),
         "unlock" => services.options.lock_fault = Some(LockFault::Unlock),
         "stale" => services.before_unlink = Box::new(|| barrier("unlink")),
@@ -128,8 +128,7 @@ fn host_child() {
         "open" | "plain" | "filesystem" => (),
         _ => panic!("unknown host role {role}"),
     }
-    let run = || host::run(cfg, services);
-    let result = match role.as_str() {
+    services.opening_scope = Some(Box::new(move |run| match role.as_str() {
         "open" => with_crash_observer(
             |event| match event {
                 CrashEvent::Barrier {
@@ -171,8 +170,8 @@ fn host_child() {
             run,
         ),
         _ => run(),
-    };
-    match result {
+    }));
+    match host::run(cfg, services) {
         Err(host::RunError::Start { .. }) => std::process::exit(1),
         other => other.unwrap(),
     }
@@ -239,7 +238,15 @@ impl Host {
 
 fn empty(dir: &Path) {
     assert_eq!(
-        fs::read_dir(dir).unwrap().count(),
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|e| !e
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .as_encoded_bytes()
+                .ends_with(b".process.log"))
+            .count(),
         0,
         "unexpected socket or log in {dir:?}"
     );
@@ -253,7 +260,14 @@ fn ipc_host_lock_before_endpoint() {
     empty(&f.run);
     let original = std::mem::replace(&mut f.run, f.base.path().join("other"));
     private(&f.run);
-    Host::start(&f, "plain").failed(Code::StoreLocked);
+    let (_, events) = failed(f.command(&["host", "--spawned"]));
+    assert_eq!(
+        events,
+        [PipeEvent::Failed(StartFailure::new(Code::DeviceLocked))]
+    );
+    for retry in [false, true] {
+        locked_launch(&f, retry);
+    }
     empty(&f.run);
     f.run = original;
     first.release();
@@ -262,7 +276,7 @@ fn ipc_host_lock_before_endpoint() {
 
 #[test]
 fn ipc_host_lock_takeover() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
     // The initial limits force a real commit. Killing before redb_open alone
     // would leave a clean file and never exercise the repair callback.
     let dirty = Host::start(&f, "built");
@@ -273,6 +287,8 @@ fn ipc_host_lock_takeover() {
     opener.release();
     assert_eq!(opener.next(), "@redb_open");
     empty(&f.run);
+    // A second device competes for redb independently of the first election.
+    another_device(&mut f);
     let waiter = Host::start(&f, "waiter");
     assert_eq!(waiter.next(), "@contended");
     opener.kill();
@@ -429,25 +445,16 @@ fn ipc_stale_socket() {
     assert_eq!(fs::read(&path).unwrap(), b"new");
 }
 
-fn expected_name(repo: [u8; 32], path: &[u8]) -> String {
-    let digest = Sha256::digest([b"deve-notebook.endpoint\0".as_slice(), &repo, path].concat());
-    format!("{digest:x}")[..32].to_owned()
-}
-
 #[test]
 fn ipc_macos_socket_limit() {
-    // The raw vector from endpoint/name.rs has no real directory or descriptor.
-    // Pin the oracle with it, then compare against a real host's bound name.
-    assert_eq!(
-        expected_name(std::array::from_fn(|i| i as u8), b"/var/deve/\xffstore"),
-        "d89da0d6f30d695a7d2ccec49c18fc32"
-    );
     let mut f = Fixture::new();
     let base = f.base.path().canonicalize().unwrap();
-    let name = expected_name(
-        f.repo.0,
-        f.store.canonicalize().unwrap().as_os_str().as_bytes(),
-    );
+    // What the guide tells a user to print for the name of the log.
+    let store = f.store.canonicalize().unwrap();
+    let log = format!("{:x}", Sha256::digest(store.as_os_str().as_bytes()));
+    assert_eq!(f.log_path().file_stem().unwrap(), log.as_str());
+    let d = f.device.metadata().unwrap();
+    let name = format!("{:016x}{:016x}", d.dev(), d.ino());
     for n in [70, 71] {
         f.run = base.join(format!("é{}", "x".repeat(n - 3 - base.as_os_str().len())));
         private(&f.run);
@@ -477,11 +484,9 @@ fn ipc_macos_socket_limit() {
                 "{msg}"
             );
             empty(&f.run);
-            // A portable realpath vector through the product host. Length
-            // refusal returns the computed name before any device/store I/O.
+            // A second pin and store still use exactly this device name.
             f.repo.0 = std::array::from_fn(|i| i as u8);
             f.store = PathBuf::from("/");
-            f.device = base.join("absent");
             let (_, events) = failed(f.command(&["host", "--spawned"]));
             let [PipeEvent::Failed(e)] = &events[..] else {
                 panic!("{events:?}")
@@ -489,10 +494,7 @@ fn ipc_macos_socket_limit() {
             assert_eq!(e.detail.reason, Some(EndpointReason::TooLong));
             assert_eq!(
                 e.detail.path.as_ref().unwrap().0,
-                f.run
-                    .join("e9ca5365817667eed92d75419368b8f1")
-                    .as_os_str()
-                    .as_bytes()
+                f.run.join(&name).as_os_str().as_bytes()
             );
         }
     }
@@ -511,6 +513,34 @@ fn cli_status(f: &Fixture, state: &str) {
             .any(|l| l == format!("instance: {}", f.store.canonicalize().unwrap().display())),
         "{text}"
     );
+}
+
+#[test]
+fn one_device_routes_restored_copies_by_path() {
+    let a = Fixture::new();
+    let mut b = Fixture::new();
+    b.run = a.run.clone();
+    b.device = a.device.clone();
+    assert_eq!(a.repo, b.repo);
+    assert_eq!(a.socket(), b.socket());
+    initialize(&a);
+    let mut host = listener(&a);
+    async_test(async {
+        let first = check_status(&a, RepoState::Initialized).await;
+        let second = status(&b).await;
+        for tap in [&first.1, &second.1] {
+            assert_eq!(
+                tap.peer_cred().unwrap().pid(),
+                Some(host.child().id() as i32)
+            );
+        }
+        assert_ne!(a.log_path(), b.log_path());
+        assert!(a.log_path().exists() && b.log_path().exists());
+    });
+    b.repo.0[0] ^= 1;
+    let (msg, _) = failed(b.command(&["repo", "status"]));
+    assert!(msg.contains("PinMismatch"), "{msg}");
+    cli_status(&a, "initialized");
 }
 
 #[test]
@@ -535,7 +565,7 @@ fn ipc_two_databases_one_repo_id() {
     fs::rename(b.socket(), &saved).unwrap();
     symlink(a.socket(), b.socket()).unwrap();
     let (msg, _) = failed(b.command(&["repo", "status"]));
-    assert!(msg.contains("Repository"), "{msg}");
+    assert!(msg.contains("StoreLocked"), "{msg}");
 }
 
 fn initialize(f: &Fixture) {
@@ -580,11 +610,11 @@ fn initialize(f: &Fixture) {
 }
 
 // launch owns stdin and both output pipes. A separate bidirectional pipe
-// holds this attempt after the real opening line, across the deadline.
+// holds this attempt just before election, across the deadline.
 struct Opening;
 impl Hooks for Opening {
     fn reached(&self, p: Point) {
-        if p == Point::Opening {
+        if p == Point::Device {
             let mut pipe = UnixStream::connect(path_var("ROW_GATE")).unwrap();
             pipe.set_read_timeout(Some(WAIT)).unwrap();
             pipe.write_all(&std::process::id().to_ne_bytes()).unwrap();
@@ -596,7 +626,7 @@ impl Hooks for Opening {
 fn locked_launch(f: &Fixture, retry: bool) {
     use std::{cell::RefCell, rc::Rc};
     let gate = f.base.path().join("gate");
-    // The first host must report StoreLocked within deadline - backoff for the
+    // The first host must report DeviceLocked within deadline - backoff for the
     // retry to be due. A debug test binary re-executed under a loaded machine
     // can take over a second, so the whole scale is generous: the row asserts
     // the order of the three durations, not their size.
@@ -611,6 +641,7 @@ fn locked_launch(f: &Fixture, retry: bool) {
                 .as_bytes()
                 .to_vec(),
         ),
+        f.device.clone(),
         f.store.metadata().unwrap().uid(),
         deadline,
     );
@@ -645,8 +676,10 @@ fn locked_launch(f: &Fixture, retry: bool) {
     async_test(async {
         let result = launch::start(cfg, services).await;
         assert!(
-            matches!(result, Err(launch::StartError::StoreLocked)),
-            "expected remembered StoreLocked, got {:?}",
+            matches!(result, Err(launch::StartError::Failed { ref failure, diagnostic: Some(ref msg) })
+                if failure.code == Code::DeviceLocked && msg.contains(f.device.to_str().unwrap())
+                    && msg.contains(f.run.to_str().unwrap())),
+            "expected remembered DeviceLocked, got {:?}",
             result.err()
         );
     });
@@ -675,6 +708,11 @@ fn locked_launch(f: &Fixture, retry: bool) {
     }
 }
 
+fn another_device(f: &mut Fixture) {
+    f.device = f.base.path().join("second-device");
+    deve_app::device::DeviceKey::open_or_create(&f.device).unwrap();
+}
+
 #[test]
 fn ipc_one_database_two_paths() {
     let mut f = Fixture::new();
@@ -683,6 +721,8 @@ fn ipc_one_database_two_paths() {
     assert_eq!(owner.next(), "@Ready");
     let original = f.store.clone();
     let socket = f.socket();
+    let original_device = f.device.clone();
+    another_device(&mut f);
     f.store = f.base.path().join("B");
     private(&f.store);
     fs::hard_link(original.join("ledger.redb"), f.store.join("ledger.redb")).unwrap();
@@ -691,15 +731,103 @@ fn ipc_one_database_two_paths() {
         identity(&original.join(".ledger.redb.lock")),
         identity(&f.store.join(".ledger.redb.lock"))
     );
-    for retry in [false, true] {
-        locked_launch(&f, retry);
-    }
-    assert!(!f.socket().exists() && !f.socket().with_extension("log").exists());
+    assert!(!f.socket().exists() && !f.log_path().exists());
+    f.device = original_device;
     f.store = f.base.path().join("alias");
     symlink(original, &f.store).unwrap();
     assert_eq!(socket, f.socket());
     owner.release();
     cli_status(&f, "uninitialized");
+}
+
+/// An idle winner has already dropped the listener but still holds the
+/// directory lock. Let it finish only after an actual losing election.
+#[test]
+fn a_client_arriving_during_exit_starts_the_successor() {
+    let f = Fixture::new();
+    let first = Host::start(&f, "idle");
+    assert_eq!(first.event(), PipeEvent::Ready);
+    assert_eq!(first.next(), "@IdleExpired");
+    let spawner = spawned::Spawner::new(f.base.path());
+    let (exe, device, run) = (spawner.exe.clone(), f.device.clone(), f.run.clone());
+    let mut cfg = launch::Config::new(
+        f.repo,
+        f.instance(),
+        device.clone(),
+        f.device.metadata().unwrap().uid(),
+        WAIT,
+    );
+    cfg.runtime_dir = Some(run.clone());
+    let mut commands = 0;
+    let mut first = Some(first);
+    let env = launch::Env {
+        child: Box::new(move || {
+            commands += 1;
+            if commands == 2 {
+                let mut ending = first.take().unwrap();
+                ending.release();
+                assert!(
+                    ending
+                        .process
+                        .output(Instant::now() + WAIT)
+                        .status
+                        .success()
+                );
+            }
+            launch::host_command(launch::Host {
+                program: &exe,
+                device_dir: &device,
+                runtime_dir: Some(&run),
+            })
+        }),
+    };
+    async_test(async {
+        let client = launch::start(cfg, env).await.unwrap();
+        assert_eq!(client.host_key(), Some(f.key()));
+        let pids = spawner.pids();
+        assert_eq!(pids.len(), 2);
+        let (_, stream) = status(&f).await;
+        assert_eq!(stream.peer_cred().unwrap().pid(), Some(pids[1]));
+        drop((stream, client));
+        writes::end_host(&f).await;
+    });
+    f.closed();
+}
+
+#[test]
+fn no_store_before_a_valid_name() {
+    let f = Fixture::new();
+    let mut host = listener(&f);
+    let directory = deve_local::key_file::Directory::open_private(&f.device).unwrap();
+    assert!(matches!(
+        directory.file().try_lock(),
+        Err(fs::TryLockError::WouldBlock)
+    ));
+    assert!(!f.log_path().exists());
+    let mut copies = Vec::new();
+    async_test(async {
+        for _ in 0..2 {
+            let io = tokio::net::UnixStream::connect(f.socket()).await.unwrap();
+            let waiting = common::host::over(io, &f, &Default::default()).await;
+            copies.push(waiting);
+        }
+        f.open().close().unwrap();
+        assert!(!f.log_path().exists());
+        let clients = [status(&f).await, status(&f).await];
+        for (_, stream) in &clients {
+            assert_eq!(
+                stream.peer_cred().unwrap().pid(),
+                Some(host.child().id() as i32)
+            );
+        }
+        assert!(f.log_path().exists());
+        drop(clients);
+        copies.clear();
+    });
+    common::host::signal(host.child().id() as i32, libc::SIGTERM);
+    assert!(host.output(Instant::now() + WAIT).status.success());
+    directory.file().try_lock().unwrap();
+    f.closed();
 }
 
 #[test]
@@ -716,7 +844,7 @@ fn ipc_idle_exit() {
 }
 
 #[test]
-#[ignore = "release only, about eleven minutes on the real clock"]
+#[ignore = "release only, about twelve minutes on the real clock"]
 fn ipc_idle_exit_real() {
     let f = Fixture::new();
     let mut host = ready(&f, deve());
@@ -730,9 +858,10 @@ fn ipc_idle_exit_real() {
     });
     let disconnected = disconnect.unwrap();
     eprintln!("disconnected at {:?}", start.elapsed());
-    // At ~650 s from ready, past an unreset timer. Allow ten seconds
-    // of scheduler jitter before the true 600 s idle boundary.
-    thread::sleep(Duration::from_secs(590));
+    // The store closes a minute after its last connection, and the ten
+    // minutes begin there. Ten seconds before the end are for the
+    // scheduler. An unreset timer would have ended it by now.
+    thread::sleep(Duration::from_secs(650));
     assert!(host.child().try_wait().unwrap().is_none());
     assert!(f.socket().exists());
     eprintln!(
@@ -740,11 +869,11 @@ fn ipc_idle_exit_real() {
         start.elapsed(),
         disconnected.elapsed()
     );
-    let out = host.output(disconnected + Duration::from_secs(630));
+    let out = host.output(disconnected + Duration::from_secs(690));
     let idle = disconnected.elapsed();
     eprintln!("exit at {:?}, idle {idle:?}", start.elapsed());
     assert!(out.status.success(), "{out:?}");
-    assert!((Duration::from_secs(600)..=Duration::from_secs(630)).contains(&idle));
+    assert!((Duration::from_secs(660)..=Duration::from_secs(690)).contains(&idle));
     f.closed();
 }
 
@@ -752,7 +881,7 @@ fn ipc_idle_exit_real() {
 const UPGRADE: &[u8] = b"GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: deve.v1\r\n\r\n";
 
 fn refused_log(f: &Fixture, uid: u32) {
-    let log = f.log();
+    let log = f.process_log();
     let expected = format!("peer_refused uid={uid}");
     assert_eq!(
         log.lines().filter(|line| *line == expected).count(),
@@ -870,16 +999,16 @@ fn ipc_peer_uid_refusal_server() {
     let server = thread::spawn(move || host::run(cfg, services));
     let end = Instant::now() + Duration::from_secs(90);
     until(end, || {
-        fs::read_to_string(f.socket().with_extension("log")).is_ok_and(|s| s.contains("ready"))
+        fs::read_to_string(f.log_path()).is_ok_and(|s| s.contains("ready"))
     });
     fs::write(dir.join("published"), path.as_os_str().as_bytes()).unwrap();
     fs::rename(dir.join("published"), dir.join("path")).unwrap();
     let verdict = || fs::read_to_string(dir.join("verdict")).unwrap();
     if !control {
         until(end, || {
-            f.log().contains("peer_refused") || !verdict().is_empty()
+            f.process_log().contains("peer_refused") || !verdict().is_empty()
         });
-        if f.log().contains("peer_refused") {
+        if f.process_log().contains("peer_refused") {
             refused_log(&f, uid);
             assert_eq!(reservations.0.load(SeqCst), 0);
             check_unread();
