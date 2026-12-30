@@ -684,6 +684,70 @@ fn mixed_commit_skips_unrelated_bodies_and_replay_rows() {
 }
 
 #[test]
+fn previous_heads_require_admissions_even_for_a_covered_main_head() {
+    let w = World::build();
+    let doc = w.get("t0").op.target;
+    let group = (doc, branch("B"));
+    let q = make(&w, 20, group, &[w.id("tX")]);
+    let next = make(&w, 21, (doc, MAIN), &[w.id("tX")]);
+    for (missing, broken_r) in [(w.id("tX"), false), (q.id, false), (q.id, true)] {
+        let (_dir, mut store) = create(DeliveryBudget::default());
+        let at = deliver(
+            &mut store,
+            &[w.get("g1"), w.get("c0"), w.get("t0"), w.get("tX"), &q],
+        )
+        .position();
+        deliver(&mut store, &[&next]);
+        let reader = store.reader();
+        let groups = [group, group];
+        assert_eq!(
+            open(&reader, at, &groups).heads(),
+            &[[q.id].into(), [q.id].into()]
+        );
+        store.test_edit_raw_row("ops", &missing.0, None).unwrap();
+        if broken_r {
+            store.test_remove_replay_row(w.id("tX")).unwrap();
+        }
+        let reason = if broken_r {
+            "reach_R_op"
+        } else {
+            "delivery admission"
+        };
+        let opened = reader.delivery_heads(at, &groups);
+        assert!(
+            matches!(opened, Err(StoreError::StoreCorrupt(r)) if r == reason),
+            "{opened:?}"
+        );
+        assert!(matches!(
+            reader.delivery_heads(at, &groups),
+            Err(StoreError::StoreStopped)
+        ));
+    }
+}
+
+#[test]
+fn an_empty_proposal_still_checks_the_main_admission_at_tip() {
+    let w = World::build();
+    let (_dir, mut store) = create(DeliveryBudget::default());
+    deliver(&mut store, &[w.get("g1"), w.get("c0"), w.get("t0")]);
+    let reader = store.reader();
+    let groups = [(w.get("t0").op.target, branch("B"))];
+    assert_eq!(
+        reader.delivery_tip_heads(&groups).unwrap().heads(),
+        &[[w.id("t0")].into()]
+    );
+    store.test_edit_raw_row("ops", &w.id("t0").0, None).unwrap();
+    assert!(matches!(
+        reader.delivery_tip_heads(&groups),
+        Err(StoreError::StoreCorrupt("delivery admission"))
+    ));
+    assert!(matches!(
+        reader.initialized(),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
+#[test]
 fn missing_later_admission_preserves_position_and_heads() {
     let w = World::build();
     let (_dir, mut store) = create(DeliveryBudget::default());

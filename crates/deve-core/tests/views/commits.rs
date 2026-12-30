@@ -1025,6 +1025,63 @@ fn views_undo_uses_the_restored_length_for_the_next_delete() {
 }
 
 #[test]
+fn a_cold_subscription_stops_on_a_missing_admission_before_publication() {
+    let w = World::build();
+    let (_dir, mut e) = engine(0);
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    let b = branch("B");
+    admit_names(&mut e, &w, &["g1", "c0", "t0", "tX"]);
+    let on_b = |n, parent| {
+        signed(
+            Op {
+                branch: b,
+                intent: IntentId::from_u64(n),
+                parents: [parent].into(),
+                auth_deps: Frontier::root(),
+                ..w.get("tX").op.clone()
+            },
+            "D1",
+        )
+    };
+    let q = on_b(413, w.id("tX"));
+    let other = on_b(414, w.id("t0"));
+    admit(&mut e, &[&q]);
+    let stream = e.subscribe(b, scope).unwrap();
+    assert!(e.test_cache_state(b, scope).is_none());
+    let at = e.delivery_position();
+    let reader = e.test_reader();
+    let group = (Target::Doc(doc), b);
+    assert_eq!(
+        reader
+            .delivery_heads(at, &[group])
+            .unwrap()
+            .unwrap()
+            .heads(),
+        &[[q.id].into()]
+    );
+    // The covered MAIN head is not a dependency of the incoming edit.
+    // Keep the test-only full-graph oracle out of the admission path.
+    e.test_store().set_shadow_oracle(false);
+    e.test_store()
+        .test_edit_raw_row("ops", &w.id("tX").0, None)
+        .unwrap();
+    e.take_view_work();
+    let result = e.deliver_product_slice(&[&frame(&other)], DeliverySliceLimits::default(), CLOCK);
+    assert!(
+        matches!(result, Err(StoreError::StoreCorrupt("delivery admission"))),
+        "{result:?}"
+    );
+    assert_eq!(e.take_view_work().loads, 0);
+    assert_eq!(e.delivery_position(), at);
+    assert!(stream.try_recv().is_err());
+    assert!(matches!(
+        reader.initialized(),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
+#[test]
 fn a_cold_subscription_keeps_the_main_head_seen_only_through_auth() {
     let w = World::build();
     let (_dir, mut e) = engine(0);
