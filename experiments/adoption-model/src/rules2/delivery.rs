@@ -26,6 +26,53 @@ impl Inbox {
 }
 
 impl Book {
+    // An independent check on every MAIN prefix. Follow the control
+    // graph directly, without using transfer(), external or level.
+    fn crosses(&self, i: Ix) -> bool {
+        let op = self.h.op(i);
+        let foreign = |j| self.h.op(j).branch != op.branch;
+        match op.kind {
+            Kind::Undo { .. } => self.h.covers(i).iter().any(foreign),
+            Kind::Revert { targets } => targets.iter().any(|t| foreign(t) || self.crosses(t)),
+            _ => false,
+        }
+    }
+
+    fn own_edge(&self, actor: Actor, i: Ix) -> bool {
+        let op = self.h.op(i);
+        actor == op.author
+            && match op.kind {
+                Kind::Undo { key } => actor == key.author,
+                Kind::Revert { targets } => targets.iter().all(|t| self.own_edge(actor, t)),
+                _ => false,
+            }
+    }
+
+    fn check_main(&self, script: &[Frame]) {
+        for i in self.view(self.all(), MAIN).iter() {
+            if self.h.op(i).branch == MAIN || !self.h.op(i).is_control() {
+                continue;
+            }
+            let mut approved = false;
+            for (&id, e) in &self.events {
+                if e.line == MAIN && e.incoming.has(i) {
+                    let caps = script[id].grant.caps;
+                    assert!(caps.covers(Caps::ADOPT));
+                    if self.crosses(i) {
+                        let required = if self.own_edge(e.author, i) {
+                            Caps::UNDO_OWN
+                        } else {
+                            Caps::UNDO_ANY
+                        };
+                        assert!(caps.covers(required));
+                    }
+                    approved = true;
+                }
+            }
+            assert!(approved, "no MAIN approval for {:?}", self.names[i]);
+        }
+    }
+
     pub fn text(&self, data: Set, d: Id) -> String {
         self.h
             .string(&self.h.visible(data, self.dag(Target::Doc(d)).unwrap()))
@@ -109,6 +156,7 @@ fn visit(script: &[Frame], expected: &Book, book: &Book, inbox: &Inbox, memo: &m
         .seen
         .filter(|i| expected.events[&i].past.within(inbox.seen));
     assert_eq!(book.all(), ready);
+    book.check_main(script);
     for id in ready.iter() {
         assert_eq!(
             book.events[&id].slots.len(),

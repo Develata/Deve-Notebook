@@ -2,7 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status.** D177 signed the baseline at `3f72f29bc`. The [replacement text](adoption-spec.md) and [ADR 0030](../adr/0030-rules-version-2.md) include D178. The amendment needs independent review and owner confirmation. The bytes remain open.
+- **Status.** D177 signed the baseline at `3f72f29bc`. The [replacement text](adoption-spec.md) and [ADR 0030](../adr/0030-rules-version-2.md) implement D178–179 on paper. Independent review of the repairs and [byte annex](adoption-store.md) precedes A. The bytes remain open.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
@@ -52,6 +52,13 @@ signer and grant, waiting reasons and retry receipts. Compare identities even wh
 5. Repeat the spike with a second agent key. Undo both keys together. A peer must never save one key alone.
    Include opposite concurrent refusals, overlapping deletes, approval inheritance and first visibility.
    Preview each review at the same cut. Check a changed base, and on write check exact size and refusal.
+
+6. Use the same author on a second device. Start with own_forks alone. Exercise one combined grant
+   and its revocation. Import a MAIN Undo with TEXT. Relay an Undo of MAIN from another fork and require
+   ANY when changing author, plus ADOPT on return. Restore “private” on the fork after MAIN alone restores it.
+7. Pass a two-Doc Decision with one local start, retain the complete frame for the sibling, then pass
+   the second. Deliver a late Cancel and recover the older history before replay. Check both missing
+   and retained originals. Run this case at K with 5b transfers.
 
 ## What the evidence establishes
 

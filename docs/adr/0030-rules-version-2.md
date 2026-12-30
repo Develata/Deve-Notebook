@@ -21,7 +21,9 @@ Check one grant against the whole event, preserving each item's own inherited re
 One receipt names one source and version. It can approve work on MAIN, create a fork
 named by the receipt ID, or import into a fork. Each view combines native work, its base
 and incoming decisions. A proposal follows MAIN. A fork fixes its base. Check the fork's
-own version and placements on writes. Keep existing grants within their original scopes.
+own version and placements on writes. A device grant can include MAIN, proposals,
+forks by its author across devices and named forks. Only own_forks enables creation.
+Keep old scopes. Transfers check destination rights and original crossing controls.
 
 ## Consequences
 
@@ -31,11 +33,12 @@ decision that exceeds one body and keep the draft. A full merge can still take t
 S2 §§2.2–2.3 now judge a fork independently. Return to MAIN requires explicit review.
 
 [Op v1](0025-op-v1.md) remains frozen. Emit v1 whenever it expresses the same event.
-D177 signed the earlier text for implementation. This amendment and its scope changes
-need owner confirmation before implementation. After acceptance and before a real
+D177 signed the earlier text. D179 settles the amendment, including the cost of schema
+conversion and idle forks pinning history. The [byte annex](../work/adoption-store.md)
+and repairs need a second review before A. After acceptance and before a real
 repository writes rules 2, ask again to freeze the bytes in a separate ADR.
 
 ## References
 
 [Normative draft](../work/adoption-spec.md) · [Gate](../work/adoption.md) ·
-[D96, D176–178](../research/2026-11-18-decision-log.md) · [Local deletion](0028-deleting-old-history.md)
+[D96, D176–179](../research/2026-11-18-decision-log.md) · [Local deletion](0028-deleting-old-history.md)

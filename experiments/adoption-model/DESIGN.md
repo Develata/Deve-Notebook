@@ -28,6 +28,9 @@ check scope before group validity or check a capability during the stage 11 loop
 availability against an intact oracle. It abstracts statements, source retention, storage
 and the actual rollback protocol. The restore case checks the writing lines for one refusal.
 The relay cases keep the same signed origins across starts, imports and repeated approvals.
+At every delivery prefix, check each non-MAIN control in MAIN for an approving receipt.
+Recompute crossing and the OWN edge from covers and cancellation targets, independently
+of the stored flags and the import check. This includes inactive and repeated items.
 The mutant omitting the final crossing check accepts a weak approval and must fail its test.
 
 Run `gtimeout 600 cargo test --locked --lib rules2 -- --nocapture` in this directory.
@@ -47,6 +50,9 @@ B5 generator's Ed25519 library and public fixture seeds. Run
 `gtimeout 60 uv run --no-project --with cryptography==44.0.0 python -B signatures.py`
 to reproduce and verify the signatures and reject a one-bit change in every body.
 For regeneration pipe the Rust output to the same command with `--print`.
+`gtimeout 60 python3 -B store_vectors.py` checks the [byte annex](../../docs/work/adoption-store.md).
+Its compact rows pin the encodings independently of product code. The Rust test recomputes the
+hashes, typed redo, Decision header and all sync digests from the signed example bodies.
 The one-MiB counting test checks shape and size only. Its synthetic addresses
 can be spread over many preceding events in a real history.
 

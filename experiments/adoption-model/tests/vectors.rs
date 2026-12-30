@@ -115,7 +115,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let k1 = bytes("9fca2c8ec1eb3de9f3dd94e822f53458bb87a35bc5cbbd843722c43eddbe12ef");
 
     let t0 = bytes("0aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4");
-    let grant = |mut body: Vec<u8>, scope: Option<Id>, caps: u16| {
+    let grant = |mut body: Vec<u8>, scope: [u8; 3], named: Option<Id>, caps: u16| {
         set(&mut body, []);
         body.push(0x11);
         body.extend(d1);
@@ -123,11 +123,12 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         body.extend(actor(b'P'));
         body.push(1);
         string(&mut body, "P");
-        if let Some(id) = scope {
-            body.extend([0, 4]);
+        // main, proposal selector (none/any), own_forks, named fork IDs.
+        body.extend(scope);
+        if let Some(id) = named {
             set(&mut body, [id]);
         } else {
-            body.extend([1, 3]);
+            set(&mut body, []);
         }
         body.extend(caps.to_be_bytes());
         body.extend(0_u64.to_be_bytes());
@@ -137,7 +138,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     };
     let mut g = header(0, MAIN, root, None, b'G');
     set(&mut g, [g1, g2]);
-    let g = grant(g, None, 0x003f);
+    let g = grant(g, [1, 1, 1], None, 0x003f);
     let owner = Some(op_id(&g));
 
     // The dependency and payload are both v1. Keep its original 16-byte line.
@@ -184,7 +185,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     let fork = Line::Fork(op_id(&f));
     let mut h = header(0, MAIN, root, None, b'H');
     set(&mut h, [op_id(&g)]);
-    let h = grant(h, Some(op_id(&f)), 0x0004);
+    let h = grant(h, [0, 0, 0], Some(op_id(&f)), 0x0004);
 
     let mut u = header(3, fork, d1, owner, b'U');
     set(&mut u, []);
@@ -228,6 +229,13 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     set(&mut x, [op_id(&t)]);
     set(&mut x, []);
     let x = receipt(x, fork, op_id(&t));
+    // Separate examples, outside the review history.
+    let mut j = header(0, MAIN, root, None, b'J');
+    set(&mut j, [op_id(&h)]);
+    let j = grant(j, [1, 1, 1], Some(op_id(&f)), 0x003f);
+    let mut o = header(0, MAIN, root, None, b'O');
+    set(&mut o, [op_id(&g)]);
+    let o = grant(o, [0, 0, 1], None, 0);
     vec![
         ("G", g),
         ("I", i),
@@ -240,6 +248,8 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         ("E", e),
         ("T", t),
         ("X", x),
+        ("J", j),
+        ("O", o),
     ]
 }
 #[test]
@@ -247,12 +257,16 @@ fn bodies_and_ids_match_the_spec() {
     let published = include_str!("rules2-vectors.txt");
     let spec = include_str!("../../../docs/work/adoption-spec.md");
     let mut rows = published.lines();
-    for (label, body) in fixtures() {
+    let generated = fixtures();
+    // Print the entire chain even when a regenerated ID changes later rows.
+    for (label, body) in &generated {
+        println!("VECTOR {label} {} {}", hex(&op_id(body)), hex(body));
+    }
+    for (label, body) in generated {
         let id = hex(&op_id(&body));
         let row_start = format!("| {label} | {} | {} |", body.len(), &id[..10]);
         assert!(spec.lines().any(|line| line.starts_with(&row_start)));
         let data = hex(&body);
-        println!("VECTOR {label} {id} {data}");
         let mut row = rows.next().unwrap().split_whitespace();
         assert_eq!(row.next(), Some(label));
         assert_eq!(row.next(), Some(id.as_str()));
@@ -265,7 +279,7 @@ fn bodies_and_ids_match_the_spec() {
     assert!(rows.next().is_none());
     assert_eq!(
         hex(&sha256(published.as_bytes())),
-        "7afc79170101ed4df1fd6a44fab21cd4f3dacdb5d8834df8a59ae7d2fdaf8d32"
+        "b5ec0dd6d37c2cd3bf4aa066ca4135b310117b79e0691b58b37b9962cec13d7b"
     );
 }
 
@@ -325,5 +339,91 @@ fn exact_body_limit_and_first_refused_key() {
         group(&mut docs, Some(id), parent, 1);
         undo(&mut docs, 0);
         assert_eq!(docs.len() <= MAX, n <= 8593);
+    }
+}
+
+#[test]
+fn store_and_exchange_bind_the_signed_examples() {
+    use std::collections::BTreeMap;
+    let mut rows = BTreeMap::new();
+    for row in include_str!("store-vectors.txt").lines() {
+        let fields: Vec<_> = row.split(' ').collect();
+        assert_eq!(fields.len(), 3);
+        let data: Vec<_> = fields[1]
+            .as_bytes()
+            .chunks_exact(2)
+            .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
+            .collect();
+        assert_eq!(hex(&data), fields[1]);
+        assert_eq!(sha256(&data), bytes(fields[2]));
+        assert!(rows.insert(fields[0], data).is_none());
+    }
+    assert_eq!(rows.len(), 38);
+    let bodies: BTreeMap<_, _> = fixtures().into_iter().collect();
+    let id = |label: &str| op_id(&bodies[label]);
+    let u = &bodies["U"];
+    let mut op = vec![2, 0, 0];
+    op.extend(&u[..2]);
+    op.extend([6, 0, u[34]]);
+    op.extend([0; 32]);
+    op.extend(&u[35..68]);
+    op.push(1);
+    op.extend(1_u64.to_be_bytes());
+    op.push(0);
+    assert_eq!(rows["op-U"], op);
+
+    let mut redo = b"deve-notebook.request-digest\0".to_vec();
+    redo.extend(1_u16.to_be_bytes());
+    redo.extend(&u[2..34]);
+    redo.push(1);
+    string(&mut redo, "redo.ops");
+    redo.extend(2_u16.to_be_bytes());
+    redo.extend(&u[100..132]);
+    Line::Fork(id("F")).write(&mut redo);
+    set(&mut redo, [id("C")]);
+    redo.extend([b'w'; 16]);
+    count(&mut redo, 1);
+    redo.extend(id("U"));
+    count(&mut redo, 1);
+    assert_eq!(rows["redo.ops"], redo);
+    let mut other = redo.clone();
+    *other.last_mut().unwrap() = 0;
+    assert_ne!(sha256(&redo), sha256(&other));
+
+    let doc: Id = bodies["I"][35..67].try_into().unwrap();
+    let t0: Id = bodies["U"][u.len() - 85..u.len() - 53].try_into().unwrap();
+    let mut all = Vec::new();
+    for g in 0..=255_u8 {
+        let mut group = b"deve.sync.heads\0".to_vec();
+        group.push(g);
+        let mut add = |tag, target: Id, mut heads: Vec<Id>| {
+            group.push(tag);
+            group.extend(target);
+            group.extend((heads.len() as u64).to_be_bytes());
+            heads.sort_unstable();
+            group.extend(heads.into_iter().flatten());
+        };
+        if g == 0 {
+            add(0, [0; 32], vec![id("X"), id("D"), id("E")]);
+            add(1, [0; 32], vec![doc]);
+        }
+        if g == doc[0] {
+            add(2, doc, vec![id("I"), t0]);
+        }
+        if let Some(example) = rows.get(format!("sync-{g:02x}").as_str()) {
+            assert_eq!(example, &group);
+        }
+        all.extend(sha256(&group));
+    }
+    assert_eq!(rows["sync-all"], all);
+    let detail = &rows["detail-0011"];
+    assert_eq!(detail.len(), 57);
+    assert_eq!(detail[0], 3);
+    assert_eq!(detail[1..33], [0; 32]);
+    for (n, expected) in [8594_u64, 178 + 8594 * 122, 1 << 20]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(&detail[33 + n * 8..41 + n * 8], &expected.to_be_bytes());
     }
 }

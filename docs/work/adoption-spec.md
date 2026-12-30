@@ -1,7 +1,7 @@
 # Rules 2 · adoption, one decision for a whole undo, and fixed forks
 
-**Proposed amendment (D178) to the signed text at `3f72f29bc` (D177).** Read this as one replacement.
-Owner confirmation precedes §10 A. A separate decision freezes bytes after acceptance. [ADR draft](../adr/0030-rules-version-2.md).
+**Rules 2 after D177–179.** D179 settles the six amendments to the signed baseline at `3f72f29bc`.
+Independent review of this repair precedes §10 A. A separate decision freezes bytes after acceptance. [ADR draft](../adr/0030-rules-version-2.md).
 [Gate and examples](adoption.md) · [decisions](../research/2026-11-18-decision-log.md) · [model](../../experiments/adoption-model/DESIGN.md).
 Proofs are candidates pending independent review. Bounded runs are finite evidence. [Op v1](../adr/0025-op-v1.md) stays frozen.
 
@@ -32,7 +32,7 @@ Creation has destination f = id(r). Use the following equations, restricting to 
 
 ```text
 B(V,b) = X_b(V) ∪ base(V,b) ∪ ⋃ A(r) over receipts in V to b other than creation
-base(V,0) = ∅       base(V,proposal) = B(V,0)       base(V,f) = A(creation of f)
+base(V,0) = ∅       base(V,proposal) = B(V,0)       base(V,f) = A(creation of f) if created in V, else ∅
 A(r) = X_s(↓F)     for proposal s into MAIN
      = B(↓F,s)     otherwise
 M(V) = B(V,0)
@@ -98,15 +98,24 @@ by (op,from). Keys and addresses are unique within their lists. Use maximal disj
 as its destination and identifies a new fork without a self-reference. Full typed IDs prevent aliasing any legacy proposal.
 Both kinds use one Some(grant) and a non-root author. 04/05 keep their fields. 05 can target only 04/05.
 
-Grant retains B5 §B.4 with `ADOPT = 0x0020` requiring main=1, allowed mask 0x003f. It implies no other right.
-Keep B5 enrolment. Issue explicit grants for new scopes or ADOPT. Extend the proposal selector in a v2 Grant
-with 03 (create and write forks started by this signer as this author), 04 followed by a nonempty set of
-creation IDs (named forks only). Both exclude proposals. 00–02 never include forks, even “any”. Lists name
-IDs without requiring the root to depend on content. Authorization resolves the creation on use.
+For a prefix 2 Grant replace the scope and capabilities of [B5 §B.4](1b-b5.md) with
+`main:u8 | proposals | own_forks:u8 | set<32> forks | caps:u16`. Both flags are 0 or 1.
+Keep selectors 00–02 exactly. Even “any” covers proposals alone. A nonempty scope selects at least one
+of MAIN, proposals, own forks or named forks. Named IDs need no content dependency at issuance.
+A fork matches if named by creation ID, or if
+own_forks and the **op author** equals the creating author, across devices. A start needs own_forks.
+Allow zero caps only with own_forks (start only). Add ADOPT = 0x0020 requiring main=1, allowed mask 0x003f.
+One Grant can cover all four choices. Revoking it ends them together under B5's signed-past rule.
+Other live grants still stand. Revoking a device must still cover each such grant.
 
-For controls choose 04 for a single Undo, 05 for a single Cancel naming only 04/05 on one target. Otherwise use 06.
-For every kind **emit 1 whenever equivalent**. Emit 2 for a new kind, scope, bit, fork reference or v2 dependency.
-A v2 reader accepts legacy payloads under the typed v2 envelope. Under 1, 06 is malformed payload, 13 reserved, ADOPT malformed caps.
+Keep the enrolment request and its digest at B5 version 1. It requests only MAIN, proposals and nonempty
+v1 caps (mask 0x001f). Default both fork fields to empty. Only explicit owner widening under §B.5
+can add fork scope or ADOPT at approval. Show all final fields. A standalone grant needs no new request.
+
+**Writer rule only.** Choose 04 for one Undo and 05 for one Cancel naming only 04/05 on one target.
+Otherwise use 06. Equivalent 06 bodies pass admission. For every kind emit 1 whenever equivalent.
+Emit 2 for a new kind, scope, bit, fork reference or v2 dependency. A v2 reader accepts legacy payloads
+under the typed v2 envelope with the Grant layout above. Under 1, 06 is malformed payload, 13 reserved, ADOPT malformed caps.
 20–22 stay reserved. Direct dependencies never regress (D31).
 
 **Sizes.** Body limit 1,048,576 bytes. For encoded line width w (17 or 33, also 1 on a Fresh receipt), a granted 06 costs
@@ -125,21 +134,24 @@ Sign ASCII `deve-notebook.op-sig`, NUL, body per B5 §A.5. Length and signature 
 
 [Full bodies, IDs and signatures](../../experiments/adoption-model/tests/rules2-vectors.txt) · [print](../../experiments/adoption-model/tests/vectors.rs)
 · [verify](../../experiments/adoption-model/signatures.py). Extend B5 §F R1. Intent = ASCII row letter ×16.
-G,H use root, I uses K/A/g2, other rows D1/P with G unless noted. ID prefixes below are display only.
+G,H,J,O use root, I uses K/A/g2, other rows D1/P with G unless noted. J and O are separate Grant examples.
+ID prefixes below are display only. [Store and wire vectors](adoption-store.md) use the same IDs.
 
 | Row | Bytes | ID prefix | Meaning |
 |---|---:|---|---|
-| G | 303 | 4d2a4746bd | Grant D1/P MAIN + 03, all six bits |
+| G | 308 | 82ecea3d3f | Grant D1/P MAIN, any proposal, own forks and all six bits |
 | I | 255 | 06608c3fed | v1 Insert(3,“甲🙂乙”) after k1 on B |
 | D | 333 | 194bb78ebb | g1, Mask k1[0,1) and I[1,2) on B in ID order |
-| R | 291 | f1df9b0bfa | B {D} into MAIN, `ab甲乙` |
-| F | 243 | 9b48bf6ecf | Start from MAIN {t0} with R as parent, `ab` |
-| H | 307 | 76e134a24e | D1/P OWN only on named fork F |
-| U | 438 | c5589dd89b | F, undo P's Tree key 6 and Doc key 7, unplaced and empty |
-| C | 276 | 67e96a6072 | F, cancel (U,0), placed empty |
-| E | 372 | 5df35846ae | H, cancel (U,1), `ab` |
-| T | 339 | 57f900138d | Bring MAIN {R} into F, `ab甲乙` |
-| X | 275 | 5430691664 | F {T} into MAIN, same characters once |
+| R | 291 | 056a7ccbaa | B {D} into MAIN, `ab甲乙` |
+| F | 243 | 8eb7c00cf6 | Start from MAIN {t0} with R as parent, `ab` |
+| H | 308 | a7558de747 | D1/P OWN only on named fork F |
+| U | 438 | 5e6552c28a | F, undo P's Tree key 6 and Doc key 7, unplaced and empty |
+| C | 276 | 37b9c49460 | F, cancel (U,0), placed empty |
+| E | 372 | 296e2a5125 | H, cancel (U,1), `ab` |
+| T | 339 | 063cb5b972 | Bring MAIN {R} into F, `ab甲乙` |
+| X | 275 | 75cca7e16d | F {T} into MAIN, same characters once |
+| J | 308 | c84a82e3da | Combined MAIN, any proposal, own forks and F, all bits |
+| O | 276 | 9615cae02a | Start only, own forks and zero capability bits |
 
 ## 3. One admission order
 
@@ -152,7 +164,7 @@ Keep B5 §A.7 subchecks and state table otherwise. Use only the pin and admitted
 | 2 | Zero → `Malformed{rules}`. Unsupported → copy-refused `UnsupportedRules`. Prefix 1 takes frozen B5 through 12. |
 | 3a | Size → `Malformed{size}`. Decode in wire order, bad field → `Malformed{field}`, reserved → `ReservedKind`, unordered Revert or Cancel targets → `InvalidRevert`. Leftovers → `Malformed{trailing}`. |
 | 3b | Wrong target, grant option, author, line or envelope parents for kind → `Malformed{combination}`. Overlapping parent and evidence sets → `Malformed{deps}`. |
-| 3c | B5 predicates, adding empty selector 04 → `Malformed{scope}` and ADOPT without main → `Malformed{caps}`. Empty or unordered groups, wrong group target, empty group parents/items, duplicate or unordered items, repeated Cancel → `InvalidDecision`. Root Undo author → `Malformed{undo-target}`. Empty Cancel → `InvalidRevert`. Bad runs → `InvalidDecline`. |
+| 3c | B5 predicates with §2 scope and capability checks (`Malformed{scope}`, `Malformed{caps}`). Empty or unordered groups, wrong group target, empty group parents/items, duplicate or unordered items, repeated Cancel → `InvalidDecision`. Root Undo author → `Malformed{undo-target}`. Empty Cancel → `InvalidRevert`. Bad runs → `InvalidDecline`. |
 | 3d | 13 with Fresh source, self-transfer, or destination a following proposal → `InvalidSource`. Empty F except creation → `EmptyFrontier`. |
 | 4 | Different repo → `WrongRepository`. Grant to root → `Malformed{grantee}`. |
 | 5–6 | Identical kept signature → `duplicate:<state>`. Otherwise B5 strict verification or copy-refused `BadSignature`. Verified duplicate keeps first signature. |
@@ -160,7 +172,7 @@ Keep B5 §A.7 subchecks and state table otherwise. Use only the pin and admitted
 | 8 | Higher direct prefix → `RulesVersionRegression`. |
 | 9a | Existing fork line or source lacks its creating 13 in L → `UnknownFork`. Any parent without the group's projection (or wrong ordinary DAG) → `WrongParentDag`. |
 | 9b | For each replay target, any parent outside B(L(o),line) → `BranchViolation`. Creator missing there or not New Doc → `UnknownDocument`. |
-| 9c | 05 or Cancel names anything except an allowed control in that target's P, including a bad ordinal → `InvalidRevert`. Revocation of anything except a Grant in L → `InvalidRevocation`. |
+| 9c | 05 must name only 04/05. Cancel may name any control item. A disallowed kind, bad ordinal or target outside this P → `InvalidRevert`. Revocation of anything except a Grant in L → `InvalidRevocation`. |
 | 9d | Each Mask must name a primary of its original line in that P, off MAIN, else `InvalidDeclineTarget`. Then to > piece count → `DeclineOutOfRange`. |
 | 9e | Anchor F outside L → `InvalidAnchor:NotInPast`, then not L-antichain → `:NotAntichain`, then invalid line cut → `:NotVisible`. Receipt fails the source checks below → `InvalidFrontier`. |
 | 10 | §4, first `Unauthorized` reason in B5 order RootOnly, RootCannotWrite, GrantNotInPast, NotAGrant, SignerMismatch, AuthorNotGranted, BranchNotGranted, CapabilityNotGranted, Revoked. |
@@ -198,14 +210,18 @@ For a control c, edge(a,c) is level(c) if a wrote c and ANY otherwise. Empty max
 | Cancel | maximum edge(author,target) over named items |
 | Mask | ANY on its original non-MAIN line |
 | Control event | maximum item level, plus ADOPT on MAIN iff any item is guarded |
-| Start | selector 03 and TEXT + TREE. It fixes an entire initial view. There is no prior destination to change |
-| Import into existing fork | destination scope, TEXT for new Doc projections, TREE for new Tree projections, plus maximum edge over **all newly entering controls**. With no new data require TEXT or TREE |
-| Receipt into MAIN | ADOPT plus maximum edge over **all crossing controls of non-MAIN origin in A(r)**, even inactive or previously taken. No source scope required |
+| Start | own_forks alone. Fixing an initial view changes no existing line |
+| Transfer | MAIN needs ADOPT. An existing fork needs TEXT for new Doc projections and TREE for new Tree projections, either if nothing enters. Both add max edge(author,c) for crossing non-MAIN controls c in the priced set below. No source scope |
 
-For a fork import “new” means A(r) minus B(L(r),destination), never minus the receiver's tip.
-The signed union of destination heads is the comparison point. A second import adds no duplicate edits.
-TEXT alone must not bring a move to Trash. A writer also needs ANY to import another person's Undo.
-These checks reuse existing capabilities. Explicit fork selectors keep prior agent grants confined.
+Price **all** A(r) on MAIN, even inactive or previously taken controls. At an existing fork price only
+new data A(r) ∖ B(L(r),destination), compared to the signed union of heads. A repeated import adds no duplicate.
+A MAIN-origin Undo comes with a MAIN update at writing cost alone. If Bob undoes MAIN's “still” on his fork,
+Alice importing that Undo needs ANY. TEXT alone cannot bring a move to Trash.
+
+At any first arrival of a non-MAIN item on MAIN, §1 supplies a receipt into MAIN containing its original ID.
+Every earlier fork start and import carried that same ID, author, crossing and level. Thus however many
+relays precede it, that receipt checks ADOPT and every crossing edge in its full source. Cancelling a control
+across lines crosses too. No cheaper intermediate step can authorize the final admission.
 
 **Record per item, never per sibling.** Every non-MAIN control is guarded. On MAIN an Undo is guarded iff
 its cover contains a hand correction, a Cancel iff any listed item is guarded. A hand correction originates
@@ -327,9 +343,9 @@ One Cancel acts on its entire list. Restoring that item releases all its targets
 | decline | On source b Mask selected native primary runs and Cancel selected other-author control items |
 | take proposal into MAIN | One decline step also preserving MAIN refusals as below, then a receipt if any source data is pending |
 | merge proposal into MAIN | On b Cancel all live b Masks absent from MAIN. Issue the pending receipt. On MAIN Cancel every b Mask effective after that receipt |
-| restore | Cancel listed live refusal items at b for those absent from MAIN, then on MAIN for those present |
+| restore | Freeze the live lines per selected refusal. Cancel the source list in one event, then the MAIN list in one event |
 | undo adoption | On MAIN select distinct primary keys in new(r) of the given MAIN receipt |
-| undo agent | On MAIN select distinct primary keys by the named actor at the supplied cut, including declined and undone ones |
+| undo agent | On the selected MAIN or fork line select distinct primary keys by the named actor at the supplied cut, including declined and undone ones |
 | start fork | One Fresh receipt fixing the selected source version. Return its ID as the new line |
 | take selected history involving a fork | One receipt into MAIN or the chosen fork. No event if A adds nothing. Keep every control and original ID |
 
@@ -340,14 +356,20 @@ coalesce ranges and check the full step. Refuse ReviewConflict for a required se
 previously MAIN-declined b piece left unrefused. Merge keeps hand edits, withdrawals and control refusals.
 Cancelling Masks cannot activate another Mask, since they target no controls. Other blockers can remain.
 
-A fork transfer brings the displayed snapshot whole. Use decline or restore separately on native pieces.
+For each refusal on a fixed fork test effectiveness independently at the source and on MAIN.
+Cancel it wherever live, including **both** when live on both. A MAIN cancellation of “private” does
+not restore the fork. A following proposal receives MAIN's cancellation automatically, so write there
+only for a refusal live on the proposal alone. Show both results before signing. Require each step's grant.
+
+A fork transfer brings the displayed snapshot whole. To take only part, first refuse the unwanted native
+pieces on their own line and select the resulting version. Restore separately where needed.
 If transfer to MAIN would remove an existing live refusal without a remaining refusal for that piece,
 refuse ReviewConflict and require explicit restore on MAIN first. Show every foreign contribution.
 For non-MAIN → existing fork, fail ReviewConflict for §3's missing MAIN prerequisite. Offer the required
 MAIN version for separate review. This keeps an unrelated rename or move to Trash from riding along.
 Following proposals receive MAIN automatically and have no direct import endpoint.
 
-In both group undos expand each selected key on **every** target with a matching primary in the selected MAIN cut.
+In both group undos expand each selected key on **every** target with a matching primary in the selected line view.
 No keys in new(r) gives an empty plan. An unrelated actor with no matching primary gives EmptyUndo.
 An earlier adoption of the same key is covered too. Concurrent extensions outside P survive. Neither command
 cancels controls. Report surviving effective controls by the actor or in new(r) touching any primary outside actual
@@ -374,47 +396,54 @@ Write H(V,b) for §6's line snapshot heads. J(V) is all native MAIN data and rec
 Then B(↓H(V,b),b) = B(V,b). Every generator of the right side lies below a selected head, including
 all the incoming receipts. Conversely ↓H is contained in V. No foreign evidence alone is a generator.
 List.version = max_L of all replay events and receipts. List.main = max_L(J(V)).
-Compare.version for b = max_L(J(V) ∪ X_b(V) ∪ incoming receipts of b), including creation.
+For a source b let review(V,b) = max_L(J(V) ∪ X_b(V) ∪ incoming receipts of b), including creation.
+Compare.version is review(V,b) joined under max_L with H(V,destination) for an existing destination.
 These cuts include unrelated MAIN approvals because they can settle disputes. A version is a set of event IDs.
 Even a single-Doc version naming a Decision restores every group's past at that cut. History filters never narrow it.
 
 | Method | Fields after Command for writes, entire params for reads | Result |
 |---|---|---|
 | proposal.list | at, page? | {version,main,rows,next?} |
-| proposal.compare | source, at, page? | {version,source_version,rows,next?} |
-| proposal.preview | method, corresponding fields except intent and Command, page? | {version,refusal?,rows,next?} |
-| proposal.take | source, destination, source_version, base, intent, refuse | WriteAnswer |
+| proposal.compare | source, destination, at, source_version?, page? | {version,source_version,base,rows,next?} |
+| proposal.preview | method, corresponding fields except intent and Command, page? | {version,refusal?,required_bytes?,limit?,rows,next?} |
+| proposal.take | source, destination, source_version, base, intent, refuse? | WriteAnswer |
 | proposal.decline | source, base, intent, refuse | WriteAnswer |
 | proposal.merge | source, base, intent | WriteAnswer |
 | proposal.restore | source, base, intent, targets | WriteAnswer |
 | undo.adoption | base, intent, receipt (OpId) | WriteAnswer |
-| undo.agent | base, intent, target_author (ActorId) | WriteAnswer |
+| undo.agent | line, base, intent, target_author (ActorId) | WriteAnswer |
 
 Use strict P6 JSON and flat Command. A line is a legacy BranchId string, `{"fork":OpId}` or `"fresh"`, in §2 order.
 Use line wherever a branch is accepted, including alias, anchor, history and subscription. Fresh only as
-proposal.take destination. An address is `{"op":OpId,"index":u32}`. Use lowercase hex IDs, numeric u32,
+a take destination, including its compare and preview. An address is `{"op":OpId,"index":u32}`. Use lowercase hex IDs, numeric u32,
 decimal-string u64. Use S2 §1.4 digest in field order. For these new writes use method_version 1 with §2 lines,
 base and source_version set<OpId>, intent IntentId, targets set<Addr> and refuse list<(op:32,u32 from,u32 to)>
 in §2 order (JSON objects with those keys). Select replacement deletions and inserts independently.
 For controls refuse whole items by index range. Expand refs before hashing.
-For existing commands use method_version 2 for typed lines, extended Grant selectors or addressed redo,
-replacing BranchId by line throughout those args, Grant selector by §2 and redo targets by set<Addr>.
-Keep v1 encoding for legacy calls. A v1 redo ID denotes
-the sole item of a 04 Undo, never a default item of 06. Preserve S2's retry lookup for old requests.
+`refuse` is required for decline and proposal → MAIN take (empty allowed on take). Omit it entirely,
+including the count, on snapshot transfers. For S2 method_version 2 and exact bytes use the
+[store and wire annex](adoption-store.md). Preserve S2 retry lookup. A legacy redo ID denotes index 0 of 04 only.
 
-**Which base.** Use compare.version for decline, restore and merge, list.main for both group undos.
-Merge takes a following proposal. For proposal → MAIN take use compare.version and current H(V,source)
-as source_version. Issue §6's native frontier. For other takes use a pinned H of the chosen source and
-the current destination H as base (empty for Fresh). Return source_version = H in compare, allowing MAIN
-as source for a fork. Resolve H at tip, explicit frontier/ref or anchor. A fixed source is never silently
-advanced. No refusals inline on a snapshot transfer. Reject changes to a required current cut even between pages.
+**Which base.** For decline, restore or merge compare to MAIN and use **compare.version** =
+review(V,source). Merge takes a following proposal. For every take copy **compare.base** and
+**compare.source_version**. For proposal → MAIN, base is review(V,source) and the source must be
+current. Issue §6's native frontier. For all other takes base is H(V,destination), empty for Fresh.
+In particular a fork → MAIN take uses H(V,MAIN), while restoring that fork uses the wider review cut.
+
+Return source_version = H(V,source) unless given a pinned earlier source_version for a snapshot.
+Resolve that input at or below V, require canonical H there and compare that source view.
+MAIN is a valid source for forks. Never advance a pinned selection silently. Resolve both inputs
+in one read. Continue at version with the same pinned input. For undo.adoption and undo.agent on MAIN
+use list.main. For undo.agent on a fork use its current H, returned as the default source_version.
+Apply §6's trial, placement and signing on that line. Reject changes to required current bases even
+between preview pages.
 
 **Pages.** List and compare are repository reads at P6 At. Before projection check admission of every
 explicit head (S2 §5.6). A line read checks §3. Continue at the returned version. W23, kind 2 token, next
 zero-based row ordinal u64. At most 256 rows, longest prefix fitting P6 budgets. Omit next at end.
 List open MAIN disputes as [“dispute”,id,i] by piece, then one {source,pending,declined,disputed,unapproved}
-per nonempty proposal and every fork in line order. Counts are u64 pieces, last counts CharIds by insertion
-line. Include fully merged lines. Emit [“start”,fork,source] even for an empty fork.
+per nonempty proposal and every fork in line order. Counts are u64 native pieces, last counts CharIds by
+insertion line. Include merged and empty forks. A fork row adds started_from (its source line) once.
 
 Compare emits arrays by tag in order below then tuple order, numbers by value and strings by UTF-8 bytes.
 t is “repository”, “tree” or DocId, s is “main” or “source”. Use u32 indices. One row per tuple, no duplicates.
@@ -439,17 +468,17 @@ but no proposal status. For transfers to another fork preview supplies destinati
 Then HistoryDeletedHere, UnknownBase (including unknown selected heads), UnknownProposal or UnknownFork,
 ReviewChanged on unequal current bases, InvalidSelection. Reject bad line pairs, a noncanonical selected H,
 empty decline or restore, invalid ranges, refusal of one's own controls and targets outside the selected source.
-Restore accepts only live refusal addresses of native pieces, live on MAIN if present there and otherwise at source.
+Restore accepts only refusal addresses of native pieces live on at least one of the two lines (§6).
 Require a MAIN receipt for undo.adoption and a non-root actor for undo.agent. No matching primary for the latter
-gives EmptyUndo. For list and compare after V resolution check source then HistoryDeletedHere (−32000, empty
+gives EmptyUndo. For reads after V resolution check source and destination if present, then HistoryDeletedHere (−32000, empty
 detail, keep connection). A write records that gap as a terminal rejection (S2 §1.5 row 8). Keep the draft.
 
-Next §6 conflicts, then in build order S2 signing (ClockUnavailable, SigningRefused:Revoked/LeaseExpired/NoGrant),
-G9 and B5 trial including holds. Finally check placements in (DocId,line) order for Docs receiving control items.
+Next §6 conflicts, then in build order TooManyChanges at event 10,001, S2 signing (ClockUnavailable, SigningRefused:Revoked/LeaseExpired/NoGrant),
+G9 and B5 trial including holds. Count events, never items. Keep S2 exemptions. Finally check placements in (DocId,line) order for Docs receiving control items.
 Keep S1 detail tags, 0000 for new codes. For oversized decisions extend 0011 with DAG 03 padded like Repository,
 sum of group parent counts and exact required and limit bytes. Identify affected targets from the planned steps.
 Zero events → 0001. Otherwise 0003 per touched DAG of controls or A(r), even when changed=false.
-Compare before and after the plan by S2 §2.4 on destination (MAIN for proposal take/merge and group undo).
+Compare before and after the plan by S2 §2.4 on destination (MAIN for proposal take/merge and undo.adoption, selected line for undo.agent).
 For decline/restore OR per writing line. For Fresh compare with empty. Exclude wakeups.
 Settle once under S1. A command receipt lists each body once. Set V′ = ↓(base ∪ built IDs), excluding wakes.
 For review writes return next_base = H(V′,destination), including transfer receipts. For decline and restore
@@ -464,10 +493,16 @@ Retain RequestConflict, draft and journal recovery. P6 multipart above 2 MiB, Re
 Use base in place of At, accepting frontier or frontier_ref. Return it on every page. Decode, version and token
 errors stay read errors. Run the same selection, ordering, conflicts, semantic replay and placement trial.
 Do not choose a signing grant, sign, look up or store a request, settle or publish. Return the first deterministic
-refusal with empty rows and no next. Otherwise omit refusal. Report actual grant-dependent size and rights only
-on write. Recheck the base on every page. No mixing snapshots or promise of signing success.
+refusal with empty rows and no next. Otherwise omit refusal. Recheck the base on every page. No mixing snapshots or promise of signing success.
 Keep reads within 2 MiB including continuation. If the selection cannot fit even with refs, retain it and report
 RequestTooLarge. Only a person can choose a smaller independent action.
+
+For each planned control compute §2 bytes with the correct envelope, including the fixed grant field,
+omitting only the grant from the evidence computation. Refuse BaseNotRepresentable if even fixed fields,
+items and mandatory parents exceed G9. Return that lower bound as required_bytes and G9 as limit. Show provisional bytes and limit otherwise. A grant's past can
+subsume other witnesses, so provisional excess alone cannot prove failure. Only the write knows the
+final G9 size, clock, grant, D96.4 check on its exact past, signed IDs, dependent trial and capacity failures,
+wrapper limits, request conflicts and settlement faults. A changed base also invalidates the plan.
 
 Index logical events j from zero (u32). A planned event ID is j, a planned address [j,index], numbers first.
 No new primary, character or Move tie-break depends on a planned ID. Use Fresh for the line created in this trial.
@@ -477,6 +512,7 @@ Emit the following groups in order, then tuple order as in compare.
   and intent, “cancel” with address, “mask” with op and bounds. For a receipt use Repository, i=0,
   “receipt” and source, with `["head",j,id]` per selected snapshot head. For proposal → MAIN show max_L(X_s(K))
   and any planned source event. Only the write reduces these to F after adding grant evidence.
+- `["size",j,bytes,limit]` per control event (u64). Snapshot heads equal F. Proposal heads name the same data as F.
 - `["remains",addr,t,primary,direction,acts]` for §6 (compare primary row, “hide” or “show”).
   `["refusal",id,i,addr]` per live refusal of a brought piece just after MAIN receipt before final restoration.
   Compare with main_refusal to show renewals. Emit neither steps nor receipt rows for an empty plan.
@@ -490,8 +526,10 @@ To redo only 乙 in the [first check](adoption.md#additional-checks-for-d178), u
 To fork at an old version preview and take with destination fresh, then name the returned ID via existing
 branch.alias.put. An alias is local. Failed naming leaves a usable ID. Take from MAIN into that ID to follow
 selected work, or take from it into MAIN to give work back. Never use a name as identity.
-CLI supplies intent and wrapper. Keep method and resolved arguments in the journal. Use explicit adopt and
-fork selectors in grant commands. [MCP](4-mcp.md) maps dots to underscores, structured results and isError,
+Display a fork by local alias, else its latest anchor name by maximum (L-height,ID), else by source ID
+and the creating record's local received UTC date (unknown when absent). Display only, never signed time.
+CLI supplies intent and wrapper. Keep method and resolved arguments in the journal. Use explicit adopt, own_forks and
+named fork IDs in grant commands. [MCP](4-mcp.md) maps dots to underscores, structured results and isError,
 same fields without wrapper and intent, D150 held versions, derived IDs, retries and MAIN default.
 Expose decline only on the configured source and other review writes in MAIN mode. Apply the same restrictions
 to proposal_preview. No identity override. A local shell can still act as the person.
@@ -506,7 +544,7 @@ an empty selection. Refresh joint approvals, alarms and unapproved characters on
 ## 8. Partial knowledge
 
 **Different versions.** Follow [authority](5-sync-authority.md) before [sync](5-sync.md) §7.
-Never suppress Grants or Revocations. An unsupported root frame, even the first new selector,
+Never suppress Grants or Revocations. An unsupported root frame, even the first extended Grant,
 can stop exchange before Hello. Abort that batch, keep earlier commits, upgrade and retry from proof.
 Hello advertises supported versions. Compare unfiltered heads across all lines. Traverse every group's
 parents and evidence through unsupported descendants. Send supported missing admissions dependency first
@@ -523,11 +561,19 @@ heads, fetch missing supported ancestors (including B5 n5 below h3), wake, recom
 Do not re-sign outstanding requests. Catch-up needs a reachable holder.
 
 **Local deletion.** [ADR 0028](../adr/0028-deleting-old-history.md), D166–168 and [5b](5b-cut.md) §§2–8 apply.
-For d, C contains only native MAIN text, closed under P_d. Every outside projection o on d has C ⊆ P_d⁺(o)
-and reach(o) disjoint from C, testing every item. Keep **every 06** outside C, even a single group,
-so no signed event or address table can be partially forgotten. Keep all 13s and non-MAIN originals.
-A surviving cancellation cannot name an old control in C. Every control there reaches a nonempty native
-Undo cover in C. No Mask can name a native MAIN primary. Check retained keys for group undo as well.
+Apply C to **projections** on d, including native MAIN Decisions. Take whole groups, closed under P_d,
+with native MAIN origins only. Every outside projection x on d has C ⊆ P_d⁺(x) and every item's reach
+disjoint from C. Never cut Tree or Repository. In C each control reaches some native Undo cover there,
+since Masks cannot target native MAIN. A later Cancel naming it therefore reaches C like a v1 Revert.
+Check retained keys even for group undo. Obtain and verify an earlier start and suffix for every affected
+Doc before acting. Otherwise park the whole received event or refuse a local write with HistoryDeletedHere.
+
+Commit each start, projection marks and shared retention decision atomically. Discard that Doc's replay
+rows only. Keep the exact frame, header, all addresses and facts needed by siblings until **all** projections
+have passed their starts. A Tree sibling retains them indefinitely. A retained frame alone cannot justify
+a Cancel across a cut. On request supply the entire original if held, identifying any missing past via 5b.
+After last release keep the ID and boundary facts and answer with the 5b start and available suffix or
+a history gap. Never emit a reduced frame. A start represents prior membership, never part of a version.
 
 Keep 5b statements, grant ordering, pending and folder checks. Stop before any start required for a live
 fork or a retained transfer's source view. For each such cut on d require either no data there or C contained
@@ -536,91 +582,102 @@ Retain §7 IDs, keys, boundary facts, ordered letters/authors/grants, tree, name
 all cross-target and source references in boundary uses. For each boundary head or referenced removed y
 keep the union of vis(L(z)) and vis(L⁺(z)) for z ∈ L⁺(y) as CharId ranges, also on late reference.
 A removed event on another Doc can be the sole witness to earlier visibility. Carry the summaries with starts.
-No deleted event can clear a non-MAIN letter because its Doc past has no such data.
+Keep clearance, approval and control facts of retained siblings too. A fully removed native event has
+only MAIN projections with native pasts, so it cannot have introduced or released a non-MAIN letter.
 
 If replay or judgment lacks evidence, fetch the earlier start, boundary facts and signed suffix and verify.
 Interrupted delivery waits. For writes fetch first or refuse HistoryDeletedHere. Keep the whole draft.
 Use 5b §4 for a missed device, preserving incompatible work and dependants with their copy and warning of
 possible duplicates. No fabrication after all copies disappear. Transfer bytes still need 5b sign-off.
 
+**For K.** An old proposal, even adopted, or an idle fork can still pin C at its base indefinitely.
+A later 5b could retain receipt membership, refusal, identity and rights facts with adopted projections
+inside C, or forget a fork locally and require verified recovery before reuse. Existing signed IDs,
+origins and frontiers identify these inputs. No new signed field is indicated, but neither shortcut is allowed yet.
+
 ## 9. Store and cost
 
-Use [S1](2-s1.md) with a schema-2 migration under exclusive lock. Verify pin and schema, replay primary
-rows causally with any 5b starts, then publish the new schema, tables and delivery generation atomically.
-A crash leaves old or complete new. Preserve bodies, verdicts and v1 request bytes. Old binaries refuse
-SchemaUnsupported. Trial roots roll back. No second authoritative log.
+The [store and wire annex](adoption-store.md) specifies the schema-2 transaction, migration and encodings.
+Keep one authority for original frames. Old binaries refuse SchemaUnsupported. Trial roots roll back.
 
-| Owner | Whole decision and line handling |
+Resolve anchors, subscriptions and history at the recorded cut. Cache by line, version and witnesses.
+After durability publish one commit for all affected targets including review-only changes. Recompute
+visible heads from union membership on transfer. Update following proposals for MAIN and fixed lines
+only for their own writes and imports. Abbreviate and invalidate on overflow. Resnapshot before resuming.
+Materialize only MAIN to the Markdown folder, preserving external divergences. A fork rename alone cannot
+schedule a folder write. Export, backup, recorded replies and delivery use the annex.
+
+**Indexed execution.** At admission share persistent radix maps by root. Merge equal nodes once per join.
+Never copy ancestor sets per event or a dataset per fork. Keep line generators, membership, least receipt
+witness and max_Pd heads, indexed by original ID and target. Join source roots according to §1.
+For a MAIN receipt aggregate crossing edges over all source controls, for a fork over new IDs only.
+Preserve their original author and level, independent of relay path.
+
+For each target and key at each P root store the max_P matching primaries and the OR of correction bits
+over **all** matches, plus whether origins are empty, one line or mixed. Join by union and reduction of
+maxima, OR even for subsumed heads, and union of origins truncated at mixed. Link each new primary or
+Undo to the prior maxima of its key. Each matching predecessor is maximal or below a maximum. Thus a
+MAIN Undo reads guarded with **one lookup** in the joined root. Follow links only for actual effects,
+visiting each covered primary once per batch. Cancel folds direct item facts. Index effective blocker
+counts, reverse Cancel edges, Mask endpoints and per-character deletion counts for incremental replay.
+
+Maintain §5 seen ranges by union across L parents **and evidence**, adding vis(L(z)) and vis(L⁺(z)) at
+each z. Include changes on joined cuts. Keep cleared ranges with clearing IDs by union plus §5's new
+clearances. Share unchanged Docs. For first show probe affected CharIds against the seen root and
+vis(L(o)) before adding o. Include every Doc group together. Tree changes alone cannot introduce a
+text-visible ID. A previously hidden target with several deleting owners needs the final deletion count.
+
+For each piece merge releases by union. Keep a single-approval candidate from either cut unless the other
+contains its ID but omits it from candidates, precisely when a later refusal there excluded it. Merge maximal
+decisions likewise (a later deciding approval excludes one). Extend an approval's **own past** first:
+replace maxima where decided, empty singles on refusal and add eligible releases on keep. Then join concurrent
+cuts. Index disputes, unapproved IDs, alarms and reverse links by affected target. Share equal ranges.
+
+Charge f for heads, grant candidates and witnesses, d for targets, k for items, ranges and addresses,
+a for affected edits, characters, placements and blocker edges, x for changed index nodes at joins,
+approval links and wakes, y for output. Sum over actual trials. With indexed seeks among N rows budget
+O(w log(2+N+w)) time and O(w) scratch records plus frames and cold kernel costs.
+
+| Work | w and possible full scans |
 |---|---|
-| Frames and waiting | One primary frame, status, height L, admission position and waiter per missing ID pair. OpRecord retains typed line and target. Use 03 with 32 zero padding in S1 DAG fields. |
-| Replay indexes | Per (d,id) store group offsets, global ordinal base, local parents, P-height and replay links. dag_log names the shared frame. Maintain exact per-line heads and reverse parent links by d. |
-| Rights and review | Index key membership by (author,intent,d,id), level, guard, crossing and reverse cancellations by Addr. Keep immutable hand-correction bits, lengths and masks. Source(line,L-height,id), incoming(line,id), source witnesses, start and head indexes are rebuildable. |
-| Commands | One ID per decision in request_chunks and one signed-entry frame. Bind bases by digest. Persist result, ordered IDs and changed flags atomically with admissions and wakes. Retry reads the same receipt before authorization or replanning. |
-| Reads and anchors | Resolve §3 at the recorded cut. A named line and complete F restore the same tree and text despite later MAIN work. Cache by line, cut and witnesses. |
-| History | One row per event in S2 order in each relevant history. Show global ordinals, target and projection parents. Slice 06 by group then item, Cancel by address and 13 by frontier member. Pages never become bases. |
-| Streams | After durability issue one commit with all affected target deltas and review changes. Update following proposals for MAIN, fixed lines only on their own writes/imports. Apply joined targets together. On overflow abbreviate and invalidate (CursorInvalid:Evicted) before resnapshot. |
-| Folder | Materialize MAIN only, after settlement. Preserve external divergences. A fork rename alone never schedules a MAIN file write. |
-| Export and backup | Keep [v1 export](../design/export.md) unchanged. Use a versioned v2 header for extended records with typed lines, grouped payload and source fields, one exact frame per original. Backup and restore the entire store with starts and request rows. Reject unsupported schema before replacement. |
-| Sync and recovery | §8 for transfer, parked data and deletion. Rebuild all projections from the one verified original. Never send a projection as history. |
+| Admit or issue ordinary undo/redo | f+d+k+a+x. No history scan for a warm one-key edit. A key, propagation chain, join or wake can affect everything |
+| Group undo | Add the actor prefix on that line or A(r) minus prior MAIN membership, then seek selected keys across targets. Either selection can span the repository |
+| View | f + local changes + x + y. Cold replay reads the selected target's slots and links, never sibling text. One cold Doc can contain all text |
+| Transfer, take, merge, restore | Add source membership and changed target work. A whole source or a reverse chain can span history |
+| Preview | Same trial terms plus y, excluding grant search. No independent history walk |
+| List and compare | Ordered lines, selected data, x and y. All lines or all pieces may appear. Cold alarms can require four cuts per approval, quadratic links or more work |
+| Rebuild | All retained frames, starts and their indexed admission work |
 
-At a delivery cut compute max_Pd of B for each requested pair, not a raw pair of branches.
-For an ordinary visible addition remove its local parents and add its projection. At transfers recompute
-affected targets from union membership. Notify even on review-only changes. A repeated import is idempotent
-by original ID. A shared frontier does not require loading sibling document contents.
+Cold replay sweeps endpoints and links. For Tree keep balanced entry/exit sequences per component.
+Compare ranks only within the same component to test cycles, then splice intervals in logarithmic time.
+Spill queues, visited sets and sorted runs within D171. Stream one frame and one target at a time.
+Verify on 512 MB, also exercise the 128 MB single-person goal. These are budgets pending measurements.
 
-**Bounds for an implementation.** Store adjacency, per-target offsets and ordered indexes on disk.
-Do not materialize ancestor sets per event or a replica per fork. Walk backwards with a paged visited
-set, a work queue and source cuts keyed by (line,version). Memoize equal questions within a trial.
-Resolve each target projection by offset. Preserve matching primary IDs and the OR of correction bits
-over **all** matches, including those below another match. Aggregate guard and crossing from direct
-references. Use reverse edges and ordered interval endpoints, sharing equal runs. Compute tree ancestry
-and moves with balanced entry/exit sequences per component, checking ranks within one component only.
-
-Let d count touched targets, k items plus addresses and ranges, p parent and evidence occurrences.
-Charge x for records, edges, witness searches, keys, characters, review links, grant trials and wakeups
-visited, **summed over actual passes**. Include prior cuts for alarms and first-show tests. Let y count
-output records. With indexed lookup cost O(log(2+N)) on N stored rows, an implementation budget per pass
-is O(w log(2+N+w)) time and O(w) scratch records, plus kernel traversals and frame bytes.
-
-| Work | w |
-|---|---|
-| Admission including all guards and trial placement | d + k + p + x |
-| One target view | 1 + local parents and items + x + y, reading shared headers and membership but no sibling text |
-| Preview or command | sum of d + k + p + x over its steps, plus y for preview. Charge renewed trials again |
-| List, compare or import | selected heads + affected target and source records + x + y |
-
-One Undo may cover a whole history. Count overlapping covers, changed approval links (possibly quadratic),
-and cold tree and text replay explicitly. Approvals update their **own** past only. For concurrent cuts
-union releases, drop a single approver only with a later refusal, and drop a maximal decision only with
-a later deciding event. Never overwrite concurrent answers. Rebuild adds a retained-ledger pass.
-Spill sorted runs, queues, visited sets and page results under the shared D171 budget. Stream one body and
-one active target at a time, release trial scratch on abort and seek pages by ordinal. Eviction permits
-recomputation at the identical cut. Gate on 512 MB and exercise the 128 MB single-person goal. Neither
-changes rules or limits. These are implementation requirements, not measurements.
-
-## 10. Work order after confirmation
+## 10. Work order after review
 
 Paths start at crates/deve-*/src or apps/deve/src. Each part owns its named files and matching tests.
-A alone sets shared types, exports, fixture IDs, ports and acceptance registration (flows.toml with row-ids.txt).
+A owns shared types, exports, fixture IDs, shared wiring and acceptance registration (flows.toml with row-ids.txt).
 Supply all method and message variants, including fork lines and item addresses, at A. Later parts provide
 their test names and evidence to that owner. Proposed rows below close only on execution. No bytes freeze here.
 
 | Part | Requires | Files and delivery | Checks and rows |
 |---|---|---|---|
-| A | owner confirmation | model id, op, text, tree, alias, code, request/, wire/, json/, shared lib/mod and catalog. §2 types, §7 digest and paging shapes, §9 detail variants | Signed vectors, malformed order and size, old B5 and old retry bytes. Workspace (D86) |
+| A | D179 and second review | model id, op, text, tree, alias, code, request/, wire/, json/, shared lib/mod and catalog. §2 types, §7 digest and paging shapes, §9 detail variants | Signed vectors, malformed order and size, old B5 and old retry bytes. Workspace (D86) |
 | B | A | crdt graph, replay, undo, text/, tree/. Project one target with global ordinals, frozen coordinates and item activity | v1 and model differential, overlapping masks, hidden origins, skipped moves, one-item redo |
-| C | A | ledger layout, wire, encode, decode, reject, error, rules, authz, check, state. Stage checks, scopes, whole dependency verdicts | §2 vectors, wrong DAG, missing group, co-signers, fork relay, every arrival order and D176 chains |
-| D | B,C | ledger ledger.rs, store/, views.rs, views/. Migrate, transact, index and deliver, export and restore | crash/rebuild, capacity, parked last parent, old binary, duplicate transfer, IPC ipc_review_reopen after G |
+| C | B | ledger layout, wire, encode, decode, reject, error, rules, authz, check, state. Stage checks, scopes, whole dependency verdicts | §2 vectors, wrong DAG, missing group, co-signers, fork relay, every arrival order and D176 chains |
+| D | B,C | ledger ledger.rs, store/ except cut/, views.rs, views/. Migrate, transact, index and deliver, export and restore | crash/rebuild, capacity, parked last parent, old binary, duplicate transfer, IPC ipc_review_reopen after G |
 | E | D | core version, events, read/, cache, stream, folder/. Resolve line cuts, anchors, placements and subscriptions | cold/hot receipt-only refresh, no sibling load, no fork export to folder. IPC ipc_review_version and CLI cli_review_folder after adapters |
-| F | D | core command/, engine, review.rs. One command trial for selection, pricing, preview, placement, receipt and retry | Independent replay below, old fork vs Trash, lost replies, grant failure. IPC ipc_review_retry and ipc_review_alert after G |
-| G | A then E,F | protocol server/, client/, limits, parts, app host/ except sync/. Negotiate and paginate, enforce store binding | old clients, address order, stale pages, oversized events, cross-store refs. IPC ipc_review_pages and D–F rows |
-| H | G | app cli/ except mcp/, journal/, entries/, snapshot/. Review, alias, take both ways and resume | --preview on all six, two stores and reopen after every [spike and five additions](adoption.md), CLI cli_review_spike and cli_review_folder |
+| F | E | core command/, engine, review.rs. One command trial for selection, pricing, preview, placement, receipt and retry | Independent replay below, old fork vs Trash, lost replies, grant failure. IPC ipc_review_retry and ipc_review_alert after G |
+| G | F | protocol server/, client/, limits, parts, app host/ except sync/. Negotiate and paginate, enforce store binding | old clients, address order, stale pages, oversized events, cross-store refs. IPC ipc_review_pages and D–F rows |
+| H | G | app cli/ except mcp/, journal/, entries/, snapshot/. Review, alias, take both ways and resume | --preview on all six, two stores and reopen after each [case due before K](adoption.md), CLI cli_review_spike and cli_review_folder |
 | I | G | app cli/mcp/. Held versions and authors, proposal_preview and configured line checks | Same inputs and results as CLI, repeated calls and scope denial. MCP mcp_review_once and mcp_review_rights |
-| J | H,I and Phase 5 gates | protocol sync/, app host/sync/ | actual peers and restore. Existing sync_upgrade, sync_adoption, serve_backup at their own due items |
+| J | H,I and Phase 5 gates | core sync/, protocol sync/, app host/sync/ | actual peers and restore. Existing sync_upgrade, sync_adoption, serve_backup at their own due items |
 | K | J and signed 5b | ledger store/cut/ after D | older giver, interruption, missed peer. WS sync_review_cut |
 
-B and C can run together, then D, then E and F together, then G, then H and I together. G can prepare
-its codecs after A. Keep tests in distinct part files and shared module wiring with A. J and K stay with Claude.
+Build A through G in order. C consumes B's tested replay. F consumes E's cut and read APIs.
+H and I can run together in disjoint subtrees. A owns shared lib.rs and mod.rs files, including
+store/mod.rs, cli/mod.rs and host/mod.rs, and shared registries throughout. Other owners supply their
+part files and tests to those interfaces. D excludes store/cut/ entirely. J and K stay with Claude.
 For F collect every page. Assert zero signatures, requests, journal or state changes. Execute at that base
 and compare event boundaries, remaining controls, receipt-time refusals and deltas against independent replay
 before wakeups. Match predictable refusals, empty plans, overlapping blockers, skipped moves and changed sources.
