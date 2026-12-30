@@ -6,12 +6,14 @@ use std::collections::BTreeSet;
 #[test]
 fn first_cover_and_first_error_bound_the_search() {
     let ids = |start: u64| [0, 2, 4].map(|i| OpId::from_u64(start + i));
-    let (own, main) = (ids(1), ids(2));
-    for a in 0..=3 {
-        for b in 0..=3 {
-            for mask in 0..1_u16 << (a * b) {
-                check::<Vec<_>>(&own[..a], &main[..b], mask);
-                check::<BTreeSet<_>>(&own[..a], &main[..b], mask);
+    // Taking prefixes preserves which side leads whenever both are nonempty.
+    for (own, main) in [(ids(1), ids(2)), (ids(2), ids(1))] {
+        for a in 0..=own.len() {
+            for b in 0..=main.len() {
+                for mask in 0..1_u16 << (a * b) {
+                    check::<Vec<_>>(&own[..a], &main[..b], mask);
+                    check::<BTreeSet<_>>(&own[..a], &main[..b], mask);
+                }
             }
         }
     }
