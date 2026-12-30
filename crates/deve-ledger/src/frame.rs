@@ -52,12 +52,16 @@ pub fn parse_frame(frame: &[u8]) -> Result<Frame<'_>, Error> {
 ///
 /// If `body` is longer than `u32::MAX` bytes.
 pub fn encode_frame(body: &[u8], signature: &[u8; SIGNATURE_LEN]) -> Vec<u8> {
+    frame_reusing(body, signature, Vec::new())
+}
+
+pub(crate) fn frame_reusing(body: &[u8], signature: &[u8; SIGNATURE_LEN], buf: Vec<u8>) -> Vec<u8> {
     let len = u32::try_from(body.len()).expect("a body over u32::MAX bytes cannot be framed");
-    let mut frame = Vec::with_capacity(4 + body.len() + SIGNATURE_LEN);
-    frame.extend_from_slice(&len.to_be_bytes());
-    frame.extend_from_slice(body);
-    frame.extend_from_slice(signature);
-    frame
+    let mut frame = crate::wire::Writer::reuse(buf, 4 + body.len() + SIGNATURE_LEN);
+    frame.u32(len);
+    frame.bytes(body);
+    frame.bytes(signature);
+    frame.finish()
 }
 
 /// Stage 2: the body's rules version, checked against the versions this

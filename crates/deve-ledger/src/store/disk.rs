@@ -1,5 +1,7 @@
 //! S1 primary rows and common table reads.
 
+mod admission;
+
 use super::bytes::{self, Reader};
 use super::{Limits, Result, StoreError};
 use crate::layout::kind;
@@ -77,6 +79,7 @@ impl Tab {
 
 pub(super) struct Rows<T> {
     tables: Vec<T>,
+    edit: Option<Box<admission::Batch>>,
     pub(super) pool: super::reach::Pool,
     #[cfg(feature = "testkit")]
     pub(super) pre_d78: bool,
@@ -107,6 +110,7 @@ impl ReadRows {
             .collect::<Result<_>>()?;
         Ok(Self {
             tables,
+            edit: None,
             pool: Default::default(),
             #[cfg(feature = "testkit")]
             pre_d78: false,
@@ -122,6 +126,7 @@ impl<'a> WriteRows<'a> {
             .collect::<Result<_>>()?;
         Ok(Self {
             tables,
+            edit: None,
             pool: Default::default(),
             #[cfg(feature = "testkit")]
             pre_d78: false,
@@ -190,7 +195,14 @@ impl<T: ReadableTable<Key, Value>> Rows<T> {
             .ok_or(StoreError::StoreCorrupt(tab.name()))
     }
 
+    pub(super) fn staged(&self, id: &OpId) -> Option<&(OpRecord, u64)> {
+        self.edit.as_ref()?.rows.get(id)
+    }
+
     pub(super) fn record(&self, id: &OpId) -> Result<Option<OpRecord>> {
+        if let Some((record, _)) = self.staged(id) {
+            return Ok(Some(*record));
+        }
         let row = self[Tab::Ops].get(id.0.as_slice())?;
         #[cfg(feature = "store-metrics")]
         if row.is_some() {
@@ -285,11 +297,11 @@ pub(super) fn history_key(target: Target, height: u64, id: OpId) -> [u8; 73] {
     key
 }
 
-pub(super) fn intent_key(op: &Op, id: OpId) -> [u8; 113] {
+fn intent_key(intent: deve_model::IntentKey, target: Target, id: OpId) -> [u8; 113] {
     let mut key = [0; 113];
-    key[..32].copy_from_slice(&op.author.0);
-    key[32..48].copy_from_slice(&op.intent.0);
-    key[48..81].copy_from_slice(&bytes::dag(op.target));
+    key[..32].copy_from_slice(&intent.author.0);
+    key[32..48].copy_from_slice(&intent.intent.0);
+    key[48..81].copy_from_slice(&bytes::dag(target));
     key[81..].copy_from_slice(&id.0);
     key
 }
@@ -380,6 +392,7 @@ pub(super) fn header(op: &Op) -> OpHeader {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct OpRecord {
     pub(super) header: OpHeader,
     pub(super) state: State,

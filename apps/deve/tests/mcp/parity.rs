@@ -15,6 +15,7 @@ fn schema(m: &mut Mcp) {
     let expected = [
         ("list", "cursor id path"),
         ("read", "cursor id limit line path version"),
+        ("find", "id limit line path text"),
         ("create", "kind name parent path version"),
         ("write", "id path text version"),
         ("edit", "edits id path version"),
@@ -31,7 +32,12 @@ fn schema(m: &mut Mcp) {
         assert_eq!(names.join(" "), fields, "{name}");
         if name == "edit" {
             let edits = props["edits"]["items"]["properties"].as_object().unwrap();
-            assert!(edits.len() == 2 && edits.contains_key("old") && edits.contains_key("new"));
+            assert_eq!(edits.len(), 3);
+            assert!(
+                ["old", "new", "line"]
+                    .iter()
+                    .all(|k| edits.contains_key(*k))
+            );
         }
     }
 }
@@ -147,14 +153,17 @@ fn tool_fields_reach_the_catalog() {
         let wrote = send(
             &mut m,
             "write",
-            json!({"path":"/a","text":"文\nabc","version":made["version"]}),
+            json!({"path":"/a","text":"文ab\nabc","version":made["version"]}),
             &|base| DocEdit {
                 doc,
                 base,
                 merge: false,
-                input: EditInput::Whole("文\nabc"),
+                input: EditInput::Whole("文ab\nabc"),
             },
         );
+        let found = m.call("find", json!({"path":"/a","text":"ab","line":2,"limit":1}));
+        assert_eq!(found["version"], wrote["version"]);
+        assert_eq!(found["places"][0]["row"], 2);
         let page = m.call(
             "read",
             json!({"path":"/a","version":wrote["version"],"line":2,"limit":1}),
@@ -211,13 +220,13 @@ fn tool_fields_reach_the_catalog() {
         let edited = send(
             &mut m,
             "edit",
-            json!({"id":made["id"],"version":page["version"],"edits":[{"old":"ab","new":"z"}]}),
+            json!({"id":made["id"],"version":page["version"],"edits":[{"old":"ab","line":2,"new":"z"}]}),
             &|base| DocEdit {
                 doc,
                 base,
                 merge: false,
                 input: EditInput::Splices(vec![Splice {
-                    pos: 2,
+                    pos: 4,
                     len: 2,
                     text: "z",
                 }]),

@@ -57,12 +57,18 @@ impl Authority {
             }),
         }
     }
+    /// The engine thread also takes this lock, for a moment. Only a lock that this thread itself
+    /// holds is never given up while it waits here.
     #[cfg(test)]
     pub(in crate::host::sync) fn check_callback(&self) {
-        assert!(
-            self.state.try_lock().is_ok(),
-            "transport called under the rights lock"
-        );
+        let begun = std::time::Instant::now();
+        while self.state.try_lock().is_err() {
+            assert!(
+                begun.elapsed() < std::time::Duration::from_secs(10),
+                "transport called under the rights lock"
+            );
+            std::thread::yield_now();
+        }
     }
     pub(in crate::host) fn changed(&self) {
         self.dirty.store(true, Ordering::Release)

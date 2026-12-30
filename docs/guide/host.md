@@ -25,7 +25,7 @@ Both take `--runtime-dir <dir>`, a private directory for the socket and the logs
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `StoreLocked` | Another process has the store: a host with another device directory, `deve recover` or an offline check | Use that device directory, or wait until the process is done |
+| `StoreLocked` | Another process has the store: a host with another device directory, `deve recover` or an offline check, export or backup | Use that device directory, or wait until the process is done |
 | `DeviceLocked` | A host for this device runs and does not answer in this runtime directory | Name the runtime directory it was started with, or stop it |
 | `DeviceBusy` | All places for open stores or for clients are taken | Close a client or detach a folder, then try again |
 | `FolderStopping` | The store was closed, and a folder attached to it still waits for its file system | Look at the disk or the network share that the folder is on |
@@ -184,7 +184,7 @@ It exits 0 after a rebuild and 1 with a code otherwise, `StoreLocked` while a ho
 
 ## Backing up
 
-Stop the host and copy the whole store directory into an empty folder. Include `ledger.sums` if present. Run no `deve` command on the store until the copy is done. A copy taken while the store is open is not consistent.
+Stop the host and use [`deve backup`](cli.md#export-backup-and-restore) for a checked ledger copy. To preserve a damaged store as found, copy the whole store directory into an empty folder. Include `ledger.sums` if present. Run no `deve` command on the store until the copy is done. Copying live files under a running host can mix commits.
 
 ## Restoring a backup
 

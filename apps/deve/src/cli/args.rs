@@ -49,6 +49,14 @@ pub enum Command {
         /// Its repository.
         repo: RepoId,
     },
+    /// Write signed history as JSON Lines.
+    Export { store: PathBuf, repo: RepoId },
+    /// Publish a verified copy of the ledger.
+    Backup {
+        store: PathBuf,
+        repo: RepoId,
+        to: PathBuf,
+    },
     /// Rebuild a store's derived tables.
     Recover {
         /// The store.
@@ -254,6 +262,15 @@ fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Fai
         ("check", args) => Command::Check {
             store: required(args, "store"),
             repo: repo(args),
+        },
+        ("export", args) => Command::Export {
+            store: required(args, "store"),
+            repo: repo(args),
+        },
+        ("backup", args) => Command::Backup {
+            store: required(args, "store"),
+            repo: repo(args),
+            to: required(args, "to"),
         },
         ("recover", args) => Command::Recover {
             store: required(args, "store"),
@@ -765,6 +782,19 @@ fn tree() -> Clap {
                 .about("Check a stopped store on a private copy. Allow space for one more ledger")
                 .arg(store())
                 .arg(pin().required(true)),
+        )
+        .subcommand(
+            Clap::new("export")
+                .about("Write a stopped store's signed history as JSON Lines to standard output")
+                .arg(store())
+                .arg(pin().required(true)),
+        )
+        .subcommand(
+            Clap::new("backup")
+                .about("Back up a stopped store's ledger to a new directory")
+                .arg(store())
+                .arg(pin().required(true))
+                .arg(directory("to").required(true)),
         )
         .subcommand(
             Clap::new("recover")

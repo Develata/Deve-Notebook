@@ -11,22 +11,35 @@
 |---|---|---|---|
 | `list` | `path` or `id` (default `/`), `cursor?` | `tree.resolve`, `tree.list` | `{name, kind, id}` per child, `version`, `cursor?` |
 | `read` | `path` or `id`, `version?`, `line?`, `cursor?`, `limit?` | `tree.resolve`, `view.get` | `id`, `version`, a page of text, `cursor?` |
-| `edit` | `path` or `id`, `version`, `edits: [{old, new}]` | `doc.edit`, splices | outcome |
+| `find` | `path` or `id`, `text`, `line?`, `limit?` | `tree.resolve`, `view.get` | `id`, `version`, `stage`, `places` |
+| `edit` | `path` or `id`, `version`, `edits: [{old, new, line?}]` | `doc.edit`, splices | outcome |
 | `write` | `path` or `id`, `version`, `text` | `doc.edit`, whole | outcome |
 | `create` | `path`, or `parent` ID and `name`; `kind: document \| directory`; `version` | `doc.create`, `dir.create` | outcome, new `id` |
 | `move` | `path` or `id`, `version`, one of `to_path`, `to_id`, `name` | `tree.move`, `tree.rename` | outcome |
 | `delete` | `path` or `id`, `version` | `tree.delete` (to the trash) | outcome |
 | `undo` | `intent`, `version` | `undo.intent`, own author only | outcome |
 
-Not in this version: search, history, restore, redo, anchors, proposals and their review.
+Repository-wide search, history, restore, redo, anchors, proposals and their review remain outside this interface.
 
-**The adapter holds no rule** (invariant 8). **The tools are mapped by hand** (D43 left generation to this phase): eight mappings are less code than a generator. Dispatch is exhaustive, and a parity test holds each tool's fields to its command's.
+The adapter maps nine tools by hand (invariant 8, D43). Dispatch is exhaustive, and a parity test holds each tool's fields to its command's. The pure search lives in `deve_model::places`.
 
-- **Which `version`.** `edit` and `write` take one from `read`, or from a `create`, `edit` or `write` of that document. `create`, `move` and `delete` take one that holds the node, `undo` one that holds the write.
+- **Which `version`.** `edit` and `write` take one from `read`, `find`, or from a `create`, `edit` or `write` of that document. `create`, `move` and `delete` take one that holds the node, `undo` one that holds the write.
 - **Paths** follow S2 §7's `--path` form. With a `version` they are resolved there. `read` at the newest version does P7's recheck (resolve, take the document's version, resolve again, start over if the tree moved). On `AmbiguousPath` the agent picks an ID.
 - **`version`** is a Frontier in the CLI's form `heads:ID,…`. One of more than 64 heads is held in the server as `held:HEX32`, the first 16 bytes of the SHA-256 of its sorted heads, so a name never means another version. After a restart of `deve mcp` it is `FrontierRefExpired`, and a write made with it whose answer was lost can be checked only by `read`.
-- **`edit`** finds each `old` in the whole text at `version`, with nothing normalized (CRLF and BOM stay). It occurs exactly once, counting overlapping places (`aa` is twice in `aaa`). `old` and `edits` are not empty; an empty document takes `write`. Edits may touch, not overlap, and become ascending splices with scalar offsets: decoding input, not a rule. Codes: `OldTextNotFound`, `OldTextNotUnique`, `EditsOverlap`.
+- **`edit`** finds each nonempty `old` literally in the whole text at `version` (CRLF and BOM stay). Count overlaps (`aa` is twice in `aaa`). No match gives `OldTextNotFound`. A single match needs no hint. With several, exactly one must **start** on the supplied `line`, even for multiline text. A missing line or zero or several starts on it gives `OldTextNotUnique`. Each line number must be positive. Edits may touch but overlap gives `EditsOverlap`. The nonempty list becomes ascending scalar splices. The line never enters a request. An empty document takes `write`.
 - **No tool sets `merge`.**
+
+### Places in one text
+
+`find` uses the same tip recheck as `read`. A place has just a row and column, both from 1. LF starts another row. Each Unicode scalar, including CR, advances one column within a row. Each result gives `row`, `column`, exclusive `end_row` and `end_column`, and `text` from the starting line (up to 200 scalars around the start, excluding LF). Only the whole answer carries the version.
+
+Search up to 16 MiB of UTF-8 (`CapacityExceeded` above it) for 1–256 query scalars. Return at most `limit` hits (1–64, default 16). A line hint must be positive. Invalid bounds give `InvalidParams`. Use the first nonempty stage, allowing overlaps.
+
+1. `exact` compares verbatim.
+2. `folded` maps each scalar to lowercase then uppercase and each run of Unicode whitespace to one space. Match whole expansions only. Positions still cover the original characters.
+3. `near` allows at most ⌊m/4⌋ insertions, deletions or substitutions of original scalars for m query scalars. Take the least cost at each start. Break ties there by length closest to m, then shorter. Rank by cost, then absolute distance from `line` if supplied, then document order. The latter two rules apply at all stages.
+
+On a miss return `stage: "none"` and `places: []`. The first two scans use KMP. The last uses [Myers (1999)](https://doi.org/10.1145/316542.316550) backwards over n scalars, O(n ⌈m/64⌉) word operations after mask construction. Only the bounded best starts need a forward scan of at most m + ⌊m/4⌋ scalars each. No index or alignment matrix is kept.
 
 ### What the agent gets back
 
@@ -113,7 +126,7 @@ So nobody could accept a proposal. **The review before landing that ADR 0018 ask
 
 ## Acceptance rows
 
-The work item is `MCP`; its rows enter `flows.toml` and `row-ids.txt` once `docs/work/4.md` defines it. All have surface `mcp`, lane `linux+macos`, state `planned`, a real `deve mcp` child process, and their sentence here as `quote`.
+The `MCP` rows in `flows.toml` and `row-ids.txt` are required on the `mcp` surface in the `linux+macos` lane. Each uses a real `deve mcp` child process and its sentence here as `quote`.
 
 | ID | Outcome |
 |---|---|
@@ -123,7 +136,9 @@ The work item is `MCP`; its rows enter `flows.toml` and `row-ids.txt` once `docs
 | `mcp_agent_author` | A granted agent writes as its agent; the host's key, a key the host does not hold and an actor that any grant names as a person get no author; a revocation or a person grant that lands before a queued write refuses it; a rotated key writes under the same actor; alias commands are refused; the person's CLI keeps its author. |
 | `mcp_wide_version` | A note with 65 heads is read and written through `held:`, and after a restart of `deve mcp` the name is FrontierRefExpired. |
 | `mcp_codes_match_cli` | BaseConflict, UnknownBase, TooManyChanges, NameExists and SigningRefused carry the same code through MCP as through the CLI. |
-| `mcp_both_lifecycles` | A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages. |
+| `mcp_both_lifecycles` | A client that opens with initialize and one that opens with server/discover both list and call the nine tools, and standard output holds only MCP messages. |
+| `mcp_find` | An agent finds a passage by path or ID at the current version and sees the matching stage, original coordinates and a bounded excerpt. |
+| `mcp_edit_line` | An agent selects repeated old text by its starting line, gets a refusal if still ambiguous and reads back only the selected changes after reconnecting. |
 | `mcp_read_pages` | A 3 MiB note read page by page equals the note at that version while a person goes on editing it. |
 
 Negative controls: random request IDs (the second row fails), `n` never advanced (the third), the kind read from one grant only (the fourth).

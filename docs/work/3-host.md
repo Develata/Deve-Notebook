@@ -14,7 +14,7 @@ One **folder thread** beside the engine thread of an active repository. Each ins
 | Watcher (of `notify`) | Tells the folder thread which paths to look at | Anything else |
 
 - **A job names what it was decided on,** and the engine refuses it if that has changed. Then the folder thread looks again. So nothing needs a lock across the two threads. For an intake that is the record and the heads of `MAIN`. For the transactions of a publish it is the record and the open publish, not the heads: an edit confirmed meanwhile does not undo a swap that has happened.
-- **Longest job:** the intake of one save, at most [100,000 ops](3-intake.md#a-text-that-cannot-be-entered) in one transaction. The comparison of texts runs on the folder thread before it. The check for overlaps, which needs the ledger, is part of the job. How long that takes is [not known yet](3.md#what-a-large-save-costs-is-not-known-yet).
+- **Longest job:** the intake of one save, at most [100,000 ops](3-intake.md#a-text-that-cannot-be-entered) in one transaction. The folder thread compares versions and checks for overlaps through a Reader. The [engine turn](3.md#what-a-large-save-costs) rechecks the base, builds, signs and admits the edit, commits it and updates watched views. M7 measures waits at the host.
 - **The engine tells the folder thread** after a commit which documents it touched. The message may be lost, since what is pending is derived. The queue between them is bounded, and when it is full it becomes "look at all".
 - **One text comparison at a time.** This bounds the memory below.
 

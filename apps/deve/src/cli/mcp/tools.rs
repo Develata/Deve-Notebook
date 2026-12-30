@@ -3,7 +3,7 @@ use serde::{Deserialize, Deserializer};
 
 // Omission is allowed. An explicit null must never turn an ID into a path
 // lookup or a pinned read into a read at tip.
-fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+pub(super) fn present<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     d: D,
 ) -> std::result::Result<Option<T>, D::Error> {
     T::deserialize(d).map(Some)
@@ -24,6 +24,20 @@ pub(super) struct Query {
     pub line: Option<usize>,
     #[serde(default, deserialize_with = "present")]
     pub version: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Find {
+    #[serde(default, deserialize_with = "present")]
+    pub path: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub id: Option<String>,
+    pub text: String,
+    #[serde(default, deserialize_with = "present")]
+    pub line: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    pub limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -98,6 +112,7 @@ pub(super) enum Tool {
     Change(Change),
     List(Query),
     Read(Query),
+    Find(Find),
 }
 
 pub(super) fn parse(name: &str, args: &str) -> Option<serde_json::Result<Tool>> {
@@ -107,6 +122,7 @@ pub(super) fn parse(name: &str, args: &str) -> Option<serde_json::Result<Tool>> 
     Some(match name {
         "list" => serde_json::from_str(args).map(Tool::List),
         "read" => serde_json::from_str(args).map(Tool::Read),
+        "find" => serde_json::from_str(args).map(Tool::Find),
         "edit" | "write" | "create" | "move" | "delete" | "undo" => {
             // An externally tagged enum rejects unknown and duplicate fields.
             serde_json::from_str(&format!("{{\"{name}\":{args}}}")).map(Tool::Change)
@@ -123,9 +139,17 @@ pub(super) fn list() -> Value {
     read["limit"] =
         json!({"type":"integer","minimum":1,"maximum":64,"default":16,"description":"KiB"});
     read["line"] = json!({"type":"integer","minimum":1});
+    let find = json!({
+        "path":string, "id":string, "line":read["line"],
+        "text":{"type":"string","minLength":1,"maxLength":deve_model::places::MAX_QUERY},
+        "limit":{"type":"integer","minimum":1,"maximum":deve_model::places::MAX_RESULTS,"default":16}
+    });
     let base = json!({"path":string,"id":string,"version":string});
     let mut edit = base.clone();
-    edit["edits"] = json!({"type":"array","minItems":1,"items":{"type":"object","properties":{"old":{"type":"string","minLength":1},"new":string},"required":["old","new"],"additionalProperties":false}});
+    edit["edits"] = json!({"type":"array","minItems":1,"items":{
+        "type":"object","properties":{"old":{"type":"string","minLength":1},"new":string,"line":read["line"]},
+        "required":["old","new"],"additionalProperties":false
+    }});
     let mut write = base.clone();
     write["text"] = string.clone();
     let mut moving = base.clone();
@@ -136,7 +160,8 @@ pub(super) fn list() -> Value {
     json!({"tools":[
         schema("list","List children by path or id (default /). Repeat the query with cursor for more.",target,&[]),
         schema("read","Read by path or id at version or latest. Repeat with cursor for more.",read,&[]),
-        schema("edit","Replace unique old strings in a document by path or id. Edits may touch but cannot overlap.",edit,&["version","edits"]),
+        schema("find","Find text by path or id, preferring starts near line. Returns one-based scalar positions at the current version. Read exact text before editing.",find,&["text"]),
+        schema("edit","Replace exact old strings by path or id. Use line to disambiguate repeated starts. Edits may touch but cannot overlap.",edit,&["version","edits"]),
         schema("write","Replace the whole document by path or id. Never split a write.",write,&["version","text"]),
         schema("create","Create at path, or under parent ID with name.",create,&["version","kind"]),
         schema("move","Move path or id into to_path or to_id, or rename with name. Choose one.",moving,&["version"]),
@@ -166,6 +191,12 @@ mod tests {
                 r#"{"version":"heads:","path":"/doc","merge":true,"text":"x"}"#,
             ),
             ("read", r#"{"path":"/doc","version":null}"#),
+            ("find", r#"{"path":"/doc","text":"a","id":null}"#),
+            ("find", r#"{"path":"/doc","text":"a","version":"heads:"}"#),
+            (
+                "edit",
+                r#"{"path":"/doc","version":"heads:","edits":[{"old":"a","new":"b","line":null}]}"#,
+            ),
         ] {
             assert!(parse(name, args).unwrap().is_err(), "{name}");
         }

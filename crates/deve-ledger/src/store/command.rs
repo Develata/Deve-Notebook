@@ -14,7 +14,9 @@ use super::lifecycle::Versions;
 use super::probes::{GrantCache, decode_kept, dependencies};
 use super::settlement::{request_lookup, settlement_answer};
 use super::{Clock, Result, Settlement, Store, StoreError, WriteOutcome, immediate, requests};
-use crate::{Hold, MAX_BODY_LEN, Response, State, encode, encode_frame, op_id, parse_frame};
+use crate::encode::encode_reusing;
+use crate::frame::frame_reusing;
+use crate::{Hold, MAX_BODY_LEN, Response, State, op_id, parse_frame};
 use deve_model::{BranchId, Op, OpId, RepoId, code::Code};
 use std::collections::HashSet;
 
@@ -501,8 +503,9 @@ impl Trial {
             return Err(StoreError::StoreCorrupt("command plan frame count"));
         }
         let mut frame_bytes = 0;
-        let mut earlier = HashSet::new();
+        let mut earlier = HashSet::with_capacity(count);
         let mut occurrences = Vec::with_capacity(count);
+        let mut body = Vec::new();
         for index in 0..count {
             let op = plan.body(index)?;
             for dep in dependencies(&op) {
@@ -510,7 +513,7 @@ impl Trial {
                     return Err(StoreError::StoreCorrupt("command plan dependency"));
                 }
             }
-            let body = encode(&op);
+            body = encode_reusing(&op, body);
             if body.len() > MAX_BODY_LEN {
                 return Err(StoreError::StoreCorrupt("command plan body length"));
             }
@@ -535,8 +538,12 @@ impl Trial {
         plan: &mut impl FramePlan,
         clock: Clock<'_>,
     ) -> Result<Option<DeviceSignError>> {
+        // Retain space for one body and frame across the pass. Regenerate
+        // and check each body against preflight before asking for a signature.
+        let mut body = Vec::new();
+        let mut wire = Vec::new();
         for (index, (id, tag)) in self.occurrences.iter_mut().enumerate() {
-            let body = encode(&plan.body(index)?);
+            body = encode_reusing(&plan.body(index)?, body);
             if op_id(&body) != *id {
                 return Err(StoreError::StoreCorrupt("command plan changed body"));
             }
@@ -551,7 +558,7 @@ impl Trial {
             super::crash::count_hook(|c| c.signatures += 1);
             #[cfg(feature = "testkit")]
             drop(sign);
-            let wire = encode_frame(&body, &signature);
+            wire = frame_reusing(&body, &signature, wire);
             let parsed =
                 parse_frame(&wire).map_err(|_| StoreError::StoreCorrupt("command frame"))?;
             let (_, response) =

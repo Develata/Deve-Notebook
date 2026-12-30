@@ -182,6 +182,79 @@ fn same_durability_for_record_and_operation() {
 }
 
 #[test]
+fn ordered_edits_match_the_reference_and_every_table_of_immediate_delivery() {
+    let w = World::build();
+    // Exercise the sorted writer with an edit small enough for the oracle.
+    let (db, mut folder) = Database::with(Options {
+        cache_bytes: 128 << 10,
+        ..Default::default()
+    });
+    let (_other, mut direct) = Database::create();
+    let mut reference = Ledger::new(repo("R1"), &harness::descriptor(), &[1]).unwrap();
+    let mut edits = Vec::new();
+    let mut parent = w.id("t0");
+    for i in 0..208 {
+        let change = if i % 2 == 0 {
+            insert(0, "字")
+        } else {
+            Payload::Delete { pos: 0, len: 1 }
+        };
+        let op = text_op(&w, "c0", change, &[parent], &[], 4242);
+        parent = op.id;
+        edits.push(op);
+    }
+    // Wake both a different intent and a row in the same sorted run.
+    // The latter replaces a pending record. Repeat one admitted frame too.
+    let wake = text_op(&w, "c0", insert(0, "W"), &[edits[63].id], &[], 4243);
+    let same = text_op(&w, "c0", insert(0, "S"), &[edits[95].id], &[], 4242);
+    for op in [w.get("g1"), w.get("c0"), w.get("t0"), &wake, &same] {
+        let wire = frame(op);
+        let expected = reference.deliver(&wire);
+        assert_eq!(folder.deliver(&wire, CLOCK).unwrap(), expected);
+        assert_eq!(direct.deliver(&wire, CLOCK).unwrap(), expected);
+    }
+    let mut frames: Vec<_> = edits.iter().collect();
+    frames.insert(128, &edits[3]);
+    rows(&mut folder, 0).unwrap();
+    let count = Cell::new(0);
+    let before = tables(&folder);
+    let mut refused = plan(&frames, &count);
+    refused.fail = Some((110, DeviceSignError::SignRefused));
+    assert!(matches!(
+        job(&mut folder, refused, 1, u64::MAX).unwrap(),
+        Outcome::SignerFailed(_)
+    ));
+    assert_eq!(tables(&folder), before);
+    assert_eq!(local(&folder), Some(header(0)));
+    // Both parts exceed the 64-row trigger. The second adds 80 rows to
+    // a larger table, exercising the sorted point writes between old IDs.
+    let (first, rest) = frames.split_at(129);
+    for (part, frames) in [(1, first), (2, rest)] {
+        let wires: Vec<_> = frames.iter().map(|op| frame(op)).collect();
+        let expected: Vec<_> = wires.iter().map(|wire| reference.deliver(wire)).collect();
+        let batch: Vec<_> = wires.iter().map(Vec::as_slice).collect();
+        assert_eq!(direct.deliver_batch(&batch, CLOCK).unwrap(), expected);
+        let Outcome::Done((), Some(info)) =
+            job(&mut folder, plan(frames, &count), part, u64::MAX).unwrap()
+        else {
+            panic!("missing edit")
+        };
+        if part == 1 {
+            assert_eq!(info.admissions.len(), 130);
+            assert_eq!(info.admissions[64].id, wake.id);
+            assert_eq!(info.admissions[97].id, same.id);
+        } else {
+            assert_eq!(info.admissions.len(), rest.len());
+        }
+    }
+    let folder = db.restart(folder);
+    assert_eq!(folder.snapshot().unwrap(), reference.snapshot());
+    for ((name, got), (_, want)) in tables(&folder).into_iter().zip(tables(&direct)) {
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[test]
 fn reference_ledger_and_local_state_move_together() {
     let w = World::build();
     let (db, mut store) = Database::create();

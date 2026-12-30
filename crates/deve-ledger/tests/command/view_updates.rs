@@ -198,6 +198,9 @@ fn command_view_counts_stop_before_a_failed_conversion_and_exclude_the_sink() {
                 "{result:?}"
             );
             assert_eq!(hooks.stored_row_predicate, 1);
+            // The two log rows share D1. Inspect's independent checked
+            // read of the first row must still validate its own signer.
+            assert_eq!(hooks.key_checks, 2);
         } else {
             let (result, hooks) =
                 with_hook_counts(|| reader.update_tree_reporting(&mut tree, &info));

@@ -157,14 +157,7 @@ fn kind(kind: TargetKind) -> &'static str {
     }
 }
 
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write;
-    let mut text = String::with_capacity(2 * bytes.len());
-    for byte in bytes {
-        write!(text, "{byte:02x}").expect("a string takes everything");
-    }
-    text
-}
+pub(super) use crate::hex;
 
 /// What an entry is about, for programs. One without a readable head is damaged.
 pub fn about(id: EntryId, head: Option<&Head>) -> Object {

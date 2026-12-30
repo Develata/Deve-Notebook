@@ -1,5 +1,6 @@
 //! Publication, locking and opening checks (S1 §1).
 
+mod backup;
 #[cfg(unix)]
 pub(super) mod check;
 
@@ -184,6 +185,7 @@ fn open_locked(
         versions,
         limits: options.limits,
         budget: options.delivery,
+        cache_bytes: options.cache_bytes,
         retained_delivery_bytes,
         pool,
         rights: None,

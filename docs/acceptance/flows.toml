@@ -8469,11 +8469,11 @@ tests = [
 
 [[flows]]
 id = "mcp_both_lifecycles"
-outcome = "A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages."
+outcome = "A client that opens with initialize and one that opens with server/discover both list and call the nine tools, and standard output holds only MCP messages."
 surface = "mcp"
 due = "MCP"
 spec = "docs/work/4-mcp.md#Acceptance rows"
-quote = "A client that opens with initialize and one that opens with server/discover both list and call the eight tools, and standard output holds only MCP messages."
+quote = "A client that opens with initialize and one that opens with server/discover both list and call the nine tools, and standard output holds only MCP messages."
 covers = ["tools/list"]
 state = "required"
 lane = "linux+macos"
@@ -8481,6 +8481,33 @@ tests = [
   { binary = "deve::mcp", test = "sdk_speaks_both_eras" },
   { binary = "deve::mcp", test = "mcp_all_writes_replay_at_the_original_cut" },
   { binary = "deve::mcp", test = "recovery::the_process_ends_when_its_reader_is_gone" },
+]
+
+[[flows]]
+id = "mcp_find"
+outcome = "An agent finds a passage by path or ID at the current version and sees the matching stage, original coordinates and a bounded excerpt."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "An agent finds a passage by path or ID at the current version and sees the matching stage, original coordinates and a bounded excerpt."
+covers = ["find", "view.get"]
+state = "required"
+lane = "linux+macos"
+tests = [{ binary = "deve::mcp", test = "find_in_the_current_text" }]
+
+[[flows]]
+id = "mcp_edit_line"
+outcome = "An agent selects repeated old text by its starting line, gets a refusal if still ambiguous and reads back only the selected changes after reconnecting."
+surface = "mcp"
+due = "MCP"
+spec = "docs/work/4-mcp.md#Acceptance rows"
+quote = "An agent selects repeated old text by its starting line, gets a refusal if still ambiguous and reads back only the selected changes after reconnecting."
+covers = ["edit", "doc.edit"]
+state = "required"
+lane = "linux+macos"
+tests = [
+  { binary = "deve::mcp", test = "edit_selects_one_start_on_a_line" },
+  { binary = "deve::mcp", test = "parity::tool_fields_reach_the_catalog" },
 ]
 
 [[flows]]
@@ -10116,6 +10143,56 @@ covers = ["A4"]
 state = "planned"
 mode = "automated"
 lane = "linux+macos"
+
+[[flows]]
+id = "cli_export_ledger"
+outcome = "The offline CLI exports a grant, moves, edits, an undo and a waiting frame as independently readable JSON Lines with exact signed bytes. A live read distinguishes a rebuilt prefix and excludes a concurrent commit."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Offline copies for 5-7"
+quote = "`deve export` streams every kept original and its state from one read transaction."
+covers = ["G4", "STORE-014", "cli_export_inspect.c", "D154"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_snapshot", test = "export_keeps_every_field_and_the_original_order" },
+    { binary = "deve::cli_snapshot", test = "a_rebuilt_prefix_and_live_suffix_share_one_cut" },
+]
+control = { spec = "docs/work/5.md#Offline copies for 5-7", quote = "shorten the signature, repeat a suffix boundary" }
+
+[[flows]]
+id = "cli_backup_ledger"
+outcome = "A reopened backup retains text, receipts, originals and local non-UTF-8 copies at one cut. A missing receipt prevents publication even with an unchanged delivery tip. A running host and an export or backup of its store exclude each other."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Offline copies for 5-7"
+quote = "`deve backup --to DIR` copies all primary, optional local and derived tables into a private sibling."
+covers = ["backup", "D119", "D138"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_snapshot", test = "backup_reopens_with_text_receipt_and_pending_original" },
+    { binary = "deve::cli_snapshot", test = "a_rebuilt_prefix_and_live_suffix_share_one_cut" },
+    { binary = "deve::cli_snapshot", test = "losing_a_receipt_at_the_same_position_prevents_publication" },
+    { binary = "deve::cli_snapshot", test = "a_running_host_and_an_offline_copy_exclude_each_other" },
+]
+control = { spec = "docs/work/5.md#Offline copies for 5-7", quote = "omit a primary row, trust the tip alone" }
+
+[[flows]]
+id = "cli_backup_interrupted"
+outcome = "An interrupted backup has no final name. Retrying succeeds and a competing empty directory is preserved."
+surface = "cli"
+due = "5-7"
+spec = "docs/work/5.md#Offline copies for 5-7"
+quote = "Only the verified copy can take the absent final name."
+covers = ["backup", "publication"]
+state = "required"
+lane = "linux+macos"
+tests = [
+    { binary = "deve::cli_snapshot", test = "an_interrupted_backup_has_no_final_name" },
+    { binary = "deve::cli_snapshot", test = "a_racing_empty_directory_is_not_replaced" },
+]
+control = { spec = "docs/work/5.md#Offline copies for 5-7", quote = "allow replacement or name the copy before verification" }
 
 [[flows]]
 id = "serve_backup"
