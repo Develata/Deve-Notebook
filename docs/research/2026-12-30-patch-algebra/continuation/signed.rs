@@ -2,16 +2,16 @@
 use crate::fixture::*;
 use deve_core::{At, Engine, Scope, SnapshotPage};
 use deve_model::{
-    DocId, Frontier, IntentId, IntentKey, NodeId, NodeKind, NodeRef, Op, OpId, Payload, Target,
-    TreeMove, request::Command,
+    DocId, Frontier, IntentId, NodeId, NodeKind, NodeRef, Op, OpId, Payload, TreeMove,
+    request::Command,
 };
 use std::num::NonZeroUsize;
 
-fn read(e: &Engine, id: OpId) -> Op {
+pub(super) fn read(e: &Engine, id: OpId) -> Op {
     e.test_reader().at_cut(|c| c.op(id)).unwrap().unwrap()
 }
 
-fn page(e: &mut Engine, d: DocId, at: At, expected: &str, source: OpId) {
+pub(super) fn page(e: &mut Engine, d: DocId, at: At, expected: &str, source: OpId) {
     let result = e
         .view_get(MAIN, &at, Scope::Document(d), None, NonZeroUsize::MAX)
         .unwrap();
@@ -26,6 +26,7 @@ fn page(e: &mut Engine, d: DocId, at: At, expected: &str, source: OpId) {
 
 #[test]
 fn a_common_narrow_undo_separates_two_full_tip_histories() {
+    use deve_model::IntentKey;
     let mut common = None;
     for (pos, survivor) in [(0, "乙"), (1, "仍")] {
         for early in [false, true] {
@@ -83,7 +84,7 @@ fn a_common_narrow_undo_separates_two_full_tip_histories() {
     }
 }
 
-fn parents(e: &mut Engine, at: At, a: NodeId, b: NodeId, flip: bool) {
+pub(super) fn parents(e: &mut Engine, at: At, a: NodeId, b: NodeId, flip: bool) {
     let tree = e
         .view_get(MAIN, &at, Scope::Tree, None, NonZeroUsize::MAX)
         .unwrap();
@@ -100,9 +101,7 @@ fn parents(e: &mut Engine, at: At, a: NodeId, b: NodeId, flip: bool) {
     assert_eq!((parent(a), parent(b)), want);
 }
 
-#[test]
-fn two_documents_and_a_previously_skipped_move_need_one_cut() {
-    let name = "two-documents";
+pub(super) fn pair(name: &str) -> (Engine, [NodeId; 4], [OpId; 3]) {
     let mut e = open(name, true);
     let (d, p) = create(&mut e, 101);
     let second = Command::DocCreate {
@@ -142,7 +141,14 @@ fn two_documents_and_a_previously_skipped_move_need_one_cut() {
     let last = id(&second);
     receive(&mut e, &[left, right, first, second], 4, false);
     parents(&mut e, At::Tip, a, b, false);
+    (e, [d, other, a, b], [p, q, last])
+}
 
+#[test]
+fn two_documents_and_a_previously_skipped_move_need_one_cut() {
+    use deve_model::Target;
+    let name = "two-documents";
+    let (mut e, [d, other, a, b], [p, q, last]) = pair(name);
     let u = submit(&mut e, 5, undo(base(114, [p, q, last]), 101));
     assert_eq!(u.op_count, 3);
     let slot = |target| {

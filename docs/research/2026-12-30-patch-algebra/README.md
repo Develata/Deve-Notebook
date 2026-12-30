@@ -30,6 +30,8 @@ Claude 和 Antigravity 的两次独立审读覆盖 P1–P3、G1–G2、A1–A3�
 
 **旧版本的撤销迟到时。** [窄基线](continuation/README.md)说明同键删除应保留哪些极大元。[新增定向撤销](continuation/refine.md)给出旧表是否够用和必需的补查。[目录重放](continuation/tree.md)检验两篇文档与目录的共同历史。[极小支持](continuation/support.md)区分每组两项与三项的情况，附[复算和未验证项](continuation/checks.md)。
 
+**怎样证明几项撤销属于同一步。** [13 条命令轨迹](delivery/README.md)生成相同的签名原件和最终书签，给出可恢复的最少边界信息。[跨设备补证](delivery/evidence.md)验证怎样唤醒另一台设备上等待中的原件。[批准依赖](delivery/choice.md)给出两层与三层的复杂度分界。[复算记录](delivery/checks.md)包括真实账本的 277 次进程中断。
+
 ## 十分钟读法
 
 想象把 `定理成立` 改成 `定理仍成立`。有三种很像的“逆”。

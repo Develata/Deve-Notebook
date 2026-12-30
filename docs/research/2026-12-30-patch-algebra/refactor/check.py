@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 
 
-def run(work, release=False):
+def build(work, release, probe, *, test):
     env = dict(os.environ, CARGO_BUILD_JOBS="4", CARGO_INCREMENTAL="0", TMPDIR=str(work))
     build = ["cargo", "build", "--locked", "--offline", "-p", "deve-core", "--features",
              "testkit", "--message-format=json", "--target-dir", str(work)]
@@ -30,8 +30,9 @@ def run(work, release=False):
             assert name not in crates
             crates[name] = lib
     assert len(crates) == 3
-    probe = HERE / "probe.rs"
-    flags = ["--edition=2024", "--test", "-Dwarnings", "-L", f"dependency={work}/{profile}/deps"]
+    flags = ["--edition=2024", "-Dwarnings", "-L", f"dependency={work}/{profile}/deps"]
+    if test:
+        flags.append("--test")
     if release:
         # The workspace produces ThinLTO inputs. Let the pinned Rust compiler
         # consume their bitcode before invoking the platform linker.
@@ -43,12 +44,21 @@ def run(work, release=False):
                  [driver, *flags, "--emit=metadata", "-o", "probe.rmeta", probe],
                  ["rustc", *flags, "-o", "probe", probe]]:
         subprocess.run(args, cwd=work, env=env, check=True)
+    return env
+
+
+def seed(sandbox):
     b5 = json.loads((ROOT / "docs/research/2026-11-24-b5-vectors/vectors.json").read_text())
     p5 = json.loads((ROOT / "docs/research/2026-12-15-p5-vectors/vectors.json").read_text())
+    for name, row in [("g1", b5["ops"]["g1"]), ("gH", p5["p5_fixture_ops"]["gH"])]:
+        for key in ("body", "op_id"):
+            (Path(sandbox) / f"{name}.{key}").write_bytes(bytes.fromhex(row[key]))
+
+
+def run(work, release=False):
+    env = build(work, release, HERE / "probe.rs", test=True)
     with tempfile.TemporaryDirectory(dir=work) as sandbox:
-        for name, row in [("g1", b5["ops"]["g1"]), ("gH", p5["p5_fixture_ops"]["gH"])]:
-            for key in ("body", "op_id"):
-                (Path(sandbox) / f"{name}.{key}").write_bytes(bytes.fromhex(row[key]))
+        seed(sandbox)
         tests = [work / "probe", "--test-threads=1", "--nocapture"]
         if release:
             tests.append("--include-ignored")

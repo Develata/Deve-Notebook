@@ -20,7 +20,7 @@ impl Spill for NoSpill {
     }
 }
 
-fn plan(a: &Engine, b: &Engine, slots: usize) -> Offers {
+pub(super) fn plan(a: &Engine, b: &Engine, slots: usize) -> Offers {
     let freeze = |e: &Engine| {
         let pool = MemoryShare::new(4 << 20).follower(0, NoSpill);
         Arc::new(Frozen::capture(&e.test_reader(), &pool).unwrap())
@@ -42,7 +42,7 @@ fn plan(a: &Engine, b: &Engine, slots: usize) -> Offers {
     panic!("no boundary")
 }
 
-fn page(p: &mut Offers, b: &Engine, count: usize) -> Vec<Vec<u8>> {
+pub(super) fn page(p: &mut Offers, b: &Engine, count: usize) -> Vec<Vec<u8>> {
     // Exact pages can offer known originals. Only the selected slots travel.
     for _ in 0..32 {
         let message = p.page().unwrap();
