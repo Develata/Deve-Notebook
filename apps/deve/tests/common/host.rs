@@ -77,6 +77,30 @@ pub fn run_within(limit: Duration, test: impl Future<Output = ()>) {
     );
 }
 
+// The writer runs on an OS thread. Keep paused time from skipping to the
+// next deadline merely because the I/O thread is waiting for it.
+pub fn pause(env: &mut Env) -> tokio::runtime::Handle {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.spawn(async {
+        loop {
+            tokio::task::yield_now().await;
+        }
+    });
+    std::mem::replace(&mut env.runtime, runtime).shutdown_background();
+    env.runtime.handle().clone()
+}
+
+pub async fn advance(handle: &tokio::runtime::Handle, ms: u64) {
+    handle
+        .spawn(tokio::time::advance(Duration::from_millis(ms)))
+        .await
+        .unwrap();
+}
+
 impl Fixture {
     /// Snapshot only a closed ledger. Restore both files in place to keep
     /// the same store identity in rollback and cursor tests.
@@ -199,29 +223,39 @@ impl Fixture {
         let (stop, rx) = oneshot::channel();
         env.stop = Stop::Channel(rx);
         let (tx, ready) = mpsc::channel();
-        env.hooks = Arc::new(Ready(tx, env.hooks));
+        let (report, failures) = mpsc::channel();
+        env.hooks = Arc::new(Ready(tx, env.hooks, report));
         let limits = config.limits.clone();
-        let worker = thread::spawn(move || {
-            let run = || host::run(config, env);
-            if cold {
-                store::damage::trace(&[], run).0
-            } else {
-                run()
-            }
-        });
+        if cold {
+            env.opening_scope = Some(Box::new(|open| store::damage::trace(&[], open).0));
+        }
+        let worker = thread::spawn(move || host::run(config, env));
         let host = Host {
             fixture: self,
             limits,
             stop: Some(stop),
             worker: Some(worker),
+            failures,
         };
         ready.recv_timeout(wait).expect("host readiness");
         host
     }
 }
 
-struct Ready(mpsc::Sender<()>, Arc<dyn Hooks>);
+struct Ready(
+    mpsc::Sender<()>,
+    Arc<dyn Hooks>,
+    mpsc::Sender<store::StoreError>,
+);
 impl Hooks for Ready {
+    fn instance_failed(&self, error: store::StoreError) {
+        let _ = self.2.send(error);
+    }
+
+    fn folder_start(&self) {
+        self.1.folder_start()
+    }
+
     fn reached(&self, point: Point) {
         if point == Point::Ready {
             let _ = self.0.send(());
@@ -235,21 +269,24 @@ impl Hooks for Ready {
 }
 
 pub struct Host<'a> {
-    fixture: &'a Fixture,
+    pub fixture: &'a Fixture,
     pub limits: HostLimits,
     stop: Option<oneshot::Sender<()>>,
+    failures: mpsc::Receiver<store::StoreError>,
     worker: Option<thread::JoinHandle<Result<(), host::RunError>>>,
 }
 
 impl Host<'_> {
-    /// Waits for a host that stops by itself, and gives what `host::run` did.
-    pub fn exit(mut self) -> Result<(), host::RunError> {
-        let end = std::time::Instant::now() + super::WAIT;
-        while !self.worker.as_ref().expect("a host").is_finished() {
-            assert!(std::time::Instant::now() < end, "the host did not exit");
-            thread::sleep(Duration::from_millis(10));
-        }
-        self.worker.take().unwrap().join().unwrap()
+    /// The writer has closed and reported its first cause. The device is
+    /// still listening and will serve the next hello.
+    pub fn failed_instance(&self) -> store::StoreError {
+        let cause = self
+            .failures
+            .recv_timeout(super::WAIT)
+            .expect("instance failure");
+        assert!(!self.worker.as_ref().unwrap().is_finished());
+        assert!(self.fixture.socket().exists());
+        cause
     }
 }
 
@@ -385,7 +422,7 @@ pub async fn untouched(f: &Fixture, host: Host<'_>, id: RequestId, digest: Diges
     store.close().unwrap();
 }
 
-pub fn hello() -> Call<'static> {
+pub fn hello(repo: deve_model::RepoId, instance: Bytes) -> Call<'static> {
     Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
@@ -393,6 +430,9 @@ pub fn hello() -> Call<'static> {
             version: "1".into(),
         },
         required_capabilities: Default::default(),
+        repo,
+        instance,
+        descriptor: None,
     })
 }
 
@@ -402,11 +442,14 @@ impl Host<'_> {
     }
 
     pub async fn client(&self) -> (Client<UnixStream>, HelloResult) {
-        let f = self.fixture;
+        self.client_for(self.fixture).await
+    }
+
+    pub async fn client_for(&self, f: &Fixture) -> (Client<UnixStream>, HelloResult) {
         let mut c = Client::connect(self.stream().await, &self.limits, f.repo, f.instance())
             .await
             .unwrap();
-        match c.call(&hello()).await.unwrap() {
+        match c.call(&hello(f.repo, f.instance())).await.unwrap() {
             Response::Result(Reply::Hello(h)) => (c, h),
             other => panic!("expected hello, got {other:?}"),
         }
@@ -424,6 +467,8 @@ impl Host<'_> {
 }
 
 pub struct Raw {
+    repo: deve_model::RepoId,
+    instance: Bytes,
     io: UnixStream,
     max: usize,
 }
@@ -442,6 +487,8 @@ pub async fn over(mut io: UnixStream, f: &Fixture, limits: &HostLimits) -> Raw {
             .unwrap(),
     );
     Raw {
+        repo: f.repo,
+        instance: f.instance(),
         io,
         max: limits.wire.message_bytes as usize,
     }
@@ -591,7 +638,8 @@ impl Raw {
     }
 
     pub async fn hello(&mut self) -> HelloResult {
-        self.call("hello", &hello()).await;
+        self.call("hello", &hello(self.repo, self.instance.clone()))
+            .await;
         let text = self.text().await;
         let Reply::Hello(h) = result(&text, "hello", Method::Hello) else {
             unreachable!()

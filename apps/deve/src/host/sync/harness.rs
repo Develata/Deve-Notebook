@@ -1,5 +1,5 @@
 //! Two real writers and a byte gate at each socket. No account state.
-use super::scratch::support;
+pub(in crate::host) use super::scratch::support;
 use crate::{
     device::{DeviceKey, KeyStore},
     host::{
@@ -26,10 +26,10 @@ use tokio::{
     net::UnixStream,
     task::LocalSet,
 };
-fn frame(x: &support::Signed) -> Vec<u8> {
+pub(in crate::host) fn frame(x: &support::Signed) -> Vec<u8> {
     deve_ledger::encode_frame(&x.body, &x.signature)
 }
-fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
+pub(in crate::host) fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
     let mut x = w.get("t0").clone();
     x.op.intent = deve_model::IntentId::from_u64(n);
     x.op.payload = deve_model::Payload::Insert { pos: 0, text };
@@ -40,7 +40,7 @@ fn insertion(w: &support::World, n: u64, text: String) -> support::Signed {
 }
 mod faults;
 mod live;
-mod membership;
+pub(in crate::host) mod membership;
 mod turns;
 #[test]
 fn uncertain_peer_commit_stops_every_lane() {
@@ -60,7 +60,7 @@ fn uncertain_peer_commit_stops_every_lane() {
         (&mut b.worker.stopped).await.unwrap();
         assert!(first.await.unwrap().is_err());
         assert!(second.await.unwrap().is_err());
-        assert_eq!(*b.worker.tip.borrow(), 0);
+        assert_eq!(*b.worker.queue.tip.borrow(), 0);
         for _ in 0..16 {
             let Ok((out, p)) = left.try_recv() else { break };
             assert!(!out || p.covered.is_none());
@@ -78,10 +78,10 @@ fn startup_never_sweeps_a_live_owner() {
     let host = Host::new(&["g1"]);
     let repo = host.reader.repo();
     let path = host.dir.path().join("store");
-    let token = deve_local::endpoint::SocketName::new(repo, &path).unwrap();
+    let token = deve_local::state::name(&path.canonicalize().unwrap());
     let mut cfg = Config::new(path, repo, host.dir.path().join("device"));
     cfg.runtime_dir = Some(root.path().to_owned());
-    let directory = root.path().join(format!("{}.sync", token.as_str()));
+    let directory = root.path().join(format!("{token}.sync"));
     std::fs::create_dir(&directory).unwrap();
     std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
     let socket = std::os::unix::net::UnixListener::bind(root.path().join("ipc")).unwrap();
@@ -164,7 +164,7 @@ fn waiting_root_reoffer_and_local_delivery() {
             host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
             Some(deve_ledger::State::Parked)
         );
-        assert_eq!(*host.worker.tip.borrow(), 0);
+        assert_eq!(*host.worker.queue.tip.borrow(), 0);
         host.append(frame(w.get("g1"))).await;
         assert_eq!(
             host.reader.at_cut(|v| v.record_state(w.id("rv1"))).unwrap(),
@@ -257,9 +257,14 @@ fn locked_sweep_and_exhaustion() {
         store
             .deliver(&frame(support::World::build().get("g1")), &|| Some(42))
             .unwrap();
-        let mut resources = Resources::prepare(&store, &cfg, &root, "case", true, |r| {
-            assert_eq!(r.unwrap(), 0)
-        })
+        let mut resources = Resources::prepare(
+            &store,
+            cfg.initial.as_ref().unwrap(),
+            &root,
+            "case",
+            true,
+            |r| assert_eq!(r.unwrap(), 0),
+        )
         .unwrap();
         assert!(resources.exhausted());
         use std::os::unix::fs::OpenOptionsExt;
@@ -292,9 +297,14 @@ fn locked_sweep_and_exhaustion() {
     let open = || Store::open(&path, repo, Default::default(), &|| Some(42));
     let restart = || {
         let store = open()?;
-        let _host = Resources::prepare(&store, &cfg, &root, "case", false, |r| {
-            assert_eq!(r.unwrap(), 0)
-        })
+        let _host = Resources::prepare(
+            &store,
+            cfg.initial.as_ref().unwrap(),
+            &root,
+            "case",
+            false,
+            |r| assert_eq!(r.unwrap(), 0),
+        )
         .unwrap();
         Ok::<_, deve_ledger::store::StoreError>(store)
     };
@@ -316,7 +326,7 @@ fn locked_sweep_and_exhaustion() {
 
 impl Host {
     async fn append(&self, frame: Vec<u8>) {
-        let before = *self.worker.tip.borrow();
+        let before = *self.worker.queue.tip.borrow();
         self.worker
             .queue
             .visit(&Default::default(), false, move |engine| {
@@ -325,7 +335,7 @@ impl Host {
             })
             .await
             .unwrap();
-        assert_eq!(*self.worker.tip.borrow(), before + 1);
+        assert_eq!(*self.worker.queue.tip.borrow(), before + 1);
     }
 }
 async fn observation(reports: &mut Reports, source: bool, number: u64) -> Progress {
@@ -345,9 +355,11 @@ fn gap_follows_and_recompares() {
         let b = Host::limited(&["g1", "c0"], Some(3));
         let big = insertion(&w, 2221, "abcdef".into());
         a.append(frame(&big)).await;
-        let (x, mut left) = a.session(EndPoint::Dialler, 1);
+        let (mut x, mut left) = a.session(EndPoint::Dialler, 1);
         let (mut y, mut right) = b.session(EndPoint::Acceptor, 1);
         y.caps = Default::default();
+        // Each would rest at once, but for the gap.
+        (x.quiet, y.quiet) = Default::default();
         let [tx, rx] = Link::pair();
         let first = start(x, tx, false);
         let second = start(y, rx, true);
@@ -407,36 +419,107 @@ fn final_wake_in_both_directions() {
         b.close();
     })
 }
-use super::resources::Resources;
+use super::peer::{Peer, Stream, Watched, upgrade_failed};
+use super::resources::{Resources, early::Contact};
 use super::session::{Binding, Progress, Session};
-use deve_model::wire::sync::EndPoint;
+use deve_model::wire::sync::{Abort, EndPoint, Push};
 use deve_protocol::sync::Socket;
 use tokio::sync::mpsc;
 type Reports = mpsc::UnboundedReceiver<(bool, Progress)>;
+type Seen = Box<dyn Fn(&Push) -> bool>;
+/// One end before it has a socket.
+struct End {
+    session: Session,
+    local: EndPoint,
+    binding: u8,
+    retry: Rc<super::session::Retry>,
+    report: mpsc::UnboundedSender<(bool, Progress)>,
+    handoff: Seen,
+    ignore: Seen,
+}
+impl std::ops::Deref for End {
+    type Target = Session;
+    fn deref(&self) -> &Session {
+        &self.session
+    }
+}
+impl std::ops::DerefMut for End {
+    fn deref_mut(&mut self) -> &mut Session {
+        &mut self.session
+    }
+}
+impl End {
+    async fn meet(self, io: impl Stream + 'static) -> Result<(Session, Box<Peer>), Abort> {
+        let (io, last_read) = Watched::new(io);
+        let server = self.local == EndPoint::Acceptor;
+        let socket = Socket::upgrade(io, server, "ws://localhost/sync")
+            .await
+            .map_err(upgrade_failed)?;
+        let report = self.report;
+        let mut peer = Peer::new(
+            (support::key("D2"), self.session.queue.repo),
+            self.local,
+            Binding::fixture(self.binding),
+            (socket, last_read),
+            self.retry,
+            move |out, p| {
+                let _ = report.send((out, p.clone()));
+            },
+        );
+        peer.wire.handoff = self.handoff;
+        peer.wire.ignore = self.ignore;
+        Ok((self.session, peer))
+    }
+    async fn run(self, io: impl Stream + 'static) -> Result<(), Abort> {
+        let (session, peer) = self.meet(io).await?;
+        let rested = session.run(peer).await?;
+        assert!(rested.is_none(), "nobody has asked for the place");
+        Ok(())
+    }
+}
 impl Host {
-    fn session(&self, local: EndPoint, n: u8) -> (Session, Reports) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let mut session = self
-            .worker
-            .sync
-            .as_ref()
-            .unwrap()
-            .open(
-                &self.worker,
-                Binding::fixture(n),
-                local,
-                self.retry.clone(),
-                move |out, p| {
-                    let _ = tx.send((out, p.clone()));
-                },
-            )
-            .unwrap();
+    async fn connect(
+        &self,
+        io: Link,
+        contact: Contact<'_>,
+        report: impl Fn(bool, &Progress) + 'static,
+    ) -> Result<(), Abort> {
+        let sync = self.worker.sync.as_ref().unwrap();
+        let queue = self.worker.queue.clone();
+        sync.connect(&queue, io, contact, self.retry.clone(), report)
+            .await
+            .map(|rested| assert!(rested.is_none(), "nobody has asked for the place"))
+    }
+    fn session(&self, local: EndPoint, n: u8) -> (End, Reports) {
+        let follower = self.worker.sync.as_ref().unwrap().places.enter().unwrap();
+        self.with_follower(local, n, follower)
+    }
+    fn with_follower(
+        &self,
+        local: EndPoint,
+        n: u8,
+        follower: Arc<super::places::Follower>,
+    ) -> (End, Reports) {
+        let (report, rx) = mpsc::unbounded_channel();
+        let sync = self.worker.sync.as_ref().unwrap();
+        let mut session = sync.session(&self.worker.queue, follower).unwrap();
         session.slots = 1;
-        (session, rx)
+        // Only the tests of rest are to see it.
+        session.quiet = Duration::from_secs(3600);
+        let end = End {
+            session,
+            local,
+            binding: n,
+            retry: self.retry.clone(),
+            report,
+            handoff: Box::new(|_| true),
+            ignore: Box::new(|_| false),
+        };
+        (end, rx)
     }
 }
 fn start(
-    session: Session,
+    session: End,
     link: Link,
     server: bool,
 ) -> tokio::task::JoinHandle<Result<(), deve_model::wire::sync::Abort>> {
@@ -455,6 +538,11 @@ fn two_cuts_and_reconnect() {
             let (y, mut right) = b.session(EndPoint::Acceptor, n);
             let pool = x.pool.clone();
             let baseline = pool.usage().0;
+            assert!(baseline > 0, "first follower reserves the writer");
+            let (another, _) = a.session(EndPoint::Dialler, 3);
+            assert_eq!(pool.usage().0, baseline, "one serial writer");
+            drop(another);
+            assert_eq!(pool.usage().0, baseline);
             let [tx, rx] = Link::pair();
             let first = start(x, tx, false);
             let second = start(y, rx, true);
@@ -483,7 +571,7 @@ fn two_cuts_and_reconnect() {
             first.abort();
             assert!(first.await.is_err());
             assert!(second.await.unwrap().is_err());
-            assert_eq!((pool.usage().0, pool.usage().1), (baseline, 0));
+            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
             assert!(deve_core::sync::Frozen::capture(&a.reader, &pool).is_err());
         }
         let w = support::World::build();
@@ -507,7 +595,7 @@ fn consumed_prefix_publishes_only_admissions() {
     run(async {
         let host = Host::new(&[]);
         let peer = Arc::new(Attempt::default());
-        let mut tip = host.worker.tip.clone();
+        let mut tip = host.worker.queue.tip.clone();
         let world = support::World::build();
         let wires = ["c0", "g1", "g1"].map(|name| {
             let x = world.get(name);
@@ -549,7 +637,7 @@ fn consumed_prefix_publishes_only_admissions() {
     });
 }
 
-fn run(f: impl Future<Output = ()>) {
+pub(in crate::host) fn run(f: impl Future<Output = ()>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -640,9 +728,14 @@ impl Host {
                 .unwrap();
         }
         let reader = store.reader();
-        let resources = Resources::prepare(&store, &cfg, root, "test", true, |r| {
-            assert_eq!(r.unwrap(), 0)
-        });
+        let resources = Resources::prepare(
+            &store,
+            cfg.initial.as_ref().unwrap(),
+            root,
+            "test",
+            true,
+            |r| assert_eq!(r.unwrap(), 0),
+        );
         let engine =
             Engine::new(store, &path, 1 << 20, Box::new(key), Box::new(|| Some(42))).unwrap();
         let session = engine.open_session(host).unwrap();
@@ -676,7 +769,11 @@ impl Host {
 
 type GateState = (usize, bool, Option<Waker>);
 #[derive(Clone, Default)]
-struct Gate(Rc<RefCell<GateState>>, Rc<std::cell::Cell<usize>>);
+struct Gate(
+    Rc<RefCell<GateState>>,
+    Rc<std::cell::Cell<usize>>,
+    Option<Arc<super::resources::Authority>>,
+);
 impl Gate {
     fn set(&self, bytes: usize, cut: bool) {
         let wake = self.0.replace((bytes, cut, None)).2;
@@ -702,12 +799,18 @@ impl AsyncRead for Link {
         cx: &mut Context<'_>,
         b: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        if let Some(auth) = &self.1.2 {
+            auth.check_callback();
+        }
         Pin::new(&mut self.0).poll_read(cx, b)
     }
 }
 impl AsyncWrite for Link {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, b: &[u8]) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
+        if let Some(auth) = &this.1.2 {
+            auth.check_callback();
+        }
         let mut gate = this.1.0.borrow_mut();
         if gate.0 == 0 {
             if gate.1 {
@@ -739,7 +842,7 @@ fn separate_hosts_and_byte_cut() {
         let a = Host::new(&["g1"]);
         let b = Host::new(&[]);
         assert_ne!(a.dir.path(), b.dir.path());
-        assert_ne!(*a.worker.tip.borrow(), *b.worker.tip.borrow());
+        assert_ne!(*a.worker.queue.tip.borrow(), *b.worker.queue.tip.borrow());
         let [mut x, mut y] = Link::pair();
         x.1.set(2, true);
         assert!(x.write_all(b"abc").await.is_err());

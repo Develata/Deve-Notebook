@@ -1,8 +1,10 @@
-//! Single-store Unix host. The process entry owns the umask and panic hook.
+//! One Unix host for the repositories of a device. The process entry owns the umask and panic hook.
 mod answer;
 mod boot;
 mod engine;
 mod folder;
+mod instance;
+mod lease;
 pub mod log;
 mod missing;
 mod read;
@@ -12,13 +14,17 @@ mod settle;
 mod signals;
 pub(crate) mod size;
 mod stream;
+mod suspects;
+mod table;
 /// Peer attempts, host turns and disposable comparison storage.
 #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
 pub mod sync {
     mod comparison;
     #[cfg(all(test, feature = "testkit"))]
-    mod harness;
+    pub(super) mod harness;
     mod intake;
+    pub(super) mod parking;
+    pub(super) mod peer;
     mod places;
     pub(super) mod resources;
     pub mod scratch;
@@ -68,22 +74,28 @@ pub use versions::{
 const VIEW_BYTES: u64 = 72 << 20;
 const REPLICA_BYTES: u64 = 96 << 20;
 
-/// Inputs fixed for one host lifetime.
+/// A request to open one repository. Only init can also create it.
 #[derive(Clone)]
-pub struct Config {
+pub struct Repository {
     /// Existing store directory.
     pub store: PathBuf,
     /// External repository pin.
     pub repo: RepoId,
-    /// Directory containing device.key.
-    pub device_dir: PathBuf,
-    /// Only the account default may be created.
-    pub runtime_dir: Option<PathBuf>,
     /// The repository's public descriptor (B2): the root's *public* key and the
     /// nonce, never a secret. Only `init` supplies it. With it the host creates
     /// the store when none exists (S1 §1), with the same pin check as an open;
     /// without it the host only opens one.
     pub descriptor: Option<Descriptor>,
+}
+/// Inputs fixed for one device process.
+#[derive(Clone)]
+pub struct Config {
+    /// A named manual start can request an opening before publication.
+    pub initial: Option<Repository>,
+    /// Directory containing device.key.
+    pub device_dir: PathBuf,
+    /// Only the account default may be created.
+    pub runtime_dir: Option<PathBuf>,
     /// Admission and transport bounds.
     pub limits: HostLimits,
     /// Host-wide waiting judgments.
@@ -102,7 +114,11 @@ pub struct Config {
     memory: Option<size::Allowance>,
     /// Enable idle shutdown.
     pub spawned: bool,
-    /// Continuous time without connections or work.
+    /// Time after the last lease. Capacity pressure can end it earlier.
+    pub grace: Duration,
+    /// Time after which a device that has everything keeps no store open.
+    pub quiet: Duration,
+    /// Continuous time with no instances or connections.
     pub idle: Duration,
     /// Shared deadline for flushing replies and closing transports.
     pub drain: Duration,
@@ -112,19 +128,30 @@ impl Config {
     /// A manually started host with the D137 transport and drain defaults.
     pub fn new(store: PathBuf, repo: RepoId, device_dir: PathBuf) -> Self {
         Self {
-            store,
-            repo,
+            initial: Some(Repository {
+                store,
+                repo,
+                descriptor: None,
+            }),
+            ..Self::device(device_dir)
+        }
+    }
+    /// Listen with no open stores until the first hello.
+    pub fn device(device_dir: PathBuf) -> Self {
+        Self {
+            initial: None,
             device_dir,
             runtime_dir: None,
-            descriptor: None,
             limits: HostLimits::default(),
             missing: MissingLimits::default(),
             reads: ReadLimits::default(),
             view_budget: VIEW_BYTES,
             replica_budget: REPLICA_BYTES,
-            cache_bytes: Options::default().cache_bytes,
+            cache_bytes: Options::default().cache_bytes / 2,
             memory: None,
             spawned: false,
+            grace: Duration::from_secs(60),
+            quiet: Duration::from_secs(10),
             idle: Duration::from_secs(600),
             drain: Duration::from_secs(5),
         }
@@ -156,6 +183,10 @@ pub enum Point {
     Device,
     Opening,
     StoreOpened,
+    StoreClosed,
+    FolderStart,
+    FolderReply,
+    FolderEnded,
     EngineBuilt,
     BeforePublish,
     Published,
@@ -163,8 +194,10 @@ pub enum Point {
     Draining,
     SocketRemoved,
     Closed,
+    Grace,
     IdleArmed,
     IdleExpired,
+    Waiting,
     Reserved,
     Rejected,
     Queued,
@@ -183,6 +216,9 @@ pub enum Point {
 
 /// Called on the thread reaching each point.
 pub trait Hooks: Send + Sync {
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    fn instance_failed(&self, _error: StoreError) {}
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     fn folder_start(&self) {}
@@ -255,6 +291,10 @@ pub struct Env {
     #[cfg(feature = "testkit")]
     #[doc(hidden)]
     pub engine_scope: Option<EngineScope>,
+    /// Test-only thread-local observers surrounding the physical open.
+    #[cfg(feature = "testkit")]
+    #[doc(hidden)]
+    pub opening_scope: Option<EngineScope>,
     /// Ledger startup policy.
     pub options: Options<'static>,
     /// Unix milliseconds, or None if unavailable.
@@ -291,6 +331,8 @@ impl Env {
             tune_engine: None,
             #[cfg(feature = "testkit")]
             engine_scope: None,
+            #[cfg(feature = "testkit")]
+            opening_scope: None,
             options: Options::default(),
             clock: Box::new(|| {
                 SystemTime::now()

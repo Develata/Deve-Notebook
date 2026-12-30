@@ -22,6 +22,9 @@ fn hello() -> Call<'static> {
         },
         version: 1,
         required_capabilities: Default::default(),
+        repo: context().repo,
+        instance: context().instance,
+        descriptor: None,
     })
 }
 fn greeting() -> Reply<'static> {

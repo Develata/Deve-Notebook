@@ -90,14 +90,20 @@ pub fn present(store: &Path, instance: &Path) -> Result<(), LookupError> {
     }
 }
 
-/// The configuration directory of an instance.
-pub fn configuration(root: &Path, instance: &Path) -> PathBuf {
+/// What everything about an instance is called: its configuration directory, its log, its
+/// scratch directory. The SHA-256 of its path, in hexadecimal digits.
+pub fn name(instance: &Path) -> String {
     let mut name = String::with_capacity(64);
     for byte in Sha256::digest(instance.as_os_str().as_bytes()) {
         use std::fmt::Write;
         write!(name, "{byte:02x}").expect("a string takes everything");
     }
-    root.join("repos").join(name)
+    name
+}
+
+/// The configuration directory of an instance.
+pub fn configuration(root: &Path, instance: &Path) -> PathBuf {
+    root.join("repos").join(name(instance))
 }
 
 /// The repository of an instance: the pin of its configuration, which `given` must equal,

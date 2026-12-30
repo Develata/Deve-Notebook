@@ -55,7 +55,8 @@ pub enum SignError {
 }
 
 /// A device key backed by an owner-only PKCS#8 PEM file.
-pub struct DeviceKey(SigningKey);
+#[derive(Clone)]
+pub struct DeviceKey(std::sync::Arc<SigningKey>);
 
 /// Failure opening or creating a device key file.
 #[derive(Debug, Error)]
@@ -119,7 +120,7 @@ impl DeviceKey {
         Self::open_in(&directory)
     }
 
-    fn open_in(directory: &Directory) -> Result<Self, DeviceKeyError> {
+    pub(crate) fn open_in(directory: &Directory) -> Result<Self, DeviceKeyError> {
         let mut file = directory
             .open_input(c"device.key")
             .map_err(|error| key_file_error(error.into()))?;
@@ -172,7 +173,7 @@ impl DeviceKey {
     }
 }
 
-fn directory_error(error: io::Error) -> DeviceKeyError {
+pub(crate) fn directory_error(error: io::Error) -> DeviceKeyError {
     if error.kind() == io::ErrorKind::PermissionDenied
         || matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR))
     {
@@ -266,5 +267,5 @@ fn read_key(file: &mut File) -> Result<DeviceKey, DeviceKeyError> {
     }
     let pem = std::str::from_utf8(&pem).map_err(|_| DeviceKeyError::InvalidKey)?;
     let key = SigningKey::from_pkcs8_pem(pem).map_err(|_| DeviceKeyError::InvalidKey)?;
-    Ok(DeviceKey(key))
+    Ok(DeviceKey(key.into()))
 }

@@ -51,8 +51,15 @@ impl Watch {
         let failed = Arc::new(AtomicBool::new(false));
         let rescan = overflow.clone();
         let stopped = failed.clone();
+        let owner = super::super::log::owner();
         let mut watcher = RecommendedWatcher::new(
-            move |event| enqueue(event, &send, &rescan, &stopped),
+            move |event| {
+                let run = || enqueue(event, &send, &rescan, &stopped);
+                match &owner {
+                    Some(p) => super::super::log::OWNER.sync_scope(p.clone(), run),
+                    None => run(),
+                }
+            },
             config(),
         )?;
         watcher.watch(path, RecursiveMode::Recursive)?;

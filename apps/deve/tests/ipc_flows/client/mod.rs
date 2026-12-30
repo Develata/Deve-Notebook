@@ -164,7 +164,8 @@ fn client_changed_key() {
         drop(reader);
         drop(host);
 
-        let host = f.start_with(|config, _| config.device_dir = f.base.path().join("other"));
+        f.device = f.base.path().join("other");
+        let host = f.start();
         let (mut reader, hello) = host.client().await;
         assert_eq!(hello.host_key, new_key);
         assert_eq!(hello.author, Some(AUTHOR));

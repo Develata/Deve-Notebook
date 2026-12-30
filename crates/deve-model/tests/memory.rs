@@ -203,7 +203,7 @@ fn json_memory_bounds() {
 
     let hello = msg(
         "hello",
-        r#""version":1,"client":{"name":"","version":""},"required_capabilities":@"#,
+        r#""version":1,"client":{"name":"","version":""},"required_capabilities":@,"repo":"0909090909090909090909090909090909090909090909090909090909090909","instance":"""#,
     );
     let plain = hello.replace('@', "[]");
     let name = "a".repeat(MESSAGE_BYTES - plain.len() - 2);

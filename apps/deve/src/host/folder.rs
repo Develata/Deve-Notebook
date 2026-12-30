@@ -12,7 +12,7 @@ mod review;
 mod watcher;
 mod worker;
 
-pub(super) use link::{Answer, Link};
+pub(super) use link::{Answer, Link, Tail};
 
 pub(super) enum Request {
     Attach(FolderAttach),

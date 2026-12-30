@@ -55,6 +55,9 @@ fn check(entry: bool, answer: Result<WriteAnswer, Error<'static>>) {
                 version: "1".into(),
             },
             required_capabilities: Default::default(),
+            repo: REPO,
+            instance: Bytes(vec![]),
+            descriptor: None,
         }))
         .unwrap();
     let hello = Reply::Hello(HelloResult {

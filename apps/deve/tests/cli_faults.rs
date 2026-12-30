@@ -396,6 +396,7 @@ fn what_to_do_is_said_however_the_command_ends() {
         assert_eq!(told.last["result"], table(rows));
         let hint = told.last["notices"]["hint"].as_str().unwrap();
         assert!(hint.contains(advice), "{hint}");
+        common::writes::end_host(&f).await;
     });
 }
 

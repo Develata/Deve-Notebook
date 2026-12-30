@@ -1,9 +1,15 @@
-//! Engine-thread registry of exact head sets. No view or Frontier is retained.
+//! A device-wide LRU of exact head sets. A worker can only name its own entries.
+//! No registry lock across engine work. No view or Frontier is retained.
+use super::instance::Owner;
 use deve_model::{
     OpId,
     wire::{Digest, FrontierRef},
 };
 use sha2::{Digest as _, Sha256};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, Mutex, atomic::Ordering::Relaxed},
+};
 
 /// Maximum number of IDs in one frontier.heads result.
 pub const HEADS_PER_PAGE: usize = 1024;
@@ -74,16 +80,73 @@ pub fn fingerprint(ids: &[OpId]) -> Digest {
     hash.finalize().into()
 }
 
+#[derive(Default, Clone)]
+struct Scope {
+    owner: Option<Owner>,
+    // An opening has only one writer. The turn number avoids a scan or
+    // an allocation for every answer and fits in the prepaid slot.
+    answer: u64,
+}
+
 struct Entry {
+    scope: Scope,
     held: Held,
     ids: Box<[OpId]>,
+}
+
+impl Entry {
+    fn pinned(&self, pins: &[FrontierRef], scope: &Scope) -> bool {
+        // The caller knows the exact list of refs in its own answer.
+        // Other writers are still constructing theirs.
+        if self.scope.owner == scope.owner {
+            pins.contains(&self.held.fref)
+        } else {
+            self.scope.answer != 0
+                && self
+                    .scope
+                    .owner
+                    .as_ref()
+                    .is_some_and(|owner| owner.version_turn.load(Relaxed) == self.scope.answer)
+        }
+    }
 }
 
 #[derive(Default)]
 struct Slot {
     entry: Option<Entry>,
-    older: Option<usize>,
-    newer: Option<usize>,
+    older: Option<NonZeroUsize>,
+    newer: Option<NonZeroUsize>,
+}
+
+// One-based links leave room for the scope in the same prepaid slot.
+fn link(i: usize) -> NonZeroUsize {
+    NonZeroUsize::new(i + 1).expect("an allocated slot")
+}
+fn index(link: NonZeroUsize) -> usize {
+    link.get() - 1
+}
+
+struct Set {
+    ids: Box<[OpId]>,
+    count: u32,
+    fingerprint: Digest,
+}
+
+impl Set {
+    fn new(mut ids: Box<[OpId]>) -> Result<Self, VersionError> {
+        if !ids.is_sorted_by(|a, b| a < b) {
+            let mut v = ids.into_vec();
+            v.sort_unstable();
+            v.dedup();
+            ids = v.into_boxed_slice();
+        }
+        let count = u32::try_from(ids.len()).map_err(|_| VersionError::TooWide)?;
+        Ok(Self {
+            count,
+            fingerprint: fingerprint(&ids),
+            ids,
+        })
+    }
 }
 
 /// The entire retained heap charge is entries × size_of::<Slot>() plus
@@ -134,23 +197,29 @@ impl Versions {
     /// so the caller may end the page before the proposed row.
     pub fn register_pinned(
         &mut self,
-        mut ids: Box<[OpId]>,
+        ids: Box<[OpId]>,
         pins: &[FrontierRef],
     ) -> Result<Held, VersionError> {
-        if !ids.is_sorted_by(|a, b| a < b) {
-            let mut v = ids.into_vec();
-            v.sort_unstable();
-            v.dedup();
-            ids = v.into_boxed_slice();
-        }
-        let count = u32::try_from(ids.len()).map_err(|_| VersionError::TooWide)?;
-        let fingerprint = fingerprint(&ids);
-        if let Some(held) = self.reuse(fingerprint, &ids) {
+        self.insert(Set::new(ids)?, pins, &Scope::default())
+    }
+
+    fn insert(
+        &mut self,
+        set: Set,
+        pins: &[FrontierRef],
+        scope: &Scope,
+    ) -> Result<Held, VersionError> {
+        let Set {
+            ids,
+            fingerprint,
+            count,
+        } = set;
+        if let Some(held) = self.reuse(fingerprint, &ids, scope) {
             return Ok(held);
         }
 
         let bytes = size_of_val(&*ids);
-        if !self.can_fit(bytes, pins) {
+        if !self.can_fit(bytes, pins, scope) {
             return Err(VersionError::TooWide);
         }
         let fref =
@@ -175,9 +244,9 @@ impl Versions {
         let mut next = self.oldest;
         while free.is_none() || self.remaining < bytes {
             let i = next.expect("can_fit found sufficient unpinned space");
-            next = self.slots[i].newer;
+            next = self.slots[i].newer.map(index);
             let e = self.entry(i);
-            if !pins.contains(&e.held.fref) {
+            if !e.pinned(pins, scope) {
                 self.remaining += size_of_val(&*e.ids);
                 self.unlink(i);
                 self.slots[i].entry = None;
@@ -186,16 +255,20 @@ impl Versions {
         }
         self.remaining -= bytes;
         let i = free.expect("vacant or reclaimed slot");
-        self.slots[i].entry = Some(Entry { held, ids });
+        self.slots[i].entry = Some(Entry {
+            held,
+            ids,
+            scope: scope.clone(),
+        });
         self.append(i);
         Ok(held)
     }
 
-    fn can_fit(&self, bytes: usize, pins: &[FrontierRef]) -> bool {
+    fn can_fit(&self, bytes: usize, pins: &[FrontierRef], scope: &Scope) -> bool {
         let mut available = self.remaining;
         for slot in &self.slots {
             if let Some(e) = &slot.entry {
-                if pins.contains(&e.held.fref) {
+                if e.pinned(pins, scope) {
                     continue;
                 }
                 available += size_of_val(&*e.ids);
@@ -212,7 +285,7 @@ impl Versions {
     /// most recent. It allocates nothing: a continuation that names its version
     /// by heads finds the ref and fingerprint to carry on without a `Box`.
     pub fn find_set(&mut self, ids: &[OpId]) -> Option<Held> {
-        self.reuse(fingerprint(ids), ids)
+        self.reuse(fingerprint(ids), ids, &Scope::default())
     }
 
     /// What a live ref names, marked most recent. A continuation compares its
@@ -223,8 +296,11 @@ impl Versions {
         Some(self.entry(i).held)
     }
 
-    fn reuse(&mut self, fingerprint: Digest, ids: &[OpId]) -> Option<Held> {
-        let i = self.find(|e| e.held.fingerprint == fingerprint && *e.ids == *ids)?;
+    fn reuse(&mut self, fingerprint: Digest, ids: &[OpId], scope: &Scope) -> Option<Held> {
+        let i = self.find(|e| {
+            e.scope.owner == scope.owner && e.held.fingerprint == fingerprint && *e.ids == *ids
+        })?;
+        self.slots[i].entry.as_mut()?.scope.answer = scope.answer;
         self.touch(i);
         Some(self.entry(i).held)
     }
@@ -281,28 +357,114 @@ impl Versions {
     }
 
     fn unlink(&mut self, i: usize) {
-        let older = self.slots[i].older.take();
-        let newer = self.slots[i].newer.take();
+        let older = self.slots[i].older.take().map(index);
+        let newer = self.slots[i].newer.take().map(index);
         if let Some(j) = older {
-            self.slots[j].newer = newer;
+            self.slots[j].newer = newer.map(link);
         } else {
             self.oldest = newer;
         }
         if let Some(j) = newer {
-            self.slots[j].older = older;
+            self.slots[j].older = older.map(link);
         } else {
             self.newest = older;
         }
     }
 
     fn append(&mut self, i: usize) {
-        self.slots[i].older = self.newest;
+        self.slots[i].older = self.newest.map(link);
         if let Some(j) = self.newest {
-            self.slots[j].newer = Some(i);
+            self.slots[j].newer = Some(link(i));
         } else {
             self.oldest = Some(i);
         }
         self.newest = Some(i);
+    }
+}
+
+/// One writer's handle. Hash and normalize its input before taking the lock.
+pub(super) struct Refs {
+    entries: Arc<Mutex<Versions>>,
+    scope: Scope,
+}
+
+impl Refs {
+    pub fn new(entries: Arc<Mutex<Versions>>, owner: Owner) -> Self {
+        Self {
+            entries,
+            scope: Scope {
+                owner: Some(owner),
+                answer: 0,
+            },
+        }
+    }
+
+    pub fn answer(&mut self) -> impl Drop + use<> {
+        struct Page(Owner);
+        impl Drop for Page {
+            fn drop(&mut self) {
+                self.0.version_turn.store(0, Relaxed);
+            }
+        }
+        let owner = self.scope.owner.as_ref().expect("instance");
+        self.scope.answer = self.scope.answer.checked_add(1).expect("version turn");
+        owner.version_turn.store(self.scope.answer, Relaxed);
+        Page(owner.clone())
+    }
+
+    pub fn register(&self, ids: Box<[OpId]>) -> Result<Held, VersionError> {
+        self.register_pinned(ids, &[])
+    }
+
+    pub fn register_pinned(
+        &self,
+        ids: Box<[OpId]>,
+        pins: &[FrontierRef],
+    ) -> Result<Held, VersionError> {
+        let set = Set::new(ids)?;
+        self.entries.lock().unwrap().insert(set, pins, &self.scope)
+    }
+
+    fn with<T>(&self, fref: FrontierRef, read: impl FnOnce(&Entry) -> T) -> Option<T> {
+        let mut all = self.entries.lock().unwrap();
+        let i = all.find(|e| e.scope.owner == self.scope.owner && e.held.fref == fref)?;
+        all.touch(i);
+        let e = all.slots[i].entry.as_mut()?;
+        e.scope.answer = self.scope.answer;
+        Some(read(e))
+    }
+
+    pub fn resolve(&self, fref: FrontierRef) -> Option<(Held, Vec<OpId>)> {
+        self.with(fref, |e| (e.held, e.ids.to_vec()))
+    }
+
+    pub fn heads_page(
+        &self,
+        fref: FrontierRef,
+        page: u32,
+    ) -> Option<Result<Vec<OpId>, NoSuchPage>> {
+        self.with(fref, |e| {
+            e.ids
+                .chunks(HEADS_PER_PAGE)
+                .nth(page as usize)
+                .map(<[OpId]>::to_vec)
+                .ok_or(NoSuchPage)
+        })
+    }
+}
+
+impl Drop for Refs {
+    fn drop(&mut self) {
+        let mut all = self.entries.lock().unwrap();
+        for i in 0..all.slots.len() {
+            if let Some(e) = &all.slots[i].entry
+                && e.scope.owner == self.scope.owner
+            {
+                all.remaining += size_of_val(&*e.ids);
+                all.unlink(i);
+                all.slots[i].entry = None;
+            }
+        }
     }
 }
 
@@ -358,20 +520,44 @@ mod tests {
         while let Some(i) = at {
             assert!(forward.len() <= v.slots.len(), "cycle");
             forward.push(v.entry(i).held.fref);
-            at = v.slots[i].newer;
+            at = v.slots[i].newer.map(index);
         }
         let mut backward = Vec::new();
         let mut at = v.newest;
         while let Some(i) = at {
             assert!(backward.len() <= v.slots.len(), "cycle");
             backward.push(v.entry(i).held.fref);
-            at = v.slots[i].older;
+            at = v.slots[i].older.map(index);
         }
         backward.reverse();
         assert_eq!(forward, backward);
         let live = v.slots.iter().filter(|s| s.entry.is_some()).count();
         assert_eq!(forward.len(), live);
         forward
+    }
+
+    #[test]
+    fn refs_belong_to_one_opening_and_one_shared_lru() {
+        let slots = Arc::new(Mutex::new(cache(2, 2)));
+        let mut a = Refs::new(slots.clone(), Owner::default());
+        let b = Refs::new(slots.clone(), Owner::default());
+        let answer = a.answer();
+        let first = a.register(ids(&[1])).unwrap();
+        assert!(b.resolve(first.fref).is_none());
+        let other = b.register(ids(&[1])).unwrap();
+        assert_ne!(first.fref, other.fref);
+        assert!(a.heads_page(other.fref, 0).is_none());
+        // A concurrent answer pins only its own references.
+        a.register_pinned(ids(&[2]), &[first.fref]).unwrap();
+        assert_eq!(b.register(ids(&[3])), Err(TooWide));
+        drop(answer);
+        b.register(ids(&[3])).unwrap();
+        assert!(a.resolve(first.fref).is_none());
+        drop(a);
+        drop(b);
+        let table = slots.lock().unwrap();
+        assert_eq!(table.remaining, 64);
+        assert!(chain(&table).is_empty());
     }
 
     #[test]

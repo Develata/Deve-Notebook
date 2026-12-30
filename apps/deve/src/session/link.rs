@@ -4,7 +4,6 @@
 
 use super::{CallError, Client, Place, Refusal, Start, Version, pages, start};
 use crate::{
-    device::{DeviceKey, DeviceKeyError, Domain, KeyStore},
     drafts::{Cutter, Draft, Rejected},
     identity_ipc,
     identity_store::GrantNow,
@@ -20,13 +19,13 @@ use deve_local::{
 use deve_model::{
     NodeId, SignerKey,
     request::{Command, CommandBase, EditInput, RequestForm, RequestV1, Splice},
-    wire::{self, Call, ErrorCode, Signature},
+    wire::{self, Call, ErrorCode},
 };
 use deve_protocol::{
     client::{Failure, Response, ends},
     parts::UploadPlan,
 };
-use std::{io, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 use tokio::time::{Instant, timeout_at};
 
 /// How long a command waits for a host without `--deadline-ms`.
@@ -37,9 +36,6 @@ pub(crate) const HOST_WAIT: Duration = Duration::from_secs(30);
 pub enum Heard {
     /// It has no record of it.
     Unknown,
-    /// The same, and it takes it from no session: a command that was made under a key which
-    /// is not the host's now.
-    Stranded,
     /// The same, for a command under the host's key whose author is not the author of this
     /// session. No session that is opened now can send it. One from before may have sent it,
     /// and the host judges it with the author of that one.
@@ -77,12 +73,6 @@ pub enum Stopped {
     /// No host could be reached or started.
     #[error(transparent)]
     Start(#[from] StartError),
-    /// The device key cannot be read, so nobody knows whether it is the entry's.
-    #[error(transparent)]
-    Device(#[from] DeviceKeyError),
-    /// The host does not take the proof of the entry's key.
-    #[error("{}", .0.text)]
-    Refused(Refusal),
     /// A host found the store damaged. Whoever has a request to settle asks one more, and
     /// that one was lost too (P6: a cause that comes back is not retried).
     #[error("{}", .0.text)]
@@ -128,8 +118,7 @@ pub async fn within<T>(
 pub struct Link {
     place: Place,
     until: Option<Instant>,
-    /// The connection, and the key that its session is bound to.
-    connected: Option<(Client, SignerKey)>,
+    connected: Option<Client>,
     reached: bool,
     /// What the first host said that found the store damaged. One more is asked then. It is
     /// forgotten once the work on an entry has an answer.
@@ -169,11 +158,10 @@ impl Link {
 
     /// A session under the host's own key.
     pub async fn client(&mut self) -> Result<&mut Client, Stopped> {
-        let own = |(client, key): &(Client, SignerKey)| client.host_key() == Some(*key);
-        if !self.connected.as_ref().is_some_and(own) {
+        if self.connected.is_none() {
             self.connect().await?;
         }
-        Ok(&mut self.connected.as_mut().expect("just connected").0)
+        Ok(self.connected.as_mut().expect("just connected"))
     }
 
     async fn connect(&mut self) -> Result<(), Stopped> {
@@ -195,8 +183,7 @@ impl Link {
         }
         match started {
             Ok(client) => {
-                let key = client.host_key().expect("known since hello");
-                self.connected = Some((client, key));
+                self.connected = Some(client);
                 self.reached = true;
                 Ok(())
             }
@@ -205,65 +192,32 @@ impl Link {
                 Err(Stopped::Deadline)
             }
             // No host came after it. That is the reason to give, not how the wait ended.
-            Err(StartError::HostStartTimeout { .. } | StartError::StoreLocked)
-                if self.damaged.is_some() =>
-            {
+            Err(
+                StartError::HostStartTimeout { .. }
+                | StartError::StoreLocked
+                | StartError::Failed {
+                    failure:
+                        wire::StartFailure {
+                            code: deve_model::code::Code::DeviceLocked,
+                            ..
+                        },
+                    ..
+                },
+            ) if self.damaged.is_some() => {
                 Err(Stopped::Damaged(self.damaged.take().expect("just seen")))
             }
             Err(error) => Err(error.into()),
         }
     }
 
-    /// A session bound to `key`: the host's own, or this device's by proof (S2 §1.2).
+    // The device directory picks one host key. Never ask about a receipt
+    // or replay the journal bytes in any other key's namespace.
     async fn session(&mut self, key: SignerKey) -> Result<&mut Client, Missed> {
-        let mut new = self.connected.is_none();
-        if new {
-            self.connect().await?;
+        let client = self.client().await?;
+        if client.host_key() != Some(key) {
+            return Err(Missed::Unsendable(Unsendable::Key));
         }
-        let (client, bound) = self.connected.as_ref().expect("just connected");
-        if *bound != key {
-            let host = client.host_key() == Some(key);
-            let device = (!host).then(|| self.proof(key)).transpose()?;
-            // A session is bound once, before its first write. A new one can still be.
-            new &= device.is_some();
-            if !new {
-                self.connect().await?;
-            }
-            let until = self.until;
-            let (client, bound) = self.connected.as_mut().expect("just connected");
-            if let Some(device) = device {
-                let sign = |message: &[u8; 99]| {
-                    let signed = device.sign(Domain::LocalSession, message);
-                    signed.ok().map(Signature)
-                };
-                let answer = within(until, client.bind(key, sign)).await?;
-                match answer.map(|response| match response {
-                    Response::Result(_) => Ok(()),
-                    Response::Error(error) => Err(Refusal::from(error)),
-                }) {
-                    Ok(Ok(())) => *bound = key,
-                    answer => {
-                        self.answered(answer)?.map_err(Stopped::Refused)?;
-                    }
-                }
-            }
-        }
-        match self.connected.as_mut() {
-            Some((client, bound)) if *bound == key => Ok(client),
-            _ => Err(Missed::Lost("the host has another key now".to_owned())),
-        }
-    }
-
-    /// This device's key, if it is `key`.
-    fn proof(&self, key: SignerKey) -> Result<DeviceKey, Missed> {
-        match DeviceKey::open(&self.place.device_dir) {
-            Ok(device) if device.public_key() == key => Ok(device),
-            Err(DeviceKeyError::Io(error)) if error.kind() != io::ErrorKind::NotFound => {
-                Err(Stopped::Device(DeviceKeyError::Io(error)).into())
-            }
-            Ok(_) | Err(DeviceKeyError::Io(_)) => Err(Missed::Unsendable(Unsendable::Key)),
-            Err(error) => Err(Stopped::Device(error).into()),
-        }
+        Ok(client)
     }
 
     /// Tell an answer from the end of the connection. A host that stops says so in an
@@ -505,15 +459,11 @@ impl Link {
         });
         let until = self.until;
         let client = self.session(key.creating_key).await?;
-        let foreign = client.host_key() != Some(key.creating_key);
         let author = client.author();
         let answer = within(until, client.call(&call)).await?.map(heard);
         Ok(
             match self.answered(answer)?.unwrap_or_else(Heard::Refused) {
-                // A signed entry any session may bring, and a command only the host's own, for
-                // its own author.
                 Heard::Unknown => match entry.form() {
-                    Form::Command(_) if foreign => Heard::Stranded,
                     Form::Command(command) if Some(command.author()) != author => Heard::Unbound,
                     _ => Heard::Unknown,
                 },
@@ -545,13 +495,6 @@ impl Link {
         };
         let until = self.until;
         let client = self.session(creating_key).await?;
-        // A command of the journal leaves only on a session of the host's key (D116). The
-        // host takes a command from an agent's session too (D150), so it refuses no longer
-        // for every other key.
-        if matches!(entry.form(), Form::Command(_)) && client.host_key() != Some(creating_key) {
-            let refusal = wire::Error::CommandNeedsHostSession(wire::Empty {});
-            return Ok(Heard::Refused(refusal.into()));
-        }
         let mut answer = within(until, client.call(&call)).await?.map(heard);
         drop(call);
         if matches!(answer, Err(Failure::Size)) {
@@ -635,7 +578,6 @@ fn store_corrupt() -> Refusal {
 fn status(heard: &Heard) -> Status {
     match heard {
         Heard::Unknown => Status::Unknown,
-        Heard::Stranded => Status::Stranded,
         Heard::Unbound => Status::Unbound,
         Heard::Waiting(_) => Status::Waiting,
         Heard::Conflict => Status::Conflict,

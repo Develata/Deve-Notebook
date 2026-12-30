@@ -421,6 +421,19 @@ impl<H: Host> Session<H> {
         .expect("bounded refusal");
         self.local = Some(Local { text, _ticket: t });
     }
+    // The device listener already checked this hello, before any store
+    // was selected. Nothing borrowed from the message crosses the wait.
+    pub(super) fn named(&mut self, id: &str, bytes: usize) {
+        let ticket = self
+            .flights
+            .issue(&self.reservation, id, bytes, Some(Method::Hello));
+        self.open(ticket)
+    }
+    fn open(&mut self, ticket: Ticket) {
+        self.phase = Phase::Opening;
+        self.host.open(ticket);
+    }
+
     /// Complete the suspended hello. Input resumes only after handoff.
     pub fn opened(&mut self, t: Ticket, author: Option<ActorId>) -> Result<(), SessionError> {
         if self.phase != Phase::Opening
@@ -514,7 +527,7 @@ impl<H: Host> Session<H> {
         self.wrote |= p.method.class().is_write();
         let options = json::Options {
             window_min_bytes: self.reservation.limits().wire.window_min_bytes,
-            whole_text: self.reservation.limits().whole_text,
+            whole_text: self.reservation.whole_text(),
         };
         let mut scratch = json::Scratch::default();
         let call = match p.decode(options, &mut scratch) {
@@ -554,8 +567,7 @@ impl<H: Host> Session<H> {
     fn dispatch(&mut self, t: Ticket, text: &str, call: Call<'_>, already: bool, now: u64) {
         let result = match call {
             Call::Hello(h) if h.required_capabilities.is_empty() => {
-                self.phase = Phase::Opening;
-                return self.host.open(t);
+                return self.open(t);
             }
             Call::Hello(_) => Err(Error::IncompatibleClient(IncompatibleDetail {
                 reason: IncompatibleReason::Capability(MissingCapability { index: 0 }),

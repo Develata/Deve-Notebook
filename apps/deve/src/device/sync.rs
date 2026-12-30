@@ -15,6 +15,9 @@ pub(crate) struct Statement<'a> {
     pub channel: Channel<'a>,
 }
 impl Statement<'_> {
+    fn valid_channel(&self) -> bool {
+        !matches!(self.channel, Channel::Origin(origin) if !origin.is_ascii())
+    }
     fn bytes(&self) -> Vec<u8> {
         let mut out = Vec::from(b"deve-notebook.sync-v1\0".as_slice());
         out.extend(self.repo.0);
@@ -40,7 +43,7 @@ impl Statement<'_> {
         Sha256::digest(self.bytes()).into()
     }
     pub fn verify(&self, peer: SignerKey, signature: &[u8; 64]) -> bool {
-        deve_ledger::verify_ed25519(&self.bytes(), &peer, signature).is_ok()
+        self.valid_channel() && deve_ledger::verify_ed25519(&self.bytes(), &peer, signature).is_ok()
     }
 }
 
@@ -48,12 +51,12 @@ impl DeviceKey {
     pub(crate) fn prove_sync(&self, statement: &Statement<'_>) -> Option<[u8; 64]> {
         let a = statement.dialler.0;
         let b = statement.listener.0;
-        (a != b && [a, b].contains(&self.public_key()))
+        (statement.valid_channel() && a != b && [a, b].contains(&self.public_key()))
             .then(|| self.0.sign(&statement.bytes()).to_bytes())
     }
     #[cfg(test)]
     pub(crate) fn fixture(seed: [u8; 32]) -> Self {
-        Self(super::SigningKey::from_bytes(&seed))
+        Self(super::SigningKey::from_bytes(&seed).into())
     }
 }
 
@@ -90,4 +93,17 @@ fn sync_vectors() {
     assert!(!s.verify(key.public_key(), &sig));
     s.dialler.0 = key.public_key();
     assert!(key.prove_sync(&s).is_none());
+}
+
+#[test]
+fn reject_non_ascii_origin() {
+    let key = DeviceKey::fixture([7; 32]);
+    let origin = Statement {
+        repo: RepoId([1; 32]),
+        dialler: (key.public_key(), [3; 32]),
+        listener: (SignerKey([4; 32]), [5; 32]),
+        channel: Channel::Origin("https://é.test"),
+    };
+    assert!(key.prove_sync(&origin).is_none());
+    assert!(!origin.verify(key.public_key(), &key.0.sign(&origin.bytes()).to_bytes()));
 }

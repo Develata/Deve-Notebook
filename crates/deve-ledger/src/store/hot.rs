@@ -1,23 +1,26 @@
 //! Store-owned text replicas and the handoff at the transaction boundary.
 
-use super::engine::Text;
+use super::{Allowance, Share, engine::Text};
 use deve_model::DocId;
 use std::collections::{BTreeMap, HashMap};
 
 pub(super) struct Hot {
-    budget: u64,
-    bytes: u64,
     next_position: i128,
     by_doc: HashMap<DocId, i128>,
     /// Boxed: the map's nodes are half empty, and that room is not charged.
     by_use: BTreeMap<i128, (DocId, u64, Box<Text>)>,
+    // Last in drop order: release only after all texts are gone.
+    share: Share,
 }
 
 impl Hot {
     pub(super) fn new(budget: u64) -> Self {
+        Self::shared(Allowance::new(budget, || ()).share())
+    }
+
+    pub(super) fn shared(share: Share) -> Self {
         Self {
-            budget,
-            bytes: 0,
+            share,
             next_position: 0,
             by_doc: HashMap::new(),
             by_use: BTreeMap::new(),
@@ -26,11 +29,14 @@ impl Hot {
 
     #[cfg(feature = "testkit")]
     pub(super) fn budget(&self) -> u64 {
-        self.budget
+        self.share.limit()
     }
 
     pub(super) fn clear(&mut self) {
-        *self = Self::new(self.budget);
+        self.by_doc = HashMap::new();
+        self.by_use.clear();
+        self.next_position = 0;
+        self.share.give_back(self.share.held());
     }
 
     pub(super) fn position(&self, doc: DocId) -> Option<i128> {
@@ -42,26 +48,45 @@ impl Hot {
         let charge = text.charge();
         // A refused walk can grow buffers or split nodes. Drop this
         // replica if it grew past the free space, never its neighbours.
-        if charge > self.budget - self.bytes {
-            return;
+        if self.share.take(charge) {
+            self.keep(doc, position, charge, text);
         }
-        self.bytes += charge;
+    }
+
+    fn keep(&mut self, doc: DocId, position: i128, charge: u64, text: Text) {
         self.by_doc.insert(doc, position);
         self.by_use.insert(position, (doc, charge, Box::new(text)));
+        #[cfg(test)]
+        assert!(self.within_budget());
     }
 
     pub(super) fn take(&mut self, doc: DocId) -> Option<Text> {
         let use_id = self.by_doc.remove(&doc)?;
         let (_, charge, text) = self.by_use.remove(&use_id).expect("resident replica");
-        self.bytes -= charge;
+        self.share.give_back(charge);
         Some(*text)
     }
 
+    fn evict(&mut self) -> bool {
+        let Some((_, (doc, charge, text))) = self.by_use.pop_first() else {
+            return false;
+        };
+        self.by_doc.remove(&doc);
+        self.share.discard(charge, text);
+        true
+    }
+
+    pub(super) fn trim(&mut self, limit: u64) {
+        while self.share.held() > limit {
+            assert!(self.evict());
+        }
+    }
+
     pub(super) fn publish(&mut self, returned: ReturnedText) {
-        if self.budget == 0 {
+        if self.share.limit() == 0 {
             return;
         }
-        for (last_use, doc, text) in returned.0 {
+        'returned: for (last_use, doc, text) in returned.0 {
             self.next_position += 1;
             // Positive positions grow warmer, negative ones colder.
             // Kept uses have already claimed their space before any miss
@@ -71,18 +96,16 @@ impl Hot {
                 continue;
             }
             let charge = text.charge();
-            if charge > self.budget {
+            if charge > self.share.limit() {
                 continue;
             }
-            while self.bytes > self.budget - charge {
-                let (_, (evicted, charge, _)) = self.by_use.pop_first().expect("charged replica");
-                self.by_doc.remove(&evicted);
-                self.bytes -= charge;
+            while !self.share.take(charge) {
+                if !self.evict() {
+                    self.share.request_trim();
+                    continue 'returned;
+                }
             }
-            self.bytes += charge;
-            self.by_doc.insert(doc, self.next_position);
-            self.by_use
-                .insert(self.next_position, (doc, charge, Box::new(text)));
+            self.keep(doc, self.next_position, charge, text);
         }
     }
 
@@ -91,10 +114,10 @@ impl Hot {
         self.by_use.values().rev()
     }
 
-    #[cfg(feature = "testkit")]
+    #[cfg(any(test, feature = "testkit"))]
     pub(super) fn within_budget(&self) -> bool {
-        self.bytes <= self.budget
-            && Some(self.bytes)
+        self.share.held() <= self.share.limit()
+            && Some(self.share.held())
                 == self
                     .by_use
                     .values()

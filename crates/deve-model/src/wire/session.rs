@@ -6,6 +6,14 @@ object! { Hello<'a> {
     version: u32 => protocol_version,
     client: ClientInfo<'a>,
     required_capabilities: TextList,
+    repo: RepoId,
+    instance: Bytes,
+    descriptor: Option<Creation>,
+} }
+
+object! { Creation {
+    root_key: SignerKey,
+    nonce: [u8;16],
 } }
 
 object! { HelloResult {
@@ -73,6 +81,21 @@ object! { StartFailure {
     detail: StartDetail,
 } }
 
+impl StartFailure {
+    /// A failure without an endpoint path, OS error or format number.
+    pub fn new(code: Code) -> Self {
+        Self {
+            code,
+            detail: StartDetail {
+                path: None,
+                reason: None,
+                errno: None,
+                found: None,
+            },
+        }
+    }
+}
+
 object! { StartDetail {
     path: Option<Bytes>,
     reason: Option<EndpointReason>,
@@ -112,9 +135,25 @@ fn start_code(raw: Raw<'_>, options: Options) -> Result<Code> {
     use Code::*;
     match Code::unrecorded(&Text::decode(raw, options)?) {
         Some(
-            c @ (StoreMissing | StoreLocked | LocksUnsupported | StoreCorrupt | StoreIo
-            | CounterOverflow | PinMismatch | LimitsLowered | DerivedMissing
-            | DeviceKeyUnavailable | SchemaUnsupported | EndpointRefused),
+            c @ (StoreMissing
+            | StoreLocked
+            | DeviceLocked
+            | DeviceBusy
+            | FolderStopping
+            | RepeatedCrash
+            | LocksUnsupported
+            | FolderCorrupt
+            | FolderVersionUnsupported
+            | BuilderDefect
+            | StoreCorrupt
+            | StoreIo
+            | CounterOverflow
+            | PinMismatch
+            | LimitsLowered
+            | DerivedMissing
+            | DeviceKeyUnavailable
+            | SchemaUnsupported
+            | EndpointRefused),
         ) => Ok(c),
         _ => Err(ParamRule::Value.into()),
     }

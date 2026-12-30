@@ -546,6 +546,10 @@ class Host:
     def hello(self, p):
         if p["required_capabilities"]:
             raise Fault(None, None, "IncompatibleClient", {"reason": {"capability": {"index": 0}}})
+        if "descriptor" in p:
+            d = p["descriptor"]
+            wire.need(hashlib.sha256(b"deve-notebook.repo-id\0" + h(d["root_key"]) + h(d["nonce"])).digest() == self.repo,
+                      "a descriptor of another repository")
         self.author = self.bound_author()
         out = {"version": 1, "capabilities": [], "repo": self.repo.hex(), "instance": self.fixture["instance"],
                "host_key": self.host_key, "author": self.author, "challenge": b64(self.challenge),

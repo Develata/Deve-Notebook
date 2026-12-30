@@ -64,7 +64,8 @@ async fn block_record(conflict: bool) {
         app.attempting(2).await;
         let (_, other) = common::recovery::other_key(&f);
         assert_ne!(other, original.key);
-        host = f.start_with(|config, _| config.device_dir = f.base.path().join("other"));
+        f.device = f.base.path().join("other");
+        host = f.start();
     }
     fs::rename(away, home).unwrap();
     if conflict {

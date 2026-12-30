@@ -11,6 +11,7 @@
 //! The first recorded peer timestamp survives promotion. Local writers
 //! ignore these quotas and still update occupancy with their commits.
 
+mod allowance;
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 mod backend;
 mod bytes;
@@ -26,6 +27,7 @@ mod disk;
 mod engine;
 pub mod folder;
 mod guard;
+pub use allowance::{Allowance, Share};
 mod hot;
 pub mod identity;
 mod lifecycle;
@@ -690,6 +692,16 @@ impl Store {
     /// Backend I/O calls since this handle opened.
     pub fn storage_io(&self) -> StorageIo {
         self.io.snapshot()
+    }
+
+    /// Start an empty judging cache under the caller's shared allowance.
+    pub fn share_replicas(&mut self, share: Share) {
+        self.hot = hot::Hot::shared(share);
+    }
+
+    /// Give up the oldest judging replicas under pressure from other stores.
+    pub fn trim_replicas(&mut self, bytes: u64) {
+        self.hot.trim(bytes);
     }
 
     /// Closes redb and releases its lock.

@@ -3,15 +3,17 @@
 //! slot, so a slow reader cannot block its own ReplyFree or Closed.
 use super::{
     Config, Hooks, Point,
+    lease::Lease,
     log::{Event, Log},
     missing::Missing,
     read::{self, Reads},
     receipt, settle,
     stream::{Binding, Streams},
+    sync::resources::Pools,
 };
 use deve_core::{Engine, Session};
 use deve_ledger::store::{
-    ErrorClass, StoreError,
+    DeliveryPosition, ErrorClass, StoreError,
     codec::{RequestKey, Section},
 };
 use deve_model::{RepoId, SignerKey, wire::*};
@@ -28,7 +30,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
@@ -56,7 +58,7 @@ impl Source {
 #[path = "sync/turns.rs"]
 pub(super) mod turns;
 
-pub(super) enum Job {
+pub(super) enum Work {
     #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
     Sync(turns::Visit),
     Register {
@@ -100,50 +102,118 @@ pub(super) enum Job {
     },
     ReplyFree(u64),
     Closed(u64),
+    Trim {
+        views: u64,
+        replicas: u64,
+        done: oneshot::Sender<()>,
+    },
+}
+
+/// The only payload accepted by the writer's work queues. A connection,
+/// its abandoned requests and the workers it starts may share one lease.
+struct Job {
+    work: Work,
+    lease: Lease,
+}
+
+// A fixed channel slot is cheaper than allocating every job separately.
+// Only the two lifecycle instructions may bypass leasing.
+#[allow(clippy::large_enum_variant)]
+enum Mail {
+    Run(Job),
     Drain(oneshot::Sender<()>),
     Shutdown,
 }
 
-#[derive(Default)]
-struct Activity {
-    registrations: AtomicUsize,
-    folder: AtomicBool,
-    idle: Notify,
+/// A thread working for this instance also holds the route back to it.
+#[derive(Clone)]
+pub(super) struct Route {
+    tx: mpsc::Sender<Mail>,
+    lease: Lease,
+}
+
+impl Route {
+    pub fn send(&self, work: Work) -> Result<(), ()> {
+        self.tx
+            .send(Mail::Run(Job {
+                work,
+                lease: self.lease.clone(),
+            }))
+            .map_err(|_| ())
+    }
+}
+
+/// The idle instance can drain or shut down. It cannot submit work.
+pub(super) struct Port {
+    pub repo: RepoId,
+    tx: mpsc::Sender<Mail>,
+    pub draining: Cell<bool>,
+    pub hooks: Arc<dyn Hooks>,
+    pub tip: watch::Receiver<u64>,
+    /// How far the store has come, for peers. A commit is here before its
+    /// lease goes back.
+    pub position: watch::Receiver<DeliveryPosition>,
+    /// Published after every commit, even when the next call blocks the writer.
+    pub hello: watch::Receiver<Opening>,
+}
+
+impl Port {
+    pub fn attach(self: &Rc<Self>, lease: Lease) -> Queue {
+        Queue {
+            port: self.clone(),
+            lease,
+        }
+    }
+
+    pub fn drain(&self, done: oneshot::Sender<()>) {
+        self.draining.set(true);
+        self.tx.send(Mail::Drain(done)).expect("engine receiver");
+        self.hooks.reached(Point::Draining);
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct Queue {
-    pub repo: RepoId,
-    tx: mpsc::Sender<Job>,
-    activity: Arc<Activity>,
-    pub draining: Rc<Cell<bool>>,
-    pub hooks: Arc<dyn Hooks>,
+    port: Rc<Port>,
+    lease: Lease,
 }
-impl Queue {
-    #[cfg_attr(not(test), allow(dead_code, reason = "no Open authority until 5-5"))]
-    pub fn failure_sender(&self) -> mpsc::Sender<Job> {
-        self.tx.clone()
-    }
-    pub fn send(&self, job: Job) {
-        // Register precedes every job. Retire it only after Closed AND the
-        // last queued write. Thus zero covers running jobs and the mpsc gap.
-        if matches!(job, Job::Register { .. }) {
-            self.activity.registrations.fetch_add(1, Ordering::Release);
-        }
-        self.tx.send(job).expect("engine receiver");
-    }
-    pub fn idle(&self) -> bool {
-        self.activity.registrations.load(Ordering::Acquire) == 0
-            && !self.activity.folder.load(Ordering::Acquire)
-    }
-    pub async fn wait_idle(&self) {
-        while !self.idle() {
-            self.activity.idle.notified().await;
-        }
+
+impl std::ops::Deref for Queue {
+    type Target = Port;
+
+    fn deref(&self) -> &Port {
+        &self.port
     }
 }
 
-/// What the engine thread is given besides the engine.
+impl Queue {
+    /// No connection, queued work or worker holds the store besides this copy.
+    #[cfg(test)]
+    pub fn alone(&self) -> bool {
+        self.lease.alone()
+    }
+
+    pub fn key(&self) -> &super::lease::Key {
+        self.lease.key()
+    }
+
+    pub fn route(&self) -> Route {
+        Route {
+            tx: self.tx.clone(),
+            lease: self.lease.clone(),
+        }
+    }
+
+    pub fn send(&self, work: Work) {
+        self.tx
+            .send(Mail::Run(Job {
+                work,
+                lease: self.lease.clone(),
+            }))
+            .expect("engine receiver");
+    }
+}
+
 pub(super) struct Services {
     pub clock: HostClock,
     pub hooks: Arc<dyn Hooks>,
@@ -158,19 +228,40 @@ pub(super) type Opening = Result<Session, ErrorCode>;
 
 pub(super) struct Worker {
     #[cfg_attr(not(test), allow(dead_code, reason = "listener in 5-5b"))]
-    pub sync: Option<super::sync::resources::Resources>,
+    pub sync: Option<Rc<super::sync::resources::Resources>>,
+    pub port: Rc<Port>,
+    #[cfg(test)]
     pub queue: Queue,
-    /// Carries the code of the cause that stops the host.
+    pub whole_text: bool,
+    /// Carries the code of the cause that stops this instance.
     pub stopped: oneshot::Receiver<&'static str>,
     pub binding: Binding,
-    /// The last commit's number, which wakes streams that have caught up.
-    pub tip: watch::Receiver<u64>,
-    /// The host key's session as of the last commit, or why the store stopped.
-    /// `hello` is answered from it without the engine's thread, which a write
-    /// may hold for minutes.
-    pub hello: watch::Receiver<Opening>,
-    thread: thread::JoinHandle<Result<(), StoreError>>,
+    thread: EngineThread,
 }
+
+pub(super) type EngineThread = thread::JoinHandle<Closed>;
+
+/// Keep the store on its own thread. A retiring folder can schedule
+/// its join on the device runtime without blocking either event loop.
+pub(super) fn spawn(f: impl FnOnce() -> Closed + Send + 'static) -> io::Result<EngineThread> {
+    // A standalone test writer without a folder can run synchronously.
+    let runtime = tokio::runtime::Handle::try_current().ok();
+    thread::Builder::new()
+        .name("deve-engine".into())
+        .spawn(move || {
+            let _entered = runtime.as_ref().map(|r| r.enter());
+            f()
+        })
+}
+
+pub(super) struct Closed {
+    pub result: Result<(), StoreError>,
+    pub folders: Vec<super::folder::Tail>,
+}
+
+/// Only Send values cross the startup channel. Construct the local handles
+/// (including the queue's drain switch) on the I/O thread.
+pub(super) type Ready = Box<dyn FnOnce(Rc<Pools>, EngineThread) -> Worker + Send>;
 
 impl Worker {
     /// `session` is the host key's, as `engine` opens it now.
@@ -185,18 +276,49 @@ impl Worker {
     ) -> io::Result<Self> {
         Self::start_sync(engine, session, host, config, instance, services, None)
     }
+    #[cfg(test)]
     pub fn start_sync(
-        mut engine: Engine,
+        engine: Engine,
         session: Session,
         host: SignerKey,
         config: &Config,
         instance: &[u8],
         services: Services,
-        mut sync: Option<super::sync::resources::Resources>,
+        sync: Option<super::sync::resources::Prepared>,
     ) -> io::Result<Self> {
+        let budgets = super::size::Budgets::new(config)?;
+        debug_assert_eq!(session.key(), host);
+        let (ready, writer) = Self::prepare(
+            engine,
+            session,
+            &budgets,
+            config,
+            (config.initial.as_ref().unwrap().repo, instance),
+            services,
+            sync,
+        )?;
+        let thread = spawn(move || writer.serve(Lease::isolated()))?;
+        let admission = deve_protocol::server::Admission::new(config.limits.clone())
+            .map_err(io::Error::other)?;
+        Ok(ready(
+            Pools::new(config, admission, budgets.moved.clone()),
+            thread,
+        ))
+    }
+
+    pub fn prepare(
+        mut engine: Engine,
+        session: Session,
+        budgets: &super::size::Budgets,
+        config: &Config,
+        (repo, instance): (RepoId, &[u8]),
+        services: Services,
+        mut sync: Option<super::sync::resources::Prepared>,
+    ) -> io::Result<(Ready, Writer)> {
+        let host = session.key();
         let authority = sync
             .as_mut()
-            .map(|s| s.activate(host, services.clock.clone()));
+            .map(|s| s.activate(host, services.clock.clone(), budgets.moved.clone()));
         if let Some(a) = authority.clone() {
             a.publish().map_err(io::Error::other)?;
             engine.watch_rights(move || a.changed());
@@ -210,98 +332,104 @@ impl Worker {
         } = services;
         let (tx, rx) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
-        let limits = config.missing;
-        let reads = Reads::new(config.reads).map_err(io::Error::other)?;
+        let owner = super::instance::Owner::default();
+        let refs = super::versions::Refs::new(budgets.versions.clone(), owner.clone());
+        let reads = Reads::shared(refs, config.reads.units);
         let position = engine.delivery_position();
         let binding = Binding {
             instance_hash: Sha256::digest(instance).into(),
-            repo: config.repo,
+            repo,
             generation: position.generation,
         };
         let (tip, seen) = watch::channel(position.number);
+        let (position, reached) = watch::channel(position);
         let (opening, hello) = watch::channel(Ok(session));
         let snapshot_bytes = config.limits.wire.snapshot_bytes;
         let units = config.reads.units.view;
-        let queue = Queue {
-            repo: config.repo,
-            tx,
-            // Opening the binding is work. A spawned host cannot
-            // arm the idle timer before the writer knows its state.
-            activity: Arc::new(Activity {
-                folder: AtomicBool::new(true),
-                ..Activity::default()
-            }),
-            draining: Rc::default(),
-            hooks: hooks.clone(),
-        };
-        let activity = queue.activity.clone();
-        let store = config.store.clone();
-        let sender = queue.tx.clone();
-        let thread = thread::Builder::new()
-            .name("deve-engine".into())
-            .spawn(move || {
-                let mut writer = Writer {
-                    authority,
-                    folders: None,
-                    store,
-                    sender,
-                    link: None,
-                    projection: None,
-                    pending: Default::default(),
-                    engine,
-                    missing: Missing::new(limits),
-                    reads,
-                    binding,
-                    tip,
-                    opening,
-                    snapshot_bytes,
-                    units,
-                    clock,
-                    host,
-                    log,
-                    rx,
-                    ring: VecDeque::new(),
-                    turns: Default::default(),
-                    activity,
-                    hooks,
-                    stop: Some(stop),
-                    failure: None,
-                    drain: None,
-                    closing: false,
-                };
-                #[cfg(feature = "testkit")]
-                match scope {
-                    Some(scope) => scope(&mut || writer.run()),
-                    None => writer.run(),
-                }
-                #[cfg(not(feature = "testkit"))]
-                writer.run();
-                writer.stop_folder();
-                let closed = writer.engine.close();
-                if let Some(thread) = writer.link.take() {
-                    thread.finish();
-                }
-                if closed.is_err()
-                    && let Some(log) = &writer.log
-                {
-                    log.event(Event::CloseFailed);
-                }
-                // The first cause outranks what closing answers.
-                writer.failure.map_or(closed, Err)
-            })?;
-        Ok(Self {
-            sync,
-            queue,
-            stopped,
+        let store = std::path::PathBuf::from(std::ffi::OsString::from_vec(instance.to_vec()));
+        let sender = tx.clone();
+        let listener = hooks.clone();
+        let whole_text = engine.accepts_whole_text();
+        let missing = Missing::shared(config.missing, budgets.missing.clone(), owner.clone());
+        let ready: Ready = Box::new(move |pools, thread| {
+            let port = Rc::new(Port {
+                repo,
+                tx,
+                draining: Cell::default(),
+                hooks: listener,
+                tip: seen,
+                position: reached,
+                hello,
+            });
+            Worker {
+                whole_text,
+                sync: sync
+                    .map(|s| super::sync::resources::Resources::attach(s, pools, owner).into()),
+                #[cfg(test)]
+                queue: port.attach(Lease::isolated()),
+                port,
+                stopped,
+                binding,
+                thread,
+            }
+        });
+        let writer = Writer {
+            #[cfg(feature = "testkit")]
+            scope,
+            authority,
+            folders: None,
+            store,
+            sender,
+            link: None,
+            retired: Vec::new(),
+            projection: None,
+            pending: Default::default(),
+            engine,
+            missing,
+            reads,
             binding,
-            tip: seen,
-            hello,
-            thread,
-        })
+            tip,
+            position,
+            moved: budgets.moved.clone(),
+            opening,
+            snapshot_bytes,
+            units,
+            clock,
+            host,
+            log,
+            rx,
+            ring: VecDeque::new(),
+            turns: Default::default(),
+            hooks,
+            stop: Some(stop),
+            failure: None,
+            drain: None,
+            closing: false,
+        };
+        Ok((ready, writer))
     }
+    /// What the store says to this peer. `None`: nothing, it has no right.
+    pub fn standing(&self, peer: SignerKey) -> Option<super::sync::parking::Standing> {
+        let at = *self.port.position.borrow();
+        let until = self.sync.as_ref()?.authority.as_ref()?.until(peer)?;
+        Some(super::sync::parking::Standing { at, until })
+    }
+
+    fn stop(self) -> EngineThread {
+        self.port.tx.send(Mail::Shutdown).expect("engine receiver");
+        self.thread
+    }
+
+    pub async fn close(self) -> Closed {
+        let thread = self.stop();
+        tokio::task::spawn_blocking(move || thread.join().expect("engine thread"))
+            .await
+            .expect("engine join")
+    }
+
+    #[cfg(test)]
     pub fn shutdown(self) -> Result<(), StoreError> {
-        self.queue.send(Job::Shutdown);
-        self.thread.join().expect("engine thread")
+        self.stop().join().expect("engine thread").result
     }
 }
 
@@ -356,13 +484,16 @@ impl Client {
     }
 }
 
-struct Writer {
+pub(super) struct Writer {
+    #[cfg(feature = "testkit")]
+    scope: Option<super::EngineScope>,
     authority: Option<Arc<super::sync::resources::Authority>>,
     folders: Option<deve_core::folder::Controls>,
     store: std::path::PathBuf,
-    sender: mpsc::Sender<Job>,
+    sender: mpsc::Sender<Mail>,
     link: Option<super::folder::Link>,
-    projection: Option<deve_core::folder::Job>,
+    retired: Vec<super::folder::Tail>,
+    projection: Option<(deve_core::folder::Job, Lease)>,
     pending: std::collections::BTreeSet<u64>,
     log: Option<Log>,
     clock: HostClock,
@@ -370,15 +501,16 @@ struct Writer {
     reads: Reads,
     binding: Binding,
     tip: watch::Sender<u64>,
+    position: watch::Sender<DeliveryPosition>,
+    moved: Arc<Notify>,
     opening: watch::Sender<Opening>,
     snapshot_bytes: u64,
     units: usize,
     engine: Engine,
     host: SignerKey,
-    rx: mpsc::Receiver<Job>,
+    rx: mpsc::Receiver<Mail>,
     ring: VecDeque<Client>,
     turns: turns::Turns,
-    activity: Arc<Activity>,
     hooks: Arc<dyn Hooks>,
     stop: Option<oneshot::Sender<&'static str>>,
     failure: Option<StoreError>,
@@ -411,14 +543,42 @@ pub(super) mod faults {
 }
 
 impl Writer {
-    fn folder_thread(&mut self, requested: bool) -> bool {
+    pub fn serve(mut self, opening: Lease) -> Closed {
+        #[cfg(feature = "testkit")]
+        if let Some(scope) = self.scope.take() {
+            let mut once = Some(opening);
+            scope(&mut || self.run(once.take().unwrap()));
+            return self.close();
+        }
+        self.run(opening);
+        self.close()
+    }
+
+    pub fn close(mut self) -> Closed {
+        self.stop_folder();
+        let closed = self.engine.close();
+        self.hooks.reached(Point::StoreClosed);
+        if let Some(thread) = self.link.take() {
+            self.retired.push(thread.finish());
+        }
+        if closed.is_err()
+            && let Some(log) = &self.log
+        {
+            log.event(Event::CloseFailed);
+        }
+        // The first cause outranks what closing answers.
+        self.retired.retain(|t| !t.is_finished());
+        Closed {
+            result: self.failure.map_or(closed, Err),
+            folders: self.retired,
+        }
+    }
+
+    fn folder_thread(&mut self, requested: bool, lease: &Lease) -> bool {
         if self.closing || self.failure.is_some() {
             return false;
         }
         let attached = self.folders.as_ref().is_some_and(|f| f.attached());
-        if self.activity.folder.swap(attached, Ordering::AcqRel) && !attached {
-            self.activity.idle.notify_one();
-        }
         if self.link.is_some() {
             return true;
         }
@@ -429,7 +589,10 @@ impl Writer {
             &mut self.engine,
             self.store.clone(),
             self.clock.clone(),
-            self.sender.clone(),
+            Route {
+                tx: self.sender.clone(),
+                lease: lease.clone(),
+            },
             #[cfg(feature = "testkit")]
             self.hooks.clone(),
         ) {
@@ -448,11 +611,12 @@ impl Writer {
         c: &mut Client,
         ticket: Ticket,
         request: super::folder::Request,
+        lease: &Lease,
     ) -> Option<Completion> {
         let failed = Error::FolderIo(FolderIssue {
             deveignore_line: None,
         });
-        if !self.folder_thread(true) {
+        if !self.folder_thread(true, lease) {
             return Some(answer(ticket, Err(&failed)));
         }
         match self.link.as_ref().unwrap().submit(c.conn, ticket, request) {
@@ -482,7 +646,7 @@ impl Writer {
     /// The connection waits for each job to return before submitting
     /// another. Service at most one before each turn of the client ring.
     fn advance_folder(&mut self) {
-        if let Some(job) = self.projection.take()
+        if let Some((job, _lease)) = self.projection.take()
             && self.failure.is_none()
             && !self.closing
         {
@@ -495,11 +659,11 @@ impl Writer {
             }
         }
     }
-    fn refresh_binding(&mut self) {
+    fn refresh_binding(&mut self, lease: &Lease) {
         match deve_core::folder::Controls::open(&self.engine) {
             Ok(folders) => {
                 self.folders = Some(folders);
-                self.folder_thread(false);
+                self.folder_thread(false, lease);
             }
             Err(error) => {
                 self.fail(error);
@@ -508,8 +672,9 @@ impl Writer {
         }
     }
 
-    fn run(&mut self) {
-        self.refresh_binding();
+    fn run(&mut self, opening: Lease) {
+        self.refresh_binding(&opening);
+        drop(opening);
         loop {
             while let Ok(job) = self.rx.try_recv() {
                 if !self.receive(job) {
@@ -526,7 +691,7 @@ impl Writer {
                     .filter(|c| !c.busy && !c.jobs.is_empty())
                     .map(|c| c.conn),
             ) {
-                if !visit.peer.cancelled() && visit.peer.allowed(|| ()).is_ok() {
+                if !visit.peer.cancelled() && visit.peer.allowed().is_ok() {
                     let answer = (visit.work)(&mut self.engine);
                     match answer {
                         Ok(reply) => {
@@ -547,9 +712,9 @@ impl Writer {
             if let Some(i) = self.ring.iter().position(|c| !c.busy && !c.jobs.is_empty()) {
                 self.ring.rotate_left(i);
                 let mut client = self.ring.pop_front().unwrap();
-                let job = client.jobs.pop_front().unwrap();
+                let Job { work, lease } = client.jobs.pop_front().unwrap();
                 let healthy = self.failure.is_none();
-                let reply = self.perform(&mut client, job);
+                let reply = self.perform(&mut client, work, &lease);
                 self.ring.push_back(client);
                 self.publish();
                 if healthy && self.failure.is_some() {
@@ -593,11 +758,13 @@ impl Writer {
             self.fail(e);
             return;
         }
-        let tip = self.engine.delivery_position().number;
+        let at = self.engine.delivery_position();
         let committed = self
-            .tip
-            .send_if_modified(|seen| std::mem::replace(seen, tip) != tip);
+            .position
+            .send_if_modified(|seen| std::mem::replace(seen, at) != at);
         if committed {
+            self.tip.send_replace(at.number);
+            self.moved.notify_one();
             let session = self.engine.open_session(self.host);
             #[cfg(feature = "testkit")]
             let session = session.and_then(|s| faults::REFRESH.with(faults::fire).map(|()| s));
@@ -638,9 +805,20 @@ impl Writer {
             .expect("registered connection")
     }
 
-    fn receive(&mut self, job: Job) -> bool {
-        match job {
-            Job::Register { conn, tx, guard } => {
+    fn receive(&mut self, message: Mail) -> bool {
+        let Job { work, lease } = match message {
+            Mail::Shutdown => return false,
+            Mail::Drain(done) => {
+                self.closing = true;
+                self.stop_folder();
+                self.drain = Some(done);
+                self.halt(None);
+                return true;
+            }
+            Mail::Run(job) => job,
+        };
+        match work {
+            Work::Register { conn, tx, guard } => {
                 let mut client = Client {
                     conn,
                     tx,
@@ -657,13 +835,13 @@ impl Writer {
                 }
                 self.ring.push_back(client);
             }
-            Job::Projection(work) => {
+            Work::Projection(work) => {
                 if !self.closing && self.failure.is_none() {
                     debug_assert!(self.projection.is_none());
-                    self.projection = Some(work);
+                    self.projection = Some((work, lease));
                 }
             }
-            Job::FolderReply(id, ticket, result) => {
+            Work::FolderReply(id, ticket, result) => {
                 // An attach may have installed its row even if a later
                 // operation failed or the requesting client left.
                 if !self.closing
@@ -673,8 +851,10 @@ impl Writer {
                         Some(Method::FolderAttach | Method::FolderDetach)
                     )
                 {
-                    self.refresh_binding();
+                    self.refresh_binding(&lease);
                 }
+                #[cfg(feature = "testkit")]
+                self.hooks.reached(Point::FolderReply);
                 if self.pending.remove(&id)
                     && let Some(client) = self
                         .ring
@@ -684,7 +864,7 @@ impl Writer {
                     client.send(answer(ticket, result.as_ref().as_ref()), &*self.hooks);
                 }
             }
-            Job::FolderIdle {
+            Work::FolderIdle {
                 writer,
                 resume,
                 reader,
@@ -698,53 +878,58 @@ impl Writer {
                         .iter()
                         .any(|c| Some(c.conn) == reader && !c.closed);
                     if self.pending.is_empty() && !reading {
-                        self.link = None;
+                        if let Some(link) = self.link.take() {
+                            self.retired.retain(|t| !t.is_finished());
+                            self.retired.push(link.finish());
+                        }
                     } else {
                         let _ = resume.send(*writer);
                     }
                 }
             }
-            Job::FolderFailed(error) | Job::StoreFailed(error) => {
+            Work::FolderFailed(error) | Work::StoreFailed(error) => {
                 if !self.closing && self.failure.is_none() {
                     self.fail(error);
                     self.stop_for_failure();
                 }
             }
-            Job::ReplyFree(id) => self.client(id).busy = false,
-            Job::Closed(id) => {
+            Work::ReplyFree(id) => self.client(id).busy = false,
+            Work::Closed(id) => {
                 // A queued attach still owns its place until its reply,
                 // even if it no longer has a client to answer.
                 let c = self.client(id);
                 c.closed = true;
                 c.busy = false;
-                c.jobs.retain(|job| matches!(job, Job::Write { .. }));
+                c.jobs
+                    .retain(|job| matches!(job.work, Work::Write { .. } | Work::Folder(..)));
             }
-            Job::Drain(done) => {
-                self.closing = true;
-                self.stop_folder();
-                self.drain = Some(done);
-                self.halt(None);
+            Work::Trim {
+                views,
+                replicas,
+                done,
+            } => {
+                self.engine.trim_caches(views, replicas);
+                let _ = done.send(());
             }
-            Job::Sync(v) => self.turns.push(v),
-            Job::Shutdown => return false,
+            Work::Sync(v) => self.turns.push(v),
             // No job of this connection can be ahead of it.
-            Job::Open(id, session) => {
+            Work::Open(id, session) => {
                 self.client(id).session = Some(session);
                 self.hooks.reached(Point::SessionOpened);
             }
-            Job::Status(id, _)
-            | Job::Folder(id, ..)
-            | Job::RequestStatus(id, ..)
-            | Job::RequestDetail(id, ..)
-            | Job::Bind(id, ..)
-            | Job::Refuse(id, ..)
-            | Job::Missing(id, ..)
-            | Job::Read(id, ..)
-            | Job::FrontierFinish(id, ..)
-            | Job::Resume(id, ..)
-            | Job::Pull(id, _)
-            | Job::Write { conn: id, .. } => {
-                self.client(id).jobs.push_back(job);
+            Work::Status(id, _)
+            | Work::Folder(id, ..)
+            | Work::RequestStatus(id, ..)
+            | Work::RequestDetail(id, ..)
+            | Work::Bind(id, ..)
+            | Work::Refuse(id, ..)
+            | Work::Missing(id, ..)
+            | Work::Read(id, ..)
+            | Work::FrontierFinish(id, ..)
+            | Work::Resume(id, ..)
+            | Work::Pull(id, _)
+            | Work::Write { conn: id, .. } => {
+                self.client(id).jobs.push_back(Job { work, lease });
             }
         }
         true
@@ -755,9 +940,6 @@ impl Writer {
         self.ring.retain_mut(|c| {
             if c.jobs.is_empty() {
                 if c.closed {
-                    if self.activity.registrations.fetch_sub(1, Ordering::AcqRel) == 1 {
-                        self.activity.idle.notify_one();
-                    }
                     return false;
                 }
                 if self.closing && !c.sent_close {
@@ -791,8 +973,8 @@ impl Writer {
     }
 
     /// One job. `None`: a pull whose store failed, which no call waits for.
-    fn perform(&mut self, c: &mut Client, job: Job) -> Option<Completion> {
-        if let Job::Pull(_, pull) = job {
+    fn perform(&mut self, c: &mut Client, job: Work, lease: &Lease) -> Option<Completion> {
+        if let Work::Pull(_, pull) = job {
             if self.failure.is_some() {
                 return None;
             }
@@ -808,7 +990,7 @@ impl Writer {
             };
         }
         if self.failure.is_none()
-            && let Job::Folder(_, t, request) = job
+            && let Work::Folder(_, t, request) = job
         {
             // The same rule covers both worker and engine requests.
             if t.method().is_some_and(|m| m.class().is_write())
@@ -817,33 +999,33 @@ impl Writer {
                 return Some(answer(t, Err(&Error::CommandNeedsHostSession(Empty {}))));
             }
             if request.asynchronous() {
-                return self.send_folder(c, t, request);
+                return self.send_folder(c, t, request, lease);
             }
-            return Some(self.call(c, Job::Folder(c.conn, t, request)));
+            return Some(self.call(c, Work::Folder(c.conn, t, request), lease));
         }
-        Some(self.call(c, job))
+        Some(self.call(c, job, lease))
     }
 
-    fn call(&mut self, c: &mut Client, job: Job) -> Completion {
-        let write = matches!(job, Job::Write { .. });
+    fn call(&mut self, c: &mut Client, job: Work, lease: &Lease) -> Completion {
+        let write = matches!(job, Work::Write { .. });
         let (ticket, error) = match job {
-            Job::Refuse(_, t, _)
-            | Job::RequestStatus(_, t, _)
-            | Job::RequestDetail(_, t, _)
-            | Job::Missing(_, t, _)
-            | Job::Read(_, t, _)
-            | Job::FrontierFinish(_, t, _)
-            | Job::Resume(_, t, _)
-            | Job::Write { ticket: t, .. }
-            | Job::Bind(_, t, _)
-            | Job::Folder(_, t, _)
-            | Job::Status(_, t)
+            Work::Refuse(_, t, _)
+            | Work::RequestStatus(_, t, _)
+            | Work::RequestDetail(_, t, _)
+            | Work::Missing(_, t, _)
+            | Work::Read(_, t, _)
+            | Work::FrontierFinish(_, t, _)
+            | Work::Resume(_, t, _)
+            | Work::Write { ticket: t, .. }
+            | Work::Bind(_, t, _)
+            | Work::Folder(_, t, _)
+            | Work::Status(_, t)
                 if self.failure.is_some() =>
             {
                 return answer(t, Err(&self.stopped()));
             }
-            Job::Refuse(_, t, e) => return answer(t, Err(&e)),
-            Job::RequestStatus(_, t, s) => {
+            Work::Refuse(_, t, e) => return answer(t, Err(&e)),
+            Work::RequestStatus(_, t, s) => {
                 let key = c.request_key(s.request_id);
                 match self
                     .engine
@@ -854,7 +1036,7 @@ impl Writer {
                     Err(e) => (t, e),
                 }
             }
-            Job::RequestDetail(_, t, d) => {
+            Work::RequestDetail(_, t, d) => {
                 let key = c.request_key(d.request_id);
                 let section = match d.section {
                     1 => Section::Ops,
@@ -874,7 +1056,7 @@ impl Writer {
                     },
                 }
             }
-            Job::Missing(_, t, page) => {
+            Work::Missing(_, t, page) => {
                 let key = c
                     .session
                     .as_ref()
@@ -883,7 +1065,7 @@ impl Writer {
                 let result = self.missing.page(key, page).map(Reply::RequestMissing);
                 return answer(t, result.as_ref());
             }
-            Job::Read(_, mut t, call) => {
+            Work::Read(_, mut t, call) => {
                 let mut shrink = 0;
                 loop {
                     let outcome = self.reads.run(&mut self.engine, &call, shrink);
@@ -908,16 +1090,16 @@ impl Writer {
                     }
                 }
             }
-            Job::FrontierFinish(_, t, payload) => match self.reads.register(&payload) {
+            Work::FrontierFinish(_, t, payload) => match self.reads.register(&payload) {
                 Ok(reply) => return answer(t, Ok(&reply)),
                 Err(read::Failure::Refused(e)) => return answer(t, Err(&e)),
                 Err(read::Failure::Store(e)) => (t, e),
             },
-            Job::Resume(_, t, call) => match self.streams().resume(&call) {
+            Work::Resume(_, t, call) => match self.streams().resume(&call) {
                 Ok(result) => return Completion::Resumed(t, result),
                 Err(e) => (t, e),
             },
-            Job::Write {
+            Work::Write {
                 ticket,
                 creating_key,
                 request_id,
@@ -950,7 +1132,7 @@ impl Writer {
                     Err(e) => (ticket, e),
                 }
             }
-            Job::Bind(_, t, key) => {
+            Work::Bind(_, t, key) => {
                 if key == self.host {
                     return Completion::Bound(t, None);
                 }
@@ -963,7 +1145,7 @@ impl Writer {
                     Err(e) => (t, e),
                 }
             }
-            Job::Folder(_, t, request) => {
+            Work::Folder(_, t, request) => {
                 let snapshot = self.link.as_ref().map(|l| l.snapshot());
                 match super::folder::run(
                     snapshot.as_deref(),
@@ -972,13 +1154,13 @@ impl Writer {
                     request,
                 ) {
                     Ok(reply) => {
-                        self.folder_thread(false);
+                        self.folder_thread(false, lease);
                         return answer(t, reply.as_ref());
                     }
                     Err(error) => (t, error),
                 }
             }
-            Job::Status(_, t) => {
+            Work::Status(_, t) => {
                 self.hooks.reached(Point::Status);
                 match self.engine.repo_status() {
                     Ok(s) => {

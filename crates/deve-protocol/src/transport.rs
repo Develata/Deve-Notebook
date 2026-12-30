@@ -19,13 +19,15 @@ use tokio_tungstenite::{
         error::{ProtocolError, SubProtocolError},
         handshake::server::{Request, Response},
         http::{self, header::SEC_WEBSOCKET_PROTOCOL as PROTOCOL},
-        protocol::{CloseFrame, WebSocketConfig},
+        protocol::{CloseFrame, Role, WebSocketConfig},
     },
 };
+pub(crate) use tracker::GREETING_BYTES;
 use tracker::Tracked;
 
 const NAME: &str = "deve.v1";
-const BUSY: &[u8] =
+/// A complete HTTP rejection for a listener with no room to upgrade.
+pub const BUSY: &[u8] =
     b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// Shared by both endpoints and the allocation probes.
@@ -115,6 +117,9 @@ pub(crate) enum Event {
 
 pub(crate) struct Socket<S> {
     ws: WebSocketStream<Tracked<S>>,
+    role: Role,
+    /// The codec has given out every whole message it has read.
+    empty: bool,
     write: Option<Instant>,
     write_time: Duration,
     control: bool,
@@ -184,12 +189,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
         ws.get_mut().upgraded().map_err(WsError::Io)?;
         Ok(Self {
             ws,
+            role: if server { Role::Server } else { Role::Client },
+            empty: false,
             write: None,
             write_time: ms(limits.write_ms),
             control: false,
             alarm: None,
             closed: None,
         })
+    }
+
+    /// The same connection with a codec as new, for a peer that will be
+    /// quiet. The buffers of a codec grow to its largest message and never
+    /// shrink. A codec that still holds a byte of either direction stays.
+    pub(crate) async fn rest(mut self) -> Self {
+        if self.empty && self.write.is_none() && self.ws.get_ref().between_messages() {
+            let config = Some(*self.ws.get_config());
+            let io = self.ws.into_inner();
+            self.ws = WebSocketStream::from_raw_socket(io, self.role, config).await;
+        }
+        self
     }
 
     /// Runs or pauses the read deadline. One that has passed is not paused
@@ -232,12 +251,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
             }
         }
     }
+    pub(crate) fn read_greeting(&mut self, cx: &mut Context<'_>) -> Poll<Result<Event, Error>> {
+        if self.ws.get_mut().prefix.get_or_insert_default().full() {
+            return Poll::Ready(Ok(Event::TooLarge));
+        }
+        let event = self.read(cx);
+        let prefix = self.ws.get_mut().prefix.as_mut().unwrap();
+        if prefix.full() {
+            return Poll::Ready(Ok(Event::TooLarge));
+        }
+        if matches!(event, Poll::Ready(Ok(Event::Text(_) | Event::Binary(_)))) {
+            prefix.ahead -= 1;
+        }
+        event
+    }
+
+    pub(crate) fn named(&mut self) -> Result<(), Error> {
+        self.ws.get_mut().prefix = None;
+        self.reading(false)
+    }
+
     pub fn read(&mut self, cx: &mut Context<'_>) -> Poll<Result<Event, Error>> {
         if self.control {
             return Poll::Pending;
         }
         self.ws.get_mut().reads = 8;
-        let item = std::task::ready!(Pin::new(&mut self.ws).poll_next(cx)).ok_or(Error::Closed)?;
+        let item = Pin::new(&mut self.ws).poll_next(cx);
+        self.empty = item.is_pending();
+        let item = std::task::ready!(item).ok_or(Error::Closed)?;
         Poll::Ready(Ok(match item {
             Ok(Message::Text(s)) => Event::Text(s),
             Ok(Message::Binary(b)) => Event::Binary(b.len()),
@@ -297,7 +338,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
 
 pub(crate) type Text = Utf8Bytes;
 impl<S: AsyncRead + AsyncWrite + Unpin> Socket<S> {
-    async fn drained(&mut self) -> Result<(), Error> {
+    pub(crate) async fn drained(&mut self) -> Result<(), Error> {
         std::future::poll_fn(|cx| {
             self.check()?;
             let r = self.flush(cx);

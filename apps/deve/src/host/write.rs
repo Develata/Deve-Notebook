@@ -1,5 +1,5 @@
 //! Check single writes on arrival. Pass assembled writes intact to the engine.
-use super::engine::{Job, Source};
+use super::engine::{Source, Work};
 use deve_model::{
     RepoId, SignerKey,
     request::{RequestForm, RequestV1, request_digest},
@@ -15,7 +15,7 @@ struct Encoded {
     bytes: Vec<u8>,
 }
 
-pub(super) fn entry(conn: u64, ticket: Ticket, pin: RepoId, e: EntrySubmit) -> Job {
+pub(super) fn entry(conn: u64, ticket: Ticket, pin: RepoId, e: EntrySubmit) -> Work {
     // Decode requires at least one frame, and the message bounds both count and lengths below u32::MAX.
     let bytes = RequestV1::encode_signed_entry(e.repo, e.frames.iter())
         .expect("nonempty, message-bounded Frames");
@@ -33,7 +33,7 @@ pub(super) fn entry(conn: u64, ticket: Ticket, pin: RepoId, e: EntrySubmit) -> J
     )
 }
 
-pub(super) fn command(conn: u64, ticket: Ticket, pin: RepoId, c: CommandCall<'_>) -> Job {
+pub(super) fn command(conn: u64, ticket: Ticket, pin: RepoId, c: CommandCall<'_>) -> Work {
     let request = RequestV1 {
         repo: c.repo,
         form: RequestForm::Command(c.command),
@@ -60,24 +60,24 @@ fn prepare(
     request_id: RequestId,
     digest: Digest,
     request: Encoded,
-) -> Job {
+) -> Work {
     let Encoded { repo, bytes } = request;
     let computed = request_digest(&bytes);
     if digest != computed {
-        return Job::Refuse(
+        return Work::Refuse(
             conn,
             ticket,
             Error::DigestMismatch(ComputedDigest { computed }),
         );
     }
     if repo != pin {
-        return Job::Refuse(
+        return Work::Refuse(
             conn,
             ticket,
             Error::RepositoryMismatch(HostRepo { repo: pin }),
         );
     }
-    Job::Write {
+    Work::Write {
         conn,
         ticket,
         creating_key,
@@ -88,7 +88,7 @@ fn prepare(
     }
 }
 
-pub(super) fn finish(conn: u64, ticket: Ticket, pin: RepoId, payload: Payload) -> Job {
+pub(super) fn finish(conn: u64, ticket: Ticket, pin: RepoId, payload: Payload) -> Work {
     let Identity::Write {
         creating_key,
         request_id,
@@ -97,7 +97,7 @@ pub(super) fn finish(conn: u64, ticket: Ticket, pin: RepoId, payload: Payload) -
     else {
         unreachable!("frontier uploads are dispatched separately")
     };
-    Job::Write {
+    Work::Write {
         conn,
         ticket,
         creating_key,
@@ -125,7 +125,7 @@ fn request_digest_is_the_formula_of_the_host() {
         repo: request.repo,
         frames: Frames::new(frames).unwrap(),
     });
-    let Job::Write { digest, .. } = peak::capture(&call) else {
+    let Work::Write { digest, .. } = peak::capture(&call) else {
         panic!("host refused a single entry with the model digest")
     };
     assert_eq!(digest, request.digest());

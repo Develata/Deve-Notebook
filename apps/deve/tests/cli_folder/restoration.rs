@@ -77,14 +77,13 @@ fn only_the_current_store_can_proceed_after_an_interrupted_handover() {
         drop(host);
         let mut copy = Fixture::empty();
         copy.device = f.device.clone();
+        copy.run = f.run.clone();
         copy.store = copy.base.path().join("copy");
         common::writes::copy_store(&f.store, &copy.store);
         fs::write(f.base.path().join(step), "stop").unwrap();
         let first = Child::start(&f, "fast");
         first.hear(step);
-        let waiting = root(&copy);
         failure(&copy, &["folder", "scan"], &[], "FolderInUse");
-        stop(waiting);
         drop(first);
         let (winner, stale) = if step == "RunPrepared" {
             (&copy, &f)

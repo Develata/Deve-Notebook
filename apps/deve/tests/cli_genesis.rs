@@ -402,6 +402,7 @@ fn a_killed_recovery_leaves_a_chain_to_go_on_from() {
                 Ok(step) => step,
                 Err(exit) => {
                     assert_eq!(exit, 0);
+                    end_host(&f).await;
                     break;
                 }
             };

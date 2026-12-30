@@ -35,11 +35,11 @@ export DEVE_STORE=$base/store
 # Never the user's own: `~/.deve` comes from the account and not from HOME.
 places=(--state-dir "$base/state" --runtime-dir "$base/run")
 
-# The hosts of this store. `ps` is the one way to them that every system has: the CLI
+# The processes of this private runtime. `ps` is the one way to them that every system has: the CLI
 # starts them, and they end by themselves only after a while. If it fails, so does this.
 hosts() {
-  ps -A -ww -o pid=,args= | awk -v store="$DEVE_STORE" \
-    'index($0, " host ") && index($0, store) && !index($0, "awk") { print $1 }'
+  ps -A -ww -o pid=,args= | awk -v runtime="$base/run" \
+    'index($0, " host ") && index($0, runtime) && !index($0, "awk") { print $1 }'
 }
 
 end_hosts() {

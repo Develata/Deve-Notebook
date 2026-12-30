@@ -8,7 +8,7 @@ mod common;
 use common::{
     Fixture, Running, WAIT,
     cli::{ask, asked, done, last_line, result, root, said},
-    faults::{COMMIT_ERRORS, CommitError, commit_failing, stopped_by},
+    faults::{COMMIT_ERRORS, CommitError, commit_failing},
     host::{
         command,
         grant::{grant, grant_op, signed},
@@ -851,6 +851,99 @@ fn cli_journal_corrupt_entry() {
     });
 }
 
+/// A replacement of the key *in* one device directory, between two
+/// processes. The relay still addresses that directory by device and inode.
+fn exchange_keys(f: &Fixture, other: &Path) {
+    let tmp = f.base.path().join("transfer");
+    let key = f.device.join("device.key");
+    let second = other.join("device.key");
+    fs::rename(&key, &tmp).unwrap();
+    fs::rename(&second, key).unwrap();
+    fs::rename(tmp, second).unwrap();
+}
+
+#[test]
+fn the_same_journal_bytes_survive_the_last_lease() {
+    use common::streams::Watch;
+    use deve_app::host::Point;
+    with_cli(async {
+        for before in [true, false] {
+            let mut f = Fixture::initialized();
+            let lossy = Lossy::new(&mut f, "doc.create", before);
+            let watch = Watch::default();
+            let host = f.start_with(|cfg, env| {
+                cfg.initial = None;
+                cfg.grace = Duration::ZERO;
+                env.hooks = Arc::new(watch.clone());
+            });
+            let (request, entry) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
+            let bytes = fs::read(at(&lossy.front, &entry)).unwrap();
+            let opens = watch.count(Point::Opening);
+            assert!(opens > 0);
+            watch.until(Point::StoreClosed, opens).await;
+            f.open().close().unwrap();
+            lossy.back();
+            let recovered = tell(&lossy.front, &["request", "resend"], &[&entry]);
+            assert_eq!(recovered.exit, 0, "{recovered:?}");
+            assert_eq!(recovered.earlier()["request"], request);
+            assert_eq!(recovered.earlier()["receipt"]["state"], "committed");
+            assert_eq!(fs::read(at(&lossy.front, &entry)).unwrap(), bytes);
+            let calls = lossy
+                .seen
+                .calls()
+                .into_iter()
+                .filter(|c| c["method"] == "doc.create")
+                .collect::<Vec<_>>();
+            assert_eq!(calls.len(), 1 + usize::from(before));
+            assert_eq!(calls[0]["params"], calls.last().unwrap()["params"]);
+            assert!(watch.count(Point::Opening) > opens);
+            drop(host);
+        }
+    });
+}
+
+#[test]
+fn the_same_journal_bytes_wait_for_the_device_to_get_the_store_back() {
+    with_cli(async {
+        for before in [true, false] {
+            let mut f = Fixture::initialized();
+            let lossy = Lossy::new(&mut f, "doc.create", before);
+            let host = f.start();
+            let (request, entry) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
+            let bytes = fs::read(at(&lossy.front, &entry)).unwrap();
+            lossy.back();
+            drop(host);
+
+            let mut rival = Fixture::empty();
+            rival.store = f.store.clone();
+            let other = common::ready(&rival, common::deve());
+            let mut own = common::listener(&f);
+            let pid = own.child().id();
+            let resend = || tell(&lossy.front, &["request", "resend"], &[&entry]);
+            let busy = resend();
+            assert_eq!(busy.code(), "StoreLocked", "{busy:?}");
+            assert_eq!(fs::read(at(&lossy.front, &entry)).unwrap(), bytes);
+            assert_eq!(sent(&lossy.seen).len(), 1);
+            drop(other);
+            let recovered = resend();
+            assert_eq!(recovered.exit, 0, "{recovered:?}");
+            assert_eq!(recovered.earlier()["request"], request);
+            assert_eq!(recovered.earlier()["receipt"]["state"], "committed");
+            assert_eq!(fs::read(at(&lossy.front, &entry)).unwrap(), bytes);
+            let creates: Vec<_> = lossy
+                .seen
+                .calls()
+                .into_iter()
+                .filter(|c| c["method"] == "doc.create")
+                .collect();
+            assert_eq!(creates.len(), 1 + usize::from(before));
+            assert_eq!(creates[0]["params"], creates.last().unwrap()["params"]);
+            assert_eq!(own.child().id(), pid);
+            assert!(own.child().try_wait().unwrap().is_none());
+        }
+    });
+}
+
 /// `cli_journal_foreign_entry`: the device has another key now.
 #[test]
 fn an_entry_of_another_key_is_only_sent_under_that_key() {
@@ -871,12 +964,8 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         drop((peer, host));
 
         let Lossy { front, seen, .. } = lossy;
-        let old = std::mem::replace(&mut f.device, new.clone());
+        exchange_keys(&f, &new);
         let host = f.start();
-        let front = Fixture {
-            device: new,
-            ..front
-        };
         let listed = result(ask(&front, &["request", "list"], &["--status"]));
         let time = &listed["entries"][0]["created"];
         let row = in_list(&entry, "orphaned", json!({"created": time}));
@@ -895,18 +984,16 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         let times = || sent(&seen).iter().filter(|&id| id == number).count();
         assert_eq!(times(), 1, "the one that was lost");
 
-        // With the old key at hand the CLI proves it, and is told the result.
-        let with_old = Fixture {
-            device: old,
-            ..front
-        };
-        let told = tell(&with_old, &["request", "resend"], &[&entry]);
+        // Only a process with the original key asks for the old receipt.
+        drop(host);
+        exchange_keys(&f, &new);
+        let host = f.start();
+        let told = tell(&front, &["request", "resend"], &[&entry]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         assert_eq!(times(), 1, "it was known");
 
-        // One that the host does not know is sent under that key too, and not under the
-        // host's: here a signed entry, which any session may bring.
+        // An unknown signed entry is sent under the original key too.
         let other = SignerKey([3; 32]);
         let frame = grant(f.repo, other, 3, [before].into());
         let frames = [&frame[..]];
@@ -917,26 +1004,25 @@ fn an_entry_of_another_key_is_only_sent_under_that_key() {
         };
         let action = action(&f, "grant", Some(grantee), None);
         let old = EntryId::parse(&entry).unwrap().0.creating_key;
-        let granted = leave_of(&with_old, old, &action, 7, None, signed.encode());
+        let granted = leave_of(&front, old, &action, 7, None, signed.encode());
         let before = seen.calls().len();
-        let told = tell(&with_old, &["request", "resend"], &[&granted]);
+        let told = tell(&front, &["request", "resend"], &[&granted]);
         assert_eq!(told.exit, 0, "{told:?}");
         assert_eq!(told.earlier()["request"]["creating_key"], entry[..64]);
         let calls = seen.calls().split_off(before);
         let methods: Vec<_> = calls.iter().map(|call| &call["method"]).collect();
         // Then whether it is revoked now, which any session may ask.
-        let way = ["hello", "session.bind", "request.status", "entry.submit"];
-        assert_eq!(methods[..4], way);
-        assert_eq!(methods[4..], ["hello", "identity.grants"]);
+        assert_eq!(
+            methods,
+            ["hello", "request.status", "entry.submit", "identity.grants"]
+        );
         assert_eq!(told.settled[0]["revoked"], false);
-        assert_eq!(calls[1]["params"]["key"], entry[..64]);
-        tell(&with_old, &["request", "abandon"], &[&granted]);
+        assert_eq!(calls[2]["params"]["creating_key"], entry[..64]);
+        tell(&front, &["request", "abandon"], &[&granted]);
 
-        // Without it nobody can be asked, and it can be given up.
-        let front = Fixture {
-            device: f.device.clone(),
-            ..with_old
-        };
+        drop(host);
+        exchange_keys(&f, &new);
+        let host = f.start();
         let gone = tell(&front, &["request", "abandon"], &[&entry]);
         assert_eq!(gone.exit, 0, "{gone:?}");
         assert!(gone.settled.is_empty(), "its result is out of reach");
@@ -1393,8 +1479,8 @@ fn an_old_host_key_held_as_an_agent_cannot_resend_a_journal_command() {
         // This host has a different key. It also holds the original one as an agent.
         let new = f.base.path().join("new");
         DeviceKey::open_or_create(&new).unwrap();
-        hold_as_agent(&new, &f.device);
-        f.device = new;
+        exchange_keys(&f, &new);
+        hold_as_agent(&f.device, &new);
         let host = f.start();
         let before = sent(&lossy.seen);
         let front = &lossy.front;
@@ -1404,7 +1490,7 @@ fn an_old_host_key_held_as_an_agent_cannot_resend_a_journal_command() {
             names(&listing(&mut peer, NodeId::ROOT).await),
             Vec::<&str>::new()
         );
-        assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
+        assert_eq!((told.exit, told.code()), (3, "JournalKeyUnavailable"));
         assert_eq!(sent(&lossy.seen), before);
         assert_eq!(entries(front), from_ref(&command));
         assert_eq!(tell(front, &["request", "abandon"], &[&command]).exit, 0);
@@ -1425,7 +1511,7 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         let new = other_key(&f, &mut peer).await;
         let (request, command) = lost(&lossy, &["doc", "create"], &["--path", "/a"]);
         lossy.back();
-        // The CLI has the old key at hand all the time.
+        // A signed entry under that key is also in the journal.
         let (front, seen) = (&lossy.front, &lossy.seen);
         let frame = grant(f.repo, SignerKey([3; 32]), 3, [f.genesis()].into());
         let frames = [&frame[..]];
@@ -1437,62 +1523,28 @@ fn a_command_of_an_old_host_key_can_be_given_up() {
         let action = action(&f, "grant", Some(grantee), None);
         let signed = leave(front, &action, 7, None, signed.encode());
         drop((peer, host));
-        let old = std::mem::replace(&mut f.device, new.clone());
         let host = f.start();
-
         let abandon = |entry: &str| tell(front, &["request", "abandon"], &[entry]);
-        let calls_of = |entry: &str| {
-            let before = seen.methods().len();
-            (abandon(entry), seen.methods().split_off(before))
-        };
-        // A resend shows the way out, and changes nothing.
-        let told = tell(front, &["request", "resend"], &[&command]);
-        assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
-        assert_eq!(told.last["result"], table([is(&command, "kept")]));
-        let message = told.last["error"]["message"].as_str().unwrap();
-        let way = "`deve request abandon` clears it, together with its input";
-        assert!(message.contains(way), "{message}");
-        // So does the same command, and it names no other way that would lead here again.
-        let same = tell(front, &["doc", "create"], &["--path", "/a"]);
-        assert_eq!((same.exit, same.code()), (1, "NeedsConfirmation"));
-        assert!(only_new_action(&same, &command).contains(way), "{same:?}");
-        let listed = result(ask(front, &["request", "list"], &["--status"]));
-        let rows = listed["entries"].as_array().unwrap();
-        assert!(
-            rows.iter().all(|row| row["status"] == "unknown"),
-            "{listed}"
-        );
-        assert_eq!(rows.len(), 2);
-
-        let (told, _) = calls_of(&signed);
-        assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
-        assert_eq!(told.last["result"], is(&signed, "kept"));
-
-        // The host has the old key again, and with it the command could still be sent.
-        drop(host);
-        f.device = old.clone();
-        let host = f.start();
-        let (told, _) = calls_of(&command);
-        assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        for id in [&command, &signed] {
+            let told = abandon(id);
+            assert_eq!((told.exit, told.code()), (1, "NotAbandonable"));
+        }
         assert_eq!(entries(front).len(), 2);
-
         drop(host);
-        f.device = new;
+        exchange_keys(&f, &new);
         let host = f.start();
-        let (told, calls) = calls_of(&command);
+        let told = tell(front, &["request", "resend"], &[&command]);
+        assert_eq!((told.exit, told.code()), (3, "JournalKeyUnavailable"));
+        assert_eq!(told.last["result"], table([is(&command, "kept")]));
+        let before = seen.methods().len();
+        let told = abandon(&command);
         assert_eq!(told.exit, 0, "{told:?}");
         assert!(told.settled.is_empty());
         assert_eq!(told.last["result"], is(&command, "removed"));
-        assert_eq!(calls, ["hello", "session.bind", "request.status"]);
-        // It ended with the host that had the key, and nobody is told that it may come.
-        let another = create_left(front, 9, "b", None);
-        let (exit, out, _) = said(ask(front, &["request", "abandon"], &[&another]));
-        assert_eq!((exit, out), (0, format!("removed {another}\n")));
+        assert_eq!(seen.methods().split_off(before), ["hello"]);
         assert_eq!(entries(front), from_ref(&signed));
-
-        // The key comes back once more. The request is gone for good, and nothing asks.
         drop(host);
-        f.device = old;
+        exchange_keys(&f, &new);
         let host = f.start();
         let mut peer = host.client().await.0;
         let status = status_of(&f, &mut peer, &request).await;
@@ -1658,7 +1710,7 @@ fn a_command_that_was_given_up_can_still_commit() {
 #[test]
 fn an_answer_counts_under_the_key_of_the_host_that_gave_it() {
     with_cli(async {
-        for first_is_old in [true, false] {
+        for replace_key in [true, false] {
             let mut f = Fixture::initialized();
             let gate = Gate::new(&mut f, "request.status");
             let host = f.start();
@@ -1667,18 +1719,16 @@ fn an_answer_counts_under_the_key_of_the_host_that_gave_it() {
             // Its key is the one that the store began with, and the CLI has it all the time.
             let entry = create_left(&gate.front, 9, "a", None);
             drop((peer, host));
-            let [first, second] = match first_is_old {
-                true => [f.device.clone(), new],
-                false => [new, f.device.clone()],
-            };
-            f.device = first;
+            // The first query always uses the key that made the entry.
             let host = f.start();
             let mut line = ask(&gate.front, &["request", "abandon"], &[&entry]);
             line.arg("--json");
             let abandon = Running::spawn(line);
             gate.arrived();
             drop(host);
-            f.device = second;
+            if replace_key {
+                exchange_keys(&f, &new);
+            }
             let _host = f.start();
             gate.open();
             let told = abandon.output(Instant::now() + WAIT);
@@ -1688,13 +1738,13 @@ fn an_answer_counts_under_the_key_of_the_host_that_gave_it() {
             );
             let methods = gate.seen.methods();
             let asked = methods.iter().filter(|method| *method == "request.status");
-            assert!(
-                asked.count() > 1,
-                "the second host was asked too: {methods:?}"
+            assert_eq!(
+                asked.count(),
+                if replace_key { 1 } else { 2 },
+                "{methods:?}"
             );
-            // Under the second key the old one's command goes nowhere, and with the old key
-            // it can still be sent.
-            let (ends, state, left) = match first_is_old {
+            assert_eq!(methods.iter().filter(|m| *m == "hello").count(), 2);
+            let (ends, state, left) = match replace_key {
                 true => ((0, ""), "removed", vec![]),
                 false => ((1, "NotAbandonable"), "kept", vec![entry.clone()]),
             };
@@ -1742,10 +1792,10 @@ async fn host_changes_under_a_command(held: bool) {
     let create = Running::spawn(line);
     gate.arrived();
     drop((peer, host));
+    exchange_keys(&f, &new);
     if held {
-        hold_as_agent(&new, &f.device);
+        hold_as_agent(&f.device, &new);
     }
-    f.device = new;
     let host = f.start();
     gate.open();
     let told = create.output(Instant::now() + WAIT);
@@ -1753,15 +1803,14 @@ async fn host_changes_under_a_command(held: bool) {
         told.status.code().unwrap(),
         &String::from_utf8(told.stdout).unwrap(),
     );
-    assert_eq!((told.exit, told.code()), (3, "CommandNeedsHostSession"));
+    assert_eq!(
+        (told.exit, told.code()),
+        (3, "JournalKeyUnavailable"),
+        "{told:?}"
+    );
     let left = entries(&gate.front);
     assert_eq!(left.len(), 1);
-    let message = told.last["error"]["message"].as_str().unwrap();
-    let way = format!(
-        "`deve request abandon` clears it, together with its input. The request is in the journal as {}",
-        left[0]
-    );
-    assert!(message.ends_with(&way), "{message}");
+    assert_eq!(sent(&gate.seen).len(), 1, "no resend under a successor key");
     let mut peer = host.client().await.0;
     assert_eq!(listing(&mut peer, NodeId::ROOT).await, []);
 }
@@ -2001,8 +2050,9 @@ fn cli_journal_result_unprinted() {
     });
 }
 
-/// A commit that reports an error, before it is durable or after, ends that host. The same
-/// command asks the next one, and sends its request again only where it is not known.
+/// A commit that reports an error, before it is durable or after, ends that opening of the
+/// store. The same command asks the next one, in the same process, and sends its request
+/// again only where it is not known.
 #[test]
 fn cli_journal_commit_error_resend() {
     with_cli(async {
@@ -2013,8 +2063,7 @@ fn cli_journal_commit_error_resend() {
             let mut line = ask(&front, &["doc", "create"], &["--path", "/a"]);
             line.arg("--json");
             let command = Running::spawn(line);
-            let _ = stopped_by(host);
-            let host = f.start();
+            let _ = host.failed_instance();
             let out = command.output(Instant::now() + WAIT);
             let told = heard(0, &String::from_utf8(out.stdout).unwrap());
             let settled = told.own();

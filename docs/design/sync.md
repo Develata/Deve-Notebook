@@ -5,8 +5,9 @@
 The ledger owns original bytes, admission and pending state. The host's
 authority owns the published projection of root records and the clock.
 It alone evaluates membership. A connection holds identities and its binding,
-never a cached permission. Check both keys at each use under the publication
-lock. Publish before stream wakes, even without a tip change. Withdrawal is
+never a cached permission. Decide each use under the publication lock. Release
+it before a socket call, including a poll or a callback. Recheck before the next
+handoff and on each flush. Publish before stream wakes, even without a tip change. Withdrawal is
 terminal for an attempt. The writer owns dispatched batches and their places
 to completion. Places owns replacement, proof slots and the shared receive FIFO.
 Only the device backend signs. Transport supplies the channel and expected
@@ -24,7 +25,7 @@ deve-notebook.sync-v1\0 || RepoId ||
 ~~~
 
 Use fresh independent challenges. SHA-256 over all these bytes is the
-binding. Reject a peer showing our key or the root. Origin canonicalization
+binding. Reject a peer showing our key or the root and reject non-ASCII origins. Origin canonicalization
 belongs to the transport. These encoding vectors use repeated octets,
 independent of key validity. RepoId, dialler key and challenge, listener key
 and challenge are respectively 32 copies each of 01,02,03,04,05.
@@ -61,34 +62,47 @@ former member the listener skips LiveGrants and sends RootDigest directly.
 
 The listener offers first. Hash all permitted raw IDs in ascending order
 with SHA-256. Even on equality send the list, in two individually sorted
-runs, revocations first. The first run length is revocations. Pack whole
+runs, revocations first. The first run length is revocations. An ID that
+the receiver already has must stand in the run of its kind. Pack whole
 slots through 256 and 4 MiB, then repeat RootIds, RootWant and requested
-parts. Each selected frame carries the time in its slot, including absence.
+parts. Compare the hash as soon as the last IDs arrive, before the last
+RootWant, or immediately on an empty list. This single hash cannot vouch
+for a prefix. Prior batches of checked root originals stand on their own.
+Each selected frame carries the time in its slot, including absence.
 Each page is verified in memory before one engine visit with the soft
 slice clock disabled. A proof keeps its private 64 KiB, borrowing both
 page places together once from the first larger batch through the end
 of reception or its last writer, whichever comes later. Send one part
-at a time from the retained original.
+at a time from the retained original. The sending end checks the list
+once per publication and the current clock at every handoff. No change
+of the rights projection means no second walk of the list.
 The 30 second clock includes the FIFO and writer queue. Cancellation
 cannot roll back dispatched work. A fresh exchange starts from retained IDs.
 
 The root reserve is separate from ordinary waiting usage. Reserve for the
-whole new input staying unadmitted before dispatch. A refusal blocks peers
-until occupancy falls. This can refuse a batch that would free space inside
-its transaction. Open visits separate root originals from ordinary slots.
+whole new input staying unadmitted before dispatch. Refuse an oversized batch and
+end its session. Since it could have contained a revocation, retire Open sessions
+and answer Full at the final decision until occupancy falls. Known keys can still
+exchange roots, including a smaller batch that fills the gap. This can refuse a
+batch that would free space inside its transaction. Open visits separate root originals from ordinary slots.
 The pool signals every committed root grant or revocation transition,
 including entry to waiting or rejection. Refresh from one committed cut.
-The provisional host projection stops at 32768 root IDs or 131072 edges
-and refuses sync on overflow or more than 32768 pending IDs. Metadata,
+The provisional host projection includes up to 32768 root IDs and 131072
+edges and refuses sync on overflow or more than 32768 pending IDs. Metadata,
 including the sorted offer and seen IDs, is separate from raw batch space.
-Rebuilding costs a scan of repository history and pending rows on a change.
+Rebuilding scans repository history and pending headers on a change.
+Only grants and revocations need a frame read.
 The authority clock is checked on every use and at least once a second
-at idle. If the last local grant ends, suppress further dials until
+at idle, at rest with every ping. If the last local grant ends, suppress further dials until
 a live grant not yet tried in this process appears. An overlapping
-opposite dial prefers the smaller dialler key.
-Wait for both decisions before displacing anyone. Wait for the older
-attempt's final place reference before replacement. Give this step five
-seconds. If no place is available, try one bound Busy abort and close.
+opposite dial prefers the smaller dialler key. One that starts between the
+handoffs of the two ends can close both connections. Each end then dials
+again after its delay.
+Give both decisions five seconds. Only then reserve the older attempt's place
+for one successor and retire the old attempt. The last local owner (including
+a writer in a transaction) releases it directly to that successor. A later
+proof can supersede a waiting proof under the same rule. If no place is
+available, try one bound Busy abort and close.
 
 ## Host ownership (5-4)
 
@@ -96,8 +110,10 @@ seconds. If no place is available, try one bound Busy abort and close.
 |---|---|
 | Engine thread | Sole writer, local ring and one sync turn. Drain arrivals and cancellations before returning that turn behind ready locals. Rotate peers then lanes. A visit owns one bounded read or one slice through publication. Only consumed slots advance intake. A store failure stops the host. |
 | Host | One preparation under the open store lock, one memory account including writer reservations, a bounded pool of comparison threads on demand. No peer means no worker or timer. |
-| Places | Proof and follower reservations, idle order, and one receive FIFO. Identify an attempt independently of its key. Cancel waiting tickets on exit. The final user of a grant or follower returns it by drop, including work already dispatched. Sending takes no place. |
-| Session | One binding, both protocol lanes and their credit, tip subscription before capture, deadlines, scan, covered prefix and sticky gap per direction. Recheck before parking. One exit cancels both lanes and drops their work. A new connection starts empty. Only retry delay belongs to the dialler. |
+| Peer | The upgraded socket, the binding, the counters of both lanes, ping and silence. It moves between a session and the process and outlives any opening of the store. |
+| Parking | One for the process. A row for each peer at rest: the position it has confirmed, the end of its right and its wake. A row leaves with a lease, or its connection ends. |
+| Places | Proof and follower reservations, idle order, the line of the woken, and one receive FIFO. Identify an attempt independently of its key. Cancel waiting tickets on exit. The final user of a grant or follower returns it by drop, including work already dispatched. Sending takes no place. |
+| Session | What one peer takes of an open store: tip subscription before capture, reader, scratch, deadlines, scan, covered prefix and sticky gap per direction. It ends the connection or hands it on at rest, when both lanes are at the tip and owe nothing. One exit cancels both lanes and drops their work. A new connection starts empty. Only retry delay belongs to the dialler. |
 | Comparison | Both halves share one frozen cut and one follower scratch account. For a message that uses scratch the job exclusively owns the protocol lane and its witness until reply or cancellation. The socket task keeps the timers, staged bytes and the other lane moving. Keep offers through End and advance follow only after its checked reply. |
 | Ledger | Pending counts and committed originals. A withheld ordinary slot leaves a gap. The authority path separately reserves root input. Product load approval remains a prerequisite for serving. |
 
@@ -105,9 +121,9 @@ seconds. If no place is available, try one bound Busy abort and close.
 
 At 512 million bytes use §7's six followers, two incoming W grants and 4 MiB shared scratch. Reserve the serial writer's maximum input and result vectors first. Use a trial 384 MiB disk allowance for six equal 64 MiB shares, enough for multiple spill passes on small histories. Check a separate 256 million byte free-space floor before growth to leave room for local commits. These are refusal thresholds, with no claim about peak use. Scale follower count (round down), scratch and total spill linearly with the configured byte allowance clamped to 128–4096 million. Keep two page grants, fixed message bounds and the same free-space floor. No borrowing between disk shares. A small plan or rights list through 64 KiB uses private space. Above that, rights wait for both grants at once.
 
-Capture must keep one snapshot. Capture, planning and set merges have synchronous interfaces with no resumable cursor. One thread stuck inside any of them cannot service another lane. Allow one running step per lane, up to twice the follower limit in worker stacks (twelve at 512 MB, outside the buffer subtotal). Grow only on demand. Take jobs in FIFO order, hand back control after each message or page, and yield during spill walks every 256 block operations. Independent stacks let the scheduler preempt even a scan without spills. No bound on a disk operation or on elapsed time follows. The engine's [one place](core.md#the-hosts-one-engine-thread) serves page selection, intake and state reads. Drop page ownership before sending the receipt. A queued or running job retains its own references until discarded or finished. On cancellation skip undispatched work and discard stale replies. Only a disposable comparison job may unwind after the host panic hook logs its location. Its lost reply resets the attempt. The writer and store owner retain the fatal panic policy. A store error still reaches the writer even after cancellation.
+Capture must keep one snapshot. Capture, planning and set merges have synchronous interfaces with no resumable cursor. One thread stuck inside any of them cannot service another lane. Allow one running step per lane, up to twice the follower limit in worker stacks (twelve at 512 MB, outside the buffer subtotal). Grow only on demand. Take jobs in FIFO order and refuse none: a lane has at most one step and one check there, and both keep the place. Hand back control after each message or page, and yield during spill walks every 256 block operations. Independent stacks let the scheduler preempt even a scan without spills. No bound on a disk operation or on elapsed time follows. The engine's [one place](core.md#the-hosts-one-engine-thread) serves page selection, intake and state reads. Drop page ownership before sending the receipt. A queued or running job retains its own references until discarded or finished. On cancellation skip undispatched work and discard stale replies. Only a disposable comparison job may unwind after the host panic hook logs its location. Its lost reply resets the attempt. The writer and store owner retain the fatal panic policy. A store error still reaches the writer even after cancellation.
 
-Retiring an idle follower attempts one nonblocking Busy abort. A bound peer Stop returns success and a peer Abort returns its reason without an echo. Ping every 10 s. Treat 30 s of transport silence as loss even at a quiet tip or in the FIFO. Incoming bytes cannot renew the codec's partial-message deadline or the driver's required-message and assembly deadlines. While a lane is on a worker, coalesce validated credit through actual handoffs and apply it to the returning lane. Each outstanding send keeps its own 30 s credit deadline, including the last send. Only Queued suspends waiting for Ready (§7), never credit or silence. Report waiting at Queued. Give writer completion no required-reply deadline. On a gap continue following and request a new attempt after both units and outstanding credit clear. The caller retains only a retry delay doubling from 1 s through 64 s. Reset it to 1 s once both lanes have completed a unit without deferral, even under further edits. A fresh attempt compares from scratch. Report scan separately from the last clean coverage, even when a later unit is clean.
+A connection that ends for lack of room gets one nonblocking Busy abort. An idle follower whose place is needed is asked to rest and hears nothing. A bound peer Stop returns success and a peer Abort returns its reason without an echo. Ping every 10 s. Treat 30 s of transport silence as loss even at a quiet tip or in the FIFO. Incoming bytes cannot renew the codec's partial-message deadline or the driver's required-message and assembly deadlines. While a lane is on a worker, coalesce validated credit through actual handoffs and apply it to the returning lane. Each outstanding send keeps its own 30 s credit deadline, including the last send. Only Queued suspends waiting for Ready (§7), never credit or silence. Report waiting at Queued. Give writer completion no required-reply deadline. On a gap continue following and request a new attempt after both units and outstanding credit clear. The caller retains only a retry delay doubling from 1 s through 64 s. Reset it to 1 s once both lanes have completed a unit without deferral, even under further edits. A fresh attempt compares from scratch. Report scan separately from the last clean coverage, even when a later unit is clean.
 
 The unauthenticated 5-4 fixture uses the ledger's peer-only pending caps directly. Authenticated visits use the reserve above. Product load approval is still required.
 

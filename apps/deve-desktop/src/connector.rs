@@ -77,8 +77,13 @@ impl Local {
         let result = match state::present(&self.options.store, &self.instance) {
             Err(_) => Err(ConnectError::Later("StoreMissing".into())),
             Ok(()) => {
-                let mut config =
-                    launch::Config::new(repo, instance, uid(), Duration::from_secs(30));
+                let mut config = launch::Config::new(
+                    repo,
+                    instance,
+                    self.device.clone(),
+                    uid(),
+                    Duration::from_secs(30),
+                );
                 config.runtime_dir = self.options.runtime.clone();
                 config.hello.client.name = "deve-desktop".into();
                 let local = self.clone();
@@ -86,11 +91,8 @@ impl Local {
                     child: Box::new(move || {
                         launch::host_command(launch::Host {
                             program: &self.options.program,
-                            store: &self.instance,
-                            repo,
                             device_dir: &self.device,
                             runtime_dir: self.options.runtime.as_deref(),
-                            extra: &[],
                         })
                     }),
                 };
@@ -226,13 +228,15 @@ fn stalled_hello_does_not_block_another_repository() {
         .build()
         .unwrap();
     let _enter = runtime.enter();
+    let device = dir.join("device");
+    fs::DirBuilder::new().mode(0o700).create(&device).unwrap();
+    let listener =
+        UnixListener::bind(dir.join(SocketName::new(&device).unwrap().as_str())).unwrap();
+    listener.set_nonblocking(true).unwrap();
     let start = |id| {
         let repo = RepoId([id; 32]);
         let store = dir.join(id.to_string());
         fs::create_dir(&store).unwrap();
-        let listener =
-            UnixListener::bind(dir.join(SocketName::new(repo, &store).unwrap().as_str())).unwrap();
-        listener.set_nonblocking(true).unwrap();
         let client = Arc::new(Local {
             options: Options {
                 root: dir.clone(),
@@ -242,20 +246,17 @@ fn stalled_hello_does_not_block_another_repository() {
                 doc: None,
             },
             instance: store.clone(),
-            device: dir.join("device"),
+            device: device.clone(),
         });
-        (
-            listener,
-            Box::pin(client.connect(repo, Bytes(store.as_os_str().as_bytes().to_vec()))),
-        )
+        Box::pin(client.connect(repo, Bytes(store.as_os_str().as_bytes().to_vec())))
     };
-    let (a, mut first) = start(1);
-    let (b, mut second) = start(2);
+    let mut first = start(1);
+    let mut second = start(2);
     let cx = &mut Context::from_waker(Waker::noop());
     assert!(first.as_mut().poll(cx).is_pending());
-    let _held = a.accept().unwrap();
+    let _held = listener.accept().unwrap();
     assert!(second.as_mut().poll(cx).is_pending());
-    let reached = b.accept().is_ok();
+    let reached = listener.accept().is_ok();
     fs::remove_dir_all(dir).unwrap();
     assert!(reached, "second repository never reached its host");
 }

@@ -1,6 +1,7 @@
 use super::*;
 use deve_ledger::State;
 use deve_model::{IntentId, OpId, Payload, SignerKey, wire::sync::Abort};
+mod wire;
 
 fn device(h: &Host) -> DeviceKey {
     DeviceKey::open(&h.dir.path().join("device")).unwrap()
@@ -12,7 +13,7 @@ fn signed(op: deve_model::Op) -> (OpId, Vec<u8>) {
         deve_ledger::encode_frame(&body, &deve_ledger::sign_op(&support::seed("R"), &body)),
     )
 }
-fn grant(key: SignerKey, n: u64, end: u64) -> (OpId, Vec<u8>) {
+pub(in crate::host) fn grant(key: SignerKey, n: u64, end: u64) -> (OpId, Vec<u8>) {
     let mut op = support::World::build().get("g1").op.clone();
     op.intent = IntentId::from_u64(n);
     let Payload::Grant(g) = &mut op.payload else {
@@ -22,7 +23,7 @@ fn grant(key: SignerKey, n: u64, end: u64) -> (OpId, Vec<u8>) {
     g.lease_term = end;
     signed(op)
 }
-fn revoke(id: OpId, past: OpId) -> (OpId, Vec<u8>) {
+pub(in crate::host) fn revoke(id: OpId, past: OpId) -> (OpId, Vec<u8>) {
     let mut op = support::World::build().get("rv1").op.clone();
     op.parents = [past].into();
     let Payload::Revocation(r) = &mut op.payload else {
@@ -58,37 +59,59 @@ async fn traced(
     a: &Host,
     b: &Host,
     channel: u8,
+    on_open: impl FnMut(bool, &Progress),
+    trace: &dyn Fn(bool, &mut Msg) -> bool,
+) -> Result<(), Abort> {
+    channels(
+        a,
+        b,
+        [Channel::Direct([1; 32]), Channel::Direct([channel; 32])],
+        on_open,
+        trace,
+    )
+    .await
+}
+async fn channels(
+    a: &Host,
+    b: &Host,
+    channels: [Channel<'_>; 2],
+    on_open: impl FnMut(bool, &Progress),
+    trace: &dyn Fn(bool, &mut Msg) -> bool,
+) -> Result<(), Abort> {
+    exchange(a, b, device(b).public_key(), channels, on_open, trace).await
+}
+async fn exchange(
+    a: &Host,
+    b: &Host,
+    pin: SignerKey,
+    [local, remote]: [Channel<'_>; 2],
     mut on_open: impl FnMut(bool, &Progress),
-    trace: &dyn Fn(bool, &Msg) -> bool,
+    trace: &dyn Fn(bool, &mut Msg) -> bool,
 ) -> Result<(), Abort> {
     let [x, y] = Link::pair();
     let ka = device(a);
     let kb = device(b);
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut first = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-        &a.worker,
+    let mut first = std::pin::pin!(a.connect(
         x,
         Contact {
             trace,
             key: &ka,
-            expected: Some(kb.public_key()),
-            channel: Channel::Direct([1; 32])
+            expected: Some(pin),
+            channel: local
         },
-        a.retry.clone(),
         move |out, p| {
             let _ = tx.send((out, p.clone()));
         }
     ));
-    let mut second = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-        &b.worker,
+    let mut second = std::pin::pin!(b.connect(
         y,
         Contact {
             trace,
             key: &kb,
             expected: None,
-            channel: Channel::Direct([channel; 32])
+            channel: remote
         },
-        b.retry.clone(),
         |_, _| {}
     ));
     let mut messages = 0;
@@ -202,6 +225,59 @@ fn disclosure_table() {
         }
     })
 }
+
+#[test]
+fn refused_batch_still_accepts_the_missing_grant() {
+    use deve_model::wire::sync::Verdict;
+    run(async {
+        let a = Host::new(&[]);
+        let b = Host::new(&[]);
+        let me = device(&a).public_key();
+        let peer = device(&b).public_key();
+        for h in [&a, &b] {
+            h.append(grant(me, 1, 0).1).await;
+            h.append(grant(peer, 2, 0).1).await;
+        }
+        // One waiting withdrawal and one batch of the largest legal size.
+        let (missing, g) = grant(support::key("D1"), 3, 0);
+        let (rev, r) = revoke(missing, missing);
+        deliver(&a, r).await;
+        assert_eq!(state(&a, rev), Some(State::Parked));
+        let auth = a.worker.sync.as_ref().unwrap().authority.as_ref().unwrap();
+        let session = a.session(EndPoint::Dialler, 7).0;
+        auth.attach(&session.follower.attempt, peer).unwrap();
+        assert!(!auth.room(4 << 20));
+        assert!(session.follower.attempt.cancelled());
+        drop(session);
+        // An unrelated transition cannot lift the refusal. The two ends
+        // exchange root operations, but step 4 still says Full.
+        b.append(grant(support::key("D2"), 4, 0).1).await;
+        let full = std::cell::Cell::new(false);
+        assert_eq!(
+            traced(&a, &b, 1, |_, _| panic!(), &|listener, m| {
+                if !listener
+                    && matches!(
+                        m,
+                        Msg::Decision {
+                            verdict: Verdict::Full
+                        }
+                    )
+                {
+                    full.set(true);
+                }
+                true
+            })
+            .await,
+            Err(Abort::Authority)
+        );
+        assert!(full.get());
+        b.append(g).await;
+        meet(&a, &b, 1, |_, _| {}).await.unwrap();
+        assert_eq!(state(&a, rev), Some(State::Admitted));
+        a.close();
+        b.close()
+    })
+}
 #[test]
 fn breaks_and_one_commit() {
     run(async {
@@ -232,7 +308,7 @@ fn breaks_and_one_commit() {
                 .at_cut(|c| Ok((c.record_state(other)?, c.record_state(third)?)))
                 .unwrap();
             assert_eq!(x, y);
-            assert_eq!(*a.worker.tip.borrow(), 1 + u64::from(x.is_some()));
+            assert_eq!(*a.worker.queue.tip.borrow(), 1 + u64::from(x.is_some()));
             if result.is_ok() {
                 assert_eq!(state(&b, id), Some(State::Admitted))
             } else {
@@ -277,10 +353,12 @@ fn one_ticket_across_batches() {
             })
             .await
             .unwrap();
+        use super::super::resources::rights::CHECKED;
+        CHECKED.set(0);
         let (session, _) = a.session(EndPoint::Dialler, 7);
         let waiter = RefCell::new(None);
         let wants = std::cell::Cell::new(0);
-        let stop = |listener: bool, msg: &Msg| {
+        let stop = |listener: bool, msg: &mut Msg| {
             if !listener && matches!(msg, Msg::RootWant { .. }) {
                 wants.set(wants.get() + 1);
                 let mut w = waiter.borrow_mut();
@@ -292,6 +370,12 @@ fn one_ticket_across_batches() {
         };
         assert_eq!(traced(&a, &b, 1, |_, _| {}, &stop).await, Err(Abort::Reset));
         assert_eq!(wants.get(), 2);
+        // Two pages, 256 parts, no intervening publication at the sender.
+        assert!(
+            CHECKED.get() <= 257,
+            "{} repeated slot checks",
+            CHECKED.get()
+        );
         assert!(!waiter.into_inner().unwrap().queued());
         drop(session);
         a.close();
@@ -417,11 +501,11 @@ fn clock_renewal_and_idle() {
         a.append(revoke(id, id).1).await;
         assert!(auth.begin_dial());
         now.store(43, Ordering::Release);
-        assert!(attempt.allowed(|| ()).is_ok());
+        assert!(attempt.allowed().is_ok());
         now.store(45, Ordering::Release);
-        assert!(attempt.allowed(|| ()).is_err());
+        assert!(attempt.allowed().is_err());
         now.store(42, Ordering::Release);
-        assert!(attempt.allowed(|| ()).is_err());
+        assert!(attempt.allowed().is_err());
         assert!(!auth.begin_dial());
         a.append(grant(me, 4, 0).1).await;
         assert!(auth.begin_dial());
@@ -455,7 +539,7 @@ fn root_deadline_and_idle_loss() {
                 let [x, y] = Link::pair();
                 let gate = y.1.clone();
                 let blocked = std::cell::Cell::new(false);
-                let stop = |_: bool, m: &Msg| {
+                let stop = |_: bool, m: &mut Msg| {
                     if stall && matches!(m, Msg::RootPart { .. }) {
                         gate.set(0, false);
                         blocked.set(true)
@@ -464,8 +548,7 @@ fn root_deadline_and_idle_loss() {
                 };
                 let done = Rc::new(std::cell::Cell::new(0u8));
                 let status = done.clone();
-                let mut dial = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                    &a.worker,
+                let mut dial = std::pin::pin!(a.connect(
                     x,
                     Contact {
                         key: &ka,
@@ -473,13 +556,11 @@ fn root_deadline_and_idle_loss() {
                         channel: Channel::Direct([1; 32]),
                         trace: &|_, _| true
                     },
-                    a.retry.clone(),
                     move |out, p| if p.covered.is_some() {
                         status.set(status.get() | 1 << u8::from(out))
                     }
                 ));
-                let mut listen = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                    &b.worker,
+                let mut listen = std::pin::pin!(b.connect(
                     y,
                     Contact {
                         key: &kb,
@@ -487,7 +568,6 @@ fn root_deadline_and_idle_loss() {
                         channel: Channel::Direct([1; 32]),
                         trace: &stop
                     },
-                    b.retry.clone(),
                     |_, _| {}
                 ));
                 let mut polls = 0;
@@ -528,8 +608,7 @@ fn proof_timeout() {
         let k = device(&h);
         let [x, _other] = Link::pair();
         tokio::time::pause();
-        let mut proof = std::pin::pin!(h.worker.sync.as_ref().unwrap().connect(
-            &h.worker,
+        let mut proof = std::pin::pin!(h.connect(
             x,
             Contact {
                 key: &k,
@@ -537,7 +616,6 @@ fn proof_timeout() {
                 channel: Channel::Direct([0; 32]),
                 trace: &|_, _| true
             },
-            h.retry.clone(),
             |_, _| {}
         ));
         poll_fn(|cx| {
@@ -589,8 +667,7 @@ fn kill_root_batch() {
             b.append(revoke(id, id).1).await;
             armed.store(true, Ordering::Release);
             let [x, y] = Link::pair();
-            let mut first = std::pin::pin!(a.worker.sync.as_ref().unwrap().connect(
-                &a.worker,
+            let mut first = std::pin::pin!(a.connect(
                 x,
                 Contact {
                     key: &ka,
@@ -598,11 +675,9 @@ fn kill_root_batch() {
                     channel: Channel::Direct([1; 32]),
                     trace: &|_, _| true
                 },
-                a.retry.clone(),
                 |_, _| {}
             ));
-            let mut second = std::pin::pin!(b.worker.sync.as_ref().unwrap().connect(
-                &b.worker,
+            let mut second = std::pin::pin!(b.connect(
                 y,
                 Contact {
                     key: &kb,
@@ -610,7 +685,6 @@ fn kill_root_batch() {
                     channel: Channel::Direct([1; 32]),
                     trace: &|_, _| true
                 },
-                b.retry.clone(),
                 |_, _| {}
             ));
             poll_fn(|cx| {
@@ -814,7 +888,7 @@ fn publication_before_tip() {
             .unwrap();
         let probe = Arc::new(AtTip(attempt.clone(), AtomicBool::new(false)));
         let wake = Waker::from(probe.clone());
-        let mut tip = h.worker.tip.clone();
+        let mut tip = h.worker.queue.tip.clone();
         tip.borrow_and_update();
         let mut changed = std::pin::pin!(tip.changed());
         assert!(
@@ -862,10 +936,10 @@ fn renewed_apart() {
             h.append(grant(key, 200 + i as u64, 0).1).await;
         }
         assert!(meet(&a, &b, 2, |_, _| panic!()).await.is_err());
-        let before = *a.worker.tip.borrow();
+        let before = *a.worker.queue.tip.borrow();
         meet(&a, &b, 1, |_, _| {}).await.unwrap();
-        assert!(*a.worker.tip.borrow() > before);
-        assert_eq!(*a.worker.tip.borrow(), *b.worker.tip.borrow());
+        assert!(*a.worker.queue.tip.borrow() > before);
+        assert_eq!(*a.worker.queue.tip.borrow(), *b.worker.queue.tip.borrow());
         a.close();
         b.close()
     })
@@ -946,22 +1020,160 @@ fn waiting_withdrawal() {
         let a = &s.follower.attempt;
         let auth = h.worker.sync.as_ref().unwrap().authority.as_ref().unwrap();
         auth.attach(a, peer).unwrap();
-        assert!(a.allowed(|| ()).is_ok());
-        let tip = *h.worker.tip.borrow();
+        assert!(a.allowed().is_ok());
+        let tip = *h.worker.queue.tip.borrow();
         let (rev, data) = revoke(id, OpId([77; 32]));
         let mut bad = data.clone();
         bad[10] ^= 1;
         deliver(&h, bad).await;
-        assert!(a.allowed(|| ()).is_ok());
+        assert!(a.allowed().is_ok());
         deliver(&h, data).await;
         assert_eq!(
             h.reader.at_cut(|v| v.record_state(rev)).unwrap(),
             Some(State::Parked)
         );
-        assert_eq!(*h.worker.tip.borrow(), tip);
+        assert_eq!(*h.worker.queue.tip.borrow(), tip);
         assert!(a.cancelled());
-        assert_eq!(a.allowed(|| ()), Err(Abort::Authority));
+        assert_eq!(a.allowed(), Err(Abort::Authority));
         drop(s);
         h.close()
     })
+}
+
+#[test]
+fn both_ends_see_busy_before_hello() {
+    run(async {
+        let a = Host::new(&[]);
+        let b = Host::new(&[]);
+        let ka = device(&a);
+        let kb = device(&b);
+        for h in [&a, &b] {
+            h.append(grant(ka.public_key(), 1, 0).1).await;
+            h.append(grant(kb.public_key(), 2, 0).1).await;
+        }
+        for exhausted in [&a, &b] {
+            let _active: Vec<_> = (0..6)
+                .map(|n| exhausted.session(EndPoint::Dialler, n))
+                .collect();
+            let [x, y] = Link::pair();
+            let mut left = std::pin::pin!(a.connect(
+                x,
+                Contact {
+                    trace: &|_, _| true,
+                    key: &ka,
+                    expected: Some(kb.public_key()),
+                    channel: Channel::Direct([1; 32])
+                },
+                |_, _| panic!()
+            ));
+            let mut right = std::pin::pin!(b.connect(
+                y,
+                Contact {
+                    trace: &|_, _| true,
+                    key: &kb,
+                    expected: None,
+                    channel: Channel::Direct([1; 32])
+                },
+                |_, _| panic!()
+            ));
+            let mut ends = [None, None];
+            poll_fn(|cx| {
+                if ends[0].is_none()
+                    && let Poll::Ready(r) = left.as_mut().poll(cx)
+                {
+                    ends[0] = Some(r);
+                }
+                if ends[1].is_none()
+                    && let Poll::Ready(r) = right.as_mut().poll(cx)
+                {
+                    ends[1] = Some(r);
+                }
+                if ends.iter().all(Option::is_some) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            assert_eq!(ends, [Some(Err(Abort::Busy)), Some(Err(Abort::Busy))]);
+        }
+        a.close();
+        b.close()
+    })
+}
+
+fn authority(h: &Host) -> &Arc<super::super::resources::Authority> {
+    h.worker.sync.as_ref().unwrap().authority.as_ref().unwrap()
+}
+async fn at_tip() -> [Host; 2] {
+    let a = Host::new(&[]);
+    let b = Host::new(&[]);
+    let (_, left) = grant(device(&a).public_key(), 1, 0);
+    let (_, right) = grant(device(&b).public_key(), 2, 0);
+    for h in [&a, &b] {
+        h.append(left.clone()).await;
+        h.append(right.clone()).await;
+    }
+    [a, b]
+}
+
+#[test]
+fn proof_callbacks_run_outside_publication() {
+    run(async {
+        let [a, b] = at_tip().await;
+        let origin = || Channel::Origin("https://a.test");
+        channels(&a, &b, [origin(), origin()], |_, _| {}, &|listener, _| {
+            authority(if listener { &b } else { &a }).check_callback();
+            true
+        })
+        .await
+        .unwrap();
+        for remote in [Channel::Origin("https://b.test"), Channel::Direct([1; 32])] {
+            assert_eq!(
+                channels(&a, &b, [origin(), remote], |_, _| panic!(), &|_, _| true).await,
+                Err(Abort::Authority)
+            );
+        }
+        a.close();
+        b.close();
+    })
+}
+#[test]
+fn open_io_runs_outside_publication() {
+    run(async {
+        let [a, b] = at_tip().await;
+        {
+            let (x, mut reports) = a.session(EndPoint::Dialler, 2);
+            let (y, _) = b.session(EndPoint::Acceptor, 2);
+            let [mut tx, rx] = Link::pair();
+            authority(&a)
+                .attach(&x.follower.attempt, device(&b).public_key())
+                .unwrap();
+            tx.1.2 = Some(authority(&a).clone());
+            let mut left = std::pin::pin!(x.run(tx));
+            let mut right = std::pin::pin!(y.run(rx));
+            let mut done = std::pin::pin!(observation(&mut reports, true, 2));
+            poll_fn(|cx| {
+                assert!(left.as_mut().poll(cx).is_pending());
+                assert!(right.as_mut().poll(cx).is_pending());
+                done.as_mut().poll(cx)
+            })
+            .await;
+        }
+        a.close();
+        b.close();
+    })
+}
+#[test]
+fn waiting_text_only_costs_its_header() {
+    let h = Host::new(&["t0"]);
+    let w = support::World::build();
+    assert!(state(&h, w.id("t0")).unwrap().is_pending());
+    Reader::take_sync_row_reads();
+    let auth = authority(&h);
+    auth.changed();
+    auth.publish().unwrap();
+    // One pending index entry and its primary row. No frame read.
+    assert_eq!(Reader::take_sync_row_reads(), 2);
+    h.close();
 }

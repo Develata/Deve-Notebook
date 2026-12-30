@@ -1111,6 +1111,7 @@ fn a_recorded_revocation_that_is_stuck() {
         DeviceKey::open_or_create(&other).unwrap();
         let own = std::mem::replace(&mut f.device, other.clone());
         front.device = other;
+        common::relay::relay(&front, &f.run, |_| Fate::Pass);
         let host = f.start();
         stuck(&front, "JournalKeyUnavailable");
         drop(host);

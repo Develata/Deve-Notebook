@@ -115,7 +115,7 @@ pub enum Decision {
     /// Relay the complete failed pipe report.
     Failed(StartFailure),
     /// A remembered lock refusal takes precedence over ordinary timeouts.
-    StoreLocked,
+    DeviceLocked,
     /// Deadline expired.
     HostStartTimeout(TimeoutReason),
     /// Two consecutive unexpected exits without an answering host.

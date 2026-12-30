@@ -139,15 +139,29 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
 ) -> Result<(), DriverError> {
     let _guard = reservation.codec_guard();
     let limits = reservation.limits().clone();
-    let mut session = Session::new(reservation, context, host)?;
+    let session = Session::new(reservation, context, host)?;
+    let socket = Socket::upgrade(io, &limits, true).await?;
+    drive(
+        socket,
+        session,
+        inbox,
+        Some(Instant::now() + ms(limits.hello_ms)),
+    )
+    .await
+}
+
+pub(super) async fn drive<S: AsyncRead + AsyncWrite + Unpin, H: Host>(
+    mut socket: Socket<S>,
+    mut session: Session<H>,
+    inbox: Inbox,
+    mut hello: Option<Instant>,
+) -> Result<(), DriverError> {
     let mut rx = inbox.completions;
     let mut tip = inbox.tip.map(|mut rx| {
         session.tip(*rx.borrow_and_update());
         Box::pin(changed(rx))
     });
-    let mut socket = Socket::upgrade(io, &limits, true).await?;
     let start = Instant::now();
-    let mut hello = Some(start + ms(limits.hello_ms));
     // The host asked for the Close, with this reason; a protocol fault found one.
     let mut closing: Option<Option<ErrorCode>> = None;
     let mut invalid = None;

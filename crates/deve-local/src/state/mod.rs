@@ -8,7 +8,7 @@
 
 mod repository;
 
-pub use repository::{LookupError, configuration, instance, present, repository};
+pub use repository::{LookupError, configuration, instance, name, present, repository};
 
 use crate::key_file::{Directory, filename, parent_directory, placed, sync_parent};
 #[cfg(any(test, feature = "testkit"))]

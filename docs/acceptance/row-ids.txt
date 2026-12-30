@@ -682,6 +682,7 @@ serve_health planned
 serve_import planned
 serve_mcp planned
 serve_proxy planned
+serve_repositories required
 serve_settlement planned
 serve_start planned
 store_counter_stop required
@@ -700,6 +701,7 @@ sync_hint planned
 sync_join planned
 sync_load planned
 sync_places planned
+sync_rest required
 sync_resume planned
 sync_rotation required
 sync_scratch required
