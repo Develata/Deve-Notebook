@@ -35,7 +35,7 @@ S2 §§2.2–2.3 now judge a fork independently. Return to MAIN requires explici
 [Op v1](0025-op-v1.md) remains frozen. Emit v1 whenever it expresses the same event.
 D177 signed the earlier text. D179 settles the amendment, including the cost of schema
 conversion and idle forks pinning history. The [byte annex](../work/adoption-store.md)
-holds the store and the messages. After acceptance and before a real
+holds the store and the messages. Two repairs of it come before the code. After acceptance and before a real
 repository writes rules 2, ask again to freeze the bytes in a separate ADR.
 
 ## References

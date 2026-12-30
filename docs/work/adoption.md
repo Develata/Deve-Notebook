@@ -2,7 +2,7 @@
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status.** D177 signed the baseline at `3f72f29bc`. The [replacement text](adoption-spec.md) and [ADR 0030](../adr/0030-rules-version-2.md) implement D178–179 on paper. Both and the [byte annex](adoption-store.md) are reviewed. The code begins with part A. The bytes remain open.
+- **Status.** D177 signed the baseline at `3f72f29bc`. The [replacement text](adoption-spec.md) and [ADR 0030](../adr/0030-rules-version-2.md) implement D178–179 on paper. Both and the [byte annex](adoption-store.md) are reviewed. Two repairs of the annex are open: the messages that carry a line, and no rows for ordinary events. They come before part A. The bytes remain open.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
