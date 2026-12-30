@@ -11,7 +11,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 
 
-def build(work, release, probe, *, test):
+def build(work, release, probe, *, test, extra=()):
     env = dict(os.environ, CARGO_BUILD_JOBS="4", CARGO_INCREMENTAL="0", TMPDIR=str(work))
     build = ["cargo", "build", "--locked", "--offline", "-p", "deve-core", "--features",
              "testkit", "--message-format=json", "--target-dir", str(work)]
@@ -19,17 +19,18 @@ def build(work, release, probe, *, test):
     if release:
         build.append("--release")
     output = subprocess.check_output(build, text=True, cwd=ROOT, env=env)
+    required = {"deve_core", "deve_ledger", "deve_model", *extra}
     crates = {}
     for line in output.splitlines():
         msg = json.loads(line)
         if msg["reason"] != "compiler-artifact":
             continue
         name = msg["target"]["name"]
-        if name in ("deve_core", "deve_ledger", "deve_model"):
+        if name in required:
             lib, = [file for file in msg["filenames"] if file.endswith(".rlib")]
             assert name not in crates
             crates[name] = lib
-    assert len(crates) == 3
+    assert crates.keys() == required
     flags = ["--edition=2024", "-Dwarnings", "-L", f"dependency={work}/{profile}/deps"]
     if test:
         flags.append("--test")
