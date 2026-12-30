@@ -205,6 +205,8 @@ impl ReadView<'_> {
                 return Ok(result);
             }
             let query = Query::new(rows, Index::R);
+            // Reuse the proposal prefix of the sorted Vec result and run
+            // the shadow check at each probe, without building a Frontier.
             let branch_heads = result.len();
             for main in heads(BranchId::MAIN)?.into_iter().map(OpId) {
                 let mut covered = false;

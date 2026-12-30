@@ -1039,6 +1039,8 @@ impl Views {
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
         reader.at_cut(|cut| {
+            // Rebuild the previous cut with covers_r: it checks admission
+            // before R, whereas delivery probes known heads directly.
             for (&key, groups) in missing.iter().zip(prior.chunks_exact(2)) {
                 let mut heads: Vec<_> = groups[0].iter().copied().collect();
                 if key.1 != BranchId::MAIN {

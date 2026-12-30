@@ -659,21 +659,46 @@ pub(super) fn branch_heads<T: ReadableTable<Key, Value>>(
     rows: &Rows<T>,
     target: Target,
     branch: BranchId,
-    mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
+    covers: impl FnMut(OpId, OpId) -> Result<bool>,
 ) -> Result<Frontier> {
     let heads = |branch| rows.suffixes::<32>(Tab::Heads, &disk::heads_prefix(target, branch));
     let proposal = heads(branch)?;
     if branch == BranchId::MAIN {
         return Ok(proposal.into_iter().map(OpId).collect());
     }
-    let mut result: BTreeSet<_> = proposal.iter().copied().map(OpId).collect();
-    'main: for main in heads(BranchId::MAIN)?.into_iter().map(OpId) {
-        for head in proposal.iter().copied().map(OpId) {
+    proposal_heads::<BTreeSet<_>, _, _>(
+        || proposal.iter().copied().map(OpId),
+        || Ok(heads(BranchId::MAIN)?.into_iter().map(OpId)),
+        covers,
+    )
+}
+
+/// Visible replay heads for a non-MAIN proposal at one cut of a text or
+/// tree DAG. Governance has no view and supplies two empty sets (S1 §4).
+/// In v1 MAIN cannot have a proposal parent, so only MAIN heads can
+/// cease to be maximal. Only R counts here, even for a head known via L.
+///
+/// Revisit the original proposal names in memory for each MAIN head.
+/// Collect them before fetching MAIN, as in the original disk read. Each
+/// caller keeps its collection strategy and gets only a complete result.
+pub(super) fn proposal_heads<H, P, M>(
+    proposal: impl Fn() -> P,
+    read_main: impl FnOnce() -> Result<M>,
+    mut covers: impl FnMut(OpId, OpId) -> Result<bool>,
+) -> Result<Frontier>
+where
+    H: FromIterator<OpId> + Extend<OpId> + IntoIterator<Item = OpId>,
+    P: Iterator<Item = OpId>,
+    M: Iterator<Item = OpId>,
+{
+    let mut result = H::from_iter(proposal());
+    'main: for main in read_main()? {
+        for head in proposal() {
             if covers(head, main)? {
                 continue 'main;
             }
         }
-        result.insert(main);
+        result.extend([main]);
     }
     Ok(result.into_iter().collect())
 }

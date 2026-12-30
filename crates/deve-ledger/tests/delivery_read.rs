@@ -228,30 +228,58 @@ fn history(
         second,
         w.get("t0").clone(),
     ];
-    let mut commits = vec![deliver(store, &[&ops[0]]), entry(store, 1, &ops[1..])];
+    let reader = store.reader();
+    let mut commits = Vec::new();
+    // Capture the ordinary read while this commit is still the tip. Below,
+    // reopen each of these positions with later commits already on disk.
+    let mut record = |commit: CommitInfo, store: &Store| {
+        let heads: Vec<_> = reader
+            .at_cut(|cut| groups.iter().map(|&(t, b)| cut.heads(t, b)).collect())
+            .unwrap();
+        // Store::heads returns a sorted vector and has its own shadow checks.
+        for (&(target, branch), expected) in groups.iter().zip(&heads) {
+            assert_eq!(
+                store.heads(target, branch).unwrap(),
+                expected.iter().copied().collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(open(&reader, commit.position(), &groups).heads(), heads);
+        commits.push(commit);
+    };
+    record(deliver(store, &[&ops[0]]), store);
+    record(entry(store, 1, &ops[1..]), store);
     // B hides t0, then MAIN forks from it. A single merge takes
     // two B heads and both new MAIN heads.
-    for (branch, parents) in [
-        (b, vec![3]),
-        (MAIN, vec![3]),
-        (MAIN, vec![3]),
-        (b, vec![]),
-        (b, vec![4, 5, 6, 7]),
-    ] {
-        let ids: Vec<_> = parents.into_iter().map(|i: usize| ops[i].id).collect();
-        ops.push(make(w, ops.len() as u64, (doc, branch), &ids));
+    for branch in [b, MAIN, MAIN] {
+        ops.push(make(w, ops.len() as u64, (doc, branch), &[ops[3].id]));
     }
-    commits.push(deliver(store, &[&ops[4]]));
-    commits.push(entry(store, 2, &ops[5..8]));
+    // B's independent root sees one MAIN head and a different document's
+    // creation through auth_deps only. Neither is a replay parent.
+    let root = Op {
+        branch: b,
+        intent: IntentId::from_u64(1007),
+        auth_deps: [ops[5].id, ops[2].id].into(),
+        ..ops[3].op.clone()
+    };
+    assert!(root.parents.is_empty());
+    ops.push(signed(root, "D1"));
+    ops.push(make(
+        w,
+        8,
+        (doc, b),
+        &[ops[4].id, ops[5].id, ops[6].id, ops[7].id],
+    ));
+    record(deliver(store, &[&ops[4]]), store);
+    record(entry(store, 2, &ops[5..8]), store);
     counts.entries += 2;
-    commits.push(deliver(store, &[&ops[8]]));
+    record(deliver(store, &[&ops[8]]), store);
     let parent = make(w, 9, (other, MAIN), &[]);
     let child = make(w, 10, (other, c), &[parent.id]);
     assert_eq!(
         store.deliver(&frame(&child), CLOCK).unwrap(),
         Response::New(State::Parked)
     );
-    commits.push(deliver(store, &[&parent]));
+    record(deliver(store, &[&parent]), store);
     ops.extend([parent, child]);
 
     for n in 3..=12 {
@@ -270,12 +298,13 @@ fn history(
             ops.push(make(w, ops.len() as u64, group, &candidates));
         }
         let batch = &ops[start..];
-        commits.push(if rng.below(2) == 0 {
+        let commit = if rng.below(2) == 0 {
             counts.entries += usize::from(batch.len() > 1);
             entry(store, n, batch)
         } else {
             deliver(store, &batch.iter().collect::<Vec<_>>())
-        });
+        };
+        record(commit, store);
     }
     (ops, commits, groups)
 }
@@ -365,6 +394,60 @@ fn every_prefix_matches_both_models() {
             reopened: 8 * 17,
         }
     );
+}
+
+#[test]
+fn tree_evidence_is_transitive_but_does_not_suppress_a_main_head() {
+    let w = World::build();
+    let main = (Target::Tree, MAIN);
+    let proposal = (Target::Tree, branch("B"));
+    let groups = [main, proposal, proposal];
+    let m = make(&w, 40, main, &[w.id("c0")]);
+    let bridge = signed(
+        Op {
+            branch: proposal.1,
+            auth_deps: [m.id].into(),
+            ..m.op.clone()
+        },
+        "D1",
+    );
+    let tip = make(&w, 41, proposal, &[bridge.id]);
+    for delivery in [false, true] {
+        let (_dir, mut store) = create(DeliveryBudget::default());
+        let at = deliver(&mut store, &[w.get("g1"), w.get("c0"), &m, &bridge, &tip]).position();
+        let reader = store.reader();
+        let both = Frontier::from([m.id, tip.id]);
+        reader
+            .at_cut(|cut| {
+                assert_eq!(cut.covers_l(tip.id, m.id)?, Some(true));
+                assert_eq!(cut.covers_r(tip.id, m.id)?, Some(false));
+                assert_eq!(cut.heads(proposal.0, proposal.1)?, both);
+                Ok(())
+            })
+            .unwrap();
+        let (fresh, work) = deve_ledger::store::with_hook_counts(|| open(&reader, at, &groups));
+        assert_eq!(fresh.heads(), &[[m.id].into(), both.clone(), both]);
+        assert_eq!(work.reach_rows, 2); // One probe for both proposal slots.
+
+        // The MAIN slot succeeds before the proposal fails. No partial set
+        // can escape, and a second attempt must observe the stopped store.
+        store.test_remove_replay_row(m.id).unwrap();
+        let result = if delivery {
+            reader.delivery_heads(at, &groups).map(|_| ())
+        } else {
+            reader
+                .at_cut(|cut| cut.heads(proposal.0, proposal.1))
+                .map(|_| ())
+        };
+        assert!(matches!(
+            result,
+            Err(StoreError::StoreCorrupt("reach_R_op"))
+        ));
+        assert!(matches!(
+            reader.delivery_tip_heads(&groups),
+            Err(StoreError::StoreStopped)
+        ));
+    }
 }
 
 fn invalid(reader: &Reader, at: DeliveryPosition, reason: LiveCutInvalid) {

@@ -5,6 +5,7 @@ use super::{
     visit_delivery,
 };
 use crate::State;
+use crate::store::command_cut::proposal_heads;
 use crate::store::disk::{self, ReadRows, Tab};
 use crate::store::lifecycle::Versions;
 use crate::store::probes::decode_kept;
@@ -65,16 +66,11 @@ fn heads_at(
             continue;
         }
         let main = &raw[&disk::heads_prefix(target, BranchId::MAIN)];
-        let mut visible = own.iter().copied().collect::<Vec<_>>();
-        'main: for &id in main.iter() {
-            for &proposal in own.iter() {
-                if query.head_covers(proposal, id)? {
-                    continue 'main;
-                }
-            }
-            visible.push(id);
-        }
-        heads.push(visible.into_iter().collect());
+        heads.push(proposal_heads::<Vec<_>, _, _>(
+            || own.iter().copied(),
+            || Ok(main.iter().copied()),
+            |head, id| query.head_covers(head, id),
+        )?);
     }
     Ok(DeliveryHeads {
         position: at,

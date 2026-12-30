@@ -478,6 +478,98 @@ fn command_cuts_return_none_for_non_admitted_reach_inputs() {
 }
 
 #[test]
+fn proposal_heads_charge_the_attempt_even_when_the_index_read_fails() {
+    use deve_ledger::store::{CommandReads, RequestStatus};
+
+    let world = World::build();
+    let first = world.get("tX");
+    let other = signed(
+        Op {
+            intent: IntentId::from_u64(3001),
+            ..first.op.clone()
+        },
+        "D1",
+    );
+    let (lo, hi) = (first.id.min(other.id), first.id.max(other.id));
+    let b = branch("B");
+    // Both proposal heads cover the smaller MAIN head. Only one probe
+    // should reach it. Neither covers the larger one through parents.
+    let [q, r] = [3002, 3003].map(|n| {
+        signed(
+            Op {
+                branch: b,
+                intent: IntentId::from_u64(n),
+                parents: [lo].into(),
+                auth_deps: [hi].into(),
+                ..first.op.clone()
+            },
+            "D1",
+        )
+    });
+    for missing_index in [false, true] {
+        let (_db, mut store) = Database::create();
+        deliver(&mut store, &world, &["g1", "c0", "t0", "tX"]);
+        for op in [&other, &q, &r] {
+            assert_eq!(
+                store.deliver(&frame(op), CLOCK).unwrap(),
+                Response::New(State::Admitted)
+            );
+        }
+        // Looking up known heads uses R directly. The public covers_r checks
+        // admission first and would miss the index error in the second case.
+        store
+            .test_edit_raw_row("ops", &q.id.min(r.id).0, None)
+            .unwrap();
+        if missing_index {
+            store.test_remove_replay_row(hi).unwrap();
+        }
+        let reader = store.reader();
+        let key = request("D1", 1);
+        let probes = if missing_index { 2 } else { 3 };
+        let mut totals = store.command_reads();
+        totals.heads += 1;
+        totals.membership += probes;
+        let (answer, counts) = with_hook_counts(|| {
+            store.settle_command(key, repo("R1"), [1; 32], CLOCK, |cut| {
+                let heads = cut.heads(first.op.target, b);
+                assert_eq!(
+                    cut.reads(),
+                    CommandReads {
+                        heads: 1,
+                        membership: probes,
+                        ..Default::default()
+                    }
+                );
+                assert_eq!(heads?, [q.id, r.id, hi].into());
+                Ok(Prepared::<Plan<'_>>::Unrecorded(Code::ClockUnavailable))
+            })
+        });
+        assert_eq!(store.command_reads(), totals);
+        if missing_index {
+            assert_eq!(counts.reach_rows, 3);
+            assert!(matches!(
+                answer,
+                Err(StoreError::StoreCorrupt("reach_R_op"))
+            ));
+            assert!(matches!(
+                reader.at_cut(|_| Ok(())),
+                Err(StoreError::StoreStopped)
+            ));
+        } else {
+            assert_eq!(counts.reach_rows, 6);
+            assert!(matches!(
+                answer.unwrap(),
+                CommandSettlement::Unrecorded(Code::ClockUnavailable)
+            ));
+            assert_eq!(
+                store.request_status(key, [1; 32]).unwrap(),
+                RequestStatus::Unknown
+            );
+        }
+    }
+}
+
+#[test]
 fn command_cuts_keep_missing_admitted_rows_as_corruption() {
     let world = World::build();
     // For `heights`, one member, then two of which neither covers the other and

@@ -287,6 +287,7 @@ fn retained_delivery_bytes_match_a_scan_after_writes_and_reopen() {
 pub(super) mod allocations;
 #[cfg(feature = "testkit")]
 pub(super) mod observation;
+mod proposal_heads;
 
 #[test]
 fn errors_redb_finds_are_classed_as_its_own() {

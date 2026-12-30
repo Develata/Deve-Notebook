@@ -8,6 +8,113 @@ fn proposal(n: u64, h: OpId) -> CommandBase {
 }
 
 #[test]
+fn proposal_replay_keeps_a_main_head_known_only_through_auth() {
+    for full_redo in [false, true] {
+        let db = Db::host();
+        let mut e = db.engine();
+        let p = world().id("t0");
+        let m = write(&mut e, 1, doc(), at(100, [p]), 0, 0, "甲");
+        let target = Target::Doc(doc());
+        let groups = [(target, B), (target, MAIN), (target, B)];
+        let rd = e.test_reader();
+        let mut stream = rd.delivery_tip_heads(&groups).unwrap();
+        assert_eq!(stream.heads(), vec![Frontier::from([m]); 3]);
+        let mut advance = |rd: &deve_ledger::store::Reader, main: Frontier, heads: Frontier| {
+            rd.advance_delivery(&mut stream).unwrap().unwrap().unwrap();
+            let cold = rd
+                .delivery_heads(stream.position(), &groups)
+                .unwrap()
+                .unwrap();
+            assert_eq!(cold.heads(), stream.heads());
+            assert_eq!(cold.heads(), &[heads.clone(), main, heads.clone()]);
+            assert_eq!(rd.at_cut(|c| c.heads(target, B)).unwrap(), heads);
+        };
+
+        // The same insertion, signed independently on B. Its version includes
+        // m through L, but it has the same replay parent as m.
+        let peer = Op {
+            branch: B,
+            intent: IntentId::from_u64(101),
+            auth_deps: [m].into(),
+            ..op(&e, m)
+        };
+        assert_eq!(peer.parents, [p].into());
+        let q = admit(&mut e, &signed(&peer, "K"));
+        assert_eq!(rd.at_cut(|c| c.covers_l(q, m)).unwrap(), Some(true));
+        assert_eq!(rd.at_cut(|c| c.covers_r(q, m)).unwrap(), Some(false));
+        advance(&rd, [m].into(), [m, q].into());
+        let before = read(&mut e, B, doc()).1;
+        assert_eq!(before.text, "甲甲ab");
+
+        let flags = [(target, true)];
+        let undone = apply(&mut e, 2, &undo(proposal(102, q), 100), &flags);
+        let u = one(&undone);
+        exact(
+            &e,
+            u,
+            Op {
+                branch: B,
+                ..control_op(102, [m, q].into(), undo_payload(100))
+            },
+        );
+        advance(&rd, [m].into(), [u].into());
+        drop(rd);
+        let mut e = db.reopen(e);
+        persisted(&e, &undone);
+        let left = read(&mut e, B, doc()).1;
+        assert_eq!(left.text, "甲ab");
+        assert_eq!(left.runs[0].op, q);
+        assert_eq!(text(&mut e).runs[0].op, m);
+        assert_eq!(
+            read_at(&mut e, B, doc(), &At::Frontier([q].into())).1,
+            before
+        );
+
+        // The redo always names u. Only its base decides whether the new
+        // concurrent MAIN insertion belongs to the version named by r alone.
+        let x = admit(&mut e, &fixture("tX"));
+        let rd = e.test_reader();
+        advance(&rd, [m, x].into(), [u, x].into());
+        let full = read_at(&mut e, B, doc(), &At::Frontier([q, x].into())).1;
+        assert!(full.runs.iter().any(|run| run.op == x));
+        let parents = if full_redo {
+            Frontier::from([u, x])
+        } else {
+            [u].into()
+        };
+        let base = CommandBase {
+            branch: B,
+            ..at(103, parents.clone())
+        };
+        let redone = apply(&mut e, 3, &redo(base, [u]), &flags);
+        let r = one(&redone);
+        exact(
+            &e,
+            r,
+            Op {
+                branch: B,
+                ..control_op(103, parents, Payload::Revert { targets: vec![u] })
+            },
+        );
+        let heads = if full_redo {
+            Frontier::from([r])
+        } else {
+            [r, x].into()
+        };
+        advance(&rd, [m, x].into(), heads);
+        drop(rd);
+        let mut e = db.reopen(e);
+        persisted(&e, &redone);
+        let (version, tip) = read(&mut e, B, doc());
+        assert!(version.contains(&r));
+        assert_eq!(version.contains(&x), !full_redo);
+        assert_eq!(tip, full);
+        let saved = read_at(&mut e, B, doc(), &At::Frontier([r].into())).1;
+        assert_eq!(saved, if full_redo { full } else { before });
+    }
+}
+
+#[test]
 fn proposal_undo_and_hidden_targets() {
     let db = Db::host();
     let mut e = db.engine();

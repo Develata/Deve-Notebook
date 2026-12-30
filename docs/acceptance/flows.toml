@@ -387,6 +387,7 @@ state = "required"
 lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
+  { binary = "deve-core::views", test = "commits::a_cold_subscription_keeps_the_main_head_seen_only_through_auth" },
   { binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" },
   { binary = "deve-core::views", test = "commits::views_large_batch_preserves_all_ids_for_both_interests" },
   { binary = "deve-core::views", test = "commits::views_undo_uses_the_restored_length_for_the_next_delete" },
@@ -1527,6 +1528,7 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::same_intent_two_authors_inside_base" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+  { binary = "deve-core::commands", test = "control::branches::proposal_replay_keeps_a_main_head_known_only_through_auth" },
 ]
 
 [[flows]]
@@ -1543,6 +1545,7 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::concurrent_undos_and_one_revert" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+  { binary = "deve-core::commands", test = "control::branches::proposal_replay_keeps_a_main_head_known_only_through_auth" },
 ]
 
 [[flows]]

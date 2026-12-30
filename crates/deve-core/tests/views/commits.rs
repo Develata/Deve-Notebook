@@ -1025,6 +1025,108 @@ fn views_undo_uses_the_restored_length_for_the_next_delete() {
 }
 
 #[test]
+fn a_cold_subscription_keeps_the_main_head_seen_only_through_auth() {
+    let w = World::build();
+    let (_dir, mut e) = engine(0);
+    let b = branch("B");
+    let doc = id(&w, "c0");
+    let scope = Scope::Document(doc);
+    admit_names(&mut e, &w, &["g1", "c0", "t0", "tX"]);
+    let main = w.get("tX");
+    let on_b = |n, parents, auth_deps, payload| {
+        signed(
+            Op {
+                branch: b,
+                intent: IntentId::from_u64(n),
+                parents,
+                auth_deps,
+                payload,
+                ..main.op.clone()
+            },
+            "D1",
+        )
+    };
+    let q = on_b(
+        410,
+        main.op.parents.clone(),
+        [main.id].into(),
+        main.op.payload.clone(),
+    );
+    admit(&mut e, &[&q]);
+    let u = on_b(
+        411,
+        [main.id, q.id].into(),
+        Frontier::root(),
+        Payload::Undo {
+            target: deve_model::IntentKey {
+                author: main.op.author,
+                intent: main.op.intent,
+            },
+        },
+    );
+    let r = on_b(
+        412,
+        [u.id].into(),
+        Frontier::root(),
+        Payload::Revert {
+            targets: vec![u.id],
+        },
+    );
+
+    // A missing entry forces the engine to reconstruct the prior view
+    // from the raw heads at the previous delivery position.
+    let stream = e.subscribe(b, scope).unwrap();
+    let before = document(&mut e, b, &At::Tip, doc).1;
+    assert_eq!(before.text, "XXab");
+    let heads = |e: &Engine| {
+        e.test_reader()
+            .at_cut(|cut| cut.heads(Target::Doc(doc), b))
+            .unwrap()
+    };
+    assert_eq!(heads(&e), [main.id, q.id].into());
+    let mut client = scalars(&before);
+    for (op, expected) in [(&u, "Xab"), (&r, "XXab")] {
+        assert!(e.test_cache_state(b, scope).is_none());
+        let prior = heads(&e);
+        e.take_view_work();
+        let slice = deliver(&mut e, &[op]);
+        let work = e.take_view_work();
+        // Replay at the same new cut, with the old R heads. The L closure
+        // of q alone yields the same characters but needs fewer probes.
+        let replay =
+            |heads: &Frontier| e.test_reader().text_view(doc, heads, b).unwrap().unwrap().1;
+        let reference = replay(&prior);
+        if op.id == u.id {
+            assert_ne!(reference.membership, replay(&[q.id].into()).membership);
+        }
+        assert_eq!(work.loads, 1);
+        assert_eq!(work.membership, reference.membership);
+        let event = stream.try_recv().unwrap();
+        admitted_event(&slice, &event);
+        let view = event
+            .views
+            .iter()
+            .find(|v| v.branch == b && v.scope == scope)
+            .unwrap();
+        let ViewDelta::Text(edits) = &view.delta else {
+            panic!("text delta")
+        };
+        apply_text(&mut client, edits);
+        let (version, actual) = document(&mut e, b, &At::Tip, doc);
+        assert_eq!(heads(&e), [op.id].into());
+        assert_eq!(view.version, version);
+        assert_eq!(actual.text, expected);
+        assert_eq!(client, scalars(&actual));
+        assert!(stream.try_recv().is_err());
+        if op.id == u.id {
+            assert_eq!(client[0].0, q.id);
+        } else {
+            assert_eq!(actual, before);
+        }
+    }
+}
+
+#[test]
 fn views_three_branches_consume_one_commit_and_rope_edits() {
     let w = World::build();
     let (_dir, mut e) = engine(u64::MAX);
