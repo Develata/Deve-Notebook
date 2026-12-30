@@ -1526,6 +1526,7 @@ state = "required"
 lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
+  { binary = "deve-core::commands", test = "control::agent::same_intent_and_text_do_not_merge_the_two_authors" },
   { binary = "deve-core::commands", test = "control::vectors::same_intent_two_authors_inside_base" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
   { binary = "deve-core::commands", test = "control::branches::proposal_replay_keeps_a_main_head_known_only_through_auth" },
@@ -1543,6 +1544,8 @@ state = "required"
 lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
+  { binary = "deve-core::commands", test = "control::agent::an_agent_cannot_mix_a_persons_undo_into_its_own_redo" },
+  { binary = "deve-core::commands", test = "control::agent::same_intent_and_text_do_not_merge_the_two_authors" },
   { binary = "deve-core::commands", test = "control::vectors::concurrent_undos_and_one_revert" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
   { binary = "deve-core::commands", test = "control::branches::proposal_replay_keeps_a_main_head_known_only_through_auth" },
@@ -2067,6 +2070,7 @@ control = { spec = "docs/work/2-p5.md#P5-6 step 5, undo and redo (2026-12-20)", 
 tests = [
   { binary = "deve-core::oracle_commands", test = "control::an_edit_and_its_trash_there_and_back" },
   { binary = "deve-core::oracle_commands", test = "control::control_vectors" },
+  { binary = "deve-core::oracle_commands", test = "control::host_names_person_or_agent_with_the_same_intent" },
   { binary = "deve-core::oracle_commands", test = "control::undo_and_redo_against_oracle" },
   { binary = "deve-core::oracle_commands", test = "control::unplaced_in_the_base_and_trashed_now" },
 ]
@@ -2672,7 +2676,10 @@ covers = ["C6", "EmptyUndo", "InvalidRevert"]
 state = "required"
 lane = "pr"
 features = ["deve-core/testkit"]
-tests = [{ binary = "deve-core::commands", test = "control::priority::target" }]
+tests = [
+  { binary = "deve-core::commands", test = "control::priority::target" },
+  { binary = "deve-core::commands", test = "control::priority::redo_checks_every_target_before_authorization" },
+]
 
 [[flows]]
 id = "engine_control_priority_authorization"
@@ -2701,6 +2708,7 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "control::priority::g9" },
   { binary = "deve-core::commands", test = "control::priority::g9_every_body_before_any_preview" },
+  { binary = "deve-core::commands", test = "control::priority::redo_checks_every_body_before_preview_and_keeps_the_refusal" },
 ]
 
 [[flows]]

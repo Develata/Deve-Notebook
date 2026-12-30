@@ -51,6 +51,32 @@ fn target() {
     }
     assert_eq!(e.test_command_reads().grants, 0);
 }
+
+#[test]
+fn redo_checks_every_target_before_authorization() {
+    let db = store(Caps::TEXT, 0);
+    let mut e = db.engine();
+    let u = world().id("uP");
+    let bad = OpId([0xff; 32]);
+    assert!(u < bad); // Redo traverses the set in ID order.
+    let b = at(78, [u]);
+    reject(
+        &mut e,
+        1,
+        &redo(b.clone(), [u, bad]),
+        Code::InvalidRevert,
+        Detail::None,
+    );
+    assert_eq!(e.test_command_reads().grants, 0);
+    reject(
+        &mut e,
+        2,
+        &redo(b, [u]),
+        Code::SigningRefusedNoGrant,
+        no_grant(),
+    );
+}
+
 #[test]
 fn authorization() {
     let db = store(Caps::TREE, 0);
@@ -124,6 +150,48 @@ fn g9_every_body_before_any_preview() {
         );
     }
     assert_eq!(e.test_command_reads().previews, 0);
+}
+
+#[test]
+fn redo_checks_every_body_before_preview_and_keeps_the_refusal() {
+    let db = Db::host();
+    let mut e = db.engine();
+    let (d, p) = multi::created(&mut e);
+    let original = read(&mut e, MAIN, d).1;
+    let flags = [(Target::Tree, true), (Target::Doc(d), true)];
+    let r = undo(at(101, [p]), 100);
+    let u = apply(&mut e, 3, &r, &flags);
+    let redo = redo(at(102, next(&e, &r, &u)), ids(&u));
+
+    // The tree Revert fits in 241 bytes. The DocId costs another 32.
+    e.test_set_chunk_bound(272);
+    let before = e.test_command_reads();
+    let refusal = reject(
+        &mut e,
+        4,
+        &redo,
+        Code::BaseNotRepresentable,
+        Detail::BaseNotRepresentable {
+            dag: Target::Doc(d),
+            exact_parent_count: 1,
+            required_bytes: 273,
+            limit: 272,
+        },
+    );
+    assert_eq!(e.test_command_reads().previews, before.previews);
+
+    let mut e = db.reopen(e);
+    e.test_set_chunk_bound(273);
+    let before = signatures();
+    assert_eq!(receipt(run(&mut e, req("K", 4), &redo)), refusal);
+    assert_eq!(signatures(), before);
+    assert_eq!(e.test_command_reads().grants, 0);
+    assert!(root_named(&mut e, "new").is_empty());
+    assert!(read(&mut e, MAIN, d).1.text.is_empty());
+
+    apply(&mut e, 5, &redo, &flags);
+    assert_eq!(root_named(&mut e, "new")[0].id, d);
+    assert_eq!(read(&mut e, MAIN, d).1, original);
 }
 
 #[test]

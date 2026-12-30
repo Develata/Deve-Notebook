@@ -57,6 +57,17 @@ pub(super) enum Known {
     Candidate,
 }
 
+impl Known {
+    /// Give MAIN precedence when the same bytes also match a visit.
+    pub(super) fn matching(main: &Text, last: &Text, draft: &str) -> Option<Self> {
+        if main.value == draft {
+            Some(Self::Main)
+        } else {
+            (last.value == draft).then_some(Self::Last)
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) enum Decision {
     Known(Known),
@@ -64,6 +75,7 @@ pub(super) enum Decision {
     Edit {
         at: usize,
         script: Script,
+        delta: Vec<DiffRun>,
         marks: Vec<Mark>,
     },
 }
@@ -74,7 +86,6 @@ pub(super) struct Save<'a> {
     pub draft: &'a str,
     pub held: &'a [Source],
     pub cut: bool,
-    pub known: Option<Known>,
     pub exact_older: bool,
 }
 
@@ -110,15 +121,6 @@ impl Save<'_> {
         let e = self.draft;
         if self.held.is_empty() || self.held.len() > 256 {
             return Err(Error::Invalid);
-        }
-        if self.main.value == e {
-            return Ok(Decision::Known(Known::Main));
-        }
-        if self.last.value == e {
-            return Ok(Decision::Known(Known::Last));
-        }
-        if let Some(known) = self.known {
-            return Ok(Decision::Known(known));
         }
         // The gap is evidence only if the file showed none of the
         // newer pieces. Include that pair in the same return search,
@@ -313,6 +315,7 @@ impl Save<'_> {
         Ok(Decision::Edit {
             at,
             script: best.earlier.map_or(work.latest, |(_, s)| s),
+            delta,
             marks,
         })
     }

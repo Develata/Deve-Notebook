@@ -38,6 +38,9 @@ impl Example {
         work: u64,
     ) -> Decision {
         let (last, main) = (self.text(0), self.text(held.len()));
+        if let Some(known) = Known::matching(&main, &last, draft).or(known) {
+            return Decision::Known(known);
+        }
         let search = Comparisons::limited(&last.value, draft, work).unwrap();
         let exact_older = (1..held.len()).any(|i| self.text(i).value == draft);
         Save {
@@ -46,7 +49,6 @@ impl Example {
             held,
             draft,
             cut,
-            known,
             exact_older,
         }
         .choose(self, trace, search)
@@ -182,7 +184,13 @@ fn check_choice(line: &str) {
             assert!(script.len() > 0);
             Value::from(reason(r))
         }
-        Decision::Edit { at, script, marks } => {
+        Decision::Edit {
+            at,
+            script,
+            delta,
+            marks,
+        } => {
+            assert_eq!(delta, ex.since(at).unwrap());
             let edits = script
                 .inserted(&draft)
                 .map(|(h, _, text)| (h.pos, h.del, text))
@@ -249,6 +257,10 @@ fn unknown_retained_and_already_observed() {
     let mut ex = fixture();
     let held = [Source::Publish; 2];
     let run = |ex: &mut Example, e: &str, known| ex.decide(&held, e, 24, false, known, NORMAL);
+    assert!(matches!(
+        run(&mut ex, "Xab", Some(Known::Candidate)),
+        Decision::Known(Known::Main)
+    ));
     assert!(matches!(
         run(&mut ex, "Xabc", None),
         Decision::Edit { at: 0, .. }
@@ -741,7 +753,6 @@ fn reading_an_entire_list_does_not_buy_a_single_step() {
         draft: &draft,
         held: &[Source::Publish; 256],
         cut: false,
-        known: None,
         exact_older: false,
     }
     .decide(&mut typed, Comparisons::new(&last.value, &draft).unwrap())
