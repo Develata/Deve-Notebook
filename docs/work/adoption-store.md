@@ -36,7 +36,7 @@ SchemaUnsupported before interpreting extended records.
 | Primary table | Key → entire value in schema 2 | Conversion from 1 |
 |---|---|---|
 | meta | raw ASCII schema → 01 ‖ u32(2) | Publish with the new roots. Copy descriptor, repo and limits unchanged |
-| ops | I → 02 ‖ state:u8 ‖ option<str reason> ‖ rules:u16 ‖ kind:u8 ‖ creates:u8 ‖ D ‖ B ‖ option<u64 seq> ‖ option<u64 received> | Replace version and widen branch as B tag 00. Keep the rest in S1 order, including absence of reason on parked rows |
+| ops | I → 02 ‖ state:u8 ‖ `option<str reason>` ‖ rules:u16 ‖ kind:u8 ‖ creates:u8 ‖ D ‖ B ‖ `option<u64 seq>` ‖ `option<u64 received>` | Replace version and widen branch as B tag 00. Keep the rest in S1 order, including absence of reason on parked rows |
 | dag_log | D ‖ seq:u64 → 01 ‖ exact frame | Preserve rows. One new sequence for 03 starting at zero. Use the header's D and seq for every projection |
 | pending_frames | I → 01 ‖ exact frame | Preserve. Move once to dag_log on admission |
 | aliases | bare UTF-8 name → 02 ‖ B | Replace version and widen as tag 00. Keep implicit main implicit |
@@ -79,15 +79,15 @@ event has one projection. Its control, if any, has ordinal zero. Initially no fo
 | sync_heads | D ‖ I → () | Physical covers of §6 before directory grouping |
 
 `reach_L_op` retains S1 keys. `reach_R_op` now uses d ‖ I for replay projections and D(00) ‖ I for
-Repository parents. Both values stay 01 ‖ chain:u64 ‖ pos:u64 ‖ option<u64 root> ‖ option<u64 leaf>.
+Repository parents. Both values stay 01 ‖ chain:u64 ‖ pos:u64 ‖ `option<u64 root>` ‖ `option<u64 leaf>`.
 Allocate chains globally within each index as in S1. No 03 replay chain. Rebuild the unchanged node,
 chain, revocation, grant and claim tables. `waiting` remains missing I ‖ waiter I → (), one pair across
 all groups. Re-evaluate only whole waiters. Keep S1 counter names and encoding.
 Allocate physical 03 seq by the next unused sequence in that range, starting at zero. Do not
 reuse released numbers after a cut. At K retain the high-water marks with 5b starts.
 
-`delivery` uses key n:u64 → 02 ‖ form:u8 ‖ fp[32] ‖ option<u64 committed> and, only for full form 01,
-list<I admitted in order> ‖ list<(d,B,set<I> prior heads)>. Group by (d,B) in key order. For each
+`delivery` uses key n:u64 → 02 ‖ form:u8 ‖ fp[32] ‖ `option<u64 committed>` and, only for full form 01,
+`list<I admitted in order>` ‖ `list<(d,B,set<I> prior heads)>`. Group by (d,B) in key order. For each
 affected view remember its prior visible heads, even if empty. Include following proposals on MAIN changes,
 and the actual destination for imports. A review-only change still carries the ID. Reconstruct witnesses
 from the commit cut. Use abbreviated form 02 and S1 eviction if exact replay or size fails.
@@ -111,7 +111,7 @@ key per member, sharing unchanged nodes. Use S1 checked counters.
 | P | 00 ‖ K → correction OR:u8 ‖ origin:u8 ‖ B (01 single, 02 mixed with zero B, absent key means empty) |
 | P | 01 ‖ K ‖ primary I → () for each matching maximum. 02 ‖ I → correction:u8 ‖ piece_count:u32 for each primary |
 | P | 03 ‖ address A ‖ earlier primary I → () for links to prior maxima (use index zero for a primary) |
-| L or tip | 10 ‖ B ‖ I → () for native events or incoming receipts generating H. 11 ‖ B ‖ I → option<I> for membership and least direct incoming witness, absent for native. Store proposal inheritance by reference to MAIN |
+| L or tip | 10 ‖ B ‖ I → () for native events or incoming receipts generating H. 11 ‖ B ‖ I → `option<I>` for membership and least direct incoming witness, absent for native. Store proposal inheritance by reference to MAIN |
 | L or tip | 12 ‖ B ‖ d ‖ I → () for maximal replay heads. 13 ‖ B ‖ K ‖ d ‖ I → () for indexed line selection |
 | L or tip | 14 ‖ B ‖ A → effective:u8 ‖ blocker_count:u64. 15 ‖ B ‖ primary I → undo_count:u64. 16 ‖ B ‖ A → mask_count:u64 ‖ active_delete_count:u64, A denotes a primary piece |
 | L or tip | 20 ‖ insert I ‖ first:u32 → end:u32 for seen CharIds. 21 ‖ insert I ‖ clearer I ‖ first:u32 → end:u32 for cleared ranges. 22 ‖ insert I ‖ first:u32 → end:u32 for unapproved text |
@@ -129,7 +129,7 @@ Under `adoption.v2` keep the S2 §1.4 prefix and compute
 
 `SHA-256("deve-notebook.request-digest\0" ‖ u16(1) ‖ repo I ‖ 01 ‖ str(method) ‖ u16(method_version) ‖ author I ‖ args)`.
 
-Here and below `\0` means a single NUL. Use L without padding. Set Q = L ‖ set<I base> ‖ intent[16].
+Here and below `\0` means a single NUL. Use L without padding. Set Q = L ‖ `set<I base>` ‖ intent[16].
 The following old methods use method_version 2 with typed arguments. Use it for any fork or addressed
 redo. Use version 1 for legacy arguments, including retries. Under 2 even a legacy line in a mixed
 call carries 00. Keep P6's field names, including branch, and argument and wrapper order. Allow
@@ -144,19 +144,19 @@ call carries 00. Keep P6's field names, including branch, and argument and wrapp
 | doc.edit | doc I ‖ Q ‖ merge:u8 ‖ input as S2 §1.10 (retain diff v1) |
 | anchor.create | Q ‖ str(name) ‖ str(message) |
 | undo.intent | Q ‖ K |
-| redo.ops | Q ‖ set<A> |
-| branch.alias.put | str(name) ‖ option<L expected> ‖ L to ‖ intent[16] |
+| redo.ops | Q ‖ `set<A>` |
+| branch.alias.put | str(name) ‖ `option<L expected>` ‖ L to ‖ intent[16] |
 | branch.alias.remove | str(name) ‖ L expected ‖ intent[16] |
 
 Use §7's field order for the six new writes, all at method_version 1. Each source, destination and line
-uses L, each version set<I>, each intent 16 bytes, each receipt or actor I. Encode refuse as
-list<(I,u32,u32)> only when required and restore targets as set<A>. Neither a presence byte nor a
+uses L, each version `set<I>`, each intent 16 bytes, each receipt or actor I. Encode refuse as
+`list<(I,u32,u32)>` only when required and restore targets as `set<A>`. Neither a presence byte nor a
 zero count replaces an absent refuse. A Grant is a signed entry, never a method_version 2 command.
-Keep S2 form 02 and list<blob frame>, with the same digest prefix through repo. The grant body itself
+Keep S2 form 02 and `list<blob frame>`, with the same digest prefix through repo. The grant body itself
 selects its signed rules version. No device key, caller ID or wrapper enters a command digest.
 
 For the six writes a success returns S2's WriteAnswer. The original request plus receipt reconstruct
-next_base per §7. Keep P6 Version and its SHA-256 over set<I>. For preview on definite G9 failure return refusal
+next_base per §7. Keep P6 Version and its SHA-256 over `set<I>`. For preview on definite G9 failure return refusal
 BaseNotRepresentable with required_bytes and limit as decimal strings beside refusal, rows empty.
 Grant-dependent excess on write uses 0011. Confirm only a complete preview.
 
@@ -179,7 +179,7 @@ Repeat the global index for every address of the same Cancel. On reassembly join
 interpreting it. Slice parents, evidence and atoms as fields 0, 1, 2 by element. More fragments
 continue the same logical row. No sibling text is needed. 13 is a Repository event and has no Doc
 HistoryRow. Use §7's receipt and head rows in compare. In identity.grants under this capability insert
-own_forks:bool and forks:set<OpId> after proposals (false and [] for legacy grants). Slice forks as
+own_forks:bool and forks:`set<OpId>` after proposals (false and [] for legacy grants). Slice forks as
 field 4 after the authors and proposals lists. Preserve P6 token positions for fields 0–3.
 
 Use P6 compact JSON and token checksums. A live cursor for a fork uses token version 2, kind 1 and B

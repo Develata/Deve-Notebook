@@ -102,9 +102,9 @@ For a prefix 2 Grant replace the scope and capabilities of [B5 §B.4](1b-b5.md) 
 `main:u8 | proposals | own_forks:u8 | set<32> forks | caps:u16`. Both flags are 0 or 1.
 Keep selectors 00–02 exactly. Even “any” covers proposals alone. A nonempty scope selects at least one
 of MAIN, proposals, own forks or named forks. Named IDs need no content dependency at issuance.
-A fork matches if named by creation ID, or if
-own_forks and the **op author** equals the creating author, across devices. A start needs own_forks.
-Allow zero caps only with own_forks (start only). Add ADOPT = 0x0020 requiring main=1, allowed mask 0x003f.
+A fork matches if named by creation ID or if own_forks and the **op author** equals the creating
+author, across devices. A start needs own_forks. Allow zero caps only with own_forks. This enables
+creation without edit rights. Keep S2 §6.3 for local aliases. Add ADOPT = 0x0020 requiring main=1, allowed mask 0x003f.
 One Grant can cover all four choices. Revoking it ends them together under B5's signed-past rule.
 Other live grants still stand. Revoking a device must still cover each such grant.
 
@@ -151,7 +151,7 @@ ID prefixes below are display only. [Store and wire vectors](adoption-store.md) 
 | T | 339 | 063cb5b972 | Bring MAIN {R} into F, `ab甲乙` |
 | X | 275 | 75cca7e16d | F {T} into MAIN, same characters once |
 | J | 308 | c84a82e3da | Combined MAIN, any proposal, own forks and F, all bits |
-| O | 276 | 9615cae02a | Start only, own forks and zero capability bits |
+| O | 276 | 9615cae02a | Start without edit rights, own forks and zero capability bits |
 
 ## 3. One admission order
 
@@ -417,7 +417,7 @@ Use strict P6 JSON and flat Command. A line is a legacy BranchId string, `{"fork
 Use line wherever a branch is accepted, including alias, anchor, history and subscription. Fresh only as
 a take destination, including its compare and preview. An address is `{"op":OpId,"index":u32}`. Use lowercase hex IDs, numeric u32,
 decimal-string u64. Use S2 §1.4 digest in field order. For these new writes use method_version 1 with §2 lines,
-base and source_version set<OpId>, intent IntentId, targets set<Addr> and refuse list<(op:32,u32 from,u32 to)>
+base and source_version `set<OpId>`, intent IntentId, targets `set<Addr>` and refuse `list<(op:32,u32 from,u32 to)>`
 in §2 order (JSON objects with those keys). Select replacement deletions and inserts independently.
 For controls refuse whole items by index range. Expand refs before hashing.
 `refuse` is required for decline and proposal → MAIN take (empty allowed on take). Omit it entirely,
@@ -499,8 +499,9 @@ RequestTooLarge. Only a person can choose a smaller independent action.
 
 For each planned control compute §2 bytes with the correct envelope, including the fixed grant field,
 omitting only the grant from the evidence computation. Refuse BaseNotRepresentable if even fixed fields,
-items and mandatory parents exceed G9. Return that lower bound as required_bytes and G9 as limit. Show provisional bytes and limit otherwise. A grant's past can
-subsume other witnesses, so provisional excess alone cannot prove failure. Only the write knows the
+items and mandatory parents exceed G9. Return that lower bound as required_bytes and G9 as limit.
+Show provisional bytes and limit otherwise. A grant can subsume existing witnesses, so a provisional
+excess alone cannot prove failure. Only the write knows the
 final G9 size, clock, grant, D96.4 check on its exact past, signed IDs, dependent trial and capacity failures,
 wrapper limits, request conflicts and settlement faults. A changed base also invalidates the plan.
 
@@ -610,8 +611,8 @@ schedule a folder write. Export, backup, recorded replies and delivery use the a
 **Indexed execution.** At admission share persistent radix maps by root. Merge equal nodes once per join.
 Never copy ancestor sets per event or a dataset per fork. Keep line generators, membership, least receipt
 witness and max_Pd heads, indexed by original ID and target. Join source roots according to §1.
-For a MAIN receipt aggregate crossing edges over all source controls, for a fork over new IDs only.
-Preserve their original author and level, independent of relay path.
+Aggregate §4 edges only for **non-MAIN** controls that cross. Use all such source items on return to
+MAIN and only newly entering ones for existing forks. Preserve origin, author and level across relays.
 
 For each target and key at each P root store the max_P matching primaries and the OR of correction bits
 over **all** matches, plus whether origins are empty, one line or mixed. Join by union and reduction of
@@ -641,9 +642,9 @@ O(w log(2+N+w)) time and O(w) scratch records plus frames and cold kernel costs.
 | Work | w and possible full scans |
 |---|---|
 | Admit or issue ordinary undo/redo | f+d+k+a+x. No history scan for a warm one-key edit. A key, propagation chain, join or wake can affect everything |
-| Group undo | Add the actor prefix on that line or A(r) minus prior MAIN membership, then seek selected keys across targets. Either selection can span the repository |
+| Group undo | To ordinary undo add the actor prefix on that line or A(r) minus prior MAIN membership, then seek selected keys across targets. Either selection can span the repository |
 | View | f + local changes + x + y. Cold replay reads the selected target's slots and links, never sibling text. One cold Doc can contain all text |
-| Transfer, take, merge, restore | Add source membership and changed target work. A whole source or a reverse chain can span history |
+| Transfer, take, merge, restore | Add source membership and changed target work to f+d+k+a+x. A whole source or a reverse chain can span history |
 | Preview | Same trial terms plus y, excluding grant search. No independent history walk |
 | List and compare | Ordered lines, selected data, x and y. All lines or all pieces may appear. Cold alarms can require four cuts per approval, quadratic links or more work |
 | Rebuild | All retained frames, starts and their indexed admission work |
