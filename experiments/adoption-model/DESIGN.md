@@ -1,9 +1,60 @@
 # Partial adoption: design of the executable model
 
 - **Status:** phase A design note, revision 3, 2026-12-22. [The study](../../docs/research/2026-12-22-adoption-model/README.md), §8 and the recorded numbers describe that experiment. The current model also checks the [rules 2 draft](../../docs/work/adoption-spec.md) in §4 below. The historical tiers have not been rerun under these rights.
-- **For:** steps 1 and 2 of the method in [`docs/work/adoption.md`](../../docs/work/adoption.md).
-- **Scope:** the model compares candidate designs. It does not choose one, and it is not a spec.
+- **For:** the original comparison and the [adoption acceptance cases](../../docs/work/adoption.md).
+- **Scope:** §§1–8 record the original comparison. The [amended rules](../../docs/work/adoption-spec.md) govern implementation. The interpreter below checks the amendment.
 - **Labels:** *candidate proof* marks an argument that nobody has checked independently. *Derived* marks a result not run.
+
+## Checking the amendment
+
+[rules2.rs](src/rules2.rs) interprets whole frames. Its small integers stand for distinct OpIds in
+ID order. A version is a set of frame IDs. A projected control slot has a separate local index in
+the earlier judge. The inverse map recovers the frame and global item ordinal. Only that judge
+reads slots, with each group's own parents and the complete line view supplied by the interpreter.
+It computes text, placement and per-item rights. The event checks one grant before publication.
+The existing judge calls a mask a Decline. Groups and receipts never generate new primary ops.
+
+The fixtures use up to 64 frames and 64 slots, resolved live grants, one selected proposal per fixture grant and
+document-creating moves. They abstract signature verification, grant lifecycle, body decoding,
+local capacity, filesystem durability, user interfaces and transport. In these cases an old
+control and a one-item decision have the same projection. The byte fixtures distinguish them.
+Scope can combine MAIN, the proposal, the author's own forks and named forks. Two devices
+may supply different verified grants for the same author. The interpreter abstracts signer IDs.
+It checks outcomes on valid histories and isolated failures. It does **not** arbitrate §3's
+first failure when several checks fail. It may resolve a target before BranchViolation,
+check scope before group validity or check a capability during the stage 11 loop.
+
+[cut.rs](src/rules2/cut.rs) checks the per-document replay condition and original-frame
+availability against an intact oracle. It abstracts statements, source retention, storage
+and the actual rollback protocol. The restore case checks the writing lines for one refusal.
+The relay cases keep the same signed origins across starts, imports and repeated approvals.
+At every delivery prefix, check each non-MAIN control in MAIN for an approving receipt.
+Recompute crossing and the OWN edge from covers and cancellation targets, independently
+of the stored flags and the import check. This includes inactive and repeated items.
+The mutant omitting the final crossing check accepts a weak approval and must fail its test.
+
+Run `gtimeout 600 cargo test --locked --lib rules2 -- --nocapture` in this directory.
+[Delivery](src/rules2/delivery.rs) explores the permutations of each successful example.
+It merges prefixes only with identical received sets and admission sequences. Those fix both
+the pending frames and all derived facts by deterministic replay. At each prefix compare the
+admitted IDs with the available closed pasts. At every leaf check characters by identity,
+tree entries, memberships, anchor cuts, heights and control facts against the authored execution.
+The count must be n factorial. This finite check does not prove convergence for arbitrary graphs.
+Run `gtimeout 300 python3 -B amendment_mutants.py` to compile the clean unit model and each
+single-rule change outside the source tree. Each changed build must fail an assertion.
+
+`gtimeout 600 cargo test --locked --test vectors -- --nocapture` regenerates the
+connected bodies and IDs in [rules2-vectors.txt](tests/rules2-vectors.txt), one
+`name id body signature` row per original. [signatures.py](signatures.py) uses the
+B5 generator's Ed25519 library and public fixture seeds. Run
+`gtimeout 60 uv run --no-project --with cryptography==44.0.0 python -B signatures.py`
+to reproduce and verify the signatures and reject a one-bit change in every body.
+For regeneration pipe the Rust output to the same command with `--print`.
+`gtimeout 60 python3 -B store_vectors.py` checks the [byte annex](../../docs/work/adoption-store.md).
+Its compact rows pin the encodings independently of product code. The Rust test recomputes the
+hashes, typed redo, Decision header and all sync digests from the signed example bodies.
+The one-MiB counting test checks shape and size only. Its synthetic addresses
+can be spread over many preceding events in a real history.
 
 ## 1. The model
 

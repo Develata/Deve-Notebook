@@ -10,8 +10,14 @@ import tomllib
 HERE = Path(__file__).resolve().parent
 IMAGE = "rust@sha256:b92b8c8574f8f3b207fcb0912fb3e2de4041580b5934d90312d53938c9a038a9"
 LIMIT = 512_000_000
-DOCKER = ["docker", "run", "--pull=never", "--rm", "-i", "--network=none",
-          "-v", f"{HERE}:/study:ro", "-w", "/work"]
+
+
+def docker(study):
+    return ["docker", "run", "--pull=never", "--rm", "-i", "--network=none",
+            "-v", f"{study}:/study:ro", "-w", "/work"]
+
+
+DOCKER = docker(HERE)
 
 BUILD = r"""
 test "$(uname -m)" = aarch64
@@ -63,7 +69,7 @@ awk '$1 ~ /^oom/ && $2 != 0 {exit 1}' /sys/fs/cgroup/memory.events
 """
 
 
-def compile_probe(lint=False):
+def compile_probe(lint=False, study=HERE):
     lock = tomllib.loads((HERE.parents[3] / "Cargo.lock").read_text())
     cache = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/cache"
     mounts, sources = [], []
@@ -78,12 +84,12 @@ def compile_probe(lint=False):
     if lint:
         # The pinned official compiler image lacks Clippy. Use the repository's
         # pinned toolchain outside it, in a fresh, discarded workspace.
-        with tempfile.TemporaryDirectory(dir=HERE) as d:
+        with tempfile.TemporaryDirectory(dir=study) as d:
             path = Path(d)
             manifest = BUILD.split("<<'TOML'\n")[1].split("\nTOML")[0]
             (path / "Cargo.toml").write_text(manifest)
             (path / "src").mkdir()
-            for f in HERE.glob("*.rs"):
+            for f in study.glob("*.rs"):
                 (path / "src" / f.name).write_bytes(f.read_bytes())
             for src in sources:
                 subprocess.run(["tar", "-xzf", src], cwd=path, check=True)
@@ -92,7 +98,7 @@ def compile_probe(lint=False):
                 subprocess.run(["cargo", "clippy", "--offline", "--locked", "--no-deps",
                                 *target, "--", "-D", "warnings"], cwd=path, check=True)
         return
-    binary = subprocess.check_output([*DOCKER, *mounts, IMAGE, "sh", "-ec", BUILD])
+    binary = subprocess.check_output([*docker(study), *mounts, IMAGE, "sh", "-ec", BUILD])
     if not binary.startswith(b"\x7fELF"):
         raise ValueError("compiler did not produce an ELF file")
     return binary

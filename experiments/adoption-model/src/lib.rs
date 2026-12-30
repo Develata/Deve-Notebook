@@ -17,6 +17,8 @@ pub mod refusals;
 pub mod results;
 pub mod review;
 pub mod rights;
+#[cfg(test)]
+mod rules2;
 pub mod scenarios;
 pub mod search;
 pub mod story;

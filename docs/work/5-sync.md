@@ -172,6 +172,11 @@ a Phase 2 branch cursor nor the discardable delivery cache supplies S.
 
 ## 2. Compare DAGs
 
+For rules 2 apply the [directory rules](adoption-store.md#6-sync-covers-and-digests).
+Use physical targets and full typed lines. Target 03 has its own cover. In the
+directory combine it with 00 in group zero, preserving the existing Heads encoding.
+For a v1-only history this reduces to the rules below.
+
 For every source target g (each document, tree, repository), write
 `S_g` for its slice. Supply a cover `max_L(S_g) ⊆ H_g ⊆ S_g`, with L
 restricted to those endpoints **after** taking paths. Use all branches.

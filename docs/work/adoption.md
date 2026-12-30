@@ -1,8 +1,8 @@
-# Adoption receipts: a rules version after v1
+# Rules 2 acceptance for adoption, whole decisions and fixed forks
 
 - **Phase:** before the spike 4 gate of roadmap Phase 4.
 - **Decision:** D33 (owner, 2026-11-24). `AdoptionReceipt` (payload tag `0x13`) is reserved and invalid under rules v1. Adoption, partial adoption included, arrives with a later rules version. [Local deletion](5b-cut.md) needs no new rules version (D167).
-- **Status:** steps 1 and 2 are done. D96 approved the design. Step 3 is done: the [text of rules 2](adoption-spec.md) is signed (D177). Before it is built, an amendment adds grouped controls and forks (D178).
+- **Status.** D177 signed the baseline at `3f72f29bc`. The [replacement text](adoption-spec.md) and [ADR 0030](../adr/0030-rules-version-2.md) implement D178–179 on paper. Both and the [byte annex](adoption-store.md) are reviewed. The code begins with part A. The bytes remain open.
 - **Docs it updates:**
   - this file;
   - architecture §6 and the concept table, if the design changes what they say;
@@ -29,29 +29,46 @@ All six designs of the study pass this, so D96 adds five scenarios, on the same 
 4. Two reviewers make opposite choices. Neither part shows, the dispute is reported, and a restore brings each part back.
 5. Someone without `ADOPT` tries to restore a part, directly or through a chain of Reverts, and every peer refuses the restoring op. They try to undo the agent's own delete where it first reveals deleted proposal text, and the engine refuses to sign.
 
-## Method
+## Additional checks for D178
 
-Validate the design with a model before specifying its bytes.
+Run these through the real host and reopen both stores after each step. Keep the spike and all five
+D96 cases above. For controls “decline” means Cancel of another author's control item. For primary
+pieces it means a Mask on the original line. Record frame IDs, item addresses, visible text, placement,
+signer and grant, waiting reasons and retry receipts. Compare identities even when text is unchanged.
 
-1. **A model with replay.** *Done:* [`experiments/adoption-model`](../../experiments/adoption-model/), with its own judge, since `ReferenceText` cannot express a declined part. On v1 histories the judge is checked against `ReferenceText` and `MoveTree`. The [study](../research/2026-12-22-adoption-model/README.md) compares six designs.
-   - It is built on `ReferenceText` and `MoveTree`, which provide the undo semantics.
-   - It covers branch views and receipts.
-   - It explores bounded histories exhaustively: every arrival order on two replicas, including sync prefixes.
-2. **The scenarios that broke the earlier designs**, as the model's minimum suite (below). *Done,* in the same model.
-3. **Then the spec**, the new kinds and their rules version, a cross-model review, and owner sign-off.
+1. Rename “notes” to “theorem” and write 甲 and 乙 in two documents under one key. Deliver the whole Undo
+   before 乙. The peer still has “theorem” and 甲. After 乙 arrives the two texts are empty and the name
+   is “notes”. Anchor the decision. Redo only 乙, then the rest. Reopen the anchor to recover “notes”
+   and two empty texts. A version containing part of the decision must be impossible.
+2. Two devices undo the same “still”. Redo either Undo alone. The other still hides the word.
+   Retry the same request after losing the answer. Check its original ID and next base.
+3. From “old” create a fork after MAIN has changed it to “old!”, renamed the file and trashed it.
+   On the fork edit to “old?”. Check the original placement and the unchanged MAIN folder.
+   Follow the chosen MAIN cut explicitly. Only now does the move reach the fork.
+4. Fork again after a guarded Undo. Relay and restore through both lines. Try insufficient grants.
+   Submit two distinct signed approvals for the same work. Check two approvals and one original.
+   Taking the unchanged snapshot again by command yields an empty plan.
+   Verify proposal evidence that carries an Undo without ordering replay.
+5. Repeat the spike with a second agent key. Undo both keys together. A peer must never save one key alone.
+   Include opposite concurrent refusals, overlapping deletes, approval inheritance and first visibility.
+   Preview each review at the same cut. Check a changed base, and on write check exact size and refusal.
 
-## What the spec has to settle
+6. Use the same author on a second device. Start with own_forks alone. Exercise one combined grant
+   and its revocation. Import a MAIN Undo with TEXT. Relay an Undo of MAIN from another fork and require
+   ANY when changing author, plus ADOPT on return. Restore “private” on the fork after MAIN alone restores it.
+7. Pass a two-Doc Decision with one local start, retain the complete frame for the sibling, then pass
+   the second. Deliver a late Cancel and recover the older history before replay. Check both missing
+   and retained originals. Run this case at K with 5b transfers.
 
-The draft specifies the study's `C1r` with the choices of D96 and D176. It covers the following questions.
+## What the evidence establishes
 
-- **The format:** the tag of `Decline`, the bytes of both kinds, the rules version, the `ADOPT` bit, the order of `OpId`s in a set, error codes and stages.
-- **Receipt evidence.** The engine includes the approver's MAIN heads for Tree and each affected Doc in the signed past (§6). The receipt payload contains just the source and frontier.
-- **Witnesses:** which receipt an op names if several adopted its parent, and whether it must list one that it reaches through another parent.
-- **Local deletion.** §8 uses 5b starts in place of an undo horizon. Proposal ops remain outside the deletable prefix.
-- **What is no admission rule** but the engine's or a client's duty:
-  - the order of the ops in *merge in full*, *adopt* and *undo the agent*;
-  - the check for `ADOPT` before an undo, and the report of unapproved text (D96, item 4), with the signed fact that says whether an op's signer held `ADOPT`: the model has no grants;
-  - before a person or agent confirms any of the six writes, showing the plan, remaining controls, receipt refusals, declined originals before restoration, open disputes and changes to text and tree. Part F checks the preview against the actual write (§10).
+The [earlier study](../research/2026-12-22-adoption-model/README.md) compares six designs. Its judge
+checks v1 against ReferenceText and MoveTree. The [amendment interpreter](../../experiments/adoption-model/src/rules2.rs)
+takes whole frames and resolves line views before using that judge. The [cases](../../experiments/adoption-model/src/rules2/cases.rs)
+check expected texts. [Delivery](../../experiments/adoption-model/src/rules2/delivery.rs) counts every permutation
+for the bounded examples. [Signed vectors](../../experiments/adoption-model/tests/rules2-vectors.txt) fix
+the proposed bytes for review. Reproduction commands and limits are in the [model notes](../../experiments/adoption-model/DESIGN.md).
+These are model checks. The two-store gate, real sync, fault tests and freeze still require §10 implementation.
 
 ## Input: what failed, and why
 

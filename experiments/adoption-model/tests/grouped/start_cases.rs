@@ -211,3 +211,126 @@ fn one_character_can_need_independent_answers_at_each_boundary() {
         observed.len()
     );
 }
+
+/// Two branches have identical empty projections, including identities.
+/// A receiver cannot import the old provider's positive answer into the
+/// replacement provider's different history window.
+#[test]
+fn changing_source_must_preserve_the_exact_review_past() {
+    let mut case = setup();
+    let (_, left) = case.branch(0, true);
+    let (_, right) = case.branch(1, false);
+    let Fixture {
+        mut s,
+        other,
+        blocker,
+        ..
+    } = case;
+    let mut tips = vec![];
+    for (i, base) in [left, right].into_iter().enumerate() {
+        let end = s
+            .write(
+                base,
+                key(Q, 50 + i as u32),
+                Caps::TEXT,
+                vec![(other, delete(0, 2))],
+            )
+            .unwrap();
+        assert!(s.h.visible(end.data, other).is_empty());
+        assert!(s.h.visible(end.data, DOC).is_empty());
+        tips.push(end);
+    }
+    let [yes, no] = tips[..] else { unreachable!() };
+    assert_eq!(s.h.in_dag(yes.data, DOC), s.h.in_dag(no.data, DOC));
+    assert_ne!(s.h.in_dag(yes.data, other), s.h.in_dag(no.data, other));
+    let both = s.main(yes.known | no.known);
+    let rows = s.cancel(blocker);
+    for (at, can_restore) in [(yes, true), (no, false), (both, true)] {
+        let mut trial = s.clone();
+        let result = trial.write(at, key(AGENT, 7), OWN, rows.clone());
+        if can_restore {
+            let accepted = result.unwrap();
+            assert_eq!(string(&trial, accepted), "字");
+            assert_eq!(trial.pending(accepted.known), BTreeSet::from([C]));
+        } else {
+            assert_eq!(result, Err(Refusal::FirstShow));
+        }
+        let mut authorized = s.clone();
+        let cleared = authorized
+            .write(at, key(AGENT, 7), OWN.and(ADOPT), rows.clone())
+            .unwrap();
+        assert!(authorized.pending(cleared.known).is_empty());
+        Replica::verify(&authorized, cleared.data);
+    }
+}
+
+/// The restore sees left only. A later summary from another document
+/// covers both branches. Subtracting a *negative* on right is informative,
+/// subtracting a positive on right would erase a possible witness on left.
+#[test]
+fn a_joined_summary_and_an_independent_negative_can_resolve_a_frozen_past() {
+    let mut outcomes = BTreeSet::new();
+    for bits in 0..4 {
+        let mut case = setup();
+        let (_, left) = case.branch(0, bits & 1 != 0);
+        let (_, right) = case.branch(1, bits & 2 != 0);
+        let Fixture {
+            mut s,
+            other,
+            blocker,
+            ..
+        } = case;
+        let join = s.main(left.known | right.known);
+        let z = s
+            .write(join, key(Q, 50), Caps::TEXT, vec![(other, insert(0, "Z"))])
+            .unwrap();
+        let last = *s.events.last().unwrap();
+        assert_eq!(last.before, left.known | right.known);
+        assert_eq!(last.after(), z.known);
+        assert!(!left.known.meets(last.parts));
+        assert!(!right.known.within(left.known));
+        let exposed = |e: &grouped::Event| {
+            [e.before, e.after()]
+                .into_iter()
+                .any(|past| s.h.visible(s.h.view(past, MAIN), DOC).contains(&C))
+        };
+        let summary = |at: Pin| {
+            s.events
+                .iter()
+                .any(|e| e.parts.within(at.known) && exposed(e))
+        };
+        assert!(!exposed(&last));
+        assert_eq!(summary(z), summary(left) || summary(right));
+        assert!(string(&s, left).is_empty());
+        let mut trial = s.clone();
+        let allowed = match trial.write(left, key(AGENT, 7), OWN, s.cancel(blocker)) {
+            Ok(shown) => {
+                assert_eq!(trial.events.last().unwrap().before, left.known);
+                assert_eq!(string(&trial, shown), "字");
+                assert_eq!(trial.pending(shown.known), BTreeSet::from([C]));
+                Replica::verify(&trial, shown.data);
+                true
+            }
+            Err(Refusal::FirstShow) => {
+                assert_eq!(trial.tip(), s.tip());
+                assert_eq!(trial.events.len(), s.events.len());
+                false
+            }
+            Err(e) => panic!("unexpected refusal {e:?}"),
+        };
+        assert_eq!(allowed, summary(left));
+        outcomes.insert((summary(z), summary(right), allowed));
+    }
+    assert_eq!(
+        outcomes,
+        BTreeSet::from([
+            (false, false, false),
+            (true, false, true),
+            (true, true, false),
+            (true, true, true)
+        ])
+    );
+}
+
+#[path = "boundary.rs"]
+mod boundary;

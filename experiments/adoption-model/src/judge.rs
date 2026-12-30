@@ -657,9 +657,15 @@ impl History {
 
     /// Admits `op`, or says why not. Reads the op and its past only.
     pub fn push(&mut self, op: Op) -> Result<Ix, Reject> {
+        self.push_at(op, None)
+    }
+
+    // The multi-DAG interpreter resolves the line once for the whole
+    // event. The old experiments compute their own single-op view.
+    pub(crate) fn push_at(&mut self, op: Op, view: Option<Set>) -> Result<Ix, Reject> {
         assert!(self.len() < MAX_OPS, "a history has at most {MAX_OPS} ops");
         assert!(self.ops.iter().all(|o| o.id != op.id), "op IDs are unique");
-        let derived = self.judge(&op)?;
+        let derived = self.judge(&op, view)?;
         let (i, dag) = (self.len(), op.dag);
         let inserts = derived.origin.is_some();
         self.ops.push(op);
@@ -742,12 +748,12 @@ impl History {
         }
     }
 
-    fn judge(&self, op: &Op) -> Result<Derived, Reject> {
+    fn judge(&self, op: &Op, view: Option<Set>) -> Result<Derived, Reject> {
         let deps = op.parents | op.auth;
         assert!(deps.within(self.all()), "a dependency comes before the op");
         let past = self.closure(deps);
         let replay_past = self.replay_closure(op.parents);
-        self.check_branch(op, past)?;
+        self.check_branch(op, view.unwrap_or_else(|| self.view(past, op.branch)))?;
         let mut derived = Derived {
             past,
             replay_past,
@@ -836,14 +842,13 @@ impl History {
     }
 
     /// B5 §B.3, rules 1 to 3.
-    fn check_branch(&self, op: &Op, past: Set) -> Result<(), Reject> {
+    fn check_branch(&self, op: &Op, view: Set) -> Result<(), Reject> {
         if op.parents.iter().any(|p| self.op(p).dag != op.dag) {
             return Err(Reject::WrongParentDag);
         }
         if op.dag == Dag::Repo {
             return Ok(());
         }
-        let view = self.view(past, op.branch);
         if !op.parents.within(view) {
             return Err(Reject::BranchViolation);
         }

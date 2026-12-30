@@ -50,7 +50,7 @@ pub fn everything(_: Actor, _: Branch) -> Caps {
 pub(crate) struct Control {
     pub level: Caps,
     pub guarded: bool,
-    external: bool,
+    pub(crate) external: bool,
 }
 
 pub(crate) fn control(h: &History, op: &Op, covers: Set) -> Control {

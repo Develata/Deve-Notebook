@@ -1,0 +1,29 @@
+$ python3 -B families.py
+{'dags': 76, 'graphs_with_reach': 1253, 'triples': 584595, 'works': 322940, 'no_hub_but_works': 5778, 'intersection_unsafe': 51785, 'partial': 99626, 'count_wrong': 3694}
+independent review questions 9331
+
+$ python3 -B run_study.py all
+binary 05638fcb40707c13a0d649931e0b30cd361573bba15fdf35497249ecb4af375d
+reuse B cached 32 accepted 32 read 32 groups 22
+reuse C cached 32 accepted 30 read 36 groups 22
+reuse C cached 64 accepted 62 read 4 groups 22
+peak=198438912 swap=0 low=0 high=0 max=0 oom=0 oom_kill=0 oom_group_kill=0 sock_throttled=0
+controls 14 cache accepted 29, read 37
+peak=361873408 swap=0 low=0 high=0 max=0 oom=0 oom_kill=0 oom_group_kill=0 sock_throttled=0
+trace switch new-plan committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix switch {('kill', 'old'): 11, ('synced', 'old'): 13, ('kill', 'new'): 5, ('synced', 'new'): 3}
+trace publish checked root receipt committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix publish {('kill', 'old'): 13, ('synced', 'old'): 15, ('kill', 'new'): 5, ('synced', 'new'): 3}
+resumed groups 22
+samples 102 highest-current/anon/file (502448128, 7876608, 477708288) highest-anon 8097792
+peak=512000000 swap=0 low=0 high=0 max=5 oom=0 oom_kill=0 oom_group_kill=0 sock_throttled=0
+
+$ python3 -B run_study.py interrupt128
+binary 05638fcb40707c13a0d649931e0b30cd361573bba15fdf35497249ecb4af375d
+trace switch new-plan committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix switch {('kill', 'old'): 11, ('synced', 'old'): 13, ('kill', 'new'): 5, ('synced', 'new'): 3}
+trace publish checked root receipt committing before-write after-write before-write after-write before-write after-write before-write after-write before-write after-write before-sync after-sync committed ack
+matrix publish {('kill', 'old'): 13, ('synced', 'old'): 15, ('kill', 'new'): 5, ('synced', 'new'): 3}
+resumed groups 22
+samples 102 highest-current/anon/file (127766528, 7876608, 116142080) highest-anon 7880704
+peak=128000000 swap=0 low=0 high=0 max=111632 oom=0 oom_kill=0 oom_group_kill=0 sock_throttled=0
