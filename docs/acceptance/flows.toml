@@ -1527,6 +1527,7 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::same_intent_two_authors_inside_base" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+  { binary = "deve-core::commands", test = "control::branches::proposal_replay_keeps_a_main_head_known_only_through_auth" },
 ]
 
 [[flows]]
@@ -1543,6 +1544,7 @@ features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::commands", test = "control::vectors::concurrent_undos_and_one_revert" },
   { binary = "deve-core::commands", test = "control::vectors::stale_intent_and_restored_identities" },
+  { binary = "deve-core::commands", test = "control::branches::proposal_replay_keeps_a_main_head_known_only_through_auth" },
 ]
 
 [[flows]]

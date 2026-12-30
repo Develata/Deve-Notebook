@@ -87,14 +87,11 @@ fn trash(e: &mut Engine, n: u8, node: NodeId, base: CommandBase) -> OpId {
     committed(e, n, &request(Command::TreeDelete { node, base })).inline_ops[0].id
 }
 fn read(e: &mut Engine, branch: BranchId, doc: DocId) -> (Frontier, DocumentPage) {
+    read_at(e, branch, doc, &At::Tip)
+}
+fn read_at(e: &mut Engine, branch: BranchId, doc: DocId, at: &At) -> (Frontier, DocumentPage) {
     let page = e
-        .view_get(
-            branch,
-            &At::Tip,
-            Scope::Document(doc),
-            None,
-            NonZeroUsize::MAX,
-        )
+        .view_get(branch, at, Scope::Document(doc), None, NonZeroUsize::MAX)
         .unwrap();
     assert!(page.next.is_none());
     let SnapshotPage::Document(d) = page.items else {
