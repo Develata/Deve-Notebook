@@ -1,56 +1,196 @@
 #![cfg(target_os = "macos")]
 use super::{child::Child, *};
-use std::process::Command;
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::io::{self, Error};
+use std::process::{Command, ExitStatus, Stdio};
 
-struct Mounted(Option<tempfile::TempDir>);
-fn image() -> Command {
+fn image(verb: &str) -> Command {
     let mut command = Command::new("gtimeout");
-    command.args(["-k", "5s", "45s", "hdiutil"]);
+    command.args(["-k", "5s", "180s", "hdiutil", verb]);
     command
 }
+
+fn check(verb: &str, status: ExitStatus) -> io::Result<()> {
+    if !status.success() {
+        return Err(Error::other(format!("hdiutil {verb} exited with {status}")));
+    }
+    Ok(())
+}
+
+// Use the machine-readable reply even when the system language changes.
+fn plist(verb: &str, args: &[&OsStr]) -> io::Result<Value> {
+    let mut child = image(verb)
+        .arg("-plist")
+        .args(args)
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let json = Command::new("gtimeout")
+        // The pipe may wait for the entire hdiutil deadline.
+        .args(["210s", "plutil", "-convert", "json", "-o", "-", "-"])
+        .stdin(child.stdout.take().unwrap())
+        .output();
+    check(verb, child.wait()?)?;
+    let json = json?;
+    if !json.status.success() {
+        return Err(Error::other(format!("plutil exited with {}", json.status)));
+    }
+    Ok(serde_json::from_slice(&json.stdout)?)
+}
+
+fn device(image: &Value) -> io::Result<&str> {
+    image["system-entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|part| part["dev-entry"].as_str())
+        .find(|name| {
+            name.strip_prefix("/dev/disk")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .ok_or_else(|| Error::other("hdiutil returned no whole device"))
+}
+
+// A timeout can lose the reply after the image was attached, even inside
+// create. Only recover the device belonging to this exact temporary file.
+fn lookup(info: &Value, disk: &Path) -> io::Result<Option<String>> {
+    info["images"]
+        .as_array()
+        .ok_or_else(|| Error::other("missing hdiutil images"))?
+        .iter()
+        .find(|image| image["image-path"].as_str().map(Path::new) == Some(disk))
+        .map(|image| device(image).map(str::to_owned))
+        .transpose()
+}
+
+struct Mounted {
+    base: tempfile::TempDir,
+    disk: PathBuf,
+    device: Option<String>,
+}
+
+impl Mounted {
+    fn create(kind: &str) -> io::Result<Self> {
+        let mut base = tempfile::tempdir()?;
+        let disk = base.path().canonicalize()?.join("folder.dmg");
+        // Re-enable recursive removal only after a successful detach.
+        base.disable_cleanup(true);
+        let mut guard = Self {
+            base,
+            disk,
+            device: None,
+        };
+        check(
+            "create",
+            image("create")
+                .args(["-quiet", "-size", "96m", "-fs", kind, "-volname", "DEVECLI"])
+                .arg(&guard.disk)
+                .status()?,
+        )?;
+        let mount = guard.mount();
+        fs::create_dir(&mount)?;
+        let reply = plist(
+            "attach",
+            &[
+                "-nobrowse".as_ref(),
+                "-mountpoint".as_ref(),
+                mount.as_os_str(),
+                guard.disk.as_os_str(),
+            ],
+        )?;
+        guard.device = Some(device(&reply)?.to_owned());
+        Ok(guard)
+    }
+
+    fn mount(&self) -> PathBuf {
+        self.disk.with_file_name("mount")
+    }
+
+    fn detach(&mut self) -> io::Result<()> {
+        if self.device.is_none() {
+            self.device = lookup(&plist("info", &[])?, &self.disk)?;
+        }
+        if let Some(dev) = &self.device {
+            check("detach", image("detach").args(["-quiet", dev]).status()?)?;
+        }
+        // A missing reply or lookup must never allow recursive removal
+        // of a live mount. Only remove an empty, unmounted directory.
+        match fs::remove_dir(self.mount()) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+}
+
 impl Drop for Mounted {
     fn drop(&mut self) {
-        let base = self.0.take().unwrap();
-        let status = image()
-            .args(["detach", "-quiet"])
-            .arg(base.path().join("mount"))
-            .status();
-        if !status.is_ok_and(|s| s.success()) {
-            // A live mount is never TempDir's to clean recursively.
-            let _ = base.keep();
+        if let Err(error) = self.detach() {
+            eprintln!("Cannot detach {}: {error}", self.disk.display());
             if !std::thread::panicking() {
-                panic!("cannot detach the test volume");
+                panic!("{error}");
             }
+        } else {
+            self.base.disable_cleanup(false);
         }
     }
 }
 
 fn volume(kind: &str, body: impl FnOnce(&Path)) {
-    let base = tempfile::tempdir().unwrap();
-    let disk = base.path().join("folder.dmg");
-    let mount = base.path().join("mount");
+    let guard = Mounted::create(kind).unwrap();
+    body(&guard.mount());
+}
+
+#[test]
+fn create_failure_reports_its_exit_status() {
+    // Check the load allowance without waiting three minutes.
+    assert!(image("create").get_args().any(|arg| arg == "180s"));
+    let error = Mounted::create("DEVE_INVALID_FS")
+        .err()
+        .unwrap()
+        .to_string();
     assert!(
-        image()
-            .args([
-                "create", "-quiet", "-size", "96m", "-fs", kind, "-volname", "DEVECLI"
-            ])
-            .arg(&disk)
-            .status()
-            .unwrap()
-            .success()
+        error.contains("hdiutil create") && error.contains("exit status"),
+        "{error}"
     );
-    fs::create_dir(&mount).unwrap();
-    let _mounted = Mounted(Some(base));
+}
+
+#[test]
+fn recovery_uses_only_the_exact_image_and_its_whole_device() {
+    let info = serde_json::json!({"images": [
+        {"image-path": "/other/folder.dmg", "system-entities": [{"dev-entry": "/dev/disk1"}]},
+        {"image-path": "/test/folder.dmg", "system-entities": [{"dev-entry": "/dev/disk2s1"}, {"dev-entry": "/dev/disk2"}]},
+        {"image-path": "/bad/folder.dmg", "system-entities": [{"dev-entry": "/dev/disk3s1"}]}
+    ]});
+    assert_eq!(
+        lookup(&info, Path::new("/test/folder.dmg"))
+            .unwrap()
+            .as_deref(),
+        Some("/dev/disk2")
+    );
+    assert!(lookup(&info, Path::new("/bad/folder.dmg")).is_err());
     assert!(
-        image()
-            .args(["attach", "-quiet", "-nobrowse", "-mountpoint"])
-            .arg(&mount)
-            .arg(&disk)
-            .status()
+        lookup(&info, Path::new("/missing/folder.dmg"))
             .unwrap()
-            .success()
+            .is_none()
     );
-    body(&mount);
+}
+
+#[test]
+fn cleanup_recovers_a_lost_attachment_reply() {
+    let mut guard = Mounted::create("HFS+").unwrap();
+    let disk = guard.disk.clone();
+    assert_eq!(
+        lookup(&plist("info", &[]).unwrap(), &disk).unwrap(),
+        guard.device
+    );
+    guard.device = None;
+    drop(guard);
+    assert!(
+        lookup(&plist("info", &[]).unwrap(), &disk)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!disk.parent().unwrap().exists());
 }
 
 fn fixtures(mount: &Path) -> impl FnMut() -> Fixture + '_ {
