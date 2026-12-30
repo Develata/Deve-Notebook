@@ -55,8 +55,8 @@ def build(work):
     return env, deps
 
 
-def probe(work, env, deps):
-    src = HERE / "probe.rs"
+def probe(work, env, deps, *, src=HERE / "probe.rs"):
+    # A sibling experiment can reuse the same locked compiler inputs.
     flags = ["--edition=2024", "-Dwarnings", "-Copt-level=2", "-Coverflow-checks=yes",
              "-L", f"dependency={work}/ledger/debug/deps"]
     for lib, path in deps.items():
