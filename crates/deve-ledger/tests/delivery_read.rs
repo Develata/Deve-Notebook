@@ -232,15 +232,22 @@ fn history(
     let mut commits = Vec::new();
     // Capture the ordinary read while this commit is still the tip. Below,
     // reopen each of these positions with later commits already on disk.
-    let mut record = |commit: CommitInfo| {
+    let mut record = |commit: CommitInfo, store: &Store| {
         let heads: Vec<_> = reader
             .at_cut(|cut| groups.iter().map(|&(t, b)| cut.heads(t, b)).collect())
             .unwrap();
+        // Store::heads returns a sorted vector and has its own shadow checks.
+        for (&(target, branch), expected) in groups.iter().zip(&heads) {
+            assert_eq!(
+                store.heads(target, branch).unwrap(),
+                expected.iter().copied().collect::<Vec<_>>()
+            );
+        }
         assert_eq!(open(&reader, commit.position(), &groups).heads(), heads);
         commits.push(commit);
     };
-    record(deliver(store, &[&ops[0]]));
-    record(entry(store, 1, &ops[1..]));
+    record(deliver(store, &[&ops[0]]), store);
+    record(entry(store, 1, &ops[1..]), store);
     // B hides t0, then MAIN forks from it. A single merge takes
     // two B heads and both new MAIN heads.
     for branch in [b, MAIN, MAIN] {
@@ -262,17 +269,17 @@ fn history(
         (doc, b),
         &[ops[4].id, ops[5].id, ops[6].id, ops[7].id],
     ));
-    record(deliver(store, &[&ops[4]]));
-    record(entry(store, 2, &ops[5..8]));
+    record(deliver(store, &[&ops[4]]), store);
+    record(entry(store, 2, &ops[5..8]), store);
     counts.entries += 2;
-    record(deliver(store, &[&ops[8]]));
+    record(deliver(store, &[&ops[8]]), store);
     let parent = make(w, 9, (other, MAIN), &[]);
     let child = make(w, 10, (other, c), &[parent.id]);
     assert_eq!(
         store.deliver(&frame(&child), CLOCK).unwrap(),
         Response::New(State::Parked)
     );
-    record(deliver(store, &[&parent]));
+    record(deliver(store, &[&parent]), store);
     ops.extend([parent, child]);
 
     for n in 3..=12 {
@@ -291,12 +298,13 @@ fn history(
             ops.push(make(w, ops.len() as u64, group, &candidates));
         }
         let batch = &ops[start..];
-        record(if rng.below(2) == 0 {
+        let commit = if rng.below(2) == 0 {
             counts.entries += usize::from(batch.len() > 1);
             entry(store, n, batch)
         } else {
             deliver(store, &batch.iter().collect::<Vec<_>>())
-        });
+        };
+        record(commit, store);
     }
     (ops, commits, groups)
 }
