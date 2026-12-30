@@ -101,14 +101,14 @@ ADDED_CODES = {
     "StoreCorrupt": "S2 §8, the host's start", "CounterOverflow": "S2 §8, the host's start",
     "SignRefused": "S2 §8, P4's key files (W12)", "DeviceKeyUnavailable": "O5, W12", "StoreIo": "O5",
     "StoreStopped": "O5", "BuilderDefect": "P5-6 step 3, W14", "ResourceExhausted:Versions": "O5",
-    "ResourceExhausted:Subscriptions": "O5",
+    "ResourceExhausted:Subscriptions": "O5", "OpenFailed": "ADR 0029, a store refused at `hello`",
 }
 ADDED_METHODS = {"frontier.heads": "O5"}
 
 # What P6 gives each start code to report.
 START_CODES = {**dict.fromkeys(["StoreMissing", "StoreLocked", "LocksUnsupported", "StoreCorrupt", "PinMismatch",
                                 "LimitsLowered", "CounterOverflow", "StoreIo", "DeviceKeyUnavailable",
-                                "DerivedMissing"], []),
+                                "DerivedMissing", "DeviceLocked", "DeviceBusy", "FolderStopping", "RepeatedCrash"], []),
                "SchemaUnsupported": ["found"], "EndpointRefused": ["path", "reason", "errno", "Io"]}
 
 # S2 §4.1: the four standard numbers; everything else is -32000.
@@ -647,7 +647,7 @@ class Run:
         self.closes = {r: int(c) for c, row, _ in rows for r in re.findall(r"`(\w+)`", row)}
         need(set(self.closes) == {c for c, (ways, _, _) in d.errors.items() if "close" in ways}, "close reasons")
         need(self.closes["MessageTooLarge"] == 1009 and all(
-            (self.closes[c] == 1011) == (c in FATAL) for c in self.closes if c != "MessageTooLarge"), "close codes")
+            (self.closes[c] == 1011) == (c in FATAL or c == "OpenFailed") for c in self.closes if c != "MessageTooLarge"), "close codes")
         need(all(len(r) <= 123 for r in self.closes), "a close reason over 123 bytes")
         self.constants()
         self.sources()
@@ -906,8 +906,10 @@ class Run:
 
     # -------------------------------------------------------------- the examples that no fixture can give
     def codec(self, e):
-        need(not set(e) & {"store", "before", "use", "limits", "session", "connection", "volatile", "raw", "binary", "size"},
+        need(not set(e) & {"store", "before", "use", "limits", "connection", "volatile", "raw", "binary", "size"},
              "a codec example is not replayed")
+        new = e.get("session") == "new"
+        need(new == (e.get("send", {}).get("method") == "hello") and (new or "session" not in e), "only a hello is before the session")
         need(e.get("form", "entry") == "entry" and ("form" not in e or "method" in e), "its form")
         if "pipe" in e:
             need(set(e) <= {"id", "class", "note", "pipe"}, "its members")
@@ -920,7 +922,7 @@ class Run:
         if "send" in e:
             need(method is None, "its method twice")
             try:
-                id_, method, params = steps(self.doc, dump(node(e["send"])), True, seen=self.calls, diff=diff)
+                id_, method, params = steps(self.doc, dump(node(e["send"])), not new, seen=self.calls, diff=diff)
             except Answer as a:
                 raise Bad("its call is refused: %s %s" % (a.code, a.detail))
             need(e.get("reply", {}).get("id") == id_, "the reply's ID")
@@ -957,6 +959,9 @@ class Run:
             # Use the known live document and base. Only the diff input and its digest differ.
             original = self.named("doc.edit")["send"]["params"]
             need(dict(p, input=original["input"], digest=original["digest"]) == original, "BuilderDefect: its base")
+            return
+        if code == "OpenFailed":
+            need(e["send"] == self.named("hello")["send"], "OpenFailed: a hello that is right otherwise")
             return
         if method == "write.finish":
             same = self.named("fatal.StoreIo")["send"]["params"]
@@ -1368,8 +1373,10 @@ ENVIRONMENT = {
     "StoreStopped": (JOBS, None),
     "in-flight": ({None}, "DuplicateCallId"),
     "stop": ({None}, ""),
+    "OpenFailed": ({"hello"}, "OpenFailed"),
 }
-FATAL = {c for c, (_, reason) in ENVIRONMENT.items() if c == reason}
+# What ends an open store. `OpenFailed` refuses one that never opened.
+FATAL = {c for c, (_, reason) in ENVIRONMENT.items() if c == reason} - {"OpenFailed"}
 
 
 def encode_grant(repo, r):

@@ -156,7 +156,8 @@ impl Conn {
     /// A connection past `hello`.
     async fn open(host: &Host<'_>) -> Self {
         let mut c = Self::new(host.raw().await);
-        c.ok(&hello()).await;
+        c.ok(&hello(host.fixture.repo, host.fixture.instance()))
+            .await;
         c
     }
 
@@ -1032,13 +1033,20 @@ async fn sessions() {
         format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"{method}","params":{params}}}"#)
     };
 
+    let mut wrong = Conn::new(host.raw().await);
+    wrong
+        .refused(&hello(RepoId([0xff; 32]), f.instance()), "OpenFailed")
+        .await;
+    wrong.closed(1011, "OpenFailed").await;
+
     let mut early = Conn::new(host.raw().await);
     early
         .bad(&message("\"x\"", "repo.status", "{}"), "HelloRequired")
         .await;
-    let version = hello()
-        .to_json()
-        .replacen(r#""version":1"#, r#""version":2"#, 1);
+    let version =
+        hello(f.repo, f.instance())
+            .to_json()
+            .replacen(r#""version":1"#, r#""version":2"#, 1);
     early
         .bad(&message("\"x\"", "hello", &version), "IncompatibleClient")
         .await;
@@ -1079,7 +1087,7 @@ async fn sessions() {
     let (device, key) = other_key(&f);
     for good in [false, true] {
         let mut c = Conn::new(host.raw().await);
-        let text = c.ok(&hello()).await;
+        let text = c.ok(&hello(f.repo, f.instance())).await;
         let Reply::Hello(h) = reply(&text, Method::Hello) else {
             unreachable!()
         };
@@ -1105,7 +1113,7 @@ async fn sessions() {
     }
     // The host's own key, bound, has its author.
     let mut c = Conn::new(host.raw().await);
-    let text = c.ok(&hello()).await;
+    let text = c.ok(&hello(f.repo, f.instance())).await;
     let Reply::Hello(h) = reply(&text, Method::Hello) else {
         unreachable!()
     };
@@ -1631,7 +1639,7 @@ async fn overflow() {
     let cause = ErrorCode::CounterOverflow;
     assert_error(&text, Error::StoreStopped(StopCause { cause }));
     b.closed(1011, "CounterOverflow").await;
-    assert!(host.exit().is_err());
+    let _ = host.failed_instance();
 }
 
 async fn corrupt() {
@@ -1644,7 +1652,7 @@ async fn corrupt() {
     let fatal = Error::StoreCorrupt(FatalDetail { outcome: None });
     assert_error(&c.answer(&id).await, fatal);
     c.closed(1011, "StoreCorrupt").await;
-    assert!(host.exit().is_err());
+    let _ = host.failed_instance();
 }
 
 async fn io_failure() {
@@ -1668,7 +1676,7 @@ async fn io_failure() {
     let fatal = Error::StoreIo(FatalDetail { outcome: None });
     assert_error(&c.answer(&id).await, fatal);
     c.closed(1011, "StoreIo").await;
-    assert!(host.exit().is_err());
+    let _ = host.failed_instance();
 }
 
 // ---- The signed tables ----
@@ -1741,7 +1749,7 @@ fn check() {
 
     let table = codes();
     let names: BTreeSet<_> = table.iter().map(|c| c.0).collect();
-    assert_eq!(names.len(), 61);
+    assert_eq!(names.len(), 62);
     let strange: Vec<_> = seen.codes.difference(&table).collect();
     assert!(
         strange.is_empty(),

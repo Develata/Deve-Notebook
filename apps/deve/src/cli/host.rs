@@ -5,7 +5,9 @@ use super::{
     error::{advice, told},
     output,
 };
-use crate::host;
+use crate::{host, key_file::Publish, snapshot};
+use deve_ledger::store::Store;
+use deve_local::key_file::{Directory, check_private_file, parent_directory};
 use deve_model::{RepoId, wire::StartFailure};
 use std::{
     fs::File,
@@ -50,6 +52,39 @@ pub(super) fn check(store: &Path, repo: RepoId) -> Result<(), Said> {
     })
 }
 
+// As for 'check', only an unlinked scratch file may meet a writable
+// database. Keep it outside the locked source, including through links.
+fn scratch(source: &Path) -> io::Result<File> {
+    let dir = Directory::open_followed(&std::env::temp_dir())?;
+    if dir.inside(&[source])? {
+        return Err(io::Error::other("scratch directory is inside the store"));
+    }
+    let (mut name, file) = dir.create_temp(b".deve-copy-")?;
+    name.remove()?;
+    check_private_file(&file)?;
+    Ok(file)
+}
+
+pub(super) fn export(store: &Path, repo: RepoId, out: &mut dyn Write) -> Result<(), Said> {
+    Store::with_checked_reader(store, repo, scratch, |reader| snapshot::export(reader, out))
+        .map_err(|e| {
+            format!(
+                "deve export: {}. Discard any output.",
+                output::line(&e.to_string())
+            )
+        })
+}
+
+pub(super) fn backup(store: &Path, repo: RepoId, to: &Path) -> Result<(), Said> {
+    Store::with_checked_reader(store, repo, scratch, |reader| {
+        if Directory::open_followed(parent_directory(to))?.inside(&[store])? {
+            return Err(io::Error::other("backup directory is inside the store").into());
+        }
+        snapshot::backup(reader, to)
+    })
+    .map_err(|e| format!("deve backup: {}", output::line(&e.to_string())))
+}
+
 /// Rebuild the derived tables of a store that no host holds (D98).
 pub(super) fn recover(store: &Path, repo: RepoId) -> Result<(), Said> {
     // Before anything is opened: an open can rewrite the header.
@@ -89,7 +124,7 @@ impl host::Hooks for Spawned {
     }
 }
 
-/// Serve a store until a signal, or until it is idle if it was spawned.
+/// Serve this device until a signal or, for a spawned process, idle exit.
 pub(super) fn serve(
     mut config: host::Config,
     memory: Option<&std::ffi::OsStr>,
@@ -109,16 +144,19 @@ fn served(
     mut config: host::Config,
     run: impl FnOnce(host::Config) -> Result<(), host::RunError>,
 ) -> Result<(), Said> {
-    if let Ok(real) = config.store.canonicalize() {
-        config.store = real;
+    if let Some(first) = &mut config.initial
+        && let Ok(real) = first.store.canonicalize()
+    {
+        first.store = real;
     }
-    let (store, repo, spawned) = (config.store.clone(), config.repo, config.spawned);
+    let spawned = config.spawned;
+    let first = config.initial.clone();
     run(config).map_err(|error| match error {
         // Already reported through the pipe or the local diagnostic writer.
         host::RunError::Start { cause, .. } if spawned || cause.is_some() => Said::new(),
         host::RunError::Start { failure, .. } => {
             let mut said = format!("deve host: {}", line(&failure));
-            if let Some(advice) = advice(failure.code, &store, repo) {
+            if let Some(advice) = first.and_then(|r| advice(failure.code, &r.store, r.repo)) {
                 said.push('\n');
                 said.push_str(&advice);
             }
@@ -149,7 +187,7 @@ mod tests {
         let said = served(config, |config| {
             fs::remove_file(&link).unwrap();
             symlink(&other, &link).unwrap();
-            opened = Some(config.store.canonicalize().unwrap());
+            opened = Some(config.initial.unwrap().store.canonicalize().unwrap());
             let failure = StartFailure {
                 code: Code::StoreCorrupt,
                 detail: StartDetail {

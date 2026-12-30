@@ -13,6 +13,43 @@ use tools::Change;
 pub(super) struct Edit {
     old: String,
     new: String,
+    #[serde(default, deserialize_with = "tools::present")]
+    line: Option<usize>,
+}
+
+fn edit_start(text: &str, edit: &Edit) -> Result<usize> {
+    let old = edit.old.as_str();
+    let Some(first) = old.chars().next() else {
+        return Err(Fault::invalid());
+    };
+    if edit.line == Some(0) {
+        return Err(Fault::invalid());
+    }
+    // Advance only one scalar: a second match may overlap the first.
+    let unique = |s: &str, start| !s[start + first.len_utf8()..].contains(old);
+    let start = text
+        .find(old)
+        .ok_or_else(|| Fault::new("OldTextNotFound"))?;
+    if unique(text, start) {
+        return Ok(start);
+    }
+    let ambiguous = || Fault::new("OldTextNotUnique");
+    let from = edit
+        .line
+        .and_then(|n| reads::line_start(text, n))
+        .ok_or_else(ambiguous)?;
+    let tail = &text[from..];
+    // Include the LF as a possible start and enough bytes *past* it
+    // to match a multi-line old string, but no start on the next line.
+    let window = match tail.find('\n') {
+        Some(lf) => &tail[..tail.floor_char_boundary(lf + old.len())],
+        None => tail,
+    };
+    let at = window
+        .find(old)
+        .filter(|&i| unique(window, i))
+        .ok_or_else(ambiguous)?;
+    Ok(from + at)
 }
 
 fn splices<'a>(text: &str, edits: &'a [Edit], until: Instant) -> Result<Vec<Splice<'a>>> {
@@ -24,17 +61,7 @@ fn splices<'a>(text: &str, edits: &'a [Edit], until: Instant) -> Result<Vec<Spli
         if Instant::now() >= until {
             return Err(Fault::new("DeadlineExceeded"));
         }
-        if edit.old.is_empty() {
-            return Err(Fault::invalid());
-        }
-        let start = text
-            .find(&edit.old)
-            .ok_or_else(|| Fault::new("OldTextNotFound"))?;
-        // A second occurrence may begin inside the first one.
-        if text[start + edit.old.chars().next().unwrap().len_utf8()..].contains(&edit.old) {
-            return Err(Fault::new("OldTextNotUnique"));
-        }
-        found.push((start, edit));
+        found.push((edit_start(text, edit)?, edit));
     }
     found.sort_unstable_by_key(|(start, _)| *start);
     let (mut end, mut pos) = (0, 0);
@@ -210,6 +237,7 @@ mod tests {
         let edit = |s: &str| Edit {
             old: s.to_owned(),
             new: String::new(),
+            line: None,
         };
         let code =
             |text: &str, edits: &[Edit]| splices(text, edits, until).unwrap_err().code().to_owned();

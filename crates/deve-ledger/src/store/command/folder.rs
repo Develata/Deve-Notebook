@@ -117,6 +117,9 @@ impl Store {
                     return Ok(Ok(Outcome::NoSpace));
                 }
                 engine.trial = Some(TrialEffects::default());
+                engine
+                    .rows
+                    .begin_edit(trial.occurrences.len(), self.cache_bytes);
                 engine.capture_commit_info();
                 let failure = match trial.run(&mut engine, &mut plan, clock)? {
                     Some(error) => Some(Outcome::SignerFailed(error)),
@@ -137,6 +140,7 @@ impl Store {
                     self.publish_command_replicas(replicas);
                     return Ok(Ok(failure));
                 }
+                engine.rows.flush_edit()?;
                 let (retained, replicas, commit) = engine.finish_settlement(clock, retained)?;
                 (value, retained, replicas, commit)
             }

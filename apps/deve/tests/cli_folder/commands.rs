@@ -117,32 +117,41 @@ fn folder_restored_store() {
 
 #[test]
 fn folder_one_host() {
-    let f = prepared();
-    let host = root(&f);
-    scan(&f);
-    stop(host);
-    let mut other = Fixture::empty();
-    other.device = f.device.clone();
-    other.store = other.base.path().join("copy");
-    common::writes::copy_store(&f.store, &other.store);
-    let host = root(&f);
-    scan(&f);
-    let second = root(&other);
-    failure(&other, &["folder", "scan"], &[], "FolderInUse");
-    assert!(status(&other).contains("FolderInUse"));
-    edit(&f, "/a.md", 0, 0, "first\n");
-    scan(&f);
-    both(&f, "a.md", "first\nbegin\nend\n");
-    stop(second);
-    stop(host);
-    let second = root(&other);
-    failure(&other, &["folder", "scan"], &[], "FolderRestored");
-    assert_eq!(text(&other, "/a.md"), "begin\nend\n");
-    assert_eq!(
-        fs::read_to_string(notes(&f).join("a.md")).unwrap(),
-        "first\nbegin\nend\n"
-    );
-    stop(second);
+    // The copies share the process of their device, or a copied device
+    // directory gives the second one a process of its own.
+    for shared in [true, false] {
+        let f = prepared();
+        let host = root(&f);
+        scan(&f);
+        stop(host);
+        let mut other = Fixture::empty();
+        other.store = other.base.path().join("copy");
+        common::writes::copy_store(&f.store, &other.store);
+        if shared {
+            other.device = f.device.clone();
+            other.run = f.run.clone();
+        } else {
+            other.device = other.base.path().join("device-copy");
+            common::writes::copy_store(&f.device, &other.device);
+        }
+        let host = root(&f);
+        scan(&f);
+        let second = (!shared).then(|| root(&other));
+        failure(&other, &["folder", "scan"], &[], "FolderInUse");
+        assert!(status(&other).contains("FolderInUse"));
+        edit(&f, "/a.md", 0, 0, "first\n");
+        scan(&f);
+        both(&f, "a.md", "first\nbegin\nend\n");
+        second.into_iter().chain([host]).for_each(stop);
+        let second = root(&other);
+        failure(&other, &["folder", "scan"], &[], "FolderRestored");
+        assert_eq!(text(&other, "/a.md"), "begin\nend\n");
+        assert_eq!(
+            fs::read_to_string(notes(&f).join("a.md")).unwrap(),
+            "first\nbegin\nend\n"
+        );
+        stop(second);
+    }
 }
 
 #[test]

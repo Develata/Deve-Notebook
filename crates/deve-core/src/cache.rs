@@ -8,8 +8,8 @@ use crate::rope::Viewer;
 use crate::stream::{Cut, CutView};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
-    CommitInfo, DeliveryPosition, ReadCut, Reader, Result, StoreError, TextView, TreeView,
-    ViewReplayWork, frontier_heap_bytes,
+    Allowance, CommitInfo, DeliveryPosition, ReadCut, Reader, Result, Share, StoreError, TextView,
+    TreeView, ViewReplayWork, frontier_heap_bytes,
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
 use std::borrow::Cow;
@@ -269,8 +269,6 @@ pub struct CacheCharges {
 }
 
 pub(crate) struct Views {
-    budget: u64,
-    bytes: u128,
     use_id: u128,
     by_use: BTreeSet<(u128, CacheKey)>,
     entries: BTreeMap<CacheKey, Entry>,
@@ -289,14 +287,15 @@ pub(crate) struct Views {
     visits: std::cell::Cell<u64>,
     #[cfg(feature = "testkit")]
     pub(crate) spoil_update: bool,
+    // Last in drop order, after the maps whose storage this charges.
+    share: Share,
 }
 
 impl Views {
     pub(crate) fn new(reader: &Reader, budget: u64) -> Result<Self> {
         let position = reader.live_tip(&[])?.position;
         let mut views = Self {
-            budget,
-            bytes: 0,
+            share: Allowance::new(budget, || ()).share(),
             use_id: 0,
             by_use: BTreeSet::new(),
             entries: BTreeMap::new(),
@@ -325,14 +324,19 @@ impl Views {
     /// `others` bytes of views this command already keeps. It sets the
     /// entry's viewer as a read would.
     fn fits(&self, key: Key, entry: &mut Entry, others: u64) -> Option<u64> {
-        if self.applied != self.tip || !entry.set_interest(self.interest.has(key), self.budget) {
+        if self.applied != self.tip
+            || !entry.set_interest(self.interest.has(key), self.share.limit())
+        {
             return None;
         }
         if key == MAIN_TREE {
             return Some(0);
         }
-        self.charge(&Live(key), entry)
-            .filter(|&charge| charge.checked_add(others).is_some_and(|t| t <= self.budget))
+        self.charge(&Live(key), entry).filter(|&charge| {
+            charge
+                .checked_add(others)
+                .is_some_and(|t| t <= self.share.limit())
+        })
     }
 
     /// Puts a view just loaded at `heads` into an empty `slot` if the cache
@@ -442,13 +446,12 @@ impl Views {
             self.remove(&Live(key));
             self.insert(Live(key), entry);
         }
-        self.trim();
     }
 
     /// A page of a stream of `key`: the commits after it record their steps,
     /// until the mark ends. A cache that keeps nothing marks nothing.
     pub(crate) fn follow(&mut self, key: Key) {
-        if self.budget == 0 {
+        if self.share.limit() == 0 {
             return;
         }
         if self.marks.len() >= MOST_MARKS && !self.marks.contains_key(&key) {
@@ -593,7 +596,6 @@ impl Views {
             charge: None,
         };
         self.insert(cache_key, entry);
-        self.trim();
     }
 
     /// A stream's view of a document at commit `number` or later: it holds
@@ -692,19 +694,23 @@ impl Views {
         let subscription = self.interest.subscribe(branch, scope);
         let key = (scope.target(), branch);
         if let Some(mut entry) = self.remove(&Live(key))
-            && entry.set_interest(true, self.budget)
+            && entry.set_interest(true, self.share.limit())
         {
             self.insert(Live(key), entry);
-            self.trim();
         }
         subscription
     }
 
+    pub(crate) fn share(&mut self, share: Share) {
+        self.trim(0);
+        self.share = share;
+    }
+
     pub(crate) fn clear(&mut self) {
-        self.bytes = 0;
         self.by_use.clear();
         self.entries.clear();
         self.texts.clear();
+        self.share.give_back(self.share.held());
         self.main = None;
         self.marks.clear();
     }
@@ -766,18 +772,25 @@ impl Views {
         if *key == Live(MAIN_TREE) {
             return self.main.take();
         }
+        let entry = self.unlink(key)?;
+        // Ownership moved to this job. The next insertion must charge afresh.
+        self.share
+            .give_back(entry.charge.expect("resident entry charge"));
+        Some(entry)
+    }
+
+    fn unlink(&mut self, key: &CacheKey) -> Option<Entry> {
         let entry = self.entries.remove(key)?;
         self.by_use.remove(&(entry.used, key.clone()));
         if let At(key, number) = key {
             self.texts.remove(&(*key, *number));
         }
-        self.bytes -= u128::from(entry.charge.expect("resident entry charge"));
         Some(entry)
     }
 
     /// What `insert` charges for `entry` under `key`, if it keeps it.
     fn charge(&self, key: &CacheKey, entry: &Entry) -> Option<u64> {
-        if self.budget == 0 {
+        if self.share.limit() == 0 {
             return None;
         }
         entry
@@ -788,7 +801,7 @@ impl Views {
                 At(..) => 0,
                 Fixed(_, f) => Self::fixed_charge(f),
             })
-            .filter(|&charge| charge <= self.budget)
+            .filter(|&charge| charge <= self.share.limit())
     }
 
     /// The key of a fixed view, which the two indexes share.
@@ -802,7 +815,17 @@ impl Views {
             self.main = Some(entry);
         } else if let Some(charge) = self.charge(&key, &entry) {
             entry.charge = Some(charge);
-            self.bytes += u128::from(charge);
+            while !self.share.take(charge) {
+                let Some((age, oldest)) = self.by_use.first() else {
+                    self.share.request_trim();
+                    return;
+                };
+                // Updating a view preserves its age. It can be the victim.
+                if (*age, oldest) > (entry.used, &key) {
+                    return;
+                }
+                self.evict();
+            }
             self.by_use.insert((entry.used, key.clone()));
             if let At(key, number) = &key
                 && text_of(&entry).is_some()
@@ -813,10 +836,16 @@ impl Views {
         }
     }
 
-    fn trim(&mut self) {
-        while self.bytes > u128::from(self.budget) {
-            let (_, key) = self.by_use.first().expect("charged view").clone();
-            self.remove(&key);
+    fn evict(&mut self) {
+        let (_, key) = self.by_use.first().expect("charged view").clone();
+        let entry = self.unlink(&key).expect("resident view");
+        self.share
+            .discard(entry.charge.expect("resident entry charge"), (key, entry));
+    }
+
+    pub(crate) fn trim(&mut self, limit: u64) {
+        while self.share.held() > limit {
+            self.evict();
         }
     }
 
@@ -851,7 +880,7 @@ impl Views {
         self.use_id += 1;
         let cache_key = if current {
             Live(key)
-        } else if self.budget == 0 {
+        } else if self.share.limit() == 0 {
             return Ok(extract(
                 &self.load(cut, key, frontier, Frontier::root())?.replica,
             ));
@@ -873,13 +902,12 @@ impl Views {
                 if current { heads } else { Frontier::root() },
             )?,
         };
-        if !entry.set_interest(current && self.interest.has(key), self.budget) {
+        if !entry.set_interest(current && self.interest.has(key), self.share.limit()) {
             return Ok(extract(&entry.replica));
         }
         let result = extract(&entry.replica);
         entry.used = self.use_id;
         self.insert(cache_key, entry);
-        self.trim();
         Ok(result)
     }
 
@@ -1100,20 +1128,25 @@ impl Views {
                 entry.heads = heads;
                 deltas.insert(key, delta);
             }
-            if entry.set_interest(live, self.budget) {
-                self.insert(Live(key), entry);
+            if entry.set_interest(live, self.share.limit()) {
+                // Keep the updated value job-local until every input has
+                // been read. Reserving early could evict a later input.
+                before.insert(key, entry);
             }
-            // The live view serves the step this commit records, so the
-            // replica a stream holds there goes before the budget is held:
-            // the view, the older of the two, would be the one to leave.
-            if followed.contains_key(&key)
-                && self.get(key).is_some()
+        }
+        // A followed view replaces the stream's copy. Move that copy
+        // aside before reserving for the (usually older) live view.
+        for &key in followed.keys() {
+            if let Some(entry) = before.get(&key)
+                && self.charge(&Live(key), entry).is_some()
                 && let Some(replica) = self.take_replica(key, previous)
             {
                 aside.push((key, replica));
             }
         }
-        self.trim();
+        for (key, entry) in before {
+            self.insert(Live(key), entry);
+        }
         // Where the view left all the same, the replica is what the stream has.
         for (key, replica) in aside {
             if self.get(key).is_none() {
@@ -1161,10 +1194,10 @@ impl Views {
     #[cfg(feature = "testkit")]
     pub(crate) fn charges(&self) -> CacheCharges {
         let mut entries = Vec::with_capacity(self.entries.len() + usize::from(self.main.is_some()));
-        let mut resident = Some(self.bytes);
+        let mut resident = Some(u128::from(self.share.held()));
         if let Some(main) = &self.main {
             let bytes = main.charge();
-            resident = bytes.map(|n| self.bytes + u128::from(n));
+            resident = bytes.map(|n| u128::from(self.share.held()) + u128::from(n));
             entries.push(CacheCharge {
                 branch: BranchId::MAIN,
                 scope: Scope::Tree,
@@ -1191,8 +1224,8 @@ impl Views {
             });
         }
         CacheCharges {
-            budget: self.budget,
-            charged: self.bytes,
+            budget: self.share.limit(),
+            charged: u128::from(self.share.held()),
             resident,
             entries,
         }
@@ -1277,8 +1310,7 @@ mod tests {
 
     fn empty(position: DeliveryPosition) -> Views {
         Views {
-            budget: u64::MAX,
-            bytes: 0,
+            share: Allowance::new(u64::MAX, || ()).share(),
             use_id: 0,
             by_use: BTreeSet::new(),
             entries: BTreeMap::new(),
@@ -1293,6 +1325,46 @@ mod tests {
             visits: std::cell::Cell::new(0),
             spoil_update: false,
         }
+    }
+
+    #[test]
+    fn an_older_update_cannot_displace_a_hotter_view_from_a_shared_cache() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let position = DeliveryPosition {
+            generation: [0; 16],
+            number: 0,
+            fingerprint: [0; 32],
+        };
+        let key = |i| At(MAIN_TREE, i);
+        let entry = |i| Entry {
+            replica: Replica::Cut(Box::new(Cut::new(position))),
+            heads: Frontier::root(),
+            used: i,
+            charge: None,
+        };
+        let mut a = empty(position);
+        let mut b = empty(position);
+        let bytes = a.charge(&key(0), &entry(0)).unwrap();
+        let trims = Arc::new(AtomicUsize::new(0));
+        let sent = trims.clone();
+        let pool = Allowance::new(bytes * 2, move || {
+            sent.fetch_add(1, Ordering::Relaxed);
+        });
+        a.share(pool.share());
+        b.share(pool.share());
+        a.insert(key(2), entry(2));
+        a.insert(key(3), entry(3));
+        a.insert(key(1), entry(1));
+        assert!(!a.entries.contains_key(&key(1)));
+        b.insert(key(1), entry(1));
+        assert!(b.entries.is_empty());
+        assert_eq!(trims.load(Ordering::Relaxed), 1);
+        a.trim(bytes);
+        b.insert(key(1), entry(1));
+        assert!(a.entries.contains_key(&key(3)) && b.entries.contains_key(&key(1)));
+        a.clear();
+        b.insert(key(2), entry(2));
+        assert_eq!(b.share.held(), bytes * 2);
     }
 
     /// What the entries charge covers what the cache frees with them: their
@@ -1353,9 +1425,9 @@ mod tests {
                 }
                 let held = live().wrapping_sub(before) as u128;
                 assert!(
-                    held <= views.bytes + roots,
+                    held <= u128::from(views.share.held()) + roots,
                     "{n} of {keep}: {held} held, {} charged",
-                    views.bytes
+                    u128::from(views.share.held())
                 );
                 // Each kind of index alone: the entries move aside, so that only
                 // nodes are freed.

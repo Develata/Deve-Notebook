@@ -330,8 +330,10 @@ fn ipc_default_connections() {
         let stream = || async { UnixStream::connect(f.socket()).await.unwrap() };
         let connect = |io| Client::connect(io, &limits, f.repo, f.instance());
         let greet = async |peer: &mut Peer| {
-            let Response::Result(Reply::Hello(h)) =
-                peer.call(&common::host::hello()).await.unwrap()
+            let Response::Result(Reply::Hello(h)) = peer
+                .call(&common::host::hello(f.repo, f.instance()))
+                .await
+                .unwrap()
             else {
                 panic!("expected hello")
             };
@@ -450,8 +452,10 @@ fn ipc_candidate_connections() {
             })
             .await
             .expect("a reservation released");
-            let Response::Result(Reply::Hello(h)) =
-                fresh.call(&common::host::hello()).await.unwrap()
+            let Response::Result(Reply::Hello(h)) = fresh
+                .call(&common::host::hello(f.repo, f.instance()))
+                .await
+                .unwrap()
             else {
                 panic!("expected hello")
             };
@@ -498,6 +502,70 @@ async fn expired(peer: &mut Peer, m: RequestMissing) {
         Error::PageCursorInvalidWaitingExpired(Empty {}),
     )
     .await;
+}
+
+#[test]
+fn a_lost_or_unwritable_crash_hint_cannot_change_a_receipt() {
+    run(async {
+        let f = Fixture::initialized();
+        let path = f.device.join(".deve-suspects.json");
+        std::fs::write(&path, b"interrupted record").unwrap();
+        let host = f.start_with(|cfg, _| cfg.initial = None);
+        let call = Call::Command(create(&f));
+        let saved = committed(&mut host.client().await.0, &call).await;
+        drop(host);
+        assert!(!path.exists());
+        // Nor can a failed rename/unlink prevent a fresh confirmation.
+        std::fs::create_dir(&path).unwrap();
+        let host = f.start();
+        let (mut client, _) = host.client().await;
+        assert_eq!(committed(&mut client, &call).await, saved);
+        let next = Call::EntrySubmit(entry(&f, 4));
+        let receipt = committed(&mut client, &next).await;
+        drop((client, host));
+        let reopened = f.start();
+        assert_eq!(
+            committed(&mut reopened.client().await.0, &next).await,
+            receipt
+        );
+        assert!(path.is_dir());
+    });
+}
+
+#[test]
+fn references_and_judgments_stay_with_their_opening() {
+    run(async {
+        // The same pin, author, request bytes and grant history in both
+        // stores. Neither kind of handle is a capability for the other.
+        let a = Fixture::initialized();
+        let mut b = Fixture::new();
+        b.device = a.device.clone();
+        b.grant_in(b.open());
+        let parent = grant(a.repo, a.key(), 2, [a.genesis()].into());
+        let ids = [op_id(&parent)];
+        let entry = a.entry(3, &grant(a.repo, a.key(), 3, ids.into()));
+        let host = a.start();
+        let (mut left, _) = host.client().await;
+        let (mut right, _) = host.client_for(&b).await;
+        let plan = deve_protocol::parts::UploadPlan::frontier(&[a.genesis()].into()).unwrap();
+        let Response::Result(Reply::FrontierFinish(r)) = left.upload(&plan).await.unwrap() else {
+            panic!("no frontier")
+        };
+        let heads = Call::FrontierHeads(FrontierHeads {
+            frontier_ref: r.version.frontier_ref,
+            page: 0,
+        });
+        let first = waiting(&mut left, &entry, 1).await;
+        let second = waiting(&mut right, &entry, 1).await;
+        expired(&mut right, first.clone()).await;
+        expired(&mut left, second.clone()).await;
+        refused(&mut right, &heads, Error::FrontierRefExpired(Empty {})).await;
+        assert!(
+            matches!(left.call(&heads).await.unwrap(), Response::Result(Reply::FrontierHeads(p)) if p.heads == [a.genesis()])
+        );
+        page(&mut left, &first, &ids).await;
+        page(&mut right, &second, &ids).await;
+    });
 }
 
 #[test]

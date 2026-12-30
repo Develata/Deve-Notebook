@@ -8,8 +8,42 @@
 mod linux;
 
 use super::{Config, MissingLimits, PageUnits, VersionLimits};
+use deve_ledger::store::Allowance as Pool;
 use deve_protocol::limits::HostLimits;
-use std::ffi::OsStr;
+use std::{ffi::OsStr, sync::Arc};
+use tokio::sync::Notify;
+
+/// Retention shared by the writers. Each registry has its own short lock.
+pub(super) struct Budgets {
+    pub versions: Arc<std::sync::Mutex<super::Versions>>,
+    pub missing: Arc<super::missing::Judgments>,
+    pub views: Arc<Pool>,
+    pub replicas: Arc<Pool>,
+    pub pressure: Arc<Notify>,
+    /// Rung after a commit, after a change of the rights and by a peer that
+    /// has everything.
+    pub moved: Arc<Notify>,
+}
+
+impl Budgets {
+    pub fn new(config: &Config) -> std::io::Result<Arc<Self>> {
+        let versions =
+            super::Versions::new(config.reads.versions).map_err(std::io::Error::other)?;
+        let pressure = Arc::new(Notify::new());
+        let pool = |limit| {
+            let signal = pressure.clone();
+            Pool::new(limit, move || signal.notify_one())
+        };
+        Ok(Arc::new(Self {
+            versions: Arc::new(std::sync::Mutex::new(versions)),
+            missing: Default::default(),
+            views: pool(config.view_budget),
+            replicas: pool(config.replica_budget),
+            pressure,
+            moved: Default::default(),
+        }))
+    }
+}
 
 const MIN: u64 = 128_000_000;
 const BASE: u64 = 512_000_000;
@@ -96,6 +130,25 @@ fn detect() -> Allowance {
     automatic(limit, machine)
 }
 
+impl Config {
+    pub(super) fn instances(&self) -> usize {
+        instances(self.memory.map_or(BASE, |m| m.bytes))
+    }
+}
+
+impl Config {
+    /// Peers at rest. A silent one keeps about 32 KiB, one that has begun to
+    /// speak a message more.
+    pub(super) fn parked(&self) -> usize {
+        let bytes = self.memory.map_or(BASE, |m| m.bytes);
+        (128 * bytes.clamp(MIN, 8 * BASE) / BASE) as usize
+    }
+}
+
+fn instances(bytes: u64) -> usize {
+    ((bytes.clamp(MIN, 8 * BASE) + MIN) / (2 * MIN)) as usize
+}
+
 /// Only the process that actually starts a host consults the environment.
 pub(crate) fn configure(config: &mut Config, flag: Option<&OsStr>) -> Result<(), &'static str> {
     let allowance = if let Some(value) = flag {
@@ -158,7 +211,7 @@ fn sizes(bytes: u64) -> Sizes {
         // at least a request in each pool (18, 24 and 16 MiB).
         view: mib(super::VIEW_BYTES / MIB),
         replica: mib(super::REPLICA_BYTES / MIB),
-        redb: mib(super::Options::default().cache_bytes as u64 / MIB) as usize,
+        redb: mib(super::Options::default().cache_bytes as u64 / MIB) as usize / instances(a),
         limits,
         missing,
         versions,
@@ -180,7 +233,7 @@ mod tests {
         [
             s.view / MIB,
             s.replica / MIB,
-            s.redb as u64 / MIB,
+            ((s.redb * instances(bytes)) as u64).div_ceil(MIB),
             l.connections.into(),
             s.versions.entries as u64,
             s.versions.bytes as u64,
@@ -196,6 +249,8 @@ mod tests {
         assert_eq!(s.view, default.view_budget);
         assert_eq!(s.replica, default.replica_budget);
         assert_eq!(s.redb, default.cache_bytes);
+        assert_eq!(s.redb, 32 << 20);
+        assert_eq!(default.instances(), 2);
         assert_eq!(s.limits.connections, default.limits.connections);
         assert_eq!(s.limits.connection_bytes, default.limits.connection_bytes);
         assert_eq!(s.versions.entries, default.reads.versions.entries);
@@ -207,6 +262,35 @@ mod tests {
             values(1_000_000_000),
             [140, 187, 125, 23, 347, versions.bytes as u64, 31, 46]
         );
+    }
+
+    #[test]
+    fn store_limit_and_redb_division() {
+        for k in 1..=16 {
+            let lower = (2 * k - 1) * MIN;
+            for n in [lower, lower + MIN, lower + 2 * MIN - 1] {
+                assert_eq!(instances(n), k as usize);
+                let total = 64 * n.clamp(MIN, 8 * BASE) / BASE * MIB;
+                let used = sizes(n).redb as u64 * k;
+                assert!(used <= total && total - used < k);
+            }
+        }
+        assert_eq!(instances(u64::MAX), 16);
+        assert_eq!(instances(1_000_000_000), 4);
+    }
+
+    #[test]
+    fn peers_at_rest_grow_with_the_allowance() {
+        let mut config = Config::device("".into());
+        assert_eq!(config.parked(), 128);
+        for (bytes, parked) in [(0, 32), (MIN, 32), (2 * BASE, 256), (u64::MAX, 1024)] {
+            config.memory = Some(Allowance {
+                bytes,
+                source: "test",
+                below_min: false,
+            });
+            assert_eq!(config.parked(), parked);
+        }
     }
 
     #[test]

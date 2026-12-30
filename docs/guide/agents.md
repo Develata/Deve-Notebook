@@ -77,6 +77,23 @@ decoded. `KeyFileIo` gives the I/O error kind. An `InvalidAgentName`
 does not match the naming rule above. A bad entry can belong to a
 different agent. The host keeps looking for the key it needs.
 
+## Find a passage
+
+Ask the agent to call `find` with the note's `path` or `id` and a fragment
+as `text` (1–256 characters, notes up to 16 MiB). If you remember roughly
+where it was, add `line`. For example, `{"path":"/note","text":"sum","line":40,"limit":3}`
+asks for up to three places near line 40. The default is 16, the maximum 64.
+
+The first successful stage wins. `exact` preserves case and spacing.
+`folded` ignores case and collapses whitespace runs. `near` allows one
+change per four characters, with fewer changes first. `none` means no hit.
+Rows and Unicode scalar columns start at 1. The end is exclusive. The
+starting line may be shortened to 200 characters around the match.
+
+Read the passage by ID at the returned version before editing. If an
+exact `old` repeats, add its starting `line` to that edit. Two starts on
+the same line still need more surrounding text to distinguish them.
+
 ## Review and undo
 
 Ask the agent to keep the intent and node ID for each change.

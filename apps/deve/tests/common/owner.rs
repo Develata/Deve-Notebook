@@ -241,7 +241,9 @@ pub async fn peer(f: &Fixture) -> Peer {
     let mut peer = Peer::connect(io, &limits, f.repo, f.instance())
         .await
         .unwrap();
-    peer.call(&super::host::hello()).await.unwrap();
+    peer.call(&super::host::hello(f.repo, f.instance()))
+        .await
+        .unwrap();
     peer
 }
 

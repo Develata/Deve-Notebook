@@ -173,11 +173,12 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
     run(async {
         let mut m = Machine::new();
         let (actor, grant) = created(m.create());
-        // Another key on this machine: the running host says the grant is in.
+        // A second device may not use the first device’s open store.
         m.device = m.f.base.path().join("device-b");
         DeviceKey::open_or_create(&m.device).unwrap();
-        assert_eq!(changed(m.create()), (actor, grant, Some(true)));
-        // With no host left, one is started for the other key.
+        assert_eq!(changed(m.create()), (actor, grant, None));
+        assert_eq!(m.spawner.pids().len(), 2);
+        // On a fresh open under the other key it can read the grant.
         m.spawner.end();
         assert_eq!(changed(m.create()), (actor, grant, Some(true)));
         assert_eq!(m.spawner.pids().len(), 1);
@@ -259,6 +260,7 @@ fn a_grant_that_was_never_sent_is_reported_as_not_admitted() {
     run(async {
         let mut m = Machine::new();
         m.create_refusing_the_card();
+        m.spawner.end();
         m.device = m.f.base.path().join("device-b");
         DeviceKey::open_or_create(&m.device).unwrap();
         assert_eq!(changed(m.create()).2, Some(false));
@@ -294,7 +296,8 @@ fn adopt_reports_the_old_record_only_as_far_as_it_can_be_read() {
             author: Some(actor),
         };
         assert_eq!(adopted(m.init(Mode::Adopt(pin))), (own, admitted));
-        // A restored machine: adopt makes its key.
+        // Release the store before restoring it on a second device.
+        m.spawner.end();
         m.device = m.f.base.path().join("device-b");
         assert_eq!(adopted(m.init(Mode::Adopt(pin))), (NO_GRANT, admitted));
         assert!(m.device.join("device.key").exists());

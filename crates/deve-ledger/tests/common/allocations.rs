@@ -7,6 +7,7 @@ use std::cell::Cell;
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Counts {
     pub allocations: usize,
+    pub bytes: usize,
     pub frees: usize,
     pub live: usize,
     pub peak: usize,
@@ -14,7 +15,7 @@ pub struct Counts {
 }
 
 thread_local! {
-    static COUNTS: Cell<Counts> = const { Cell::new(Counts { allocations: 0, frees: 0, live: 0, peak: 0, last: None }) };
+    static COUNTS: Cell<Counts> = const { Cell::new(Counts { allocations: 0, bytes: 0, frees: 0, live: 0, peak: 0, last: None }) };
     static FILTER: Cell<Option<[Layout; 2]>> = const { Cell::new(None) };
 }
 
@@ -62,6 +63,7 @@ unsafe impl GlobalAlloc for Counting {
         counts.live = counts.live.wrapping_add(layout.size());
         counts.peak = counts.peak.max(counts.live);
         counts.allocations = counts.allocations.wrapping_add(1);
+        counts.bytes = counts.bytes.wrapping_add(layout.size());
         COUNTS.set(counts);
         unsafe { System.alloc(layout) }
     }

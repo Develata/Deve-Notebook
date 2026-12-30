@@ -49,13 +49,27 @@ impl Admission {
             }),
         })
     }
-    /// Call before upgrade. None means HTTP 503 without reading.
+    /// Fast refusal before upgrade when no client could attach now.
+    /// The actual admission decision belongs to reserve_for.
+    pub fn full(&self) -> bool {
+        self.budget.slots.load(Relaxed) == 0
+    }
+    /// Take one connection place using the default decoder.
     pub fn reserve(&self) -> Option<Reservation> {
+        self.reserve_for(self.budget.limits.whole_text)
+    }
+    /// Only accept whole-text input if the attached engine supports it.
+    /// This does not partition the connection or payload allowances.
+    pub fn reserve_for(&self, whole_text: bool) -> Option<Reservation> {
         take(&self.budget.slots, 1).then(|| {
             Reservation(Arc::new(Permit {
                 budget: self.budget.clone(),
+                whole_text: whole_text && self.budget.limits.whole_text,
             }))
         })
+    }
+    pub(crate) fn charge(&self, n: u64) -> Option<Charge> {
+        Charge::take(&self.budget, n)
     }
     /// Payload bytes still available, including the effect of queued writes.
     pub fn available_payload(&self) -> u64 {
@@ -65,6 +79,7 @@ impl Admission {
 
 struct Permit {
     budget: Arc<Budget>,
+    whole_text: bool,
 }
 impl Drop for Permit {
     fn drop(&mut self) {
@@ -90,12 +105,11 @@ impl Reservation {
     pub fn limits(&self) -> &HostLimits {
         &self.0.budget.limits
     }
+    pub(super) fn whole_text(&self) -> bool {
+        self.0.whole_text
+    }
     pub(crate) fn charge(&self, n: u64) -> Option<Charge> {
-        let budget = &self.0.budget;
-        take(&budget.payload, n).then(|| Charge {
-            budget: budget.clone(),
-            n,
-        })
+        Charge::take(&self.0.budget, n)
     }
     pub(super) fn owns(&self, t: &Ticket) -> bool {
         Arc::ptr_eq(&self.0, &t.0.permit)
@@ -105,6 +119,14 @@ impl Reservation {
 pub(crate) struct Charge {
     budget: Arc<Budget>,
     n: u64,
+}
+impl Charge {
+    fn take(budget: &Arc<Budget>, n: u64) -> Option<Self> {
+        take(&budget.payload, n).then(|| Self {
+            budget: budget.clone(),
+            n,
+        })
+    }
 }
 impl Drop for Charge {
     fn drop(&mut self) {

@@ -49,9 +49,22 @@ pub mod root_payload;
 pub mod root_signer;
 #[cfg(unix)]
 pub mod session;
+#[cfg(unix)]
+pub mod snapshot;
 #[cfg(feature = "testkit")]
 pub mod steps;
 #[cfg(all(test, unix))]
 mod test_support;
 #[cfg(all(unix, feature = "owner"))]
 mod unlock;
+
+#[cfg(unix)]
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8] = b"0123456789abcdef";
+    let mut text = String::with_capacity(2 * bytes.len());
+    for &byte in bytes {
+        text.push(DIGITS[usize::from(byte >> 4)] as char);
+        text.push(DIGITS[usize::from(byte & 15)] as char);
+    }
+    text
+}

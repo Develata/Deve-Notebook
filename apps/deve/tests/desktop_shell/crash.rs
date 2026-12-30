@@ -25,6 +25,7 @@ async fn writer(stage: String) {
     let mut f = Fixture::empty();
     f.store = base.join("store");
     f.run = base.join("run");
+    f.device = base.join("device");
     let doc = OpId(fs::read(base.join("doc")).unwrap().try_into().unwrap());
     let home = base.join("client");
     let (app, _task) = connect_at(&f, home.clone());

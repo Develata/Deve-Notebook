@@ -60,12 +60,14 @@ On v1 histories, after every event, `visible()`, `undone()` and `control()` equa
 
 | | Decline | Receipt | Restore | New in the format |
 |---|---|---|---|---|
-| **C1** audit | `Decline{ops}` on the proposal | `{src, F, reviewed MAIN heads}`; later ones extend; none closes | `Revert` | receipt, `ADOPT`, `Decline` |
+| **C1** audit | `Decline{ops}` on the proposal | `{src, F}` with MAIN heads in the past. Later receipts extend, none closes | `Revert` | receipt, `ADOPT`, `Decline` |
 | **C2** ordinary edits | the reviewer's `Delete`, retyping `Insert` or `Move` on the proposal, each with a fresh intent | as C1 | `Undo` of that intent | receipt, `ADOPT` |
 | **C3** linked copies | none: a piece of `adopted(R)` without a copy is declined | as C1, after the copies it approves | copy it later | receipt, `ADOPT`, four kinds of linked copy, an `Undo` that covers by source and outside its past, a changed V4, a changed closure theorem, a narrower proposal view |
 | **C4** one intent per part | v1 `Undo` of the part's intent on the proposal; C2's edits for anything finer than an intent | as C1 | v1 `Revert` | receipt, `ADOPT` |
 
-**What counts as a decline.** An op `d` on a proposal branch `b` whose target is on `b` and was written by someone else:
+For C1r the [rules 2 draft](../../docs/work/adoption-spec.md) §6 requires evidence for Tree and affected Docs. The study can include more, even all known heads under `Deps::Full`. [The byte test](tests/vectors.rs) checks the draft's two-field receipt against the published vector.
+
+**What counts as a decline.** An op `d` on a proposal branch `b` whose target originated on `b`. Except for an explicit C1 `Decline`, the target must have a different author.
 
 - C1: a `Decline`, which names primary ops or ranges of them. A control op is refused by a v1 `Revert` that lists it;
 - C2: a `Delete` that targets a character of another author's insert on `b`, or a `Move` of a node that another author has moved on `b`. It refuses every such move in `replay_past(d)`, since it replaces the entry they gave;
@@ -80,7 +82,7 @@ This is decidable from `past⁺(d)`. The author's own `Undo` on `b` is a *withdr
 
 **`2-p6.md` part 7.** Under C1, C2 and C4 a `MAIN` op can take a proposal op as parent, so a parent path can leave a branch and return. Under C3 it cannot.
 
-**Merge in full** at any `K`: restore every decline in `K`, on the proposal if the decline is not yet on `MAIN`, then sign a receipt if a piece is pending. In C1 the refusal of a control op stays (§8). In C3: copy every piece that has no copy in `K`, then sign a receipt.
+**Merge in full** at any `K`. Restore live proposal declines absent from `MAIN` on the proposal, sign a receipt if a piece is pending, then restore declines still live in the resulting `MAIN` view on `MAIN`. In C1 the refusal of a control op stays (§8). In C3 copy every piece that has no copy in `K`, then sign a receipt.
 
 ### 3.1 C3 in full
 
@@ -108,7 +110,7 @@ So under these hypotheses, when two people adopt one piece concurrently, linked 
 
 Signers and grants are not modelled. The actors hold:
 
-- `A`: `TEXT`, `TREE`, `UNDO_OWN` on proposals. `A₂`, an agent used only in scenario 9: the same, plus `UNDO_ANY` on proposals.
+- `A`: `TEXT`, `TREE`, `UNDO_OWN` on proposals. `A₂` can also undo other authors' ops on proposals.
 - `P`, `Q`: everything everywhere.
 - `D`: `UNDO_OWN` and `UNDO_ANY` on `MAIN`.
 - `R`: `ADOPT` alone on `MAIN`.
@@ -132,6 +134,8 @@ Minimal capabilities per command, where `b` is the proposal and `EDIT` is `TEXT`
 **Receipt level.** `E` is the highest V3 `edge(receipt author, c)` over all adopted controls that cross their original branch, or none. An Undo crosses if a covered primary is foreign. A Revert crosses if any target is foreign or itself crosses. A Decline never crosses. Count previously adopted and ineffective controls too. Merging in full needs the rights for each restore and the receipt.
 
 In [the rights tests](tests/rights.rs), a second proposal cancels an adopted Decline, and a proposal cancels a MAIN Undo of its own insert. Both receipts need `UNDO_ANY` as well as `ADOPT` in those histories. Looking only at v1 reach missed both. The correction changes the receipt calculation alone, leaving the reach of a Decline empty.
+
+On the same proposal, `A₂` can cancel `P`'s adopted Decline with `UNDO_ANY`. The tests show that `R` can merge that cancellation with `ADOPT` alone. Taking instead would renew the refusal and needs a writer such as `Q` who can sign the extra Decline. A proposal Delete of text originating on MAIN also has a separate test. Undoing that Delete on MAIN needs no hand-correction approval.
 
 ## 5. Properties
 

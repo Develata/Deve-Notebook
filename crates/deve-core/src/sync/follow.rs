@@ -25,18 +25,42 @@ impl Offers {
         if !self.ended {
             return Err(Error::Invalid);
         }
-        Ok(Follow {
-            end: Default::default(),
-            reader: self.reader,
-            pool: self.slots.pool.clone(),
-            at: self.position,
-            slots: self.max_slots,
-            bytes: self.max_bytes,
-        })
+        Ok(Follow::from(
+            self.reader,
+            self.slots.pool.clone(),
+            self.position,
+            self.max_slots,
+            self.max_bytes,
+        ))
     }
 }
 
 impl Follow {
+    /// Go on from a position that the peer has confirmed, in whatever
+    /// opening of the store. It is a claim until the first batch: a store
+    /// with another history answers that with [`Error::Reset`].
+    pub fn from(
+        reader: Reader,
+        pool: Scratch,
+        at: DeliveryPosition,
+        slots: usize,
+        bytes: usize,
+    ) -> Self {
+        Self {
+            end: Default::default(),
+            reader,
+            pool,
+            at,
+            slots,
+            bytes,
+        }
+    }
+
+    /// Everything up to here has been offered.
+    pub fn position(&self) -> DeliveryPosition {
+        self.at
+    }
+
     /// Fix the tip once. Validate even an idle position. The first row
     /// may use the whole spill quota, later candidates need at most one page.
     pub fn batch(&self, versions: &Bytes) -> Result<Option<Offers>> {
@@ -129,11 +153,13 @@ impl Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::support::World;
+    use crate::support::{World, repo};
     use crate::sync::{
         scratch::tests::Memory,
         tests::{create, put},
     };
+    use deve_ledger::store::{Options, Store};
+    use deve_model::wire::sync::Body;
     #[test]
     fn wrong_row_or_position_never_advances() {
         let w = World::build();
@@ -142,14 +168,7 @@ mod tests {
         let mut v = Bytes(vec![0; 8192]);
         v.0[0] = 2;
         let reader = a.reader();
-        let at = |p| Follow {
-            reader: reader.clone(),
-            pool: s.clone(),
-            slots: 256,
-            bytes: 2 << 20,
-            at: p,
-            end: Default::default(),
-        };
+        let at = |p| Follow::from(reader.clone(), s.clone(), p, 256, 2 << 20);
         let start = at(reader.at_cut(|v| v.delivery_position()).unwrap());
         put(&mut a, &w, &["g1"]);
         let tip = reader.at_cut(|v| v.delivery_position()).unwrap();
@@ -178,5 +197,71 @@ mod tests {
             .unwrap();
         assert!(row.is_err());
         assert!(matches!(start.batch(&v), Err(Error::Reset)), "row");
+    }
+
+    /// Everything that one plan says, and the scan after it.
+    fn read(mut plan: Offers) -> (Vec<Body>, Follow) {
+        let mut said = vec![plan.declaration().unwrap()];
+        loop {
+            said.push(plan.page().unwrap());
+            if matches!(said.last(), Some(Body::End { .. })) {
+                return (said, plan.follow().unwrap());
+            }
+            let Some(Body::Page { slots, .. }) = said.last() else {
+                panic!("neither page nor end")
+            };
+            let mut all = vec![0; slots.len().div_ceil(8)];
+            (0..slots.len()).for_each(|i| all[i / 8] |= 1 << (i % 8));
+            let all = Body::Want { mask: Bytes(all) };
+            let mut index = 0;
+            while let Some(part) = plan.part(Some(&all), index).unwrap() {
+                said.push(part);
+                index += 1;
+            }
+        }
+    }
+
+    /// The peer cannot tell a session that was put away after any of its
+    /// units, even while the store was closed, from one that never was.
+    #[test]
+    fn a_scan_from_a_confirmed_position_equals_one_that_never_stopped() {
+        let w = World::build();
+        let rows: [&[&str]; 5] = [&["g1"], &["c0", "t0"], &["tX"], &["n5"], &["g7", "tm"]];
+        let mut v = Bytes(vec![0; 8192]);
+        v.0[0] = 2;
+        for slots in [2, 3, 256] {
+            let options = || Options {
+                simulated: &[2],
+                ..Default::default()
+            };
+            let (dir, mut a) = create(options());
+            let start = a.reader().at_cut(|v| v.delivery_position()).unwrap();
+            for names in rows {
+                put(&mut a, &w, names);
+            }
+            let from = |a: &Store, p| {
+                let pool = Scratch::new(4096, 1 << 26, Memory);
+                Follow::from(a.reader(), pool, p, slots, 2 << 20)
+            };
+            let mut never = from(&a, start);
+            let mut units = Vec::new();
+            while let Some(plan) = never.batch(&v).unwrap() {
+                let (said, next) = read(plan);
+                units.push((never.at, said));
+                never = next;
+            }
+            let tip = never.at;
+            assert_eq!(tip.number, 5);
+            assert!(units.len() > 1 || slots == 256);
+            drop(never);
+            a.close().unwrap();
+            let a = Store::open(dir.path(), repo("R1"), options(), &|| Some(1)).unwrap();
+            for (i, (at, said)) in units.iter().enumerate() {
+                let (again, next) = read(from(&a, *at).batch(&v).unwrap().unwrap());
+                assert_eq!(&again, said, "slots {slots}, unit {i}");
+                assert_eq!(next.at, units.get(i + 1).map_or(tip, |u| u.0));
+            }
+            assert!(from(&a, tip).batch(&v).unwrap().is_none());
+        }
     }
 }

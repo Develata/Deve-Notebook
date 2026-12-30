@@ -126,6 +126,7 @@ fn delivery_commit_error_latches_the_store() {
         versions: lifecycle::Versions::new(options).unwrap(),
         limits: options.limits,
         budget: options.delivery,
+        cache_bytes: options.cache_bytes,
         retained_delivery_bytes: 0,
         pool: Default::default(),
         rights: None,

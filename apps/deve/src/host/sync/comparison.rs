@@ -1,7 +1,9 @@
 //! One FIFO. Keep enough stacks for two independent lanes per follower.
+//! It refuses nothing: a lane has at most one step and one check in it. Both
+//! keep the follower's place, so the places bound its length.
 //! Unsent results drop on the worker. Store errors must survive cancellation.
 use super::places::Follower;
-use crate::host::engine::{Job, Queue};
+use crate::host::engine::{Queue, Route, Work as Task};
 use deve_core::sync::Error;
 use deve_model::wire::sync::Abort;
 use std::{
@@ -22,7 +24,7 @@ type Work = Box<dyn FnOnce() + Send>;
 pub(super) struct Comparison(Rc<Pool>);
 struct Pool {
     limit: usize,
-    tx: Option<mpsc::SyncSender<Work>>,
+    tx: Option<mpsc::Sender<Work>>,
     rx: Arc<Mutex<mpsc::Receiver<Work>>>,
     active: Arc<AtomicUsize>,
     threads: RefCell<Vec<thread::JoinHandle<()>>>,
@@ -47,7 +49,7 @@ impl Comparison {
         self.0.active.load(Ordering::Acquire) == 0
     }
     pub fn start(limit: usize) -> Self {
-        let (tx, rx) = mpsc::sync_channel(2 * limit);
+        let (tx, rx) = mpsc::channel();
         Self(Rc::new(Pool {
             limit: 2 * limit,
             tx: Some(tx),
@@ -76,26 +78,28 @@ impl Comparison {
                     .map_err(|_| Abort::Limit)?,
             );
         }
-        pool.tx
-            .as_ref()
-            .unwrap()
-            .try_send(Box::new(move || {
-                let _active = active;
-                work()
-            }))
-            .map_err(|_| Abort::Busy)
+        let job = crate::host::log::inherit(move || {
+            let _active = active;
+            work()
+        });
+        let sent = pool.tx.as_ref().unwrap().send(Box::new(job));
+        sent.expect("the pool keeps the other end");
+        Ok(())
     }
+    /// The only way in. The work keeps the place and, by its route, the store
+    /// until it returns, also when nobody waits for the answer any more.
     pub fn dispatch<T: Send + 'static>(
         &self,
+        queue: &Queue,
         owner: &Arc<Follower>,
-        work: impl FnOnce() -> Result<T, Abort> + Send + 'static,
+        work: impl FnOnce(&Route) -> Result<T, Abort> + Send + 'static,
     ) -> Result<oneshot::Receiver<Result<T, Abort>>, Abort> {
         let (tx, rx) = oneshot::channel();
-        let lease = owner.clone();
+        let (route, place) = (queue.route(), owner.clone());
         self.submit(Box::new(move || {
-            if !lease.attempt.cancelled() {
-                let result = work();
-                if !lease.attempt.cancelled() {
+            if !place.attempt.cancelled() {
+                let result = work(&route);
+                if !place.attempt.cancelled() {
                     let _ = tx.send(result);
                 }
             }
@@ -108,11 +112,10 @@ impl Comparison {
         owner: &Arc<Follower>,
         work: impl FnOnce() -> Result<T, Error> + Send + 'static,
     ) -> Result<T, Abort> {
-        let fatal = queue.failure_sender();
-        let rx = self.dispatch(owner, move || {
+        let rx = self.dispatch(queue, owner, move |route| {
             work().map_err(|e| match e {
                 Error::Store(e) => {
-                    let _ = fatal.send(Job::StoreFailed(e));
+                    let _ = route.send(Task::StoreFailed(e));
                     Abort::Store
                 }
                 Error::Limit => Abort::Limit,
@@ -136,4 +139,22 @@ fn one_reader_thread() {
         thread,
         rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap()
     );
+}
+
+/// A thread that has started may get its first turn late.
+#[test]
+fn every_step_and_check_of_a_follower_can_wait_for_a_thread() {
+    let worker = Comparison::start(1);
+    let (tx, rx) = mpsc::channel();
+    let no_turn = worker.0.rx.lock().unwrap();
+    for job in 0..4 {
+        let tx = tx.clone();
+        let work = Box::new(move || tx.send(job).unwrap());
+        assert_eq!(worker.submit(work), Ok(()));
+    }
+    drop(no_turn);
+    let wait = std::time::Duration::from_secs(10);
+    let mut done = [(); 4].map(|()| rx.recv_timeout(wait).unwrap());
+    done.sort();
+    assert_eq!(done, [0, 1, 2, 3]);
 }

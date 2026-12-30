@@ -21,7 +21,7 @@
 5. **协议对等**；服务器是多几项职责的常在线 peer。【定 D5】
 6. **历史只在本机删除，而且只有这一种删法**：一台设备删掉自己存的一篇文档某个版本之前的历史，不改变别的设备存了什么，也不改变任何操作的含义。删过的文档由起点加其后的操作重建。【定 D162、D167，ADR 0028】
 7. **磁盘上出现过的正文不会因投影而丢失**：投影覆盖文件前，未入账的磁盘内容先被保全。【定，来自验收不变量 A1】
-8. **一份命令目录**。`deve-model` 提供类型化目录，适配器手写【定 D43 Q1】。UI、CLI、MCP、插件都作适配层，不含业务判断【议 L1】。首版 MCP 的八个工具手写映射【定 D150】。
+8. **一份命令目录**。`deve-model` 提供类型化目录，适配器手写【定 D43 Q1】。UI、CLI、MCP、插件都作适配层，不含业务判断【议 L1】。MCP 工具手写映射【定 D150】。
 9. **逻辑与平台无关**，平台壳只做适配；core 是库，可在每台设备上进程内运行。【议】
 10. **投影文件只含正文，逐字节忠实**：发布把文件换到位的那一刻，文件字节等于该 Frontier 的文档正文；不写入机器状态，不做任何规范化（换行、BOM、Unicode 形式、结尾换行都原样保留）。【定 ADR 0022、D129】
 
@@ -56,7 +56,7 @@
 | Branch | 一条命名的操作线；主线与提案都是分支 |
 | Anchor | 命名检查点（一个 Frontier 加消息与作者）；agent 与自动设置不能删到它之前 |
 | Proposal | 等待审阅的分支，带审阅状态 |
-| Adoption receipt | 指明提案 Frontier 的采纳记录。设计已定，格式未签，v1 无效（D33、D96） |
+| Adoption receipt | 指明提案 Frontier 的采纳记录。格式已签，未冻结，v1 无效（D33、D96、D177） |
 | Start | 在这台设备上，一篇文档的历史从哪里开始；之前的已从本机删除（ADR 0028）。它是本机的记录，不是 Op，各设备可以不同 |
 | Archive | 保存全部签名原件的冷存储；首次发布没有（ADR 0028） |
 | Projection | 某个 Repo 的 Markdown 工作目录，派生自账本；含路径消歧绑定 |
@@ -107,13 +107,13 @@ deve-render          Markdown（comrak 1.4.0，须保持 ADR 0022 的用例数�
 
 **独占打开**：同一仓库同时只有一个写入者。打开前在数据文件上探测 redb 的锁，已被占用报 `StoreLocked`，探测或解锁出错报 `LocksUnsupported`。锁的范围、回退与检查顺序见 [S1 §1](work/2-s1.md#1-files-opening-and-isolation)。
 
-**进程模型**：Phase 2 按每仓库一个 host 验收。Phase 5 每台设备一个进程管全部仓库。进程崩溃时所有仓库一起关闭，已经确认的内容保留。本机连接在 `hello` 里说明要哪个仓库，窗口始终是客户端，没人用的仓库会关闭，内容一致且安静的对端只保留连接（[ADR 0029](adr/0029-one-process-per-device.md)，D171、D173）。
+**进程模型**：每台设备一个 host 进程，管这台设备的全部仓库；一台设备就是一个带设备密钥的私有目录。本机连接在 `hello` 里说明要哪个仓库。有人用的仓库才打开，没人用的会关闭；内容一致且安静的对端只保留连接，不占仓库。一个仓库出错只关闭它自己；进程崩溃时所有仓库一起关闭，已经确认的内容保留【定 ADR 0029，D171、D173】。细节见 [ADR 0029](adr/0029-one-process-per-device.md)。
 
-host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动方案【议】：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 请求现有 host 显式移交，不能移交就报出占用者和解决办法。
+host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通过本机 IPC（Unix socket / Windows named pipe）连接 host，必要时自动拉起它【定 D43 Q6、Q10，D71】。启动方案【议】：先探测现有 host 的 IPC 端点；桌面始终是客户端，已有 host 就连接，没有才启动同目录的 `deve`，连接已满时等待。桌面进程本身永不担任 host。`deve serve` 与 `deve host` 是同一个命令；这台设备已有 host 在运行时，它报 `DeviceLocked` 并退出，不接管。
 
 原生客户端另有**远程模式**：不启动本地 host，经 WebSocket 用同一套客户端协议（命令、事件、错误码）连接服务器上的 host；远程窗口不打开本地账本，只在应用私有目录（不进系统备份）保留已签名、待确认的写入，确认后删除；断线后只读，只有断线瞬间已在进行的组字仍可提交。远程模式信任服务器给出的读取结果与确认，但服务器不能代设备签名或改动已签操作。【定 ADR 0024，D38】
 
-- **CLI 是 host 的客户端**，用 `deve-protocol` 的客户端会话，没有第二条进入账本的路；离线时 `deve recover` 打开原库，`deve check` 锁住源文件并打开私有副本（D135）【定 D100，`docs/work/2-p7.md`】。
+- **CLI 是 host 的客户端**，用 `deve-protocol` 的客户端会话（D100）。离线时 `deve recover` 打开原库，`deve check` 锁住源文件并打开私有副本（D135）。[`deve export` 和 `deve backup`](work/5.md#offline-copies-for-5-7) 只读校验过的私有副本。
   - 它自己保存的都在状态根 `~/.deve` 下：设备密钥、各仓库的可信配置、请求日志、被拒绝的请求和草稿。
   - 每个写入先进请求日志再发送。结果不明时重跑同一条命令，会先结清日志里的那个请求，不会重复生效【定 D100、D101】。
   - 根密钥只在 CLI 进程里解锁和签名，不交给 host；不带 `owner` 特性的构建没有这些命令。
@@ -206,5 +206,5 @@ host 负责 watcher、投影任务和同步；CLI、stdio MCP、桌面 UI 都通
 | O8 | 浏览器用户的签名方式 | 见 §7 |
 | 规则版本 | Op v1 表达不了的需求各进哪个版本，包括随文档数变宽的锚点 | [审计](research/2026-12-22-architecture-audit/README.md) §1；Phase 3 不需要新版本（D125），其余未定 |
 | Phase 5 | 图片等附件不入账本，由账本之外的内置模块在设备间同步【定 D160】；模块的规格与 ADR 在两台设备能同步正文之后写 | [审计](research/2026-12-22-architecture-audit/README.md) §3；`docs/work/3-names.md` |
-| Phase 4 | 部分采纳的规格（设计已由 D96 确定）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
+| Phase 4 | 规则版本 2 的增补：整段撤销与固定起点的分叉（D178）；本机 agent 绕过自己的凭据时，批准由谁把关 | [审计](research/2026-12-22-architecture-audit/README.md) §2、§5；`docs/work/adoption.md` |
 | L2、L3、L5 | 见决策日志 | 首版 MCP 按 D150，其余未决部分待所有者确认 |

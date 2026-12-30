@@ -1,8 +1,10 @@
-//! Host-wide waiting judgments, owned only by the engine thread.
+//! One FIFO for the process. Each engine sees only its own judgments.
+use super::instance::Owner;
 use super::receipt::invalid;
 use deve_ledger::store::codec::{OPS_PER_PAGE, RequestKey};
 use deve_model::{OpId, SignerKey, wire::*};
 use std::io;
+use std::sync::{Arc, Mutex};
 
 /// Shared cache bounds (D137 (4)). Sixteen slots limit the linear search. 24 MiB
 /// holds a maximum 524,288-ID list (16 MiB) and leaves room for a smaller one.
@@ -24,6 +26,7 @@ impl Default for MissingLimits {
 }
 
 struct Slot {
+    owner: Owner,
     key: RequestKey,
     digest: Digest,
     judgment: Judgment,
@@ -36,23 +39,45 @@ impl Slot {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Judgments(Mutex<Vec<Slot>>);
+
 pub(super) struct Missing {
     limits: MissingLimits,
-    slots: Vec<Slot>,
+    pool: Arc<Judgments>,
+    owner: Owner,
+}
+
+impl Drop for Missing {
+    fn drop(&mut self) {
+        let mut slots = self.pool.0.lock().unwrap();
+        slots.retain(|s| s.owner != self.owner);
+        slots.shrink_to_fit();
+    }
 }
 
 impl Missing {
+    #[cfg(test)]
     pub fn new(limits: MissingLimits) -> Self {
+        Self::shared(limits, Default::default(), Owner::default())
+    }
+
+    pub fn shared(limits: MissingLimits, pool: Arc<Judgments>, owner: Owner) -> Self {
         Self {
             limits,
-            slots: Vec::new(),
+            pool,
+            owner,
         }
     }
 
     pub fn remove(&mut self, key: RequestKey) {
-        if let Some(i) = self.slots.iter().position(|s| s.key == key) {
-            self.slots.remove(i);
-            self.slots.shrink_to_fit();
+        let mut slots = self.pool.0.lock().unwrap();
+        if let Some(i) = slots
+            .iter()
+            .position(|s| s.owner == self.owner && s.key == key)
+        {
+            slots.remove(i);
+            slots.shrink_to_fit();
         }
     }
 
@@ -68,8 +93,10 @@ impl Missing {
             count: ids.len() as u32,
             judgment,
         };
-        self.remove(key);
+        let mut slots = self.pool.0.lock().unwrap();
+        slots.retain(|s| s.owner != self.owner || s.key != key);
         let slot = Slot {
+            owner: self.owner.clone(),
             key,
             digest,
             judgment,
@@ -77,15 +104,16 @@ impl Missing {
         };
         let charge = slot.charge();
         if self.limits.entries == 0 || charge > self.limits.bytes {
+            slots.shrink_to_fit();
             return Ok(waiting);
         }
-        let mut used: usize = self.slots.iter().map(Slot::charge).sum();
-        while self.slots.len() >= self.limits.entries || used > self.limits.bytes - charge {
-            used -= self.slots.remove(0).charge();
+        let mut used: usize = slots.iter().map(Slot::charge).sum();
+        while slots.len() >= self.limits.entries || used > self.limits.bytes - charge {
+            used -= slots.remove(0).charge();
         }
-        self.slots.reserve_exact(1);
-        self.slots.push(slot);
-        self.slots.shrink_to_fit();
+        slots.reserve_exact(1);
+        slots.push(slot);
+        slots.shrink_to_fit();
         Ok(waiting)
     }
 
@@ -94,10 +122,12 @@ impl Missing {
         key: SignerKey,
         m: RequestMissing,
     ) -> Result<RequestMissingResult, Error<'static>> {
-        let slot = self
-            .slots
+        let slots = self.pool.0.lock().unwrap();
+        let slot = slots
             .iter()
-            .find(|s| s.key.creating_key == key && s.judgment == m.judgment)
+            .find(|s| {
+                s.owner == self.owner && s.key.creating_key == key && s.judgment == m.judgment
+            })
             .ok_or(Error::PageCursorInvalidWaitingExpired(Empty {}))?;
         if slot.key.request_id != m.request_id || slot.digest != m.digest {
             return Err(invalid("judgment", ParamRule::Mismatch));
@@ -151,6 +181,55 @@ mod tests {
             cache.page(key.creating_key, m),
             Err(invalid("page", ParamRule::NoSuchPage))
         );
+    }
+
+    #[test]
+    fn two_instances_of_the_same_request_share_only_the_limit() {
+        let pool = Arc::new(Judgments::default());
+        let limits = MissingLimits {
+            entries: 2,
+            ..Default::default()
+        };
+        let mut a = Missing::shared(limits, pool.clone(), Owner::default());
+        let mut b = Missing::shared(limits, pool.clone(), Owner::default());
+        let key = RequestKey {
+            creating_key: SignerKey([5; 32]),
+            request_id: [2; 16],
+        };
+        let digest = [3; 32];
+        let put = |cache: &mut Missing, n| {
+            let waiting = cache.remember(key, digest, vec![OpId([n; 32])]).unwrap();
+            RequestMissing {
+                request_id: key.request_id,
+                digest,
+                judgment: waiting.judgment,
+                page: 0,
+            }
+        };
+        let first = put(&mut a, 1);
+        let second = put(&mut b, 2);
+        let expired = Err(Error::PageCursorInvalidWaitingExpired(Empty {}));
+        assert_eq!(b.page(key.creating_key, first.clone()), expired);
+        assert_eq!(a.page(key.creating_key, second.clone()), expired);
+        assert_eq!(
+            a.page(key.creating_key, first.clone()).unwrap().missing,
+            [OpId([1; 32])]
+        );
+        b.remove(key);
+        assert!(a.page(key.creating_key, first.clone()).is_ok());
+        let _ = put(&mut b, 3);
+        b.remember(
+            RequestKey {
+                request_id: [4; 16],
+                ..key
+            },
+            digest,
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(a.page(key.creating_key, first), expired);
+        drop(b);
+        assert!(pool.0.lock().unwrap().is_empty());
     }
 
     #[test]

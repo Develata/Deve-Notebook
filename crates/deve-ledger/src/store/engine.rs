@@ -256,8 +256,8 @@ impl<'a, 'db> Engine<'a, 'db> {
             if state.is_pending() {
                 register(&mut self.rows, id, &op)?;
             }
+            self.rows.put(Tab::Ops, &id.0, &record.encode())?;
         }
-        self.rows.put(Tab::Ops, &id.0, &record.encode())?;
         let mut queue = BTreeSet::new();
         self.wake(id, state, &mut queue)?;
         self.settle(queue, grant)?;
@@ -486,7 +486,7 @@ impl<'a, 'db> Engine<'a, 'db> {
         self.rows
             .put(Tab::DagLog, &disk::log_key(op.target, seq), frame)?;
         record.seq = Some(seq);
-        project_admission(&mut self.rows, id, op, level)
+        project_admission(&mut self.rows, id, op, level, Some(record))
     }
 
     fn wake(&mut self, id: OpId, state: State, queue: &mut BTreeSet<OpId>) -> Result<()> {
@@ -543,8 +543,9 @@ impl<'a, 'db> Engine<'a, 'db> {
                 self.admit(id, op, &mut record, level, &frame)?;
                 self.settings.pool.remove(bytes::payload(&frame)?.len())?;
                 self.rows.remove(Tab::Pending, &id.0)?;
+            } else {
+                self.rows.put(Tab::Ops, &id.0, &record.encode())?;
             }
-            self.rows.put(Tab::Ops, &id.0, &record.encode())?;
             self.wake(id, state, &mut queue)?;
             #[cfg(feature = "testkit")]
             super::crash::barrier(Point::FixpointAfter);
@@ -639,24 +640,14 @@ pub(super) fn project_admission(
     id: OpId,
     op: &Op,
     level: Option<Level>,
+    record: Option<&OpRecord>,
 ) -> Result<()> {
-    let height = dependencies(op).try_fold(0, |height: u64, dep| {
-        let value = rows.required(Tab::Heights, &dep.0)?;
-        let dependency_height = u64::from_be_bytes(bytes::fixed(bytes::payload(value.value())?)?);
-        let next = dependency_height
-            .checked_add(1)
-            .ok_or(StoreError::CounterOverflow)?;
-        Ok::<_, StoreError>(height.max(next))
-    })?;
-    let mut value = [bytes::VERSION; 9];
-    value[1..].copy_from_slice(&height.to_be_bytes());
-    rows.put(Tab::Heights, &id.0, &value)?;
-    rows.put(
-        Tab::HistoryOrder,
-        &disk::history_key(op.target, height, id),
-        &[],
-    )?;
-    rows.put(Tab::Intents, &disk::intent_key(op, id), &[])?;
+    let mut height = 0;
+    for dep in dependencies(op) {
+        let h = super::command_cut::height(rows, *dep)?;
+        height = height.max(h.checked_add(1).ok_or(StoreError::CounterOverflow)?);
+    }
+    rows.project_history(op, id, height, record)?;
 
     #[cfg(feature = "testkit")]
     let index_admission = Point::IndexAdmissionBegin.enter();
@@ -692,6 +683,51 @@ pub(super) fn project_admission(
 pub(super) struct Text {
     pub(super) replica: EgWalkerText,
     totals: Limits,
+}
+
+#[test]
+fn two_judging_caches_share_one_entry() {
+    use super::Allowance;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let pressure = Arc::new(AtomicBool::new(false));
+    let request = pressure.clone();
+    let pool = Allowance::new(Text::empty().charge(), move || {
+        request.store(true, Ordering::Release)
+    });
+    let a = deve_model::NodeId([1; 32]);
+    let b = deve_model::NodeId([2; 32]);
+    let entry = |doc| {
+        ReturnedText::from_working(
+            [(
+                doc,
+                WorkingText {
+                    text: Some(Text::empty()),
+                    last_use: Some(1),
+                    applied: false,
+                },
+            )]
+            .into(),
+            true,
+        )
+    };
+    let mut first = Hot::shared(pool.share());
+    let mut second = Hot::shared(pool.share());
+    first.publish(entry(a));
+    first.publish(entry(b));
+    assert!(first.position(a).is_none() && first.position(b).is_some());
+    assert!(!pressure.load(Ordering::Acquire));
+    second.publish(entry(b));
+    assert!(pressure.load(Ordering::Acquire));
+    assert!(second.position(b).is_none());
+    first.trim(0);
+    second.restore(b, 1, Text::empty());
+    assert!(second.position(b).is_some());
+    drop(second);
+    first.publish(entry(a));
+    assert!(first.position(a).is_some());
 }
 
 #[test]

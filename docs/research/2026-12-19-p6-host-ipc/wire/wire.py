@@ -200,7 +200,7 @@ def node(v):
 # ------------------------------------------------------------------ the document's tables
 BUILTIN = {"bool", "u8", "u16", "u32", "u64", "Text", "Bytes", "Bytes32", "Signature", "Token", "PartData"}
 HEX32 = {"OpId", "NodeId", "DocId", "RepoId", "ActorId", "SignerKey", "Digest"}
-HEX16 = {"BranchId", "IntentId", "RequestId", "Judgment", "FrontierRef"}
+HEX16 = {"BranchId", "IntentId", "RequestId", "Judgment", "FrontierRef", "Nonce"}
 PLAIN_TYPES = {"bool", "u8", "u16", "u32", "u64", "Text", "Bytes", "Bytes32", "Signature", "Token", "PartData"}
 TYPE = re.compile(r"(?:(list|set)<(\w+)>|(\w+))(?:\[(\d+)\.\.(\d*)\])?\Z")
 

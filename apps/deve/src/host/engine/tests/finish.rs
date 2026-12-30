@@ -193,7 +193,7 @@ fn a_failed_view_update_publishes_no_tip() {
         a.disconnect().await;
         // A new hello takes the author the grant names.
         let mut a = db.connect(&worker, 2).await;
-        let before = *worker.tip.borrow();
+        let before = *worker.queue.tip.borrow();
         assert!(matches!(
             a.call(&db.command(2, create())).await,
             Response::Error(Error::StoreIo(_))
@@ -201,7 +201,7 @@ fn a_failed_view_update_publishes_no_tip() {
         (&mut worker.stopped).await.unwrap();
         a.disconnect().await;
         worker.queue.wait_idle().await;
-        assert_eq!(*worker.tip.borrow(), before);
+        assert_eq!(*worker.queue.tip.borrow(), before);
         assert!(worker.shutdown().is_err());
     });
 }
@@ -241,7 +241,7 @@ fn a_failed_answer_publishes_no_tip() {
         committed(&a.write(&Call::EntrySubmit(grant)).await);
         a.disconnect().await;
         let mut a = db.connect(&worker, 2).await;
-        let before = *worker.tip.borrow();
+        let before = *worker.queue.tip.borrow();
         assert!(matches!(
             a.call(&db.command(2, create())).await,
             Response::Error(Error::StoreIo(_))
@@ -249,7 +249,7 @@ fn a_failed_answer_publishes_no_tip() {
         (&mut worker.stopped).await.unwrap();
         a.disconnect().await;
         worker.queue.wait_idle().await;
-        assert_eq!(*worker.tip.borrow(), before);
+        assert_eq!(*worker.queue.tip.borrow(), before);
         assert!(worker.shutdown().is_err());
     });
 }
@@ -352,7 +352,7 @@ fn a_failed_run_of_pushes_tells_every_connection() {
             Some(server::Completion::Halt(Some(ErrorCode::StoreIo)))
         ));
         assert!(idle.try_recv().is_none());
-        worker.queue.send(Job::Closed(1));
+        worker.queue.send(Work::Closed(1));
         subscriber.disconnect().await;
         worker.queue.wait_idle().await;
         assert!(worker.shutdown().is_err());
@@ -425,7 +425,7 @@ fn every_failure_is_broadcast_before_it_is_said_elsewhere() {
                 a
             });
             held.await.unwrap();
-            assert!(worker.hello.borrow().is_ok(), "{site:?}: the watch");
+            assert!(worker.queue.hello.borrow().is_ok(), "{site:?}: the watch");
             assert!(worker.stopped.try_recv().is_err(), "{site:?}: the stop");
             let answered =
                 std::iter::from_fn(|| points.try_recv().ok()).any(|p| p == Point::Answer(1));
@@ -433,7 +433,7 @@ fn every_failure_is_broadcast_before_it_is_said_elsewhere() {
             release.send(()).unwrap();
             (&mut worker.stopped).await.unwrap();
             failing.await.unwrap().disconnect().await;
-            worker.queue.send(Job::Closed(2));
+            worker.queue.send(Work::Closed(2));
             worker.queue.wait_idle().await;
             assert!(worker.shutdown().is_err());
         }

@@ -320,6 +320,91 @@ fn pinned_pages_across_edits() {
 }
 
 #[test]
+fn find_in_the_current_text() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        agent(&f);
+        let mut owner = host.client().await.0;
+        let op = make(&f, &mut owner, 3, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
+        let body = format!("Sum  α\n🙂Sum  α\n{}sum\tβ\nend", "文".repeat(400));
+        let first = splice(&f, &mut owner, 4, node(op), op, (0, 0), String::leak(body)).await;
+        let mut m = Mcp::open(&f);
+        let hit = m.call(
+            "find",
+            json!({"path":"/a","text":"Sum  α","line":3,"limit":1}),
+        );
+        assert_eq!(hit["stage"], "exact");
+        assert_eq!(
+            hit["places"],
+            json!([{
+                "row":2,"column":2,"end_row":2,"end_column":8,"text":"🙂Sum  α"
+            }])
+        );
+        let id = &hit["id"];
+        let folded = m.call("find", json!({"id":id,"text":"SUM β END"}));
+        assert_eq!(folded["stage"], "folded");
+        let place = &folded["places"][0];
+        assert_eq!(place["row"], 3);
+        assert_eq!(place["column"], 401);
+        assert_eq!(place["end_row"], 4);
+        assert_eq!(place["end_column"], 4);
+        let preview = place["text"].as_str().unwrap();
+        assert!(preview.ends_with("sum\tβ") && preview.chars().count() <= 200);
+        splice(&f, &mut owner, 5, node(op), first, (0, 0), "north\n").await;
+        let near = m.call("find", json!({"id":id,"text":"nortx"}));
+        assert_eq!(near["stage"], "near");
+        assert_eq!(near["places"][0]["text"], "north");
+        assert_ne!(near["version"], hit["version"]);
+        assert_eq!(near["version"], m.call("read", json!({"id":id}))["version"]);
+        let miss = m.call("find", json!({"id":id,"text":"XYZ"}));
+        assert_eq!(miss["stage"], "none");
+        assert_eq!(miss["places"], json!([]));
+        assert_eq!(
+            m.call("find", json!({"id":id,"text":""}))["code"],
+            "InvalidParams"
+        );
+    });
+}
+
+#[test]
+fn edit_selects_one_start_on_a_line() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        agent(&f);
+        grant(&f, &host, 6, 0).await;
+        let mut m = Mcp::open(&f);
+        let root = m.call("list", json!({}));
+        let doc = m.call("create", create(&root["version"], "/a"));
+        let written = m.call(
+            "write",
+            json!({"id":doc["id"],"version":doc["version"],"text":"aaa\r\n文aa\nend\naa\nend"}),
+        );
+        let replace =
+            |edits: Value| json!({"path":"/a","version":written["version"],"edits":edits});
+        for line in [1, 3, 9] {
+            let bad = replace(json!([{"old":"aa","new":"?","line":line}]));
+            assert_eq!(m.call("edit", bad)["code"], "OldTextNotUnique");
+        }
+        let changes = replace(json!([
+            {"old":"aa\nend","new":"last","line":4},
+            {"old":"aa","new":"first","line":2}
+        ]));
+        let receipt = m.call("edit", changes.clone());
+        assert!(receipt["intent"].is_string(), "{receipt}");
+        assert_eq!(m.call("edit", changes), receipt);
+        drop(m);
+        assert_eq!(
+            Mcp::open(&f).call("read", json!({"path":"/a"}))["text"],
+            "aaa\r\n文first\nend\nlast"
+        );
+    });
+}
+
+#[test]
 fn host_key_cannot_be_an_agent() {
     deve();
     run(async {
@@ -446,7 +531,7 @@ fn mcp_all_writes_replay_at_the_original_cut() {
             assert_eq!(
                 names,
                 [
-                    "create", "delete", "edit", "list", "move", "read", "undo", "write"
+                    "create", "delete", "edit", "find", "list", "move", "read", "undo", "write"
                 ]
             );
             let root = m.call("list", json!({}));
@@ -454,6 +539,9 @@ fn mcp_all_writes_replay_at_the_original_cut() {
             let doc = replay(&mut m, "create", new.clone());
             let write = json!({"id":doc["id"],"version":doc["version"],"text":"\u{feff}a文\r\n🙂"});
             let written = replay(&mut m, "write", write);
+            let found = m.call("find", json!({"id":doc["id"],"text":"🙂"}));
+            assert_eq!(found["version"], written["version"]);
+            assert_eq!(found["places"][0]["row"], 2);
             let edit = json!({"path":"/note","version":written["version"],"edits":[{"old":"🙂","new":"!"},{"old":"a文","new":"xyz"}]});
             let edited = replay(&mut m, "edit", edit.clone());
             assert_eq!(

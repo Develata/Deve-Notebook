@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     parts,
-    server::{Reservation, admission::Charge},
+    server::{Admission, admission::Charge},
 };
 
 /// Charged page, movable into a writer job. Keep until its last slice ends.
@@ -34,10 +34,10 @@ pub struct Assembly {
 }
 impl Assembly {
     /// Acquire the charge before allocating the page.
-    pub fn new<S>(lane: &Lane<S>, permit: &Reservation, now: u64) -> Result<Self> {
+    pub fn new<S>(lane: &Lane<S>, admission: &Admission, now: u64) -> Result<Self> {
         let u = &lane.unit;
         require(matches!(lane.step, Step::Parts) && u.part == 0)?;
-        let charge = permit.charge(u.size as u64).ok_or(Abort::Limit)?;
+        let charge = admission.charge(u.size as u64).ok_or(Abort::Limit)?;
         Ok(Self {
             frames: Frames {
                 _charge: charge,

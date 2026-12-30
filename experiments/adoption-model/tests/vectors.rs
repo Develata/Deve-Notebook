@@ -83,7 +83,6 @@ fn vectors() -> String {
     let g1 = bytes("60ae65669adf69cac73e2b59e3bc9230c5c2da64f6dc51b95e96ca231478f67e");
     let g2 = bytes("35d3e317a070a5691d62767f76ffab0808783295ca2bc9bfa67eb3c4c2c8ce04");
     let c0 = bytes("978ba57a1dd07380ceed222116e47541eb75b83bb1c74173c6cb9bab06cc429d");
-    let t0 = bytes("0aac3d8f8b127b8b6f0cbb7f352c5aaa0e6d104a77efdf3ea7278f5b7a3eb9b4");
     let k1 = bytes("9fca2c8ec1eb3de9f3dd94e822f53458bb87a35bc5cbbd843722c43eddbe12ef");
     let main = [0; 16];
     let b = [b'B'; 16];
@@ -129,7 +128,7 @@ fn vectors() -> String {
     r.push(0x13);
     r.extend(b);
     set(&mut r, [op_id(&d)]);
-    set(&mut r, [c0, t0]);
+    assert_eq!(r.len(), 193 + 3 * 32); // parent, auth dependency, frontier
 
     let mut out = format!("G {}\nI {}\n", hex(&op_id(&g)), hex(&op_id(&i)));
     for (name, body) in [("D", d), ("R", r)] {

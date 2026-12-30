@@ -51,10 +51,14 @@ pub(super) struct Record {
 #[derive(Default)]
 pub(super) struct Rights {
     pub records: BTreeMap<OpId, Record>,
-    pub rejected: BTreeSet<OpId>,
+    // Retain just the run for a rejected ID. It cannot establish trust.
+    rejected: BTreeMap<OpId, bool>,
     revoked: BTreeSet<OpId>,
     pub pending: Pending,
     pub unavailable: bool,
+    // The refused input may include a revocation. Keep exchanging signed
+    // roots with known keys, defer only the final decision until room returns.
+    pub blocked_at: Option<u64>,
 }
 pub(super) type Shown = Vec<(OpId, Kind)>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,15 +68,38 @@ pub(super) enum Trust {
     Stranger,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::host::sync) static CHECKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(in crate::host::sync) fn live(term: Option<u64>, now: Option<u64>) -> bool {
+    term.is_some_and(|end| end == 0 || now.is_some_and(|t| t < end))
+}
+
 impl Rights {
+    pub fn is_revocation(&self, id: OpId) -> Option<bool> {
+        self.records
+            .get(&id)
+            .map(|r| matches!(r.kind, Kind::Revoke(_)))
+            .or_else(|| self.rejected.get(&id).copied())
+    }
+    pub fn has_offer(&self, slots: &[Slot]) -> bool {
+        #[cfg(test)]
+        CHECKED.set(CHECKED.get() + slots.len());
+        slots.iter().all(|s| self.records.contains_key(&s.id))
+    }
+    fn fits_next(&self, edges: usize) -> bool {
+        edges <= MAX_EDGES && self.records.len() + self.rejected.len() < MAX_ROOTS
+    }
     pub fn read(reader: &Reader, root: SignerKey) -> Result<Self, StoreError> {
         reader.at_cut(|cut| {
             let mut rights = Self::default();
             let mut edges = 0;
             let mut collect = |id: OpId| {
-                let state = cut
-                    .record_state(id)?
-                    .ok_or(StoreError::StoreCorrupt("missing authority record"))?;
+                let Some((state, received)) = cut.authority_record(id)? else {
+                    return Ok(true);
+                };
                 let (len, decoded) = cut
                     .original(id, |b| {
                         (b.len(), deve_ledger::decode_frame(b).ok().map(|(d, _)| d))
@@ -93,12 +120,12 @@ impl Rights {
                     rights.pending.bytes += len as u64;
                 }
                 edges += d.op.parents.len() + d.op.auth_deps.len();
-                if edges > MAX_EDGES || rights.records.len() + rights.rejected.len() >= MAX_ROOTS {
+                if !rights.fits_next(edges) {
                     rights.unavailable = true;
                     return Ok(false);
                 }
                 if matches!(state, State::Rejected(_)) {
-                    rights.rejected.insert(id);
+                    rights.rejected.insert(id, matches!(kind, Kind::Revoke(_)));
                     return Ok(true);
                 }
                 if let Kind::Revoke(id) = kind {
@@ -110,7 +137,7 @@ impl Rights {
                         slot: Slot {
                             id,
                             length: len as u32,
-                            received: cut.original_received(id)?,
+                            received,
                         },
                         kind,
                         admitted: state == State::Admitted,
@@ -143,10 +170,21 @@ impl Rights {
             Ok(rights)
         })
     }
+    // Zero means no end. A missing clock admits only that case.
+    fn term(&self, id: OpId, kind: Kind, peer: SignerKey) -> Option<u64> {
+        match kind {
+            Kind::Grant {
+                key,
+                main: true,
+                end,
+            } if key == peer && !self.revoked.contains(&id) && !self.rejected.contains_key(&id) => {
+                Some(end)
+            }
+            _ => None,
+        }
+    }
     fn live(&self, id: OpId, kind: Kind, peer: SignerKey, now: Option<u64>) -> bool {
-        matches!(kind,Kind::Grant{key,main:true,end} if key==peer && (end==0 || now.is_some_and(|t|t<end)))
-            && !self.revoked.contains(&id)
-            && !self.rejected.contains(&id)
+        live(self.term(id, kind, peer), now)
     }
     pub fn live_ids(&self, key: SignerKey, now: Option<u64>) -> impl Iterator<Item = OpId> + '_ {
         self.records
@@ -183,21 +221,37 @@ impl Rights {
             .collect()
     }
     pub fn trust(&self, peer: SignerKey, shown: &[(OpId, Kind)], now: Option<u64>) -> Trust {
-        if self
+        self.disclosure(peer, shown)(now)
+    }
+    // Between publications only the clock can change trust. Keep the
+    // latest term, not a verdict, so expiry and a missing clock both work.
+    pub fn disclosure(
+        &self,
+        peer: SignerKey,
+        shown: &[(OpId, Kind)],
+    ) -> impl Fn(Option<u64>) -> Trust + use<> {
+        let term = self
             .records
             .values()
-            .any(|r| self.live(r.slot.id, r.kind, peer, now))
-            || shown.iter().any(|&(id, k)| self.live(id, k, peer, now))
-        {
-            Trust::All
-        } else if self
+            .map(|r| (r.slot.id, r.kind))
+            .chain(shown.iter().copied())
+            .filter_map(|(id, k)| self.term(id, k, peer))
+            .max_by_key(|&end| (end == 0, end));
+        let named = self
             .records
             .values()
-            .any(|r| r.admitted && r.kind.names(peer))
-        {
-            Trust::Former
-        } else {
-            Trust::Stranger
+            .any(|r| r.admitted && r.kind.names(peer));
+        let unavailable = self.unavailable;
+        move |now| {
+            if unavailable {
+                Trust::Stranger
+            } else if live(term, now) {
+                Trust::All
+            } else if named {
+                Trust::Former
+            } else {
+                Trust::Stranger
+            }
         }
     }
     pub fn offer(&self, peer: SignerKey, trust: Trust) -> Vec<Slot> {
@@ -224,21 +278,32 @@ impl Rights {
         out
     }
     pub fn verdict(&self, me: SignerKey, peer: SignerKey, now: Option<u64>) -> Verdict {
-        if self.unavailable || self.pending.bytes >= RESERVE {
+        if self.unavailable || self.blocked_at.is_some() || self.pending.bytes >= RESERVE {
             return Verdict::Full;
         }
-        let has = |key, local| {
-            self.records
-                .values()
-                .any(|r| (local || r.admitted) && self.live(r.slot.id, r.kind, key, now))
-        };
-        if !has(me, true) {
+        if !live(self.latest(me, true), now) {
             Verdict::NoLocalGrant
-        } else if !has(peer, false) {
+        } else if !live(self.latest(peer, false), now) {
             Verdict::NoPeerGrant
         } else {
             Verdict::Yes
         }
+    }
+    /// The last end of a grant to `key`. Our own need not be admitted yet.
+    fn latest(&self, key: SignerKey, local: bool) -> Option<u64> {
+        self.records
+            .values()
+            .filter(|r| local || r.admitted)
+            .filter_map(|r| self.term(r.slot.id, r.kind, key))
+            .max_by_key(|&end| (end == 0, end))
+    }
+    /// Without another change of the rights, the verdict stays Yes until then.
+    pub fn until(&self, me: SignerKey, peer: SignerKey, now: Option<u64>) -> Option<u64> {
+        if self.verdict(me, peer, now) != Verdict::Yes {
+            return None;
+        }
+        let ends = [self.latest(me, true)?, self.latest(peer, false)?];
+        Some(ends.into_iter().filter(|&end| end != 0).min().unwrap_or(0))
     }
 }
 
@@ -262,6 +327,25 @@ mod tests {
         }
     }
     #[test]
+    fn projection_includes_the_last_slot() {
+        let mut rights = Rights::default();
+        for i in 0..MAX_ROOTS {
+            assert!(rights.fits_next(MAX_EDGES));
+            assert!(!rights.fits_next(MAX_EDGES + 1));
+            let mut id = OpId([0; 32]);
+            id.0[..4].copy_from_slice(&(i as u32).to_be_bytes());
+            if i % 2 == 0 {
+                rights.rejected.insert(id, false);
+            } else {
+                let mut record = grant(0, SignerKey([1; 32]), 0, true);
+                record.slot.id = id;
+                rights.records.insert(id, record);
+            }
+        }
+        assert!(!rights.fits_next(0));
+        assert_eq!(rights.records.len() + rights.rejected.len(), MAX_ROOTS);
+    }
+    #[test]
     fn membership_table() {
         let mut r = Rights::default();
         let me = SignerKey([1; 32]);
@@ -271,7 +355,7 @@ mod tests {
         assert_eq!(r.trust(peer, &[], Some(1)), Trust::Stranger);
         let g = grant(2, peer, 5, false);
         assert_eq!(r.trust(peer, &[(id, g.kind)], Some(1)), Trust::All);
-        r.rejected.insert(id);
+        r.rejected.insert(id, false);
         assert_eq!(r.trust(peer, &[(id, g.kind)], Some(1)), Trust::Stranger);
         r.rejected.clear();
         r.records.insert(id, g);

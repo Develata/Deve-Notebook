@@ -16,6 +16,7 @@ mod frontier;
 mod id;
 pub mod json;
 mod op;
+pub mod places;
 pub mod request;
 pub mod session;
 #[cfg(feature = "testkit")]

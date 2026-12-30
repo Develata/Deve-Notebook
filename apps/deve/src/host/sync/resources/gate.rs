@@ -10,7 +10,7 @@ use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 
 pub(in crate::host) struct Authority {
     pub(super) root: SignerKey,
@@ -20,10 +20,11 @@ pub(in crate::host) struct Authority {
     state: Mutex<Published>,
     dirty: AtomicBool,
     changes: watch::Sender<()>,
+    /// The same, for peers that have no session.
+    moved: Arc<Notify>,
 }
 struct Published {
     rights: Rights,
-    blocked_at: Option<u64>,
     tried: std::collections::BTreeSet<deve_model::OpId>,
     awaiting_grant: bool,
     sessions: Vec<(SignerKey, Weak<Attempt>)>,
@@ -33,8 +34,15 @@ pub(in crate::host) struct Lease {
     peer: SignerKey,
 }
 impl Authority {
-    pub(super) fn new(reader: Reader, root: SignerKey, me: SignerKey, clock: HostClock) -> Self {
+    pub(super) fn new(
+        reader: Reader,
+        root: SignerKey,
+        me: SignerKey,
+        clock: HostClock,
+        moved: Arc<Notify>,
+    ) -> Self {
         Self {
+            moved,
             root,
             me,
             reader,
@@ -43,11 +51,23 @@ impl Authority {
             changes: watch::channel(()).0,
             state: Mutex::new(Published {
                 rights: Rights::default(),
-                blocked_at: None,
                 tried: Default::default(),
                 awaiting_grant: false,
                 sessions: Vec::new(),
             }),
+        }
+    }
+    /// The engine thread also takes this lock, for a moment. Only a lock that this thread itself
+    /// holds is never given up while it waits here.
+    #[cfg(test)]
+    pub(in crate::host::sync) fn check_callback(&self) {
+        let begun = std::time::Instant::now();
+        while self.state.try_lock().is_err() {
+            assert!(
+                begun.elapsed() < std::time::Duration::from_secs(10),
+                "transport called under the rights lock"
+            );
+            std::thread::yield_now();
         }
     }
     pub(in crate::host) fn changed(&self) {
@@ -61,11 +81,7 @@ impl Authority {
         let mut state = self.state.lock().unwrap();
         let error = match result {
             Ok(mut r) => {
-                if state.blocked_at.is_some_and(|n| r.pending.bytes >= n) {
-                    r.unavailable = true
-                } else {
-                    state.blocked_at = None
-                }
+                r.blocked_at = state.rights.blocked_at.filter(|&n| r.pending.bytes >= n);
                 state.rights = r;
                 None
             }
@@ -92,6 +108,11 @@ impl Authority {
             !a.cancelled()
         });
         self.changes.send_replace(());
+        self.moved.notify_one();
+    }
+    /// When the right of this peer ends (0: never), if it has one now.
+    pub(in crate::host) fn until(&self, peer: SignerKey) -> Option<u64> {
+        self.inspect(|r, now| r.until(self.me, peer, now))
     }
     // Keep attempt history only. A dial still needs a fresh ledger verdict.
     pub(in crate::host) fn begin_dial(&self) -> bool {
@@ -111,20 +132,22 @@ impl Authority {
         state.tried.extend(grants);
         true
     }
+    pub(super) fn changes(&self) -> watch::Receiver<()> {
+        self.changes.subscribe()
+    }
     pub(super) fn inspect<T>(&self, f: impl FnOnce(&Rights, Option<u64>) -> T) -> T {
         let state = self.state.lock().unwrap();
         f(&state.rights, (self.clock)())
     }
     // Reserve the worst case before the transaction. Only the single
     // writer calls this. Duplicate IDs have already been removed.
-    pub(super) fn room(&self, bytes: u64) -> bool {
+    pub(in crate::host::sync) fn room(&self, bytes: u64) -> bool {
         let mut s = self.state.lock().unwrap();
         let used = s.rights.pending.bytes;
         if used.saturating_add(bytes) <= RESERVE {
             return true;
         }
-        s.blocked_at = Some(used);
-        s.rights.unavailable = true;
+        s.rights.blocked_at = Some(used);
         self.retire(&mut s);
         false
     }
@@ -150,9 +173,9 @@ impl Authority {
 }
 
 impl Attempt {
-    pub(in crate::host) fn allowed<T>(&self, action: impl FnOnce() -> T) -> Result<T, Abort> {
+    pub(in crate::host) fn allowed(&self) -> Result<(), Abort> {
         let Some(lease) = self.lease.get() else {
-            return Ok(action());
+            return Ok(());
         };
         let auth = &lease.authority;
         let mut state = auth.state.lock().unwrap();
@@ -164,7 +187,7 @@ impl Attempt {
             self.cancel();
             Err(Abort::Authority)
         } else {
-            Ok(action())
+            Ok(())
         }
     }
     // Split an Open page at a root original. The reserve can never
@@ -191,7 +214,7 @@ impl Attempt {
                 .map_err(|_| Abort::Copy)?;
             deve_ledger::verify_op(&wire[4..wire.len() - 64], &auth.root, sig)
                 .map_err(|_| Abort::Copy)?;
-            if !auth.inspect(|r, _| r.records.contains_key(&d.id) || r.rejected.contains(&d.id))
+            if !auth.inspect(|r, _| r.is_revocation(d.id).is_some())
                 && !auth.room(wire.len() as u64)
             {
                 return Err(Abort::Limit);
@@ -210,6 +233,6 @@ impl Attempt {
         Ok((caps, root.unwrap_or(input.len())))
     }
     pub(in crate::host) fn changes(&self) -> Option<watch::Receiver<()>> {
-        self.lease.get().map(|l| l.authority.changes.subscribe())
+        self.lease.get().map(|l| l.authority.changes())
     }
 }

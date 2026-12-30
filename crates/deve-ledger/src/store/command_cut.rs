@@ -583,6 +583,9 @@ pub(super) fn checked_covers<T: ReadableTable<Key, Value>>(
 }
 
 pub(super) fn height<T: ReadableTable<Key, Value>>(rows: &Rows<T>, id: OpId) -> Result<u64> {
+    if let Some(&(_, height)) = rows.staged(&id) {
+        return Ok(height);
+    }
     let row = rows.required(Tab::Heights, &id.0)?;
     Ok(u64::from_be_bytes(bytes::fixed(bytes::payload(
         row.value(),

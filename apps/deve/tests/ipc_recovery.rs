@@ -388,7 +388,8 @@ fn ipc_envelope_recovery() {
             raw.send(text).await;
             raw.error(id, invalid(reason)).await;
         }
-        raw.call("x", &common::host::hello()).await;
+        raw.call("x", &common::host::hello(f.repo, f.instance()))
+            .await;
         raw.error(Some("x"), invalid(HelloRepeated)).await;
         raw.send(r#"{"jsonrpc":"2.0","id":"x","method":"unknown","params":{}}"#)
             .await;

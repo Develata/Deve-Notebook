@@ -1,5 +1,5 @@
 //! One marker in the local rotation. Nothing here waits for a peer.
-use super::{Arc, AtomicBool, Engine, Job, Ordering, Queue, StoreError, VecDeque, oneshot};
+use super::{Arc, AtomicBool, Engine, Ordering, Queue, StoreError, VecDeque, Work, oneshot};
 
 #[derive(Default)]
 pub(in crate::host) struct Attempt {
@@ -17,11 +17,12 @@ impl Attempt {
 }
 
 type Answer = Box<dyn FnOnce() + Send>;
-type Work = Box<dyn FnOnce(&mut Engine) -> Result<Answer, StoreError> + Send>;
+type Action = Box<dyn FnOnce(&mut Engine) -> Result<Answer, StoreError> + Send>;
 pub(in crate::host) struct Visit {
+    _lease: super::Lease,
     pub peer: Arc<Attempt>,
     reverse: bool,
-    pub work: Work,
+    pub work: Action,
 }
 
 impl Queue {
@@ -32,7 +33,8 @@ impl Queue {
         work: impl FnOnce(&mut Engine) -> Result<T, StoreError> + Send + 'static,
     ) -> oneshot::Receiver<T> {
         let (tx, rx) = oneshot::channel();
-        self.send(Job::Sync(Visit {
+        self.send(Work::Sync(Visit {
+            _lease: self.lease.clone(),
             peer: peer.clone(),
             reverse,
             work: Box::new(move |engine| {
@@ -98,6 +100,7 @@ fn one_marker_for_ready_peers() {
         let mut turns = Turns::default();
         let peers: Vec<_> = (0..count).map(|_| Arc::new(Attempt::default())).collect();
         let enqueue = |peer: &Arc<Attempt>, reverse| Visit {
+            _lease: super::Lease::isolated(),
             peer: peer.clone(),
             reverse,
             work: Box::new(|_| unreachable!()),

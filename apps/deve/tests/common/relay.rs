@@ -103,10 +103,17 @@ impl Seen {
     }
 }
 
+/// The host in `run`. Its socket is named after its own device directory, which need not be
+/// the one that the clients know.
+fn served_in(run: &Path) -> Option<UnixStream> {
+    let mut names = std::fs::read_dir(run).unwrap();
+    names.find_map(|name| UnixStream::connect(name.unwrap().path()).ok())
+}
+
 /// Stand at the socket of `f`, whose host serves in `run`, until the process ends.
 pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync + 'static) -> Seen {
     let listener = UnixListener::bind(f.socket()).unwrap();
-    let host = run.join(f.socket().file_name().unwrap());
+    let run = run.to_owned();
     let (seen, fate) = (Seen::default(), Arc::new(fate));
     let messages = seen.clone();
     thread::spawn(move || {
@@ -114,7 +121,7 @@ pub fn relay(f: &Fixture, run: &Path, fate: impl Fn(&str) -> Fate + Send + Sync 
             // The host may be the next one, which is not there yet.
             let mut there = None;
             until(Instant::now() + WAIT, || {
-                there = UnixStream::connect(&host).ok();
+                there = served_in(&run);
                 there.is_some()
             });
             let (client, host) = (client.unwrap(), there.unwrap());

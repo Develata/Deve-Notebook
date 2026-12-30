@@ -118,6 +118,63 @@ fn probe(read: usize, case: &str, steps: &[Step]) {
     assert_eq!(end, 0);
 }
 
+/// A quiet peer costs no more than a new one, whatever it has said before.
+fn resting() {
+    use deve_model::wire::{Bytes, sync::*};
+    use deve_protocol::sync::Socket;
+    let long = Push::Data {
+        binding: [1; 32],
+        lane: EndPoint::Dialler,
+        m: 1,
+        reply: None,
+        body: Body::Part {
+            page: 0,
+            index: 0,
+            bytes: Bytes(vec![7; PART]),
+        },
+    };
+    // What the pipe itself holds stays small beside a message.
+    let (a, b) = tokio::io::duplex(1024);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let uri = "ws://localhost/sync";
+    let (a, b) = runtime.block_on(futures_util::future::join(
+        Socket::upgrade(a, false, uri),
+        Socket::upgrade(b, true, uri),
+    ));
+    let (mut a, mut b) = (a.unwrap(), b.unwrap());
+    let new = LIVE.load(Relaxed);
+    runtime.block_on(async {
+        for _ in 0..3 {
+            a.start(&long).unwrap();
+            let (sent, got) = futures_util::future::join(
+                std::future::poll_fn(|cx| a.poll_flush(cx)),
+                std::future::poll_fn(|cx| b.poll_read(cx)),
+            )
+            .await;
+            sent.unwrap();
+            assert_eq!(got.unwrap(), long);
+        }
+        // Only a read that finds nothing shows that the codec holds nothing.
+        for s in [&mut a, &mut b] {
+            std::future::poll_fn(|cx| {
+                assert!(s.poll_read(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await
+        }
+    });
+    let grown = LIVE.load(Relaxed) - new;
+    let (a, b) = runtime.block_on(futures_util::future::join(a.rest(), b.rest()));
+    let left = LIVE.load(Relaxed) - new;
+    eprintln!("resting: grown={grown} left={left}");
+    assert!(grown > 2 * PART, "{grown}");
+    assert!(left <= 4096, "{left}");
+    drop((a, b));
+}
+
 /// Gives the codec `step` bytes a poll, so that it waits mid-message.
 struct Trickle<'a> {
     data: &'a [u8],
@@ -204,6 +261,7 @@ fn waiting(read: usize, case: &str, steps: &[Step], step: usize) {
 
 #[test]
 fn inbound_storage() {
+    resting();
     for read in [16384, 4096] {
         for step in [1448, 16384] {
             let big = whole(MAX);

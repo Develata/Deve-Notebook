@@ -66,7 +66,8 @@ pub(super) async fn hello(target: &Target) -> Result<Connected> {
     let io = UnixStream::connect(&target.socket).await?;
     let peer = io.peer_cred()?.pid();
     let instance = Bytes(target.instance.clone());
-    let mut client = Client::connect(io, &HostLimits::default(), target.repo, instance).await?;
+    let mut client =
+        Client::connect(io, &HostLimits::default(), target.repo, instance.clone()).await?;
     let call = Call::Hello(Hello {
         version: 1,
         client: ClientInfo {
@@ -74,6 +75,9 @@ pub(super) async fn hello(target: &Target) -> Result<Connected> {
             version: env!("CARGO_PKG_VERSION").into(),
         },
         required_capabilities: Default::default(),
+        repo: target.repo,
+        instance,
+        descriptor: None,
     });
     let (author, host_key, limits) = match client.call(&call).await? {
         Response::Result(Reply::Hello(h)) => (h.author, h.host_key, h.limits),

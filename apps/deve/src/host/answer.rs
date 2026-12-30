@@ -4,7 +4,7 @@
 //! store failed is the writer's to answer.
 use super::{
     Point,
-    engine::{Job, Opening, Queue},
+    engine::{Opening, Queue, Work},
     read,
     stream::Binding,
     write,
@@ -30,7 +30,7 @@ pub(super) struct Connection {
     pub opening: Option<Sender>,
 }
 impl Connection {
-    fn submit(&self, job: Job) {
+    fn submit(&self, job: Work) {
         if self.queue.draining.get() {
             self.queue.hooks.reached(Point::Dropped);
         } else {
@@ -55,18 +55,18 @@ impl Host for Connection {
                 // The driver that called is the receiver.
                 let sent = tx.send(Completion::Opened(ticket, session.author()));
                 debug_assert!(sent.is_ok(), "{sent:?}");
-                self.submit(Job::Open(self.conn, session));
+                self.submit(Work::Open(self.conn, session));
             }
             // Through the writer, which may not have registered this
             // connection yet: it says the cause first and the answer after.
             Err(cause) => {
                 let error = Error::StoreStopped(StopCause { cause });
-                self.submit(Job::Refuse(self.conn, ticket, error));
+                self.submit(Work::Refuse(self.conn, ticket, error));
             }
         }
     }
     fn bind(&mut self, ticket: Ticket, key: SignerKey) {
-        self.submit(Job::Bind(self.conn, ticket, key));
+        self.submit(Work::Bind(self.conn, ticket, key));
         if !self.queue.draining.get() {
             self.queue.hooks.reached(Point::BindQueued);
         }
@@ -86,58 +86,62 @@ impl Host for Connection {
             | Call::FrontierAbort(_) => unreachable!("uploads belong to the session assembler"),
             Call::Command(c) => write::command(self.conn, ticket, self.queue.repo, c),
             Call::EntrySubmit(e) => write::entry(self.conn, ticket, self.queue.repo, e),
-            Call::RequestStatus(s) => Job::RequestStatus(self.conn, ticket, s),
-            Call::RequestDetail(d) => Job::RequestDetail(self.conn, ticket, d),
-            Call::RequestMissing(m) => Job::Missing(self.conn, ticket, m),
-            Call::RepoStatus(_) => Job::Status(self.conn, ticket),
+            Call::RequestStatus(s) => Work::RequestStatus(self.conn, ticket, s),
+            Call::RequestDetail(d) => Work::RequestDetail(self.conn, ticket, d),
+            Call::RequestMissing(m) => Work::Missing(self.conn, ticket, m),
+            Call::RepoStatus(_) => Work::Status(self.conn, ticket),
             Call::FolderAttach(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Attach(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Attach(item))
             }
-            Call::FolderDetach(_) => Job::Folder(self.conn, ticket, super::folder::Request::Detach),
-            Call::FolderStatus(_) => Job::Folder(self.conn, ticket, super::folder::Request::Status),
+            Call::FolderDetach(_) => {
+                Work::Folder(self.conn, ticket, super::folder::Request::Detach)
+            }
+            Call::FolderStatus(_) => {
+                Work::Folder(self.conn, ticket, super::folder::Request::Status)
+            }
             Call::FolderScan(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Scan(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Scan(item))
             }
             Call::FolderResume(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Resume(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Resume(item))
             }
             Call::FolderRestore(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Restore(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Restore(item))
             }
             Call::FolderMove(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Move(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Move(item))
             }
             Call::FolderKept(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Kept(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Kept(item))
             }
             Call::FolderExport(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Export(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Export(item))
             }
             Call::FolderDiscard(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Discard(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Discard(item))
             }
             Call::FolderCandidates(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Candidates(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Candidates(item))
             }
-            Call::FolderCandidateShow(item) => Job::Folder(
+            Call::FolderCandidateShow(item) => Work::Folder(
                 self.conn,
                 ticket,
                 super::folder::Request::CandidateShow(item),
             ),
             Call::FolderMarks(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Marks(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Marks(item))
             }
             Call::FolderMarkShow(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::MarkShow(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::MarkShow(item))
             }
             Call::FolderMarkClear(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::MarkClear(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::MarkClear(item))
             }
             Call::FolderProblems(item) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Problems(item))
+                Work::Folder(self.conn, ticket, super::folder::Request::Problems(item))
             }
             Call::FolderForget(req) => {
-                Job::Folder(self.conn, ticket, super::folder::Request::Forget(req))
+                Work::Folder(self.conn, ticket, super::folder::Request::Forget(req))
             }
             call @ (Call::IdentityGrants(_)
             | Call::FrontierHeads(_)
@@ -151,16 +155,16 @@ impl Host for Connection {
             | Call::BranchAliasList(_)
             | Call::BranchAliasResolve(_)) => {
                 let call = read::Call::owned(call).expect("a read method");
-                Job::Read(self.conn, ticket, call)
+                Work::Read(self.conn, ticket, call)
             }
-            Call::StreamResume(s) => Job::Resume(self.conn, ticket, s),
+            Call::StreamResume(s) => Work::Resume(self.conn, ticket, s),
             Call::StreamOpen(_) | Call::StreamAck(_) | Call::StreamClose(_) => {
                 unreachable!("the session keeps the streams")
             }
         });
     }
     fn pull(&mut self, pull: Pull) {
-        self.submit(Job::Pull(self.conn, pull));
+        self.submit(Work::Pull(self.conn, pull));
     }
     fn applied(&mut self, cursor: &Token, branch: BranchId, scope: StreamScope) -> Option<u64> {
         self.binding.applied(cursor, branch, scope)
@@ -168,11 +172,11 @@ impl Host for Connection {
     fn finish(&mut self, ticket: Ticket, payload: Payload) {
         self.submit(match payload.identity() {
             Identity::Write { .. } => write::finish(self.conn, ticket, self.queue.repo, payload),
-            Identity::Frontier(_) => Job::FrontierFinish(self.conn, ticket, payload),
+            Identity::Frontier(_) => Work::FrontierFinish(self.conn, ticket, payload),
         });
     }
     fn reply_free(&mut self) {
-        self.queue.send(Job::ReplyFree(self.conn));
+        self.queue.send(Work::ReplyFree(self.conn));
     }
     fn draining(&self) -> bool {
         self.queue.draining.get()
@@ -183,7 +187,7 @@ impl Host for Connection {
     fn closed(&mut self) {
         if !self.closed {
             self.closed = true;
-            self.queue.send(Job::Closed(self.conn));
+            self.queue.send(Work::Closed(self.conn));
             self.queue.hooks.reached(Point::Disconnected);
         }
     }

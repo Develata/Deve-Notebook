@@ -33,18 +33,24 @@ pub struct Watch(Arc<Watched>);
 #[derive(Default)]
 struct Watched {
     log: Mutex<Vec<Point>>,
+    changed: tokio::sync::Notify,
     hold: Mutex<Option<(Discriminant<Point>, mpsc::Receiver<()>)>>,
 }
 
 impl Hooks for Watch {
+    fn folder_start(&self) {
+        self.reached(Point::FolderStart)
+    }
+
     fn reached(&self, point: Point) {
-        self.0.log.lock().unwrap().push(point);
         let held = self
             .0
             .hold
             .lock()
             .unwrap()
             .take_if(|(kind, _)| *kind == discriminant(&point));
+        self.0.log.lock().unwrap().push(point);
+        self.0.changed.notify_waiters();
         if let Some((_, release)) = held {
             // A test that fails lets go by dropping the sender.
             let _ = release.recv_timeout(WAIT);
@@ -86,11 +92,17 @@ impl Watch {
     }
 
     pub async fn until(&self, point: Point, count: usize) {
-        let deadline = Instant::now() + WAIT;
-        while self.count(point) < count {
-            assert!(Instant::now() < deadline, "{point:?} {count} times in time");
-            sleep(std::time::Duration::from_millis(5)).await;
-        }
+        timeout(WAIT, async {
+            loop {
+                let next = self.0.changed.notified();
+                if self.count(point) >= count {
+                    break;
+                }
+                next.await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{point:?} {count} times in time"));
     }
 
     /// Wait until `point` has stopped being reached, and count it.

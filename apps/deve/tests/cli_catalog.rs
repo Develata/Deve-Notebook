@@ -1,5 +1,5 @@
 //! P7 part 8 and M6: compare both command tables with the product's help.
-//! Every command except the three explicit exclusions must support `--json`.
+//! Every command except the explicit exclusions must support `--json`.
 #![cfg(all(unix, feature = "owner"))]
 
 #[allow(dead_code)]
@@ -22,8 +22,8 @@ const P7: &str = include_str!("../../../docs/work/2-p7.md");
 const FOLDER: &str = include_str!("../../../docs/work/3-host.md");
 const S2: &str = include_str!("../../../docs/work/2-s2.md");
 
-/// The commands without `--json` (P7, "The commands"; D105, D135).
-const WITHOUT: [&str; 3] = ["check", "host", "recover"];
+/// The commands without `--json` (P7, D105, D135 and the offline copies).
+const WITHOUT: [&str; 5] = ["backup", "check", "export", "host", "recover"];
 
 /// The least that each command takes: `ID` and `SHORT` stand for 64 and 32 digits, `ENTRY`
 /// for the name of a journal entry, and `FILE` for a file that is there.
@@ -199,9 +199,12 @@ fn cli_json_catalog() {
         assert_eq!(exit, 0);
         assert_eq!(result[0]["result"]["key"].as_str().unwrap().len(), 64);
         let mut table = signed();
-        table.insert("check".to_owned());
+        table.extend(["check", "export", "backup"].map(str::to_owned));
         signed_folder(&mut table);
-        assert_eq!(there, table, "the help, P7 with D135, and the folder table");
+        assert_eq!(
+            there, table,
+            "the help, P7, offline commands and the folder table"
+        );
 
         for words in WITHOUT {
             assert!(there.remove(words), "{words}");

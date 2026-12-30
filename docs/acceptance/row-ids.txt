@@ -8,6 +8,8 @@ build_model_wasm planned
 build_workspace_store planned
 cli_adopted_ledger_lost required
 cli_argument_errors required
+cli_backup_interrupted required
+cli_backup_ledger required
 cli_bare_command_hint required
 cli_card_refused required
 cli_check_offline required
@@ -22,6 +24,7 @@ cli_draft_recovery required
 cli_draft_retry required
 cli_edit_too_many_changes required
 cli_exit_codes required
+cli_export_ledger required
 cli_external_editor required
 cli_genesis_recovery_kill required
 cli_genesis_recovery_refusals required
@@ -590,6 +593,8 @@ library_hidden_order_runs required
 mcp_agent_author required
 mcp_both_lifecycles required
 mcp_codes_match_cli required
+mcp_edit_line required
+mcp_find required
 mcp_read_edit_conflict_redo required
 mcp_read_pages required
 mcp_repeated_call_once required
@@ -682,6 +687,7 @@ serve_health planned
 serve_import planned
 serve_mcp planned
 serve_proxy planned
+serve_repositories required
 serve_settlement planned
 serve_start planned
 store_counter_stop required
@@ -700,6 +706,7 @@ sync_hint planned
 sync_join planned
 sync_load planned
 sync_places planned
+sync_rest required
 sync_resume planned
 sync_rotation required
 sync_scratch required

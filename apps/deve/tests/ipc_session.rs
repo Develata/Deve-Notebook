@@ -46,6 +46,215 @@ fn bind(f: &Fixture, h: &HelloResult) -> Call<'static> {
 }
 
 #[test]
+fn a_slow_opening_cannot_fill_the_door() {
+    run(async {
+        let a = Fixture::new();
+        let b = Fixture::of_another_repository();
+        let watch = Watch::default();
+        let host = a.start_with(|cfg, env| {
+            cfg.initial = None;
+            env.hooks = Arc::new(watch.clone());
+        });
+        let held = watch.hold(Point::Opening);
+        let mut first = host.raw().await;
+        first.call("a", &hello(a.repo, a.instance())).await;
+        watch.until(Point::Opening, 1).await;
+        timeout(WAIT / 3, async {
+            let mut others = Vec::new();
+            for n in 2..=8 {
+                let mut raw = host.raw().await;
+                raw.call("a", &hello(a.repo, a.instance())).await;
+                watch.until(Point::Waiting, n).await;
+                others.push(raw);
+            }
+            let mut ninth = host.raw().await;
+            ninth.call("a", &hello(a.repo, a.instance())).await;
+            ninth.error(Some("a"), Error::OpenFailed(StartFailure::new(
+                deve_model::code::Code::DeviceBusy,
+            ))).await;
+            let mut free = host.raw().await;
+            free.call("b", &hello(b.repo, b.instance())).await;
+            assert!(matches!(
+                result(&free.text().await, "b", Method::Hello),
+                Reply::Hello(h) if h.repo == b.repo
+            ));
+            assert_eq!(watch.count(Point::Opening), 2);
+            assert_eq!(watch.count(Point::Reserved), 1);
+            drop(first);
+            drop(held);
+            for mut raw in others {
+                assert!(matches!(result(&raw.text().await, "a", Method::Hello), Reply::Hello(h) if h.repo == a.repo));
+            }
+            assert_eq!(watch.count(Point::Opening), 2);
+        }).await.expect("opening A blocked the listener");
+    })
+}
+
+#[test]
+fn a_creator_waits_for_the_missing_open() {
+    run(async {
+        let f = Fixture::empty();
+        let watch = Watch::default();
+        let mut clock = None;
+        let host = f.start_with(|cfg, env| {
+            cfg.initial = None;
+            clock = Some(common::host::pause(env));
+            env.hooks = Arc::new(watch.clone());
+        });
+        let (mut plain, mut init) = (host.raw().await, host.raw().await);
+        let hold = watch.hold(Point::Opening);
+        plain.call("1", &hello(f.repo, f.instance())).await;
+        watch.until(Point::Opening, 1).await;
+        let Call::Hello(mut h) = hello(f.repo, f.instance()) else {
+            unreachable!()
+        };
+        let d = descriptor();
+        h.descriptor = Some(Creation {
+            root_key: d.root_key,
+            nonce: d.nonce,
+        });
+        init.call("2", &Call::Hello(h)).await;
+        timeout(WAIT / 3, watch.until(Point::Waiting, 2))
+            .await
+            .expect("creator was never admitted");
+        // Time spent in the shared open is not capacity wait time.
+        common::host::advance(&clock.unwrap(), 6000).await;
+        drop(hold);
+        plain
+            .error(
+                Some("1"),
+                Error::OpenFailed(StartFailure::new(deve_model::code::Code::StoreMissing)),
+            )
+            .await;
+        assert!(
+            matches!(result(&init.text().await, "2", Method::Hello), Reply::Hello(h) if h.repo == f.repo)
+        );
+        assert_eq!(watch.count(Point::Opening), 2);
+        drop((plain, init, host));
+        f.open().close().unwrap();
+    });
+}
+
+#[test]
+fn a_creator_missing_its_directory_gets_one_refusal() {
+    run(async {
+        use std::os::unix::ffi::OsStrExt;
+        let f = Fixture::empty();
+        let host = f.start_with(|cfg, _| cfg.initial = None);
+        let mut init = host.raw().await;
+        let mut path = f.store.canonicalize().unwrap();
+        path.push("no-such-directory");
+        let Call::Hello(mut h) = hello(f.repo, Bytes(path.as_os_str().as_bytes().to_vec())) else {
+            unreachable!()
+        };
+        let d = descriptor();
+        h.descriptor = Some(Creation {
+            root_key: d.root_key,
+            nonce: d.nonce,
+        });
+        init.call("1", &Call::Hello(h)).await;
+        init.error(
+            Some("1"),
+            Error::OpenFailed(StartFailure::new(deve_model::code::Code::StoreMissing)),
+        )
+        .await;
+    })
+}
+
+#[test]
+fn a_place_freed_at_capacity_goes_to_the_line() {
+    run(async {
+        let a = Fixture::new();
+        let b = Fixture::of_another_repository();
+        let c = Fixture::new();
+        let watch = Watch::default();
+        let host = a.start_with(|_, env| env.hooks = Arc::new(watch.clone()));
+        let (first, _) = host.connected().await;
+        let mut second = host.raw().await;
+        second.call("b", &hello(b.repo, b.instance())).await;
+        assert!(matches!(
+            result(&second.text().await, "b", Method::Hello),
+            Reply::Hello(_)
+        ));
+        let mut third = host.raw().await;
+        third.call("c", &hello(c.repo, c.instance())).await;
+        watch.until(Point::Waiting, 3).await;
+        drop(first);
+        assert!(
+            matches!(result(&third.text().await, "c", Method::Hello), Reply::Hello(h) if h.instance == c.instance())
+        );
+        assert_eq!(watch.count(Point::StoreClosed), 1);
+        a.open().close().unwrap();
+        assert!(matches!(
+            deve_ledger::store::Store::open(&b.store, b.repo, Default::default(), &|| Some(2)),
+            Err(deve_ledger::store::StoreError::StoreLocked)
+        ));
+    })
+}
+
+#[test]
+fn a_waiter_has_no_place_until_it_attaches() {
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start_with(|cfg, _| cfg.limits.connections = 1);
+        let mut waiting = host.raw().await;
+        let (mut taken, _) = host.connected().await;
+        waiting.call("1", &hello(f.repo, f.instance())).await;
+        waiting
+            .error(
+                Some("1"),
+                Error::OpenFailed(StartFailure::new(deve_model::code::Code::DeviceBusy)),
+            )
+            .await;
+        waiting.close(1011, "OpenFailed").await;
+        next(&mut taken, "2").await;
+    });
+}
+
+#[test]
+fn a_waiting_socket_is_small_only_until_hello() {
+    run(async {
+        const LIMIT: usize = 64 << 10;
+        let f = Fixture::initialized();
+        let host = f.start();
+        for split in [false, true] {
+            let mut raw = host.raw().await;
+            if split {
+                raw.frame_prefix(0x01, LIMIT, &vec![b' '; LIMIT]).await;
+                raw.frame_prefix(0x80, 1, &[]).await;
+            } else {
+                raw.frame_prefix(0x81, LIMIT + 1, &[]).await;
+            }
+            // Just the header is enough. No oversized allocation, including
+            // when the first fragment used up the entire allowance.
+            raw.error(
+                None,
+                Error::MessageTooLarge(ByteLimit {
+                    limit: LIMIT as u32,
+                }),
+            )
+            .await;
+            raw.close(1009, "MessageTooLarge").await;
+        }
+        let mut raw = host.raw().await;
+        let hello = Outgoing::Call("1", &hello(f.repo, f.instance())).to_json();
+        let status = Outgoing::Call("2", &Call::RepoStatus(Empty {})).to_json();
+        let big = format!("{status}{}", " ".repeat(LIMIT));
+        // Upgrade and attachment must not drop read-ahead. The second
+        // header can arrive with hello, but the other limit applies.
+        raw.pipeline(&[&hello, &big]).await;
+        assert!(matches!(
+            result(&raw.text().await, "1", Method::Hello),
+            Reply::Hello(_)
+        ));
+        assert!(matches!(
+            result(&raw.text().await, "2", Method::RepoStatus),
+            Reply::RepoStatus(_)
+        ));
+    });
+}
+
+#[test]
 fn ipc_hello() {
     run(async {
         let f = Fixture::new();
@@ -135,7 +344,7 @@ async fn incompatible(params: &str, reason: IncompatibleReason) {
 
 #[test]
 fn ipc_version_refusal() {
-    let params = hello()
+    let params = hello(deve_model::RepoId([1; 32]), Bytes(vec![b'/']))
         .to_json()
         .replacen(r#""version":1"#, r#""version":2"#, 1);
     run(async move {
@@ -150,7 +359,9 @@ fn ipc_version_refusal() {
 #[test]
 fn ipc_capability_missing() {
     run(async {
-        let params = hello().to_json().replace("[]", r#"["missing"]"#);
+        let params = hello(deve_model::RepoId([1; 32]), Bytes(vec![b'/']))
+            .to_json()
+            .replace("[]", r#"["missing"]"#);
         incompatible(
             &params,
             IncompatibleReason::Capability(MissingCapability { index: 0 }),

@@ -379,6 +379,22 @@ impl Engine {
         Ok(())
     }
 
+    /// Use the process-wide allowances. The live MAIN tree remains local.
+    pub fn share_caches(
+        &mut self,
+        views: deve_ledger::store::Share,
+        replicas: deve_ledger::store::Share,
+    ) {
+        self.views.share(views);
+        self.store.share_replicas(replicas);
+    }
+
+    /// Voluntary eviction on this writer only. This has no effect on a commit.
+    pub fn trim_caches(&mut self, views: u64, replicas: u64) {
+        self.views.trim(views);
+        self.store.trim_replicas(replicas);
+    }
+
     /// Closes the repository after in-flight readers drain.
     pub fn close(self) -> Result<()> {
         self.store.close()

@@ -11,7 +11,7 @@ use deve_model::wire::EndpointReason;
 use super::{CheckedDirectory, Refusal, SocketName};
 use deve_local::key_file::uid;
 
-/// Publish under the store lock with the caller's private umask. Pass
+/// Publish under the device lock with the caller's private umask. Pass
 /// `|| {}` in production. The hook precedes the final stale-name check.
 pub(crate) fn publish_tracked(
     dir: &CheckedDirectory,
@@ -55,10 +55,10 @@ fn clear_stale(
         return Err(in_use());
     }
     // Only a refusal says that nobody listens. The probe never waits: the
-    // host holds its store here, and a blocking connect waits on Linux for
+    // host holds its device directory here, and a blocking connect waits on Linux for
     // room in a full accept queue. macOS refuses on a full queue as on a dead
     // name, so there it cannot tell the two apart. No host of ours is such a
-    // listener: the name is of one store, and a host holds its database lock
+    // listener: the device directory is locked
     // from before it publishes until after it has removed the name. A foreign
     // listener of this user at our name can lose it.
     match connect_without_waiting(path) {

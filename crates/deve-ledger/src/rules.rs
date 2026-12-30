@@ -13,7 +13,7 @@ use std::borrow::Borrow;
 
 /// The header of a stored op (S1 §3). The author of a control op is
 /// retained separately with its level.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct OpHeader {
     pub(crate) rules: u16,
     pub(crate) target: Target,

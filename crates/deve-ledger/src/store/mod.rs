@@ -11,6 +11,7 @@
 //! The first recorded peer timestamp survives promotion. Local writers
 //! ignore these quotas and still update occupancy with their commits.
 
+mod allowance;
 #[cfg(any(feature = "testkit", feature = "store-metrics"))]
 mod backend;
 mod bytes;
@@ -24,8 +25,11 @@ mod crash;
 pub mod damage;
 mod disk;
 mod engine;
+mod export;
+pub use export::ExportLine;
 pub mod folder;
 mod guard;
+pub use allowance::{Allowance, Share};
 mod hot;
 pub mod identity;
 mod lifecycle;
@@ -466,6 +470,7 @@ pub struct Store {
     versions: lifecycle::Versions,
     limits: Limits,
     budget: DeliveryBudget,
+    cache_bytes: usize,
     retained_delivery_bytes: u64,
     entropy: fn(&mut [u8]) -> io::Result<()>,
     pool: pool::Pool,
@@ -536,7 +541,21 @@ impl Store {
         pin: RepoId,
         scratch: impl FnOnce(&Path) -> io::Result<std::fs::File>,
     ) -> Result<()> {
-        lifecycle::check::store(directory, pin, scratch)
+        Self::with_checked_reader(directory, pin, scratch, |_| Ok(()))
+    }
+
+    /// As [Self::check], lending the checked scratch copy for offline reads.
+    /// The shared source lock lasts through the callback. A cloned reader
+    /// stops working when it returns. No limit raise or recovery of the
+    /// original store takes place.
+    #[cfg(unix)]
+    pub fn with_checked_reader<T>(
+        directory: &Path,
+        pin: RepoId,
+        scratch: impl FnOnce(&Path) -> io::Result<std::fs::File>,
+        read: impl FnOnce(&Reader) -> Result<T>,
+    ) -> Result<T> {
+        lifecycle::check::store(directory, pin, scratch, read)
     }
 
     /// The caller's validated repository pin.
@@ -690,6 +709,16 @@ impl Store {
     /// Backend I/O calls since this handle opened.
     pub fn storage_io(&self) -> StorageIo {
         self.io.snapshot()
+    }
+
+    /// Start an empty judging cache under the caller's shared allowance.
+    pub fn share_replicas(&mut self, share: Share) {
+        self.hot = hot::Hot::shared(share);
+    }
+
+    /// Give up the oldest judging replicas under pressure from other stores.
+    pub fn trim_replicas(&mut self, bytes: u64) {
+        self.hot.trim(bytes);
     }
 
     /// Closes redb and releases its lock.
