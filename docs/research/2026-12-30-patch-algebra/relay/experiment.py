@@ -16,6 +16,7 @@ def prepare(root):
 
 def run(root, args):
     probe(root, *args, src=HERE / "probe.rs")
+    probe(root, *args, src=HERE / "exposure.rs")
 
 
 if __name__ == "__main__":

@@ -10,24 +10,29 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 
 
-def proofs():
-    src = (HERE / "Scope.lean").read_text()
+def checked(name, expected):
+    src = (HERE / f"{name}.lean").read_text()
     assert max(map(len, src.splitlines())) <= 100
     declared = sorted(re.findall(r"^theorem (\w+)", src, re.M))
-    assert len(declared) == 20
+    assert len(declared) == expected
     assert declared == sorted(re.findall(r"^#print axioms (\w+)", src, re.M))
     assert not re.search(r"\b(sorry|admit|axiom|native_decide|unsafe)\b", src)
+    return len(declared)
+
+
+def proofs():
+    declarations = {"Scope": checked("Scope", 20), "Exposure": checked("Exposure", 8)}
     with TemporaryDirectory(dir=HERE) as work:
         for folder, name, flags in [(HERE.parent, "Nested", ["-o", f"{work}/Nested.olean"]),
-                                    (HERE, "Scope", [])]:
+                                    (HERE, "Scope", []), (HERE, "Exposure", [])]:
             p = subprocess.run(["lean", "-DwarningAsError=true", *flags, f"{name}.lean"],
                                cwd=folder, text=True, capture_output=True,
                                env=dict(os.environ, LEAN_PATH=work))
             print(p.stdout, p.stderr, end="")
             p.check_returncode()
             assert "sorryAx" not in p.stdout
-            if name == "Scope":
-                assert p.stdout.count("axioms") == len(declared)
+            if name in declarations:
+                assert p.stdout.count("axioms") == declarations[name]
             for used in re.findall(r"axioms: \[([^]]+)\]", p.stdout):
                 assert set(used.split(", ")) <= {"propext", "Classical.choice", "Quot.sound"}
 
