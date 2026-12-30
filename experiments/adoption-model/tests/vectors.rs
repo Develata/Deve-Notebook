@@ -279,9 +279,14 @@ fn exact_body_limit_and_first_refused_key() {
     set(&mut body, []);
     body.push(6);
     count(&mut body, 1);
-    group(&mut body, Some([3; 32]), [4; 32], 1);
+    let doc = Some([3; 32]);
+    let parent = [4; 32];
+    let prefix = body.clone();
+    group(&mut body, doc, parent, 1);
     assert_eq!(body.len(), 251);
+    assert_eq!(body.len() + 49 * 21384 + 5 + 36 * 14, MAX);
     body.push(1);
+    let count_at = body.len();
     count(&mut body, 29120);
     for i in 0..29120 {
         body.extend([5; 28]);
@@ -289,11 +294,36 @@ fn exact_body_limit_and_first_refused_key() {
         count(&mut body, 0);
     }
     assert_eq!(body.len(), MAX);
-    body.extend([0; 36]);
+    body[count_at..count_at + 4].copy_from_slice(&29121_u32.to_be_bytes());
+    body.extend([5; 28]);
+    count(&mut body, 29120);
+    count(&mut body, 0);
     assert!(body.len() > MAX);
-    assert_eq!((MAX - 178) / (41 + 32 + 49), 8593);
-    assert_eq!((MAX - 251) / 49, 21394);
-    assert_eq!((MAX - 219) / 49, 21395);
-    assert_eq!(251 + 49 * 21384 + 5 + 36 * 14, MAX);
-    assert!(251 + 49 * 21395 > MAX);
+    let undo = |out: &mut Vec<u8>, intent: u128| {
+        out.push(0);
+        out.extend(actor(b'P'));
+        out.extend(intent.to_be_bytes());
+    };
+    for (target, limit) in [(doc, 21394), (None, 21395)] {
+        let mut keys = prefix.clone();
+        group(&mut keys, target, parent, limit);
+        let at = keys.len() - 4;
+        for i in 0..limit {
+            undo(&mut keys, i as u128);
+        }
+        assert!(keys.len() <= MAX);
+        keys[at..at + 4].copy_from_slice(&(limit as u32 + 1).to_be_bytes());
+        undo(&mut keys, limit as u128);
+        assert!(keys.len() > MAX);
+    }
+    let mut docs = prefix;
+    let at = docs.len() - 4;
+    for n in 1..=8594_u32 {
+        let mut id = [0; 32];
+        id[28..].copy_from_slice(&n.to_be_bytes());
+        docs[at..at + 4].copy_from_slice(&n.to_be_bytes());
+        group(&mut docs, Some(id), parent, 1);
+        undo(&mut docs, 0);
+        assert_eq!(docs.len() <= MAX, n <= 8593);
+    }
 }

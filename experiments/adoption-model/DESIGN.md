@@ -1,7 +1,7 @@
 # Partial adoption: design of the executable model
 
 - **Status:** phase A design note, revision 3, 2026-12-22. [The study](../../docs/research/2026-12-22-adoption-model/README.md), §8 and the recorded numbers describe that experiment. The current model also checks the [rules 2 draft](../../docs/work/adoption-spec.md) in §4 below. The historical tiers have not been rerun under these rights.
-- **For:** steps 1 and 2 of the method in [`docs/work/adoption.md`](../../docs/work/adoption.md).
+- **For:** the original comparison and the [adoption acceptance cases](../../docs/work/adoption.md).
 - **Scope:** §§1–8 record the original comparison. The [amended rules](../../docs/work/adoption-spec.md) govern implementation. The interpreter below checks the amendment.
 - **Labels:** *candidate proof* marks an argument that nobody has checked independently. *Derived* marks a result not run.
 

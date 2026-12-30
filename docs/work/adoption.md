@@ -45,12 +45,13 @@ signer and grant, waiting reasons and retry receipts. Compare identities even wh
 3. From “old” create a fork after MAIN has changed it to “old!”, renamed the file and trashed it.
    On the fork edit to “old?”. Check the original placement and the unchanged MAIN folder.
    Follow the chosen MAIN cut explicitly. Only now does the move reach the fork.
-4. Fork again after a guarded Undo. Relay and restore through both lines. Try insufficient grants,
-   bring the same work twice and check both the distinct approvals and the single original.
+4. Fork again after a guarded Undo. Relay and restore through both lines. Try insufficient grants.
+   Submit two distinct signed approvals for the same work. Check two approvals and one original.
+   Taking the unchanged snapshot again by command yields an empty plan.
    Verify proposal evidence that carries an Undo without ordering replay.
 5. Repeat the spike with a second agent key. Undo both keys together. A peer must never save one key alone.
    Include opposite concurrent refusals, overlapping deletes, approval inheritance and first visibility.
-   Preview every decision at the same cut, including oversized and changed-base refusals.
+   Preview each review at the same cut. Check a changed base, and on write check exact size and refusal.
 
 ## What the evidence establishes
 
