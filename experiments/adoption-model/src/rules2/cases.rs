@@ -62,9 +62,9 @@ impl Story {
     fn draft(&self, line: Branch, key: Key, at: Set, body: Body) -> Frame {
         let id = self.log.len();
         let scope = match creation(line) {
-            None => Scope::Legacy(line),
-            Some(i) if i == id => Scope::OwnForks,
-            Some(i) => Scope::Named(i),
+            None => Scope::legacy(line),
+            Some(i) if i == id => Scope::own(),
+            Some(i) => Scope::named(i),
         };
         let mut f = Frame {
             id,
@@ -460,19 +460,17 @@ fn a_legacy_or_foreign_scope_cannot_start_or_write_a_fork() {
     let mut s = Story::new();
     let f = fork(0);
     let mut open = s.draft(f, p(1), Set::EMPTY, start(MAIN, Set::EMPTY));
-    open.grant.scope = Scope::Legacy(f);
+    open.grant.scope = Scope::legacy(f);
     assert_eq!(s.b.apply(&open, true), Err(Error::Rights));
-    open.grant.scope = Scope::OwnForks;
-    open.grant.caps = Caps::TEXT;
-    assert_eq!(s.b.apply(&open, true), Err(Error::Rights));
-    open.grant.caps = WRITE;
+    open.grant.scope = Scope::own();
+    open.grant.caps = Caps::NONE;
     s.record(open);
     let mut write = s.draft(f, agent(2), one(0), Create("fork".into()));
-    write.grant.scope = Scope::OwnForks;
+    write.grant.scope = Scope::own();
     assert_eq!(s.b.apply(&write, true), Err(Error::Rights));
-    write.grant.scope = Scope::Named(1);
+    write.grant.scope = Scope::named(1);
     assert_eq!(s.b.apply(&write, true), Err(Error::Rights));
-    write.grant.scope = Scope::Named(0);
+    write.grant.scope = Scope::named(0);
     write.grant.actor = p(2).author;
     assert_eq!(s.b.apply(&write, true), Err(Error::Rights));
     write.grant.actor = agent(2).author;
@@ -546,4 +544,157 @@ fn connected_vectors_and_retry_of_an_old_review() {
     assert_eq!(s.b.line_heads(old, f), one(e));
     assert_eq!(s.b.text(s.b.at(f, one(e)).unwrap(), 0), "ab");
     s.check("vectors");
+}
+
+#[test]
+fn main_undo_is_free_but_a_fork_crossing_survives_every_relay() {
+    let mut s = Story::new();
+    s.add(MAIN, p(1), Create("d".into()));
+    s.add(MAIN, agent(2), Insert(0, 0, "still".into()));
+    let a = fork(2);
+    s.add(a, p(3), start(MAIN, one(1)));
+    let m = s.add(MAIN, agent(4), undo(Doc(0), agent(2)));
+    let mut follow = s.draft(a, p(5), s.b.all(), take(MAIN, one(m)));
+    follow.grant.caps = Caps::TEXT.and(OWN);
+    s.record(follow);
+    assert_eq!(s.read(a, 0), "");
+    let b = fork(5);
+    s.add(b, agent(6), start(MAIN, one(1)));
+    let u = s.add(b, agent(7), undo(Doc(0), agent(2)));
+    let mut import = s.draft(a, p(8), s.b.all(), take(b, one(u)));
+    import.grant.caps = WRITE.and(OWN);
+    assert_eq!(s.b.apply(&import, true), Err(Error::Rights));
+    import.grant.caps = WRITE.and(Caps::UNDO_ANY);
+    let r = s.record(import);
+    let c = fork(8);
+    s.add(c, p(9), start(a, one(r)));
+    let mut weak = s.draft(MAIN, p(10), s.b.all(), take(c, one(8)));
+    weak.grant.caps = REVIEW.and(OWN);
+    assert_eq!(s.b.apply(&weak, true), Err(Error::Rights));
+    assert!(!s.b.view(s.b.all(), MAIN).has(s.b.slot((u, 0)).unwrap()));
+    weak.grant.caps = REVIEW.and(Caps::UNDO_ANY);
+    s.record(weak);
+    s.add(MAIN, agent(11), cancel(Doc(0), (m, 0)));
+    assert_eq!(s.read(MAIN, 0), "");
+    s.check("main crossing");
+}
+
+#[test]
+fn a_local_fork_undo_costs_no_extra_undo_level() {
+    let mut s = Story::new();
+    s.add(MAIN, p(1), Create("d".into()));
+    let a = fork(1);
+    s.add(a, p(2), start(MAIN, one(0)));
+    let b = fork(2);
+    s.add(b, agent(3), start(MAIN, one(0)));
+    s.add(b, agent(4), Insert(0, 0, "word".into()));
+    let u = s.add(b, agent(5), undo(Doc(0), agent(4)));
+    let mut import = s.draft(a, p(6), s.b.all(), take(b, one(u)));
+    import.grant.caps = Caps::TEXT;
+    s.record(import);
+    assert_eq!(s.read(a, 0), "");
+    s.check("local undo");
+}
+
+#[test]
+fn main_even_when_crossing_and_one_grant_on_every_line() {
+    let mut s = Story::new();
+    let device = Grant {
+        actor: p(1).author,
+        scope: Scope {
+            main: true,
+            proposal: Some(A),
+            own_forks: true,
+            forks: one(1),
+        },
+        caps: ALL,
+    };
+    let mut create = s.draft(MAIN, p(1), Set::EMPTY, Create("notes".into()));
+    create.grant = device;
+    s.record(create);
+    let theirs = fork(1);
+    s.add(theirs, agent(2), start(MAIN, one(0)));
+    let mut edit = s.draft(theirs, p(3), s.b.all(), Insert(0, 0, "draft".into()));
+    edit.grant = device;
+    s.record(edit);
+    let mut proposal = s.draft(A, p(4), s.b.all(), Insert(0, 0, "word".into()));
+    proposal.grant = device;
+    let i = s.record(proposal);
+    let r = s.add(MAIN, p(5), take(A, one(i)));
+    let f = fork(5);
+    let mut open = s.draft(f, p(6), s.b.all(), start(MAIN, one(r)));
+    open.grant = device;
+    s.record(open);
+    assert_eq!(s.read(f, 0), "word");
+    let m = s.add(MAIN, agent(7), undo(Doc(0), p(4)));
+    let mut follow = s.draft(f, p(8), s.b.all(), take(MAIN, one(m)));
+    // A second device for P. The creation carries the same actor.
+    follow.grant.scope = Scope::own();
+    follow.grant.caps = Caps::TEXT;
+    s.record(follow);
+    assert_eq!(s.read(f, 0), "");
+    s.check("main native");
+}
+
+#[test]
+fn a_cut_passes_a_decision_one_projection_at_a_time() {
+    let mut s = two_docs();
+    let u = s.add(
+        MAIN,
+        p(4),
+        Control(vec![(Doc(0), Undo(p(3))), (Doc(1), Undo(p(3)))]),
+    );
+    s.add(MAIN, p(5), Insert(0, 0, "after".into()));
+    assert_eq!(s.read(MAIN, 0), "after");
+    assert_eq!(s.read(MAIN, 1), "");
+    let mut starts = cut::Starts::default();
+    assert!(!starts.advance(&s.b, 0, one(3))); // Undo reaches the cut.
+    assert!(starts.advance(&s.b, 0, one(u)));
+    assert!(starts.original(&s.b, u));
+    assert!(starts.cancel_needs_history(&s.b, (u, 0)));
+    assert!(!starts.cancel_needs_history(&s.b, (u, 1)));
+    assert!(starts.advance(&s.b, 1, one(u)));
+    assert!(!starts.original(&s.b, u));
+    assert!(starts.cancel_needs_history(&s.b, (u, 1)));
+    assert!(starts.original(&s.b, 2));
+    // An older giver supplies both prefixes before either item can act.
+    s.add(
+        MAIN,
+        p(6),
+        Control(vec![
+            (Doc(0), Cancel(vec![(u, 0)])),
+            (Doc(1), Cancel(vec![(u, 1)])),
+        ]),
+    );
+    assert_eq!(s.read(MAIN, 0), "after甲");
+    assert_eq!(s.read(MAIN, 1), "乙");
+    assert!(!cut::Starts::default().advance(&s.b, 0, one(u)));
+    s.check("cut and recover");
+}
+
+#[test]
+fn restore_a_mask_that_main_has_already_cancelled() {
+    let mut s = Story::new();
+    s.add(MAIN, p(1), Create("d".into()));
+    let f = fork(1);
+    s.add(f, p(2), start(MAIN, one(0)));
+    let i = s.add(f, agent(3), Insert(0, 0, "private".into()));
+    let m = s.add(f, p(4), Control(vec![(Doc(0), Mask(i, 0, 7))]));
+    let addr = (m, 0);
+    assert_eq!(s.b.restore_lines(f, addr), Ok(vec![f]));
+    s.add(MAIN, p(5), take(f, one(m)));
+    assert_eq!(s.b.restore_lines(f, addr), Ok(vec![f, MAIN]));
+    assert_eq!(s.read(MAIN, 0), "");
+    s.add(MAIN, p(6), cancel(Doc(0), addr));
+    assert_eq!(s.read(MAIN, 0), "private");
+    assert_eq!(s.read(f, 0), "");
+    let lines = s.b.restore_lines(f, addr).unwrap();
+    assert_eq!(lines, vec![f]);
+    for line in lines {
+        s.add(line, p(7), cancel(Doc(0), addr));
+    }
+    assert_eq!(s.read(f, 0), "private");
+    assert_eq!(s.b.restore_lines(f, addr), Err(Error::Selection));
+    assert_eq!(s.b.restore_lines(f, (i, 0)), Err(Error::Selection));
+    s.check("restore");
 }

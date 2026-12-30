@@ -14,10 +14,21 @@ reads slots, with each group's own parents and the complete line view supplied b
 It computes text, placement and per-item rights. The event checks one grant before publication.
 The existing judge calls a mask a Decline. Groups and receipts never generate new primary ops.
 
-The fixtures use up to 64 frames and 64 slots, one signer per actor, resolved live grants and
+The fixtures use up to 64 frames and 64 slots, resolved live grants, one selected proposal per fixture grant and
 document-creating moves. They abstract signature verification, grant lifecycle, body decoding,
 local capacity, filesystem durability, user interfaces and transport. In these cases an old
 control and a one-item decision have the same projection. The byte fixtures distinguish them.
+Scope can combine MAIN, the proposal, the author's own forks and named forks. Two devices
+may supply different verified grants for the same author. The interpreter abstracts signer IDs.
+It checks outcomes on valid histories and isolated failures. It does **not** arbitrate §3's
+first failure when several checks fail. It may resolve a target before BranchViolation,
+check scope before group validity or check a capability during the stage 11 loop.
+
+[cut.rs](src/rules2/cut.rs) checks the per-document replay condition and original-frame
+availability against an intact oracle. It abstracts statements, source retention, storage
+and the actual rollback protocol. The restore case checks the writing lines for one refusal.
+The relay cases keep the same signed origins across starts, imports and repeated approvals.
+The mutant omitting the final crossing check accepts a weak approval and must fail its test.
 
 Run `gtimeout 600 cargo test --locked --lib rules2 -- --nocapture` in this directory.
 [Delivery](src/rules2/delivery.rs) explores the permutations of each successful example.

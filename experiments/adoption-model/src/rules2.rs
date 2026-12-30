@@ -7,6 +7,7 @@ use crate::rights::{Caps, everything};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod cases;
+mod cut;
 mod delivery;
 
 type Id = usize;
@@ -63,15 +64,38 @@ struct Frame {
     body: Body,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Scope {
-    Legacy(Branch),
-    OwnForks,
-    Named(Id),
+#[derive(Clone, Copy, Debug, Default)]
+struct Scope {
+    main: bool,
+    proposal: Option<Branch>,
+    own_forks: bool,
+    forks: Set,
 }
 
-// One already verified, live, actor-bound grant. The fixture actor
-// has one signer. B5 pin, signature and revocation are outside this model.
+impl Scope {
+    fn legacy(b: Branch) -> Self {
+        Self {
+            main: b == MAIN,
+            proposal: Some(b),
+            ..Self::default()
+        }
+    }
+    fn own() -> Self {
+        Self {
+            own_forks: true,
+            ..Self::default()
+        }
+    }
+    fn named(id: Id) -> Self {
+        Self {
+            forks: Set::one(id),
+            ..Self::default()
+        }
+    }
+}
+
+// One already verified, live, actor-bound grant. Device checks and
+// revocations are resolved inputs, never part of fork ownership.
 #[derive(Clone, Copy, Debug)]
 struct Grant {
     actor: Actor,
@@ -222,13 +246,44 @@ impl Book {
         if f.grant.actor != f.key.author {
             return false;
         }
-        match f.grant.scope {
-            Scope::Legacy(b) => creation(b).is_none() && b == f.line,
-            Scope::OwnForks => {
-                start || creation(f.line).is_some_and(|i| self.events[&i].author == f.key.author)
+        let scope = f.grant.scope;
+        match creation(f.line) {
+            None if f.line == MAIN => scope.main,
+            None => scope.proposal == Some(f.line),
+            Some(_) if start => scope.own_forks,
+            Some(i) => {
+                scope.forks.has(i) || scope.own_forks && self.events[&i].author == f.key.author
             }
-            Scope::Named(id) => !start && f.line == fork(id),
         }
+    }
+
+    // One selected refusal, before coalescing the lists per target.
+    fn restore_lines(&self, source: Branch, addr: Addr) -> Result<Vec<Branch>> {
+        let i = self.slot(addr)?;
+        let op = self.h.op(i);
+        let refusal = match op.kind {
+            Kind::Decline { .. } => true,
+            Kind::Revert { targets } => targets
+                .iter()
+                .any(|t| self.h.op(t).branch == source && self.h.op(t).author != op.author),
+            _ => false,
+        };
+        if source == MAIN || op.branch != source || !refusal {
+            return Err(Error::Selection);
+        }
+        let live = |b| self.h.state(self.view(self.all(), b)).effective.has(i);
+        let main = live(MAIN);
+        let mut lines = Vec::new();
+        if live(source) && (creation(source).is_some() || !main) {
+            lines.push(source);
+        }
+        if main {
+            lines.push(MAIN);
+        }
+        if lines.is_empty() {
+            return Err(Error::Selection);
+        }
+        Ok(lines)
     }
 
     fn transfer(
@@ -257,9 +312,6 @@ impl Book {
         };
         let grant = f.grant.caps;
         if start {
-            if !grant.covers(Caps::TEXT.and(Caps::TREE)) {
-                return Err(Error::Rights);
-            }
             return Ok(incoming);
         }
         let delta = incoming - self.view(past, f.line);
@@ -288,12 +340,11 @@ impl Book {
                 }
             }
         }
-        let priced = if f.line == MAIN {
-            incoming.filter(|i| self.h.op(i).branch != MAIN && self.h.control(i).external)
-        } else {
-            delta.filter(|i| self.h.op(i).is_control())
-        };
-        for i in priced.iter() {
+        let candidates = if f.line == MAIN { incoming } else { delta };
+        for i in candidates.iter() {
+            if self.h.op(i).branch == MAIN || !self.h.control(i).external {
+                continue;
+            }
             let edge = if self.h.op(i).author == f.key.author {
                 self.h.level(i)
             } else {
