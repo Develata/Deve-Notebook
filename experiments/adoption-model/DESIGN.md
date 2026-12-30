@@ -29,6 +29,16 @@ The count must be n factorial. This finite check does not prove convergence for 
 Run `gtimeout 300 python3 -B amendment_mutants.py` to compile the clean unit model and each
 single-rule change outside the source tree. Each changed build must fail an assertion.
 
+`gtimeout 600 cargo test --locked --test vectors -- --nocapture` regenerates the
+connected bodies and IDs in [rules2-vectors.txt](tests/rules2-vectors.txt), one
+`name id body signature` row per original. [signatures.py](signatures.py) uses the
+B5 generator's Ed25519 library and public fixture seeds. Run
+`gtimeout 60 uv run --no-project --with cryptography==44.0.0 python -B signatures.py`
+to reproduce and verify the signatures and reject a one-bit change in every body.
+For regeneration pipe the Rust output to the same command with `--print`.
+The one-MiB counting test checks shape and size only. Its synthetic addresses
+can be spread over many preceding events in a real history.
+
 ## 1. The model
 
 ### 1.1 Ops and versions
