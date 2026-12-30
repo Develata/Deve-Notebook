@@ -1,4 +1,5 @@
 //! Local histories use the public commands. Signed frames supply peer-only edges.
+mod agent;
 mod branches;
 mod multi;
 mod priority;
@@ -41,8 +42,17 @@ fn ids(r: &Receipt) -> Vec<OpId> {
     r.inline_ops.iter().map(|o| o.id).collect()
 }
 fn apply(e: &mut Engine, n: u8, r: &RequestV1<'_>, flags: &[(Target, bool)]) -> Receipt {
+    apply_as(e, req("K", n), r, flags)
+}
+fn apply_as(
+    e: &mut Engine,
+    key: RequestKey,
+    r: &RequestV1<'_>,
+    flags: &[(Target, bool)],
+) -> Receipt {
     let before = signatures();
-    let got = receipt(run(e, req("K", n), r));
+    let got = receipt(run(e, key, r));
+    assert_eq!(got.key, key);
     assert_eq!(got.state, ReceiptState::Committed);
     assert_eq!(got.digest, r.digest());
     assert_eq!(got.op_count as usize, flags.len());

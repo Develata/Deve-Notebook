@@ -292,12 +292,13 @@ fn a_late_file_write_uses_its_own_version_even_if_the_document_advanced() {
         quiet: QUIET,
     };
     let current = public(&e, &w, active.id);
-    assert!(matches!(
+    let (taken, counts) = deve_ledger::store::with_hook_counts(|| {
         active
             .take_save(&mut e, store.path(), &saved, Limits::default())
-            .unwrap(),
-        Taken::Edited
-    ));
+            .unwrap()
+    });
+    assert!(matches!(taken, Taken::Edited));
+    assert_eq!(counts.diff_since_named, 1);
     let changed = Displaced::read(&e, active.id, file.name).unwrap();
     let visits = &changed.row.history.visits;
     assert_eq!(visits[0].version.heads, initial);

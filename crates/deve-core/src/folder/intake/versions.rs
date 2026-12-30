@@ -174,7 +174,6 @@ pub(super) fn decide(
     draft: &str,
     fingerprint: Fingerprint,
 ) -> Result<Decision> {
-    use base::History as _;
     let doc = file.before.node;
     let visits = file.history();
     let n = &visits.visits.last().ok_or(CORRUPT)?.version;
@@ -218,10 +217,9 @@ pub(super) fn decide(
     let prior = file.old.is_none()
         && file.answer() != Answer::Files
         && file.document().observed == fingerprint;
-    let choice = if now.value == draft {
-        base::Decision::Known(Known::Main)
-    } else if last.value == draft || prior {
-        base::Decision::Known(Known::Last)
+    let known = Known::matching(&now, last, draft).or(prior.then_some(Known::Last));
+    let choice = if let Some(known) = known {
+        base::Decision::Known(known)
     } else if let Some(known) = seen_elsewhere(reader, id, file, fingerprint)? {
         base::Decision::Known(known)
     } else if file.answer() == Answer::Notebook && exact {
@@ -241,7 +239,6 @@ pub(super) fn decide(
                 draft,
                 held: &sources,
                 cut: visits.witness.is_some(),
-                known: None,
                 exact_older: exact,
             }
             .decide(&mut versions, work)?
@@ -266,18 +263,14 @@ pub(super) fn decide(
         base::Decision::Edit {
             at: n,
             script,
+            delta,
             marks: selected,
         } => {
             let parents = versions.version(n)?.heads.clone();
-            let delta = if parents == main {
-                Vec::new()
-            } else {
-                versions.since(n)?
-            };
             Choice::Edit {
+                delta: if parents == main { Vec::new() } else { delta },
                 parents,
                 script,
-                delta,
                 marks: marks(visits, selected)?,
             }
         }

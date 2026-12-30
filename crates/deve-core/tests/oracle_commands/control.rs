@@ -706,6 +706,95 @@ fn undo_and_redo_against_oracle() {
     }
 }
 
+/// D150. Concurrent insertions have the same text and intent number. Only
+/// the author and character IDs tell which one survived the host's undo.
+#[test]
+fn host_names_person_or_agent_with_the_same_intent() {
+    let own = Caps::UNDO_OWN;
+    for (named, initial, level) in [("P", Caps::TEXT, own), ("A", own, own | Caps::UNDO_ANY)] {
+        let mut case = Case::with_frames(&["g1", "c0", "t0"].map(fixture));
+        let doc = NodeId(fixtures().id("c0").0);
+        let on = branch("B");
+        // Keep K for the host recorder. Give the fixture's Agent a distinct device.
+        let mut grant = decode(&fixture("g2"));
+        let Payload::Grant(g) = &mut grant.payload else {
+            unreachable!()
+        };
+        g.grantee = key("D2");
+        let grant = case.deliver(grant, "R");
+        let mut edit = decode(&fixture("k1"));
+        edit.signer = key("D2");
+        edit.grant = Some(grant);
+        edit.auth_deps = [grant].into();
+        let agent = case.deliver(edit.clone(), "D2");
+        let person = case.shared_op(
+            Target::Doc(doc),
+            on,
+            edit.parents,
+            "P",
+            edit.intent,
+            None,
+            edit.payload,
+        );
+        // A grant for one's own edits cannot reach the agent's work.
+        case.host_grant(&["P"], initial, 0);
+        let host = case.open(key("K"));
+        let ask = |base| Ask {
+            held: &host,
+            author: actor("P"),
+            on,
+            base,
+            now_ms: Some(0),
+        };
+        let intent = IntentId::from_u64;
+        let (target, other) = if named == "A" {
+            (agent, person)
+        } else {
+            (person, agent)
+        };
+        let undo = Asked::Undo(key_of(&case.world.ops[&target]));
+        let both = ask([agent, person].into());
+        let stale = ask([other].into());
+        assert_eq!(
+            case.control_in(&stale, &undo, intent(40), &[doc]).1,
+            "EmptyUndo"
+        );
+        assert_eq!(
+            case.control_in(&both, &undo, intent(40), &[doc]).1,
+            "SigningRefused:NoGrant"
+        );
+
+        let right = case.host_grant(&["P"], level, 0);
+        let (plan, _) = case.control_in(&both, &undo, intent(40), &[doc]);
+        let Decision::Plan(ops, _) = plan else {
+            panic!("{plan:?}")
+        };
+        let visible = |case: &Case| oracle::World::text(&case.world.text_view(None, on, doc));
+        let left = visible(&case);
+        assert_eq!(left.len(), 3);
+        assert_eq!((left[0].0.op, left[0].1), (other, 'z'));
+        let u = op_id(&encode(&ops[0]));
+        let redo = Asked::Redo([u].into());
+        case.revoke(right);
+        assert_eq!(
+            case.control_in(&both, &redo, intent(41), &[doc]).1,
+            "InvalidRevert"
+        );
+        let current = ask([u].into());
+        assert_eq!(
+            case.control_in(&current, &redo, intent(41), &[doc]).1,
+            "SigningRefused:Revoked"
+        );
+        case.host_grant(&["P"], Caps::ALL_V1, 0);
+        let (plan, _) = case.control_in(&current, &redo, intent(41), &[doc]);
+        assert!(matches!(plan, Decision::Plan(..)));
+        let restored = visible(&case);
+        assert_eq!(restored.len(), 4);
+        let ids: Past = restored[..2].iter().map(|(c, _)| c.op).collect();
+        assert_eq!(ids, [agent, person].into());
+    }
+}
+
 /// UN1 and RD1, whose bytes and outcome were fixed before any builder.
 #[test]
 fn control_vectors() {
