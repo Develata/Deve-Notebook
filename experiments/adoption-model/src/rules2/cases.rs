@@ -320,6 +320,9 @@ fn spike_four_keeps_the_human_edit() {
     let e = s.add(A, agent(3), Insert(0, 2, "1122".into()));
     let m = s.add(A, p(4), Control(vec![(Doc(0), Mask(e, 0, 2))]));
     assert_eq!(s.read(MAIN, 0), "ab");
+    let mut unapproved = s.draft(MAIN, p(5), s.b.all(), take(A, one(m)));
+    unapproved.grant.caps = WRITE.and(Caps::UNDO_ANY);
+    assert_eq!(s.b.apply(&unapproved, true), Err(Error::Rights));
     s.add(MAIN, p(5), take(A, one(m)));
     assert_eq!(s.read(MAIN, 0), "ab22");
     s.add(MAIN, p(6), Delete(0, 2, 1));
@@ -500,4 +503,47 @@ fn only_a_signed_incoming_step_moves_data_between_forks() {
     assert_eq!(s.read(b, 0), "甲乙丙");
     assert_eq!(s.read(MAIN, 0), "");
     s.check("explicit");
+}
+
+#[test]
+fn connected_vectors_and_retry_of_an_old_review() {
+    // §2. Grant handling is resolved in this model. The ID order for
+    // the two mask targets follows the model's own stable IDs.
+    let mut s = Story::new();
+    s.add(MAIN, p(6), Create("notes.md".into()));
+    let t0 = s.add(MAIN, p(7), Insert(0, 0, "ab".into()));
+    let k = s.add(A, agent(12), Insert(0, 0, "z".into()));
+    let i = s.add(A, agent(13), Insert(0, 3, "甲🙂乙".into()));
+    let d = s.add(
+        A,
+        p(14),
+        Control(vec![(Doc(0), Mask(k, 0, 1)), (Doc(0), Mask(i, 1, 2))]),
+    );
+    let r = s.add(MAIN, p(15), take(A, one(d)));
+    assert_eq!(s.read(MAIN, 0), "ab甲乙");
+    let f = fork(6);
+    let start_id = s.add(f, p(16), start(MAIN, one(t0)));
+    assert_eq!(s.read(f, 0), "ab");
+    let u = s.add(
+        f,
+        p(17),
+        Control(vec![(Tree, Undo(p(6))), (Doc(0), Undo(p(7)))]),
+    );
+    assert!(s.b.h.tree(s.b.view(s.b.all(), f)).is_empty());
+    assert_eq!(s.read(f, 0), "");
+    s.add(f, p(18), cancel(Tree, (u, 0)));
+    assert_eq!(s.read(f, 0), "");
+    let mut redo = s.draft(f, p(19), s.b.all(), cancel(Doc(0), (u, 1)));
+    redo.grant.caps = OWN;
+    let e = s.record(redo);
+    let old = s.b.all();
+    assert_eq!(s.read(f, 0), "ab");
+    let t = s.add(f, p(20), take(MAIN, one(r)));
+    assert_eq!(s.read(f, 0), "ab甲乙");
+    s.add(MAIN, p(21), take(f, one(t)));
+    assert_eq!(s.read(MAIN, 0), "ab甲乙");
+    assert_eq!(s.b.line_heads(s.b.down(one(start_id)), f), one(start_id));
+    assert_eq!(s.b.line_heads(old, f), one(e));
+    assert_eq!(s.b.text(s.b.at(f, one(e)).unwrap(), 0), "ab");
+    s.check("vectors");
 }

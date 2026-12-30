@@ -206,6 +206,18 @@ impl Book {
             .collect())
     }
 
+    // Project a review cut back to a usable line version on retry.
+    fn line_heads(&self, v: Set, line: Branch) -> Set {
+        let generators = v.filter(|id| {
+            let e = &self.events[&id];
+            (e.line == line || e.line == MAIN && creation(line).is_none())
+                && (e.take || !e.slots.is_empty())
+        });
+        generators
+            .iter()
+            .fold(generators, |s, i| s - self.events[&i].past)
+    }
+
     fn authorized(&self, f: &Frame, start: bool) -> bool {
         if f.grant.actor != f.key.author {
             return false;

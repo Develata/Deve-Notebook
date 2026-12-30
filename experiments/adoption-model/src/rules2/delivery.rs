@@ -82,6 +82,9 @@ impl Book {
             }
             let line = event.line;
             for v in [event.past.with(i), self.all()] {
+                let next = self.line_heads(v, line);
+                assert_eq!(next, expected.line_heads(v, line));
+                assert_eq!(self.at(line, next), Ok(self.view(v, line)));
                 self.same(expected, self.view(v, line), expected.view(v, line));
             }
         }

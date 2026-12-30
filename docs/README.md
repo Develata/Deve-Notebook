@@ -8,7 +8,7 @@ A phase can have code on a branch before it passes acceptance.
 
 | Question | Read |
 |---|---|
-| Which decisions apply? | [ADR index](adr/README.md), from 0016. Check status and scope. 0027 is a proposal. |
+| Which decisions apply? | [ADR index](adr/README.md), from 0016. Check status and scope. 0027 and 0030 are proposals. |
 | Which bytes and rules are frozen? | [Op v1](adr/0025-op-v1.md) and the specs it names. |
 | What does a host persist, accept or send? | [Core overview](design/core.md) (draft), [store](work/2-s1.md), [commands](work/2-s2.md), [wire](work/2-p6-wire.md). |
 | How do I take history out or restore a ledger? | [Ledger export v1](design/export.md), [offline commands and restore](guide/cli.md#export-backup-and-restore). |

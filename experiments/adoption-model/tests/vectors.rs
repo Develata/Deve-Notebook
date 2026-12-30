@@ -245,9 +245,12 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
 #[test]
 fn bodies_and_ids_match_the_spec() {
     let published = include_str!("rules2-vectors.txt");
+    let spec = include_str!("../../../docs/work/adoption-spec.md");
     let mut rows = published.lines();
     for (label, body) in fixtures() {
         let id = hex(&op_id(&body));
+        let row_start = format!("| {label} | {} | {} |", body.len(), &id[..10]);
+        assert!(spec.lines().any(|line| line.starts_with(&row_start)));
         let data = hex(&body);
         println!("VECTOR {label} {id} {data}");
         let mut row = rows.next().unwrap().split_whitespace();

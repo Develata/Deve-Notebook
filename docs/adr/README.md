@@ -75,3 +75,4 @@ documents say.
 | [0027](./0027-embedding-the-whole-notebook.md) | Another application can embed the whole notebook | Proposed |
 | [0028](./0028-deleting-old-history.md) | A device deletes a document's old history from itself | Accepted (D162, D164, D166, D167, D168) |
 | [0029](./0029-one-process-per-device.md) | One process on a device serves all its repositories | Accepted (D171, D173), built in 5-5h |
+| [0030](./0030-rules-version-2.md) | Rules 2 for partial adoption, whole undo and fixed forks | Proposed |

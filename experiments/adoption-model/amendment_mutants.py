@@ -45,6 +45,10 @@ CASES = [
      "incoming.filter(|i| self.h.op(i).is_control())"),
     ("only new MAIN crossings", RULES, "incoming.filter(|i| self.h.op(i).branch != MAIN", "delta.filter(|i| self.h.op(i).branch != MAIN"),
     ("anchor accepts chains", RULES, ".any(|i| self.events[&i].past.meets(frontier))", ".any(|_| false)"),
+    ("retry at new tip", RULES, "let generators = v.filter", "let generators = self.all().filter"),
+    ("unstable explicit cut", RULES, "s - self.events[&i].past", "s"),
+    ("no approval for MAIN", RULES, "if !grant.covers(Caps::ADOPT)", "if false"),
+    ("forget earlier undo level", "rights.rs", "h.level(t)", "Caps::UNDO_OWN"),
 ]
 
 
