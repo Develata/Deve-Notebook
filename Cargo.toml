@@ -38,6 +38,7 @@ accesskit_macos = "=0.27.3"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # P6 Q8: transient CLI parser, without derive, color or suggestions.
 clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context"] }
+clap_complete = { version = "4.6.12", default-features = false }
 # P6 local IPC (Q7, O9). Tokio I/O, timers and channels use task and queue
 # storage per connection. No runtime or network driver in the library.
 tokio = { version = "1", default-features = false }

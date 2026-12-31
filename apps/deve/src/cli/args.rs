@@ -25,6 +25,7 @@ use crate::{
     session::{Branch, Node, Version},
 };
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command as Clap, value_parser};
+use clap_complete::Shell;
 use deve_model::{
     ActorId, BranchId, Frontier, IntentId, NodeId, OpId, RepoId, SignerKey, wire::TreeRoot,
 };
@@ -32,6 +33,8 @@ use std::{ffi::OsString, path::PathBuf, time::Duration};
 
 /// One command with its arguments.
 pub enum Command {
+    /// Generate a static script from this build's command tree.
+    Completions(Shell, Box<Clap>),
     /// Serve one MCP client over stdio.
     Mcp(Box<Common>, agent::Name, BranchId),
     /// Create a named key on this device, without a store.
@@ -199,7 +202,7 @@ pub fn parse(args: &[OsString], store: Option<OsString>) -> Result<Invocation, S
         Err(error) if !error.use_stderr() => return Err(Stop::Help(error.to_string())),
         Err(error) => return Err(wrong(Failure::usage(error.to_string().trim_end()))),
     };
-    let command = command(&matches, store).map_err(wrong)?;
+    let command = command(&matches, store, tree).map_err(wrong)?;
     Ok(Invocation {
         command,
         words,
@@ -220,8 +223,21 @@ fn words(tree: &Clap, args: &[OsString]) -> String {
     words.join(" ")
 }
 
-fn command(matches: &ArgMatches, store: Option<OsString>) -> Result<Command, Failure> {
+fn command(
+    matches: &ArgMatches,
+    store: Option<OsString>,
+    mut tree: Clap,
+) -> Result<Command, Failure> {
     Ok(match matches.subcommand().expect("required") {
+        ("completions", args) => {
+            // Complete the same declarations that accepted the command,
+            // including paths the parser did not visit.
+            tree.build();
+            Command::Completions(
+                *args.get_one::<Shell>("shell").expect("required"),
+                Box::new(tree),
+            )
+        }
         ("mcp", args) => Command::Mcp(
             Box::new(common(args, store)?),
             args.get_one::<agent::Name>("agent")
@@ -630,6 +646,15 @@ fn tree() -> Clap {
         .subcommand_required(true)
         .arg_required_else_help(true)
         .disable_help_subcommand(true)
+        .subcommand(
+            Clap::new("completions")
+                .about("Print a shell completion script for this build")
+                .arg(
+                    Arg::new("shell")
+                        .required(true)
+                        .value_parser(value_parser!(Shell)),
+                ),
+        )
         .subcommand(
             at_host("mcp")
                 .about("Serve notebook tools to one MCP client over stdio")

@@ -107,6 +107,10 @@ pub fn deve() -> &'static Path {
         cargo
             .args(["build", "--locked", "-p", "deve"])
             .env("CARGO_TARGET_DIR", &product);
+        // Match the tested product without enabling testkit in it.
+        if !cfg!(feature = "owner") {
+            cargo.arg("--no-default-features");
+        }
         let source = build_binary(cargo);
         for entry in fs::read_dir(&product).unwrap().flatten() {
             let pid = entry

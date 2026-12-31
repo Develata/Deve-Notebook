@@ -17,6 +17,26 @@ deve view --path /notes/today
 - **`--store DIR`,** or `DEVE_STORE`, names the store. The repository behind it is in the state root, `~/.deve`, once `init` ran here. Without that, give `--repo HEX`.
 - **A build without the owner's commands** (`--no-default-features`) has neither `init`, `root`, `grant` nor `revoke`. It reads and writes like the other one, on a device that has its rights already.
 
+## Shell completions
+
+Load the suggestions for your shell in the current session.
+
+```bash
+source <(deve completions bash)
+```
+
+In Zsh, run `autoload -Uz compinit && compinit` first if you have yet to
+enable completion, then run `source <(deve completions zsh)`. Try typing
+`deve repo sta` and pressing Tab. You should see `deve repo status`.
+
+`deve completions SHELL` writes a script to standard output for
+`bash`, `zsh`, `fish`, `powershell` or `elvish`. It leaves your shell
+configuration alone. You can save the script and load it at startup.
+Regenerate it whenever your build changes. Suggestions come from the
+commands that build supports. Pressing Tab needs no connection to a host.
+If writing or flushing the script fails, the command exits with code 1.
+Discard any partial output.
+
 ## Naming things
 
 | What | How |

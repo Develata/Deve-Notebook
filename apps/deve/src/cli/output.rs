@@ -7,6 +7,26 @@ use deve_local::state::StateError;
 use deve_model::{RepoId, json::Encode, wire::Bytes};
 use std::io::{self, Write};
 
+mod fish;
+
+/// A script goes straight to stdout. No journal entry can be pending.
+pub(super) fn completions(
+    shell: clap_complete::Shell,
+    tree: &clap::Command,
+    out: &mut dyn Write,
+) -> Outcome {
+    use clap_complete::{Generator, Shell};
+    let written = if shell == Shell::Fish {
+        fish::generate(tree, out)
+    } else {
+        shell.try_generate(tree, out)
+    };
+    match written.and_then(|()| out.flush()) {
+        Ok(()) => Outcome::Done,
+        Err(_) => Outcome::Refused,
+    }
+}
+
 /// How a command ended.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Outcome {
