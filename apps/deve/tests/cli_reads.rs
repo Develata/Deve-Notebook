@@ -1337,6 +1337,56 @@ fn replay(method: &'static str, pages: Vec<Value>) -> Lie {
 }
 
 #[test]
+fn a_grant_listing_keeps_its_governance_heads_across_pages() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, script) = scripted_host(&mut f);
+        let host = f.start_with(|config, _| config.reads.units.grants = 1);
+        let (mut peer, _) = host.client().await;
+        let call: AnyCall = Box::new(|at, page| {
+            Call::IdentityGrants(IdentityGrants {
+                at,
+                page,
+                grantee: None,
+            })
+        });
+        let earlier = raw(&mut peer, &call).await;
+        let grant = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+        let entry = Call::EntrySubmit(f.entry(20, &signed(&grant)));
+        committed(peer.call(&entry).await.unwrap());
+        let mut pages = raw(&mut peer, &call).await;
+        assert!(pages.len() >= 2);
+        let read = || ask(&front, &["identity", "grants"], &[]);
+
+        // Simulate a new reference to the same heads. The host normally
+        // reuses the old one while the version is resident.
+        let old = &earlier[0]["governance"];
+        assert_ne!(pages[1]["governance"]["fingerprint"], old["fingerprint"]);
+        assert_eq!(pages[1]["governance"]["count"], old["count"]);
+        let reference = &mut pages[1]["governance"]["frontier_ref"];
+        let byte = u8::from(*reference == id([0_u8; 16]));
+        *reference = json!(id([byte; 16]));
+        *script.lock().unwrap() = Some(replay("identity.grants", pages.clone()));
+        assert_eq!(listed(read()), pages);
+
+        // The second page alone is valid, but its governance heads are older.
+        pages[1]["governance"] = old.clone();
+        *script.lock().unwrap() = Some(replay("identity.grants", pages.clone()));
+        let mut json_read = read();
+        json_read.arg("--json");
+        let (exit, out, err) = said(json_read);
+        assert_eq!((exit, err.as_str()), (1, ""), "{out}");
+        let lines = out
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert_eq!(lines[0]["page"], pages[0]);
+        assert_eq!(lines[1]["error"]["code"], "HostIo");
+    });
+}
+
+#[test]
 fn a_continuation_cannot_change_the_author_of_inserted_text() {
     with_cli(async {
         let mut f = Fixture::initialized();
