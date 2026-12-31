@@ -48,20 +48,20 @@ async fn typing(dir: PathBuf) {
         w.now += 1100;
         w.editor.tick(w.now);
         w.flush();
-        let mut saved = String::new();
-        for _ in 0..20_000 {
+        let end = time::Instant::now() + WAIT;
+        let saved = loop {
             let file = app.files.saved(repo, address(doc)).unwrap();
             assert!(file.unreadable.is_empty());
-            saved = file
+            let saved: String = file
                 .texts
                 .iter()
                 .map(|k| k.words[0].come.as_str())
                 .collect();
-            if saved == expected {
-                break;
+            if saved == expected || time::Instant::now() > end {
+                break saved;
             }
-            tokio::task::yield_now().await;
-        }
+            time::sleep(std::time::Duration::from_millis(1)).await;
+        };
         assert_eq!(saved, expected);
     }
     assert_eq!(w.view(), "base回🦀cd");
