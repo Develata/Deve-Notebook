@@ -1,5 +1,40 @@
 use super::*;
 
+thread_local! {
+    pub(super) static ADVANCED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn all_folded_hits_share_one_coordinate_walk() {
+    // Every possible 64-symbol-pair match spans the same long space.
+    let n = MAX_RESULTS;
+    let side = "a\n".repeat(n - 1);
+    let spaces = 1 << 17;
+    let text = format!("{side}a{}{side}", " ".repeat(spaces));
+    ADVANCED.set(0);
+    let (stage, hits) = find(&text, &"A ".repeat(n), Some(n), n).unwrap();
+    assert_eq!(stage, Stage::Folded);
+    assert_eq!(hits.len(), n);
+    for (i, h) in hits.iter().rev().enumerate() {
+        assert_eq!(
+            h.start,
+            Place {
+                row: i + 1,
+                column: 1
+            }
+        );
+        assert_eq!(
+            h.end,
+            Place {
+                row: n + i,
+                column: if i == 0 { spaces + 2 } else { 1 }
+            }
+        );
+        assert!(h.excerpt.starts_with('a') && h.excerpt.chars().count() <= 200);
+    }
+    assert_eq!(ADVANCED.get(), text.len());
+}
+
 #[test]
 fn first_nonempty_stage_keeps_original_coordinates_and_overlaps() {
     let (stage, hits) = find("AA\naaa", "aa", Some(1), 2).unwrap();

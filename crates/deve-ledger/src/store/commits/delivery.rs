@@ -72,6 +72,15 @@ fn heads_at(
             |head, id| query.head_covers(head, id),
         )?);
     }
+    // Check each raw group once, even MAIN heads hidden by a proposal.
+    // Finish R probes first so a broken index still fails at the same read.
+    for group in raw.values() {
+        for id in group.iter() {
+            if !rows.is_admitted(id)? {
+                return Err(StoreError::StoreCorrupt("delivery admission"));
+            }
+        }
+    }
     Ok(DeliveryHeads {
         position: at,
         heads,
@@ -191,6 +200,8 @@ impl Reader {
         groups: &[(Target, BranchId)],
     ) -> Result<std::result::Result<DeliveryHeads, LiveCutInvalid>> {
         self.read(|rows| {
+            #[cfg(feature = "testkit")]
+            crate::store::testkit::check_live_cut_fault()?;
             Ok(match validate(rows, at)? {
                 Ok(tip) => Ok(heads_at(rows, at, tip, groups)?),
                 Err(reason) => Err(reason),

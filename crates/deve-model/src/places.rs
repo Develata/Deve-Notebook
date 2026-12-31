@@ -24,17 +24,18 @@ pub struct Place {
 }
 
 impl Place {
-    fn advance(self, text: &str) -> Self {
-        match text.rsplit_once('\n') {
-            Some((before, tail)) => Self {
-                row: self.row + 1 + newlines(before),
-                column: 1 + tail.chars().count(),
-            },
-            None => Self {
-                column: self.column + text.chars().count(),
-                ..self
-            },
+    fn advance(mut self, text: &str) -> Self {
+        #[cfg(test)]
+        tests::ADVANCED.set(tests::ADVANCED.get() + text.len());
+        for ch in text.chars() {
+            if ch == '\n' {
+                self.row += 1;
+                self.column = 1;
+            } else {
+                self.column += 1;
+            }
         }
+        self
     }
 }
 
@@ -147,22 +148,31 @@ impl Best {
 }
 
 fn finish(text: &str, mut hits: Vec<Candidate>) -> Vec<Hit<'_>> {
-    hits.sort_unstable_by_key(|h| h.start);
+    hits.sort_unstable();
     let mut pos = Place { row: 1, column: 1 };
-    let mut from = 0;
-    let mut result = Vec::with_capacity(hits.len());
-    for h in hits {
-        pos = pos.advance(&text[from..h.start]);
-        from = h.start;
-        let hit = Hit {
+    let mut result: Vec<_> = hits
+        .iter()
+        .map(|h| Hit {
             start: pos,
-            end: pos.advance(&text[h.start..h.end]),
+            end: pos,
             excerpt: excerpt(text, h.start),
-        };
-        result.push((h, hit));
+        })
+        .collect();
+    // Overlapping hits can span the same arbitrarily long folded space.
+    // Visit both ends in text order, writing directly into rank order.
+    let mut endpoints: Vec<_> = hits
+        .iter()
+        .zip(&mut result)
+        .flat_map(|(h, hit)| [(h.start, &mut hit.start), (h.end, &mut hit.end)])
+        .collect();
+    endpoints.sort_unstable_by_key(|&(offset, _)| offset);
+    let mut from = 0;
+    for (offset, slot) in endpoints {
+        pos = pos.advance(&text[from..offset]);
+        *slot = pos;
+        from = offset;
     }
-    result.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    result.into_iter().map(|(_, hit)| hit).collect()
+    result
 }
 
 fn excerpt(text: &str, start: usize) -> &str {

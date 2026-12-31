@@ -5,16 +5,11 @@ use std::collections::BTreeSet;
 
 #[test]
 fn first_cover_and_first_error_bound_the_search() {
-    // Separate ranges in both orders, then both interleavings.
-    for (p, m, step) in [(1, 11, 1), (11, 1, 1), (1, 2, 2), (2, 1, 2)] {
-        let ids = |start: u64| {
-            (0_u64..3)
-                .map(|i| OpId::from_u64(start + i * step))
-                .collect::<Vec<_>>()
-        };
-        let (own, main) = (ids(p), ids(m));
-        for a in 0..=3 {
-            for b in 0..=3 {
+    let ids = |start: u64| [0, 2, 4].map(|i| OpId::from_u64(start + i));
+    // Taking prefixes preserves which side leads whenever both are nonempty.
+    for (own, main) in [(ids(1), ids(2)), (ids(2), ids(1))] {
+        for a in 0..=own.len() {
+            for b in 0..=main.len() {
                 for mask in 0..1_u16 << (a * b) {
                     check::<Vec<_>>(&own[..a], &main[..b], mask);
                     check::<BTreeSet<_>>(&own[..a], &main[..b], mask);

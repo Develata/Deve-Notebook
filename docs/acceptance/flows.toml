@@ -388,6 +388,7 @@ lane = "pr"
 features = ["deve-core/testkit"]
 tests = [
   { binary = "deve-core::views", test = "commits::a_cold_subscription_keeps_the_main_head_seen_only_through_auth" },
+  { binary = "deve-core::views", test = "commits::a_cold_subscription_stops_on_a_missing_admission_before_publication" },
   { binary = "deve-core::views", test = "commits::views_three_branches_consume_one_commit_and_rope_edits" },
   { binary = "deve-core::views", test = "commits::views_large_batch_preserves_all_ids_for_both_interests" },
   { binary = "deve-core::views", test = "commits::views_undo_uses_the_restored_length_for_the_next_delete" },
@@ -5678,6 +5679,8 @@ tests = [
   { binary = "deve-ledger::delivery_read", test = "prefix_is_rechecked_even_at_tip" },
   { binary = "deve-ledger::delivery_read", test = "unrelated_commit_needs_no_records_or_later_rows" },
   { binary = "deve-ledger::delivery_read", test = "mixed_commit_skips_unrelated_bodies_and_replay_rows" },
+  { binary = "deve-ledger::delivery_read", test = "previous_heads_require_admissions_even_for_a_covered_main_head" },
+  { binary = "deve-ledger::delivery_read", test = "an_empty_proposal_still_checks_the_main_admission_at_tip" },
   { binary = "deve-ledger::delivery_read", test = "missing_later_admission_preserves_position_and_heads" },
   { binary = "deve-ledger", test = "store::tests::late_disk_failure_does_not_advance_delivery" },
 ]

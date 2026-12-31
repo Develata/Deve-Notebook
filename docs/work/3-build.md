@@ -328,6 +328,14 @@ A write to the folder requires the host session. Check once before choosing the 
 
 ### Publish and recover through the product
 
+The macOS `cli_folder` image tests allow 180 seconds per `hdiutil` call
+and report its exit status on failure. A guard covers creation and
+attachment. It detaches the whole device from the attachment reply. If
+the reply is lost, it looks up the exact image path in `hdiutil info`.
+The tests reject a partition or a different image, drop a real HFS+
+attachment without its reply and check that the image is gone. A failed
+detach leaves the temporary directory intact.
+
 The CLI restart tests run 80 publish scenarios. The native volume supplies 16 stops or failures across the eight steps and 20 saves before the swap. The HFS+ image repeats those, adds a stop and a failure between renames, and stops there with each of the same four saves. Two more cases create a new file in the gap, once followed by a kill and once with the host still running. Reopen the store after the last host exits. Check for no open publish, confirm the record against the heads of MAIN, and replay the actual heads of both the document and any candidate. A hash alone cannot show that the named version still gives those bytes.
 
 For a suffix deletion that leaves just `begin\n` of `begin\nend\n`, either newline could have survived. The app appended at the edge of that slide. Preserve the prefix in an `AmbiguousSlide` candidate. With the prefix `begin` alone the insertion and deletion are unambiguous. Both enter. In the 10,000-byte case the 4,000-byte file enters at two seconds and its previous version remains readable. Empty files and 4,096 bytes still have no candidate at 59,999 ms. At 60,000 ms both copies are in candidates and the documents are back on disk.

@@ -1021,44 +1021,26 @@ impl Views {
         if self.main.is_none() && !touched.contains(&MAIN_TREE) {
             missing.push(MAIN_TREE);
         }
-        let groups: Vec<_> = missing
-            .iter()
-            .flat_map(|&(target, branch)| {
-                [(target.target(), branch), (target.target(), BranchId::MAIN)]
-            })
-            .collect();
         let prior = if missing.is_empty() {
-            Vec::new()
+            None
         } else {
-            let Ok(prior) = reader.live_cut(previous, &groups)? else {
+            let groups: Vec<_> = missing
+                .iter()
+                .map(|&(target, branch)| (target.target(), branch))
+                .collect();
+            let Ok(prior) = reader.delivery_heads(previous, &groups)? else {
                 self.clear();
                 return Ok(reset());
             };
-            prior.heads
+            Some(prior)
         };
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
         reader.at_cut(|cut| {
-            // Rebuild the previous cut with covers_r: it checks admission
-            // before R, whereas delivery probes known heads directly.
-            for (&key, groups) in missing.iter().zip(prior.chunks_exact(2)) {
-                let mut heads: Vec<_> = groups[0].iter().copied().collect();
-                if key.1 != BranchId::MAIN {
-                    for &main in groups[1].iter() {
-                        let mut covered = false;
-                        for &proposal in groups[0].iter() {
-                            if cut.covers_r(proposal, main)? == Some(true) {
-                                covered = true;
-                                break;
-                            }
-                        }
-                        if !covered {
-                            heads.push(main);
-                        }
-                    }
+            if let Some(prior) = prior {
+                for (&key, heads) in missing.iter().zip(prior.heads()) {
+                    before.insert(key, self.load(&cut, key, heads, heads.clone())?);
                 }
-                let heads: Frontier = heads.into_iter().collect();
-                before.insert(key, self.load(&cut, key, &heads, heads.clone())?);
             }
             for &(target, branch) in &touched {
                 after.insert((target, branch), cut.heads(target.target(), branch)?);
