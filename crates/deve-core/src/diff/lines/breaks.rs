@@ -70,20 +70,3 @@ fn direct(short: &[u8], long: &[u8], a: u32, b: u32, raw: &mut Raw, delete: bool
         }
     }
 }
-
-/// A matched break is a byte. Compare eight at once on long diagonals.
-pub(super) fn common(a: &[u8], b: &[u8]) -> u32 {
-    let mut count = 0;
-    for (l, r) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
-        if l != r {
-            break;
-        }
-        count += 8;
-    }
-    count += a[count..]
-        .iter()
-        .zip(&b[count..])
-        .take_while(|(l, r)| l == r)
-        .count();
-    count as u32
-}
