@@ -177,9 +177,10 @@ fn receipts() {
         s.actions.loaded = true;
         s.actions
             .done
-            .insert(id, (s.doc, Cmd::Delete { node: s.doc }));
+            .insert(id, (s.doc, Cmd::Delete { node: s.doc }, Id::ROOT));
         s.reconcile(false);
         assert!(s.actions.ready.is_empty());
+        assert!(s.actions.trash.is_none(), "the tree does not show it yet");
         s.actions.notice(None, "problem".into());
         s.sync_ui();
         let p = s.panels()[PanelId::Status as usize];

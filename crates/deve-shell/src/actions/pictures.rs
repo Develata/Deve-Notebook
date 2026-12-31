@@ -345,6 +345,7 @@ fn snapshot_does_not_queue_a_missing_document() {
                     kind: NodeKind::Doc,
                     name: "gone".into(),
                 },
+                Id::ROOT,
             ),
         );
         s.reconcile(true);

@@ -156,7 +156,8 @@ pub(super) struct Actions {
     pub last_beep: Option<u64>,
     pending: VecDeque<(RequestId, Pending)>,
     notices: VecDeque<Notice>,
-    done: BTreeMap<RequestId, (Id, Cmd)>,
+    /// Answered, not yet in the tree: the node, the command and the parent before it.
+    done: BTreeMap<RequestId, (Id, Cmd, Id)>,
     ready: Vec<RequestId>,
     pub discard: Option<TargetId>,
     trash: Option<(Id, Id)>,
@@ -413,19 +414,12 @@ impl Shell {
                 let id = Some(row.id);
                 match row.state {
                     TreeState::Done(node) => {
-                        match row.command {
-                            Cmd::Delete { .. } => {
-                                a.expires = Some(now.saturating_add(10000));
-                                a.trash =
-                                    Some((node, pending.and_then(|p| p.parent).unwrap_or(Id::ROOT)))
-                            }
-                            Cmd::Restore { .. } => {
-                                a.trash.take_if(|(x, _)| *x == node);
-                                a.destination = None;
-                            }
-                            _ => {}
+                        if let Cmd::Restore { .. } = row.command {
+                            a.trash.take_if(|(x, _)| *x == node);
+                            a.destination = None;
                         }
-                        a.done.insert(row.id, (node, row.command));
+                        let parent = pending.and_then(|p| p.parent).unwrap_or(Id::ROOT);
+                        a.done.insert(row.id, (node, row.command, parent));
                         self.reconcile(false)
                     }
                     TreeState::Refused(code) => {
@@ -472,11 +466,12 @@ impl Shell {
     }
     // A receipt can beat the stream. Never draw its arguments as facts.
     pub(super) fn reconcile(&mut self, snapshot: bool) {
+        let now = self.active.now;
         let a = &mut self.actions;
         a.loaded |= snapshot;
         let Some(t) = &self.tree else { return };
 
-        a.done.retain(|&id, (node, cmd)| {
+        a.done.retain(|&id, (node, cmd, parent)| {
             let n = t.node(*node);
             let seen = a.loaded
                 && (snapshot
@@ -496,6 +491,12 @@ impl Shell {
                 ) && n.is_some_and(|n| n.parent != Id::TRASH)
                 {
                     a.created.push_back((id, *node))
+                }
+                // Before this the host would refuse to put it back: a command rests on
+                // the tree on the screen, and there the item is not in the trash.
+                if matches!(cmd, Cmd::Delete { .. }) && n.is_some_and(|n| n.parent == Id::TRASH) {
+                    a.trash = Some((*node, *parent));
+                    a.expires = Some(now.saturating_add(10000));
                 }
                 a.ready.push(id);
                 self.active.panel.damage(PanelId::Sidebar);
