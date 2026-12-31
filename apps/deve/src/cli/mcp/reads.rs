@@ -4,12 +4,12 @@ use deve_model::{
     wire::{Scope, ViewPart},
 };
 use sha2::{Digest, Sha256};
-use std::{collections::VecDeque, sync::Arc};
+use std::{borrow::Cow, collections::VecDeque};
 
 const TEXT_BYTES: usize = 32 << 20;
 const HELD_BYTES: usize = 1 << 20;
 type Hash = [u8; 32];
-type TextEntry = ((NodeId, Hash), Arc<str>);
+type TextEntry = ((NodeId, Hash), Box<str>);
 type Held = ([u8; 16], Box<[OpId]>);
 
 #[derive(Default)]
@@ -73,16 +73,28 @@ impl Cache {
         Err(Fault::invalid())
     }
 
-    fn remember(&mut self, key: (NodeId, Hash), text: Arc<str>) {
+    fn reuse(&mut self, i: usize, max_bytes: usize) -> Result<&str> {
+        if self.texts[i].1.len() > max_bytes {
+            return Err(Fault::new("CapacityExceeded"));
+        }
+        let entry = self.texts.remove(i).unwrap();
+        Ok(&self.texts.push_back_mut(entry).1)
+    }
+
+    // One tool runs at a time. It can borrow a cached note for the
+    // duration of the call and keep an uncached one in its own String.
+    fn remember(&mut self, key: (NodeId, Hash), text: String) -> Cow<'_, str> {
         if text.len() > TEXT_BYTES || text.is_empty() {
-            return;
+            return Cow::Owned(text);
         }
         // Bound metadata too, even when the documents contain a single scalar.
         while self.bytes + text.len() > TEXT_BYTES || self.texts.len() >= 4096 {
             self.bytes -= self.texts.pop_front().unwrap().1.len();
         }
         self.bytes += text.len();
-        self.texts.push_back((key, text));
+        // Drop spare capacity so the charge covers the whole allocation.
+        let entry = (key, text.into_boxed_str());
+        Cow::Borrowed(&self.texts.push_back_mut(entry).1)
     }
 
     pub(super) async fn text(
@@ -91,7 +103,7 @@ impl Cache {
         branch: BranchId,
         id: NodeId,
         heads: &Frontier,
-    ) -> Result<Arc<str>> {
+    ) -> Result<Cow<'_, str>> {
         self.bounded_text(client, branch, id, heads, usize::MAX)
             .await
     }
@@ -103,16 +115,10 @@ impl Cache {
         id: NodeId,
         heads: &Frontier,
         max_bytes: usize,
-    ) -> Result<Arc<str>> {
+    ) -> Result<Cow<'_, str>> {
         let key = (id, digest(heads));
         if let Some(i) = self.texts.iter().position(|(k, _)| *k == key) {
-            if self.texts[i].1.len() > max_bytes {
-                return Err(Fault::new("CapacityExceeded"));
-            }
-            let entry = self.texts.remove(i).unwrap();
-            let text = entry.1.clone();
-            self.texts.push_back(entry);
-            return Ok(text);
+            return self.reuse(i, max_bytes).map(Cow::Borrowed);
         }
         let version = Version::Heads(heads.clone());
         let start = Start::of(client, &version).await?;
@@ -149,9 +155,7 @@ impl Cache {
             },
         )
         .await?;
-        let text: Arc<str> = text.into();
-        self.remember(key, text.clone());
-        Ok(text)
+        Ok(self.remember(key, text))
     }
 
     async fn find(
@@ -419,16 +423,47 @@ mod tests {
     #[test]
     fn texts_are_bounded_and_oldest_go_first() {
         let mut cache = Cache::default();
-        let text: Arc<str> = "x".repeat(1 << 20).into();
         for i in 1..=33 {
-            cache.remember((NodeId::ROOT, [i; 32]), text.clone());
+            let _ = cache.remember((NodeId::ROOT, [i; 32]), "x".repeat(1 << 20));
             assert_eq!(cache.bytes, (i as usize).min(32) << 20);
         }
         assert_eq!(cache.texts.front().unwrap().0.1, [2; 32]);
         for i in 0..4097 {
-            cache.remember((NodeId::from_u64(i), [0; 32]), "a".into());
+            let _ = cache.remember((NodeId::from_u64(i), [0; 32]), "a".into());
         }
         assert_eq!(cache.texts.len(), 4096);
+    }
+
+    #[test]
+    fn cached_text_is_borrowed_and_only_a_successful_hit_promotes_it() {
+        let mut cache = Cache::default();
+        let key = |i| (NodeId::ROOT, [i; 32]);
+        let first = "文🙂".to_owned();
+        let ptr = first.as_ptr();
+        let saved = cache.remember(key(1), first);
+        assert!(matches!(saved, Cow::Borrowed("文🙂")));
+        assert_eq!(saved.as_ptr(), ptr);
+        let mut spare = String::with_capacity(1024);
+        spare.push('x');
+        assert_eq!(cache.remember(key(2), spare), "x");
+        assert_eq!(cache.bytes, 8);
+
+        // A find with a tighter limit cannot promote a larger read.
+        assert_eq!(cache.reuse(0, 6).unwrap_err().code(), "CapacityExceeded");
+        assert_eq!(cache.texts[0].0, key(1));
+        assert_eq!(cache.reuse(0, 7).unwrap().as_ptr(), ptr);
+        assert_eq!(cache.texts[0].0, key(2));
+        assert_eq!(cache.texts[1].0, key(1));
+        assert_eq!(cache.bytes, 8);
+
+        for text in [String::new(), "x".repeat(TEXT_BYTES + 1)] {
+            let ptr = text.as_ptr();
+            let uncached = cache.remember(key(3), text);
+            assert!(matches!(uncached, Cow::Owned(_)));
+            assert_eq!(uncached.as_ptr(), ptr);
+            assert_eq!(cache.bytes, 8);
+            assert_eq!(cache.texts.len(), 2);
+        }
     }
 
     #[test]
