@@ -18,7 +18,7 @@ use deve_app::{
         self, CardRefused, InitError, Initialized, Launch, Locations, Mode, OldRecord, Presented,
         Progress,
     },
-    root_file::{self, UnlockOptions},
+    root_file::{self, InitRootError, RootFileError, UnlockOptions},
     root_payload::RootPayload,
 };
 use deve_ledger::store::{Options, Store, identity::AuthorRead};
@@ -219,16 +219,25 @@ fn a_changed_device_is_told_what_a_host_can_tell() {
         fs::write(&record, good).unwrap();
         m.device = m.f.base.path().join("device-b");
 
-        // The store is held, so no host can run.
+        // The store is held, so no host can run. A person's root files are opened one at a time,
+        // and that queue takes from the same limit. If it took everything, no host was asked.
         let held = Store::open(&m.f.store, m.pin(), Options::default(), &|| Some(2)).unwrap();
-        let out = m.init_within(
-            Mode::Create {
+        let mut limit = Duration::from_secs(3);
+        let out = loop {
+            let mode = Mode::Create {
                 person: None,
                 device: None,
                 presenter: &mut |_| Ok(Presented::Shown),
-            },
-            Duration::from_secs(3),
-        );
+            };
+            match m.init_within(mode, limit) {
+                Err(InitError::Root(InitRootError::File(RootFileError::Deadline)))
+                    if limit < Duration::from_secs(60) =>
+                {
+                    limit *= 2;
+                }
+                out => break out,
+            }
+        };
         assert_eq!(changed(out), (actor, grant, None));
         held.close().unwrap();
         m.spawner.end();
