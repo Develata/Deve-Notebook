@@ -322,6 +322,42 @@ mod tests {
     }
 
     #[test]
+    fn tree_changes_wake_now_and_repeated_edits_share_one_deadline() {
+        use crate::folder::tests::{admit, fixture};
+        let (_dir, mut engine, w) = fixture();
+        let temp = tempfile::tempdir().unwrap();
+        let disk = Disk::open(temp.path()).unwrap();
+        let mut run = Run {
+            bound: Bound::attach(&disk, &mut engine, |_| {}).unwrap(),
+            plan: Schedule {
+                next: u64::MAX,
+                periodic: u64::MAX,
+                ..Schedule::default()
+            },
+        };
+        let connection = engine.connect_folder(|_| false).unwrap();
+        let at = |now| Clock { now, wall: None };
+        assert!(!run.due(&connection, at(500)));
+        admit(&mut engine, &w.get("c0").op, "D1");
+        assert!(run.due(&connection, at(500)));
+        assert!(run.plan.force && !run.plan.read_all);
+        run.plan.force = false;
+        run.plan.next = u64::MAX;
+        for n in 0..3 {
+            let mut op = w.get("t0").op.clone();
+            op.intent = deve_model::IntentId::from_u64(3000 + n);
+            admit(&mut engine, &op, "D1");
+        }
+        let doc = NodeId(w.id("c0").0);
+        assert!(!run.due(&connection, at(1_000)));
+        assert_eq!(run.plan.pace.wake, Some(3_000));
+        assert!(!run.due(&connection, at(2_999)));
+        assert!(run.due(&connection, at(3_000)));
+        assert!(!run.plan.pace.can_publish(doc, 2_999));
+        assert!(run.plan.pace.can_publish(doc, 3_000));
+    }
+
+    #[test]
     fn one_continuous_edit_cannot_postpone_publication_past_thirty_seconds() {
         let mut clock = Pace::default();
         let id = NodeId::from_u64(1);

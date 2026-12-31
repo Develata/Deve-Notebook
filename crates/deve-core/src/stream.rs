@@ -789,7 +789,9 @@ impl Engine {
                 let Some(old) = self.reader.update_tree_reporting(&mut tree, &commit)? else {
                     return Ok(Err(LiveCutInvalid::Evicted));
                 };
-                let list = self.reader.at_cut(|cut| tree_changes(&cut, old, &tree))?;
+                let list = self
+                    .reader
+                    .at_cut(|cut| tree_changes(&cut, old, &tree, true))?;
                 view = Some(CutView::Tree(tree));
                 Changes::Tree(list)
             }

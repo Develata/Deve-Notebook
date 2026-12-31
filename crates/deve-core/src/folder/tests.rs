@@ -142,24 +142,42 @@ fn folder_grant_is_at_the_writer_cut() {
     );
 }
 
+pub(super) fn notices(connection: &Connection) -> Vec<bridge::Touched> {
+    let mut notices = Vec::new();
+    connection.drain(|n| notices.push(n));
+    notices
+}
+
+pub(super) fn single_notice(connection: &Connection) -> bridge::Touched {
+    let mut batch = notices(connection);
+    assert_eq!(batch.len(), 1, "{batch:?}");
+    batch.pop().unwrap()
+}
+
 #[test]
 fn touched_tree_documents_and_queue_overflow() {
     let (_dir, mut engine, w) = fixture();
     let connection = engine.connect_folder(|_| false).unwrap();
     let doc = NodeId(w.id("c0").0);
     admit(&mut engine, &w.get("c0").op, "D1");
-    let touch = connection.touched();
-    assert_eq!(touch.tree, [doc].into());
+    let touch = single_notice(&connection);
+    assert_eq!(touch.tree, [doc]);
     assert!(!touch.all);
     admit(&mut engine, &w.get("t0").op, "D1");
-    assert_eq!(connection.touched().docs, [doc].into());
+    assert_eq!(single_notice(&connection).docs.as_ref(), [doc]);
     for n in 0..20 {
         let mut op = w.get("t0").op.clone();
         op.intent = IntentId::from_u64(3100 + n);
         admit(&mut engine, &op, "D1");
     }
-    assert!(connection.touched().all);
-    assert!(!connection.touched().all);
+    let batch = notices(&connection);
+    assert_eq!(batch.len(), 17);
+    for change in &batch[..16] {
+        assert!(!change.all);
+        assert_eq!(change.docs.as_ref(), [doc]);
+    }
+    assert!(batch[16].all);
+    assert!(notices(&connection).is_empty());
 }
 
 #[test]
@@ -388,7 +406,7 @@ fn a_changed_grant_reaches_the_worker() {
         reason: RevocationReason::Revoked,
     });
     admit(&mut engine, &revoke, "R");
-    let grants = connection.touched();
+    let grants = single_notice(&connection);
     assert!(!grants.all && grants.grants && grants.tree.is_empty() && grants.docs.is_empty());
 }
 
@@ -408,16 +426,202 @@ fn proposal(world: &World) -> deve_ledger::store::CommitInfo {
 }
 
 #[test]
+fn a_refilling_channel_yields_to_the_folder_after_one_turn() {
+    let (_dir, mut engine, w) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let notify = engine.folder.as_ref().unwrap();
+    let mut commit = proposal(&w);
+    commit.admissions[0].branch = deve_model::BranchId::MAIN;
+    commit.admissions[0].target = deve_model::Target::Repository;
+    notify.send(&commit, false, None);
+    let mut count = 0;
+    connection.drain(|msg| {
+        assert!(msg.grants && !msg.all);
+        count += 1;
+        assert!(count <= 16);
+        notify.send(&commit, false, None);
+    });
+    assert_eq!(count, 16);
+    assert!(single_notice(&connection).grants);
+    assert!(notices(&connection).is_empty());
+}
+
+#[test]
+fn overflow_during_a_turn_preserves_the_next_queued_notice() {
+    let (_dir, mut engine, w) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let notify = engine.folder.as_ref().unwrap();
+    let mut commit = proposal(&w);
+    commit.admissions[0].branch = deve_model::BranchId::MAIN;
+    commit.admissions[0].target = deve_model::Target::Tree;
+    let send = |n| notify.send(&commit, false, Some(vec![NodeId::from_u64(n)]));
+    for n in 1..=16 {
+        send(n);
+    }
+    let mut count = 0;
+    let mut scans = 0;
+    connection.drain(|change| {
+        if change.all {
+            assert_eq!(count, 16);
+            scans += 1;
+        } else {
+            count += 1;
+            assert_eq!(change.tree, [NodeId::from_u64(count)]);
+            if count == 1 {
+                send(17);
+                send(18);
+            }
+        }
+    });
+    assert_eq!((count, scans), (16, 1));
+    send(19);
+    let batch = notices(&connection);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch[0].tree, [NodeId::from_u64(17)]);
+    assert_eq!(batch[1].tree, [NodeId::from_u64(19)]);
+}
+
+#[test]
+fn folder_notices_count_distinct_main_documents() {
+    use deve_ledger::store::Admission;
+    use deve_model::{BranchId, OpId, Target};
+    let (_dir, mut engine, w) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let notify = engine.folder.as_ref().unwrap();
+    let mut commit = proposal(&w);
+    // A non-MAIN admission and many ops on just one MAIN document.
+    let mut serial = 0;
+    let mut op = |target| {
+        serial += 1;
+        Admission {
+            id: OpId::from_u64(serial),
+            branch: BranchId::MAIN,
+            target,
+        }
+    };
+    let doc = |n| Target::Doc(NodeId::from_u64(n));
+    commit.admissions.extend((0..1024).map(|_| op(doc(512))));
+    notify.send(&commit, false, None);
+    let notice = single_notice(&connection);
+    assert_eq!(notice.docs.as_ref(), [NodeId::from_u64(512)]);
+    assert!(!notice.all);
+
+    // Interleave a repeat of the first document with the other 511.
+    for i in (1..512).rev() {
+        commit.admissions.push(op(doc(i)));
+        commit.admissions.push(op(doc(512)));
+    }
+    commit.admissions.push(op(doc(1)));
+    commit.admissions.push(op(Target::Repository));
+    notify.send(&commit, false, None);
+    let notice = single_notice(&connection);
+    assert!(notice.grants && !notice.all);
+    let mut expected: Vec<_> = (1..=512).map(NodeId::from_u64).collect();
+    expected.sort_unstable();
+    assert_eq!(notice.docs.as_ref(), expected);
+
+    commit.admissions.push(op(doc(513)));
+    notify.send(&commit, false, None);
+    let overflow = single_notice(&connection);
+    assert!(overflow.all && overflow.docs.is_empty());
+}
+
+#[test]
+fn folder_tree_notices_distinguish_empty_unknown_and_full() {
+    use deve_ledger::store::TreeBefore;
+    use deve_model::{BranchId, Target};
+    let (_dir, mut engine, w) = fixture();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let notify = engine.folder.as_ref().unwrap();
+    let mut commit = proposal(&w);
+    commit.admissions[0].branch = BranchId::MAIN;
+    commit.admissions[0].target = Target::Tree;
+    let mut changes = TreeBefore::new();
+    notify.send(&commit, false, notify.tree_ids(&changes));
+    assert!(notices(&connection).is_empty());
+    notify.send(&commit, false, None);
+    assert!(single_notice(&connection).all);
+
+    // The 512 IDs are a combined limit over changed nodes and documents.
+    for i in 1..=512 {
+        changes.insert(NodeId::from_u64(i), None);
+    }
+    notify.send(&commit, false, notify.tree_ids(&changes));
+    let full = single_notice(&connection);
+    assert!(!full.all);
+    assert!(full.tree.iter().eq(changes.keys()));
+
+    // A node may change again before the folder drains its queue.
+    let [a, b, c] = [1, 2, 3].map(NodeId::from_u64);
+    for pair in [[b, c], [a, b]] {
+        let batch = TreeBefore::from(pair.map(|id| (id, None)));
+        notify.send(&commit, false, notify.tree_ids(&batch));
+    }
+    let batch = notices(&connection);
+    assert_eq!(batch.len(), 2);
+    assert!(!batch[0].all && !batch[1].all);
+    assert_eq!(batch[0].tree, [b, c]);
+    assert_eq!(batch[1].tree, [a, b]);
+
+    let mut doc = commit.admissions[0];
+    doc.target = Target::Doc(NodeId::from_u64(513));
+    commit.admissions.push(doc);
+    notify.send(&commit, false, notify.tree_ids(&changes));
+    assert!(single_notice(&connection).all);
+    changes.insert(NodeId::from_u64(513), None);
+    assert!(notify.tree_ids(&changes).is_none());
+}
+
+#[test]
+fn a_failure_after_the_tree_update_sends_no_folder_notice() {
+    use crate::{Scope, StreamLimit, StreamStep};
+    use deve_ledger::store::StoreError;
+    use deve_model::BranchId;
+    let (_dir, mut engine, w) = fixture();
+    admit(&mut engine, &w.get("c0").op, "D1");
+    let scope = Scope::Document(NodeId(w.id("c0").0));
+    let listener = engine.subscribe(BranchId::MAIN, scope).unwrap();
+    let connection = engine.connect_folder(|_| false).unwrap();
+    let (before, _) = engine.stream_open(BranchId::MAIN, scope).unwrap();
+    let limit = StreamLimit {
+        changes: 1,
+        text_bytes: 16,
+    };
+    let tip = engine
+        .stream_page(
+            BranchId::MAIN,
+            scope,
+            before,
+            Default::default(),
+            limit,
+            &mut |_| panic!("at tip"),
+        )
+        .unwrap();
+    assert!(matches!(tip, StreamStep::Tip));
+    // Fail while keeping the step, after both views succeeded.
+    engine.test_spoil_next_record();
+    let [tree, text] = ["m1", "t0"].map(|name| {
+        let op = w.get(name);
+        encode_frame(&op.body, &op.signature)
+    });
+    let result = engine.deliver_product_slice(&[&tree, &text], Default::default(), &|| None);
+    assert!(
+        matches!(result, Err(StoreError::StoreCorrupt("stream run"))),
+        "{result:?}"
+    );
+    assert_eq!(engine.delivery_position(), before);
+    assert!(notices(&connection).is_empty());
+    assert!(listener.try_recv().is_err());
+}
+
+#[test]
 fn proposal_commits_are_not_main_notices() {
     let (_dir, mut engine, world) = fixture();
     let connection = engine.connect_folder(|_| false).unwrap();
     let commit = proposal(&world);
     let notify = engine.folder.as_ref().unwrap();
-    notify.send(&commit, &crate::CommitEvent::from_commit(&commit, vec![]));
-    let proposal = connection.touched();
-    assert!(
-        !proposal.all && !proposal.grants && proposal.tree.is_empty() && proposal.docs.is_empty()
-    );
+    notify.send(&commit, false, None);
+    assert!(notices(&connection).is_empty());
 }
 
 #[test]
@@ -426,9 +630,9 @@ fn reset_wakes_the_worker_even_without_a_main_admission() {
     let connection = engine.connect_folder(|_| false).unwrap();
     let commit = proposal(&world);
     let notify = engine.folder.as_ref().unwrap();
-    notify.send(&commit, &crate::CommitEvent::reset(&commit));
-    assert!(connection.touched().all);
-    assert!(!connection.touched().all);
+    notify.send(&commit, true, None);
+    assert!(single_notice(&connection).all);
+    assert!(notices(&connection).is_empty());
 }
 
 #[test]

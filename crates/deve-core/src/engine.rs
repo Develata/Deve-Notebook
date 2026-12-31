@@ -1,7 +1,6 @@
 //! The repository's single writer and its product read handle.
 
 use crate::cache::{Loads, ViewWork, Views};
-use crate::events::CommitEvent;
 use crate::{CommandAnswer, CommandError, DeviceSigner, Session, command};
 #[cfg(feature = "testkit")]
 use crate::{Scope, Subscription};
@@ -108,33 +107,35 @@ impl Engine {
         #[cfg(feature = "testkit")]
         let _events = crate::Point::EventsBegin.enter();
         let tip = self.views.tip();
-        let events = match self.update_views(commit) {
-            Ok(events) => events,
-            Err(error) => {
-                // Covers all reads in Views::update, including the live cut,
-                // delivery proofs and placements outside replica updates, and
-                // the steps kept from it.
-                self.reader.stop_after_commit_error(&error);
-                self.views.clear();
-                // No view holds the failed commit: the tip stays before it.
-                self.views.restore_tip(tip);
-                return Err(error);
-            }
-        };
-        if let Some(folder) = &self.folder {
-            folder.send(commit, &events);
+        if let Err(error) = self.update_views(commit) {
+            // Covers all reads in Views::update, including the live cut,
+            // delivery proofs and placements outside replica updates, and
+            // the steps kept from it.
+            self.reader.stop_after_commit_error(&error);
+            self.views.clear();
+            // No view holds the failed commit: the tip stays before it.
+            self.views.restore_tip(tip);
+            return Err(error);
         }
-        self.views.interest.publish(events, commit);
         Ok(())
     }
 
-    /// All the maintenance of a commit that comes before its events.
-    fn update_views(&mut self, commit: &CommitInfo) -> Result<CommitEvent> {
-        let (events, recorded) = self.views.update(&self.reader, commit)?;
-        for record in recorded {
+    /// Publish only after the entire commit and all recorded steps succeed.
+    fn update_views(&mut self, commit: &CommitInfo) -> Result<()> {
+        let mut tree = None;
+        let update = self.views.update(&self.reader, commit, |changes| {
+            tree = self.folder.as_ref().and_then(|f| f.tree_ids(changes));
+        })?;
+        for record in update.recorded {
             self.keep_step(record)?;
         }
-        Ok(events)
+        if let Some(folder) = &self.folder {
+            folder.send(commit, update.reset, tree);
+        }
+        self.views
+            .interest
+            .publish(commit, update.reset, update.views);
+        Ok(())
     }
 
     /// Testkit: subscribes to future commit boundaries and changes of the given
