@@ -426,7 +426,8 @@ fn two_dials_at_once_leave_at_most_one_connection() {
             ];
             let mut open = [true; 4];
             let mut settled = 0;
-            while settled < 500 {
+            let start = std::time::Instant::now();
+            while settled < 500 && start.elapsed() < Duration::from_secs(30) {
                 poll_fn(|cx| {
                     for (i, e) in ends.iter_mut().enumerate() {
                         if open[i] && (i < 2 || sent.get() >= late) {
@@ -436,7 +437,9 @@ fn two_dials_at_once_leave_at_most_one_connection() {
                     Poll::Ready(())
                 })
                 .await;
-                settled += usize::from(open.iter().filter(|&&o| o).count() <= 2);
+                // One end can close later than the other: it may wait for the writer.
+                let left = open[0] != open[1] || open[2] != open[3] || open[0] && open[2];
+                settled = if left { 0 } else { settled + 1 };
                 tokio::task::yield_now().await;
             }
             let case = format!("{late} {smaller_first}: {open:?}");
@@ -446,6 +449,11 @@ fn two_dials_at_once_leave_at_most_one_connection() {
             // keeps the old. Then both close, and the next dial is alone.
             assert!(open[0] != open[2] || late == 13 && !open[0], "{case}");
             assert!(late == 13 || open[0] == smaller_first, "{case}");
+            // Work in a queue keeps the place of its connection, and six are all.
+            drop(ends);
+            while !(a.worker.queue.alone() && b.worker.queue.alone()) {
+                tokio::task::yield_now().await;
+            }
         }
         a.close();
         b.close();
