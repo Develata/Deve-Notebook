@@ -6,7 +6,7 @@
 //! are not `Same`. Positions suffice for every answer but a refusal's
 //! detail, which reads identities only over the positions its ranges reach.
 use super::Change;
-use crate::command::document::maximal_runs;
+use crate::runs::maximal;
 use deve_ledger::store::{
     DiffRun, Result, StoreError, TextView,
     codec::{Overlap, RangeReason, Run},
@@ -396,8 +396,8 @@ impl<'a> Changes<'a> {
         } else {
             list
         };
-        d.b = Runs::over(bs.start, maximal_runs(b_chars(now, list, bs.start, bs.end)));
-        d.c = Runs::over(cs.start, maximal_runs(now.visible_runs_in(cs.clone())));
+        d.b = Runs::over(bs.start, maximal(b_chars(now, list, bs.start, bs.end)));
+        d.c = Runs::over(cs.start, maximal(now.visible_runs_in(cs.clone())));
         if d.b.len != bs.end || d.c.len != cs.end {
             return Err(StoreError::StoreCorrupt("text since: names"));
         }

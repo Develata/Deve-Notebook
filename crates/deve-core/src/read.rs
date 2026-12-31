@@ -2,6 +2,8 @@
 
 mod fields;
 mod listings;
+#[cfg(test)]
+mod pages;
 mod tree;
 use crate::version;
 use crate::{At, Engine, Projection};
@@ -419,45 +421,32 @@ pub(crate) fn document_page(
     start: usize,
     limit: usize,
 ) -> Option<(DocumentPage, Option<usize>)> {
-    let mut skip = start;
-    let mut left = limit;
+    let n = view.visible_len() as usize;
+    if start > n {
+        return None;
+    }
+    let end = start.saturating_add(limit).min(n);
     let mut content = DocumentPage {
         text: String::new(),
         runs: Vec::new(),
     };
-    for (op, offset, len) in view.visible_runs() {
-        if skip >= len as usize {
-            skip -= len as usize;
-            continue;
-        }
-        if left == 0 {
-            return Some((content, Some(start + limit)));
-        }
-        let end = offset + len;
-        let count = (len - skip as u32).min(left.try_into().unwrap_or(u32::MAX));
-        let offset = offset + skip as u32;
-        let (author, chars) = view.text_of(op, offset, count).expect("visible text run");
+    // Both bounds now fit the replica's u32 scalar coordinates.
+    let runs = view.visible_runs_in(start as u32..end as u32);
+    #[cfg(test)]
+    let runs = runs.inspect(|_| pages::SOURCES.set(pages::SOURCES.get() + 1));
+    for run in crate::runs::maximal(runs) {
+        let (author, chars) = view
+            .text_of(run.op, run.offset, run.len)
+            .expect("visible text run");
         content.text.extend(chars);
-        if let Some(prior) = content.runs.last_mut()
-            && prior.op == op
-            && prior.offset + prior.len == offset
-        {
-            prior.len += count;
-        } else {
-            content.runs.push(TextRun {
-                op,
-                offset,
-                len: count,
-                author,
-            });
-        }
-        skip = 0;
-        left -= count as usize;
-        if offset + count < end {
-            return Some((content, Some(start + limit)));
-        }
+        content.runs.push(TextRun {
+            op: run.op,
+            offset: run.offset,
+            len: run.len,
+            author,
+        });
     }
-    (skip == 0).then_some((content, None))
+    Some((content, (end < n).then_some(end)))
 }
 
 impl Engine {

@@ -5,9 +5,9 @@ use super::{
 };
 use deve_ledger::store::{
     CommandCut, Result, StoreError,
-    codec::{BaseConflict, Conflict, Detail, Run},
+    codec::{BaseConflict, Conflict, Detail},
 };
-use deve_model::{DocId, Frontier, NodeId, OpId, code::Code, request::CommandBase};
+use deve_model::{DocId, Frontier, NodeId, code::Code, request::CommandBase};
 
 pub(super) struct Heads<'a> {
     pub(super) doc: DocId,
@@ -82,21 +82,4 @@ impl Heads<'_> {
             tree::positions(before, current, vec![self.doc, broken]),
         ))
     }
-}
-
-/// An insertion fixes the scalar and author of each offset permanently.
-/// Maximal identity runs thus compare all three fields without copying text.
-pub(super) fn maximal_runs(
-    runs: impl Iterator<Item = (OpId, u32, u32)>,
-) -> impl Iterator<Item = Run> {
-    let mut runs = runs.peekable();
-    std::iter::from_fn(move || {
-        let (op, offset, mut len) = runs.next()?;
-        while let Some((_, _, n)) =
-            runs.next_if(|&(id, start, _)| id == op && start == offset + len)
-        {
-            len += n;
-        }
-        Some(Run { op, offset, len })
-    })
 }
