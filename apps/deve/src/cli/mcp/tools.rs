@@ -41,6 +41,15 @@ pub(super) struct Find {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Edit {
+    pub old: String,
+    pub new: String,
+    #[serde(default, deserialize_with = "present")]
+    pub line: Option<usize>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Change {
     Create {
@@ -59,7 +68,7 @@ pub(super) enum Change {
         path: Option<String>,
         #[serde(default, deserialize_with = "present")]
         id: Option<String>,
-        edits: Vec<writes::Edit>,
+        edits: Vec<Edit>,
     },
     Write {
         version: String,

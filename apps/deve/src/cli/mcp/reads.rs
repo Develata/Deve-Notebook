@@ -284,7 +284,7 @@ impl Cache {
                 Some((_, bytes)) => {
                     usize::from_be_bytes(bytes.try_into().map_err(|_| bad_cursor())?)
                 }
-                None => line_start(&text, line)
+                None => lines::start(&text, line)
                     .ok_or_else(||Fault(json!({"code":"InvalidParams","message":"line is past the end of the note."})))?,
             };
             let rest = text.get(from..).ok_or_else(bad_cursor)?;
@@ -297,14 +297,6 @@ impl Cache {
             result["cursor"] = json!(encode(&query, &version, &next));
         }
         Ok(result)
-    }
-}
-
-pub(super) fn line_start(text: &str, line: usize) -> Option<usize> {
-    match line {
-        0 => None,
-        1 => Some(0),
-        _ => text.match_indices('\n').nth(line - 2).map(|(i, _)| i + 1),
     }
 }
 

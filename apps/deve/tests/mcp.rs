@@ -405,6 +405,63 @@ fn edit_selects_one_start_on_a_line() {
 }
 
 #[test]
+fn edit_across_lf_retries_by_the_same_scalar_splices() {
+    deve();
+    run(async {
+        let f = Fixture::initialized();
+        let host = f.start();
+        agent(&f);
+        grant(&f, &host, 6, 0).await;
+        drop(host);
+
+        let persisted = || {
+            let db = f.open();
+            let ops = db.test_read().unwrap().ops().unwrap();
+            let requests = db.table_rows("requests").unwrap();
+            db.close().unwrap();
+            (ops, requests)
+        };
+        let host = common::ready(&f, deve());
+        let mut m = Mcp::open(&f);
+        let root = m.call("list", json!({}));
+        let doc = m.call("create", create(&root["version"], "/a"));
+        let written = m.call(
+            "write",
+            json!({"id":doc["id"],"version":doc["version"],"text":"αx\r\nx\r\nx\r\nx\ne\u{301}"}),
+        );
+        let replace =
+            |edits: &[Value]| json!({"id":doc["id"],"version":written["version"],"edits":edits});
+        let mut edits = [
+            json!({"old":"\nx","new":"\n四","line":3}),
+            json!({"old":"\nx","new":"\n二","line":1}),
+            json!({"old":"\nx","new":"\n三","line":2}),
+            json!({"old":"α","new":"首","line":999}),
+            json!({"old":"e\u{301}","new":"末","line":1}),
+        ];
+        let receipt = m.call("edit", replace(&edits));
+        assert!(receipt["intent"].is_string(), "{receipt}");
+        // Unique literals need no hint. Neither hints nor order enter a request.
+        edits[3].as_object_mut().unwrap().remove("line");
+        edits[4]["line"] = json!(5);
+        edits.reverse();
+        drop(m);
+        drop(host);
+
+        // Both product processes have exited. A new host reopens the same store.
+        let once = persisted();
+        let host = common::ready(&f, deve());
+        let mut retry = Mcp::open(&f);
+        assert_eq!(retry.call("edit", replace(&edits)), receipt);
+        drop(retry);
+        let read = Mcp::open(&f).call("read", json!({"path":"/a"}));
+        assert_eq!(read["text"], "首x\r\n二\r\n三\r\n四\n末");
+        assert_eq!(read["version"], receipt["version"]);
+        drop(host);
+        assert_eq!(persisted(), once);
+    });
+}
+
+#[test]
 fn host_key_cannot_be_an_agent() {
     deve();
     run(async {
