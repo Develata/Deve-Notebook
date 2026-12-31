@@ -74,8 +74,7 @@ pub(super) struct Job {
     pending: Arc<Mutex<Pending>>,
     id: Arc<Value>,
     modern: bool,
-    name: String,
-    args: String,
+    tool: Option<tools::Queued>,
     bytes: usize,
 }
 
@@ -100,7 +99,7 @@ impl Job {
                 return Ok(());
             }
         }
-        let result = match tools::parse(&self.name, &self.args) {
+        let result = match self.tool.map(tools::Queued::parse) {
             Some(Ok(tool)) => {
                 let answer = server.call(tool).await;
                 let failed = answer.is_err();
@@ -234,14 +233,13 @@ impl Input {
                 pending.bytes += bytes;
                 let id = Arc::new(id);
                 pending.ids.push(id.clone());
-                let args = params.arguments.map_or("{}", RawValue::get).to_owned();
+                let args = params.arguments.map_or("{}", RawValue::get);
                 self.tx
                     .try_send(Job {
                         pending: self.pending.clone(),
                         id,
                         modern,
-                        name,
-                        args,
+                        tool: tools::Queued::new(&name, args),
                         bytes,
                     })
                     .map_err(|_| io::Error::other("MCP worker stopped"))
@@ -280,6 +278,42 @@ mod tests {
         let pending = input.pending.lock().unwrap();
         assert_eq!(pending.ids.len(), 8);
         assert!(pending.ids.iter().all(|i| !Arc::ptr_eq(i, &first.id)));
+    }
+
+    #[test]
+    fn a_queued_change_keeps_the_wire_charge_and_duplicate_fields() {
+        let (mut input, mut queue) = channel();
+        input.initialized = true;
+        let call = br#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"write","arguments":{"version":"heads:", "text":"\u0061", "text":"b"}}}"#;
+        input.accept(call).unwrap();
+        let job = queue.try_recv().unwrap();
+        assert_eq!(job.bytes, call.len());
+        assert_eq!(input.pending.lock().unwrap().bytes, call.len());
+        let expected = serde_json::from_str::<tools::Change>(
+            r#"{"write":{"version":"heads:", "text":"\u0061", "text":"b"}}"#,
+        )
+        .err()
+        .unwrap();
+        let got = job.tool.unwrap().parse().err().unwrap();
+        assert!(got.to_string().contains("duplicate field"));
+        assert_eq!(got.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn invalid_calls_still_wait_in_the_same_queue() {
+        let (mut input, mut queue) = channel();
+        input.initialized = true;
+        for (id, name, args) in [(1, "unknown", json!({})), (2, "edit", json!([]))] {
+            let line = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            input.accept(line.to_string().as_bytes()).unwrap();
+        }
+        assert_eq!(input.pending.lock().unwrap().ids.len(), 2);
+        for id in [1, 2] {
+            let job = queue.try_recv().unwrap();
+            assert_eq!(*job.id, id);
+            assert!(job.tool.is_none());
+        }
     }
 
     #[test]

@@ -155,8 +155,19 @@ impl Mcp {
         self.output.read_line(&mut s).unwrap();
         let answer: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(answer["jsonrpc"], "2.0");
-        if self.modern {
-            assert_eq!(answer["result"]["resultType"], "complete");
+        match (answer.get("result"), answer.get("error")) {
+            (Some(result), None) => {
+                if self.modern {
+                    assert_eq!(result["resultType"], "complete");
+                }
+            }
+            (None, Some(error)) => {
+                assert!(
+                    error["code"].is_i64() && error["message"].is_string(),
+                    "{answer}"
+                );
+            }
+            _ => panic!("expected one result or error in {answer}"),
         }
         answer
     }
@@ -481,6 +492,65 @@ fn host_key_cannot_be_an_agent() {
             assert!(hint.contains(expected));
         }
         assert!(!hint.contains("PRIVATE KEY"));
+    });
+}
+
+#[test]
+fn a_cancelled_write_stays_cancelled_when_the_id_is_reused() {
+    common::writes::with_cli(async {
+        for modern in [false, true] {
+            let mut f = Fixture::initialized();
+            agent(&f);
+            let relay = common::writes::Gate::new(&mut f, "view.get");
+            let host = f.start();
+            grant(&f, &host, 6, 0).await;
+            let mut setup = Mcp::start(&f, modern);
+            let root = setup.call("list", json!({}));
+            let doc = setup.call("create", create(&root["version"], "/queued"));
+            assert!(doc["id"].is_string(), "{doc}");
+            drop(setup);
+
+            // No tool can run past the read. The ping tells us that the
+            // reader saw the cancellation and the second call under ID 2.
+            let mut m = Mcp::start(&relay.front, modern);
+            let read = json!({"id":doc["id"]});
+            let write = |text: &str| json!({"id":doc["id"],"version":doc["version"],"text":text});
+            m.ask(1, "read", read.clone());
+            relay.arrived();
+            m.ask(2, "write", write("cancelled"));
+            m.ask(3, "unknown", json!({}));
+            m.ask(4, "edit", json!([]));
+            m.send(
+                json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}),
+            );
+            m.ask(2, "write", write("kept"));
+            m.send(json!({"jsonrpc":"2.0","id":"ready","method":"ping"}));
+            let first = m.receive();
+            relay.open();
+            assert_eq!(first["id"], "ready", "{first}");
+            assert_eq!(m.answer()["text"], "");
+            for id in [3, 4] {
+                let invalid = m.receive();
+                assert_eq!(invalid["id"], id, "{invalid}");
+                assert_eq!(invalid["error"]["code"], -32602);
+            }
+            let stored = m.receive();
+            assert_eq!(stored["id"], 2);
+            assert_eq!(stored["result"]["isError"], false, "{stored}");
+            let page = m.call("read", read);
+            assert_eq!(
+                page["version"],
+                stored["result"]["structuredContent"]["version"]
+            );
+            assert_eq!(page["text"], "kept");
+            drop(m);
+            assert_eq!(common::writes::sent(&relay.seen).len(), 1);
+            drop(host);
+            let db = f.open();
+            // The device grant, agent grant, creation and just one write.
+            assert_eq!(db.table_rows("requests").unwrap().len(), 4);
+            db.close().unwrap();
+        }
     });
 }
 
