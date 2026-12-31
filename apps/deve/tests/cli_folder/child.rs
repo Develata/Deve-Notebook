@@ -5,6 +5,7 @@ use deve_app::host::{self, Config, Env, Hooks, Point};
 use std::{
     env,
     io::{self, BufRead, BufReader, Write},
+    os::unix::fs::FileExt,
     process::{Command, Stdio},
     sync::{
         Arc,
@@ -14,6 +15,9 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+// The wall clock of the last host, in milliseconds.
+const LAST: &str = "last-wall";
 
 // The per-thread callback owns this marker until its thread exits.
 struct Lifetime;
@@ -198,13 +202,19 @@ fn instrumented_folder_host() {
         }
     }
     let has_wall = mode != "noclock";
+    let last = fs::File::create(base.join(LAST)).unwrap();
+    last.write_all_at(&wall.to_le_bytes(), 0).unwrap();
     env.hooks = Arc::new(Tools {
         base,
         mode,
         now: now.clone(),
         release: Arc::new(std::sync::Mutex::new(release)),
     });
-    env.clock = Box::new(move || has_wall.then(|| wall + now.load(Ordering::Acquire)));
+    env.clock = Box::new(move || {
+        let time = wall + now.load(Ordering::Acquire);
+        last.write_all_at(&time.to_le_bytes(), 0).unwrap();
+        has_wall.then_some(time)
+    });
     if let Err(error) = host::run(cfg, env) {
         eprintln!("instrumented host: {error:?}");
         std::process::exit(4);
@@ -225,12 +235,16 @@ impl Child {
     // Advance the wall clock across a restart independently of the
     // worker's monotonic clock. A binding without an open query spaces
     // publishes by 30 seconds and keeps old files for ten minutes.
+    // A host with a fast clock can have run ahead of the real time, and
+    // the next one must not go back behind it.
     pub(super) fn after(f: &Fixture, mode: &str, elapsed: u64) -> Self {
-        let wall = SystemTime::now()
+        let real = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
-        Self::at(f, mode, wall + elapsed)
+        let last = fs::read(f.base.path().join(LAST))
+            .map_or(0, |b| u64::from_le_bytes(b.try_into().unwrap()));
+        Self::at(f, mode, real.max(last) + elapsed)
     }
 
     pub(super) fn at(f: &Fixture, mode: &str, wall: u64) -> Self {

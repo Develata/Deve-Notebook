@@ -162,7 +162,9 @@ fn deleting_a_visible_subtree_keeps_its_hidden_child_and_accepts_an_incoming_mov
     let root_path = notes(&f);
     let away = f.base.path().join("offsite");
     fs::rename(root_path.join("top"), &away).unwrap();
-    let mut worker = Child::start(&f, "miss");
+    // A file that was replaced stays for ten minutes where the disk cannot
+    // say whether it is open, and its document is not deleted before.
+    let mut worker = Child::after(&f, "miss", 600_000);
     worker.hear("scan 0");
     worker.tick(11_000);
     worker.hear("scan 11000");
