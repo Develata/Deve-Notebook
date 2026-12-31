@@ -697,7 +697,8 @@ mod cases {
     }
 
     fn until(app: &Application, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        // A hang guard, not a speed check: it can cover the start of a host process.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !done() {
             assert!(
                 Instant::now() < deadline,

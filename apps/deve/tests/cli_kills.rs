@@ -13,7 +13,7 @@ use common::{
     reads::{Peer, make, node, splice},
     writes::{
         Told, commits, created, end_host, entries, files, list, listing, names, request_of,
-        status_of, tell, text, with_cli,
+        status_of, tell, text, with_cli, with_cli_within,
     },
 };
 use deve_model::{
@@ -22,7 +22,11 @@ use deve_model::{
     wire::{ReceiptState, StatusOutcome},
 };
 use serde_json::Value;
-use std::{fs, path::Path, process::Command as Process, slice::from_ref};
+use std::{fs, path::Path, process::Command as Process, slice::from_ref, time::Duration};
+
+/// A hang guard for a test that kills a command at each of its steps. Alone all of this
+/// file ends within half a minute, next to a full test run one case took more than one.
+const LONG: Duration = Duration::from_secs(300);
 
 #[test]
 fn cli_child() {
@@ -51,7 +55,7 @@ fn given(out: &Path) -> Vec<Value> {
 /// `cli_journal_crash_windows`: a kill after any step of a create, committed or rejected.
 #[test]
 fn cli_journal_crash_windows() {
-    with_cli(async {
+    with_cli_within(LONG, async {
         for rejected in [false, true] {
             let f = Fixture::initialized();
             let host = f.start();
@@ -175,12 +179,12 @@ fn entry_left(f: &Fixture) -> String {
 
 #[test]
 fn a_killed_resend_can_be_run_again() {
-    with_cli(killed_on_the_journal("resend"));
+    with_cli_within(LONG, killed_on_the_journal("resend"));
 }
 
 #[test]
 fn a_killed_abandon_can_be_run_again() {
-    with_cli(killed_on_the_journal("abandon"));
+    with_cli_within(LONG, killed_on_the_journal("abandon"));
 }
 
 /// A command on the journal, killed at each step of its work on one entry.

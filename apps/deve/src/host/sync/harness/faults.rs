@@ -327,17 +327,19 @@ fn duplex_large_pages_release_before_receipt() {
 
 #[test]
 fn cut_each_handoff() {
-    run(async {
-        use deve_model::wire::sync::{Body, Push};
-        let w = support::World::build();
-        for reverse in [false, true] {
-            let mut finished = false;
-            for index in 1..=80 {
+    use deve_model::wire::sync::{Body, Push};
+    let w = support::World::build();
+    for reverse in [false, true] {
+        let finished = (1..=80).any(|index| {
+            let last = Rc::new(std::cell::Cell::new(false));
+            // One deadline for each cut. Under a single one the whole test
+            // had to end in time, and its length is the number of handoffs
+            // times the flushes of two new stores.
+            run(async {
                 let a = Host::new(&["g1", "c0", "t0"]);
                 let b = Host::new(&["g1", "c0", "m1"]);
                 let (mut x, _) = a.session(EndPoint::Dialler, 1);
                 let (mut y, _) = b.session(EndPoint::Acceptor, 1);
-                let last = Rc::new(std::cell::Cell::new(false));
                 let end = last.clone();
                 let count = std::cell::Cell::new(0);
                 let peer = if reverse { &mut y } else { &mut x };
@@ -368,12 +370,9 @@ fn cut_each_handoff() {
                 }
                 a.close();
                 b.close();
-                if last.get() {
-                    finished = true;
-                    break;
-                }
-            }
-            assert!(finished)
-        }
-    })
+            });
+            last.get()
+        });
+        assert!(finished)
+    }
 }
