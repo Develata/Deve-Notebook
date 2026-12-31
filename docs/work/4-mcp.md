@@ -197,6 +197,8 @@ Negative controls: random request IDs (the second row fails), `n` never advanced
 - Step 3. Failure to fetch or hold the next base leaves a commit intact with `unavailable` and the count.
 - Step 3. Keep host reasons and zero-width ranges. Count snippet characters as Unicode scalars.
 - Step 4. A failed reconnect after a lost send returns `unsettled` with its cause. A terminal `StoreCorrupt` keeps its code and marks the request ID unsettled after a send.
+- Step 4. Keep one structured result and its text form for the two kinds of MCP client. Move both into the JSON-RPC reply. Check the ID, error flag, both representations and reuse of the original strings on success and failure for both protocol versions in `tool_replies_move_the_original_tree_and_include_its_text`.
+- Step 4. Measure the adapter alone on macOS arm64, Rust 1.97.0 in release. In eight alternating pairs per case, recover lost detail and return 2,048 of 2,101 conflict hunks. Median peak footprint fell from 9.79 to 7.82 MB with short excerpts and from 18.02 to 14.48 MB with 200-scalar excerpts. Median call times changed by less than 2%.
 - Step 4. If the base text is unavailable, keep the conflict without excerpts. Show at most 2,048 hunks and report `total_hunks` when truncated.
 - Step 4. A session opened before the grant can still give `AuthorNotBound` once. The next call binds again.
 - Step 4. Race two clients after a lost answer, a killed adapter and a host restart. Check the stored counts before and after replay.

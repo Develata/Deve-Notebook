@@ -24,11 +24,29 @@ fn error(id: &Value, code: i32, message: &str) -> io::Result<()> {
     send(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
 }
 
-fn reply(id: &Value, mut result: Value, modern: bool) -> io::Result<()> {
+// Move the two representations into the reply. Interpolating a Value
+// into json! would build another copy of its entire tree.
+fn tool_result(value: Value, failed: bool) -> Value {
+    let mut text = json!({"type":"text"});
+    text["text"] = Value::String(value.to_string());
+    let mut result = json!({});
+    result["structuredContent"] = value;
+    result["content"] = Value::Array(vec![text]);
+    result["isError"] = Value::Bool(failed);
+    result
+}
+
+fn response(id: &Value, mut result: Value, modern: bool) -> Value {
     if modern {
         result["resultType"] = json!("complete");
     }
-    send(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    let mut message = json!({"jsonrpc":"2.0","id":id});
+    message["result"] = result;
+    message
+}
+
+fn reply(id: &Value, result: Value, modern: bool) -> io::Result<()> {
+    send(response(id, result, modern))
 }
 
 #[derive(Deserialize)]
@@ -104,9 +122,7 @@ impl Job {
                 let answer = server.call(tool).await;
                 let failed = answer.is_err();
                 let value = answer.unwrap_or_else(|error| error.0);
-                Ok(
-                    json!({"structuredContent":value,"content":[{"type":"text","text":value.to_string()}],"isError":failed}),
-                )
+                Ok(tool_result(value, failed))
             }
             Some(Err(e)) => Err(e.to_string()),
             None => Err("Unknown tool or invalid arguments".to_owned()),
@@ -258,6 +274,33 @@ mod tests {
             &json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"list"}}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn tool_replies_move_the_original_tree_and_include_its_text() {
+        for modern in [false, true] {
+            for failed in [false, true] {
+                let value = json!({"items":[{"name":"甲\r\n\"\\🙂"}],"ok":!failed});
+                let original = value["items"][0]["name"].as_str().unwrap().as_ptr();
+                let text = value.to_string();
+                let message = response(&json!("call"), tool_result(value, failed), modern);
+                let result = &message["result"];
+                assert_eq!(message["id"], "call");
+                assert_eq!(message["jsonrpc"], "2.0");
+                assert_eq!(result["isError"], failed);
+                assert_eq!(
+                    result.get("resultType"),
+                    modern.then(|| json!("complete")).as_ref()
+                );
+                assert_eq!(result["content"], json!([{"type":"text","text":text}]));
+                let tree = &result["structuredContent"];
+                assert_eq!(tree.to_string(), text);
+                assert_eq!(
+                    tree["items"][0]["name"].as_str().unwrap().as_ptr(),
+                    original
+                );
+            }
+        }
     }
 
     #[test]
