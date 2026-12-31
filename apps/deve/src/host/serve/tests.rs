@@ -466,11 +466,15 @@ fn the_last_look_is_before_the_store_closes() {
         edit(&queue, 101);
         drop(queue);
         let side = &mut pair.0[0];
-        // The commit and the return of its lease wait together.
-        let Some(wake @ Wake::Released(_)) = side.look().await else {
-            panic!("the lease comes first")
-        };
-        side.process.handle(wake);
+        // The commit and the return of its lease wait together. The writer
+        // gives back the lease of the opening in its own time, so that one
+        // may stand before it. No lease is left once the table has a deadline.
+        while side.process.table.deadline().is_none() {
+            let Some(wake @ Wake::Released(_)) = side.look().await else {
+                panic!("the leases come first")
+            };
+            side.process.handle(wake);
+        }
         side.process.orders().unwrap();
         assert_eq!(side.rows(), 0, "the store closes and loses the wake");
         assert!(!side.process.instances.is_empty());
