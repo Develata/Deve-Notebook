@@ -103,6 +103,29 @@ fn has(s: &mut Shell, role: Role, name: &str) -> bool {
         .iter()
         .any(|(_, n)| n.role() == role && n.label() == Some(name))
 }
+async fn at_root(s: &mut Shell, name: &str) {
+    let mut calls = 0;
+    poll_fn(|cx| {
+        calls += 1;
+        assert!(calls <= 2048, "waiting for {name} at the root");
+        s.poll(0, cx);
+        let nodes = s.accessibility().nodes;
+        let level = |name| {
+            nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::TreeItem && n.label() == Some(name))
+                .map(|(_, n)| n.level())
+        };
+        if level(name).is_some_and(|at| Some(at) == level("folder")) {
+            return Poll::Ready(());
+        }
+        if s.next_wake() == Some(0) {
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
+    })
+    .await
+}
 async fn settled(s: &mut Shell, name: &str) {
     widget(s, Role::TreeItem, name).await;
     poll_fn(|cx| {
@@ -835,6 +858,9 @@ fn mixed_window_model() {
                         s.handle(0, Event::Press(40., 119., 1, false));
                         s.handle(0, Event::Drag(40., 410.));
                         s.handle(0, Event::Release);
+                        // The receipt can come before the change of the tree. The row then
+                        // has no mark any more and is still in the folder.
+                        at_root(&mut s, extra).await;
                         settled(&mut s, extra).await;
                         click(&mut s, 40., 92.);
                         assert!(has(&mut s, Role::TreeItem, extra));
