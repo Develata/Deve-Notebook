@@ -335,12 +335,16 @@ fn a_batch_that_waited_too_long_is_not_stored() {
             let (id, bg) = grant(kb.public_key(), 2, 0);
             b.append(bg).await;
             let (release, wait) = std::sync::mpsc::channel();
+            let (begin, begun) = tokio::sync::oneshot::channel();
             // The writer is busy, by a lease of another count than the queue's.
             let other = a.worker.port.attach(Lease::isolated());
             let busy = other.visit(&Default::default(), false, move |_| {
+                begin.send(()).unwrap();
                 wait.recv_timeout(Duration::from_secs(30)).unwrap();
                 Ok(())
             });
+            // Of two jobs in the queue either can be the first.
+            begun.await.unwrap();
             let sent = Cell::new(false);
             let trace = |listener: bool, msg: &mut Msg| {
                 sent.set(sent.get() || listener && matches!(msg, Msg::RootPart { .. }));
