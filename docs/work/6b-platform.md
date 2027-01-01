@@ -114,7 +114,14 @@ Everything here is in the module `macos` of `apps/deve-desktop`. It decides noth
 
 - **Ranges are UTF-16 offsets,** as Windows uses too. What a composition is bound to is in [`6b.md`](6b.md#composition).
 - **Order for a key:** the menu bar first, by AppKit; then the input context; then `doCommandBySelector:`. While a composition is marked, no binding of ours sees a key.
-- **After a change that no input method made,** the view calls `invalidateCharacterCoordinates`. When the shell has ended a composition, it calls `discardMarkedText`. What input methods do then is [inferred], and the recorder of 6b-3 has to show it.
+- **After a change that no input method made,** the view calls `invalidateCharacterCoordinates`. When the shell has ended a composition, it calls `discardMarkedText`. What input methods do then was recorded, see below.
+- **Recorded on 2027-01-02** with Simplified Pinyin on macOS 27.2, in a field and in the document, 14 cases each:
+  - It gives the whole marked text with every key, with the caret in it, and never a range to replace. After its first mark it asks for the rectangle and the text of that mark, and for nothing around it.
+  - Escape is an empty mark without an insert. Return inserts the letters without the blanks between syllables. A digit or Space inserts the candidate.
+  - After `discardMarkedText` the next key begins anew. No late commit came after a click elsewhere, a change of tab or a quit, and what was marked stood in the text as it was.
+  - Changes of others before, after or inside the range did not disturb it. In a pause it went on, and its commit was kept as refused text.
+  - **Open for 6b-6:** where somebody else typed inside the range that a composition replaces, the commit removed their character too, like a selection does.
+  - Not recorded: choosing a candidate with the pointer, the Character Viewer, a held key for accents, input methods that are not Apple's.
 - **The accent menu stays on.** StickyMD had to turn it off, because the ranges were dropped.
 - **A recorder** in builds with the feature `trace` writes each of these calls and our answer to a file. It is off in a release. It writes only what is typed into its own test document.
 
