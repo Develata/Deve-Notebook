@@ -227,13 +227,16 @@ impl Run<'_> {
 
     /// Read commit notifications. Overflow is an ordinary full scan.
     pub fn due(&mut self, connection: &Connection, time: Clock) -> bool {
-        let touched = connection.touched();
-        if touched.all || touched.grants || !touched.tree.is_empty() {
-            self.request(false);
-        }
-        for id in touched.docs {
-            self.plan.pace.edit(id, time.now);
-        }
+        // The same request and an edit at the same instant are idempotent.
+        // There is no need to merge ID sets from different commits.
+        connection.drain(|touched| {
+            if touched.all || touched.grants || !touched.tree.is_empty() {
+                self.request(false);
+            }
+            for id in touched.docs {
+                self.plan.pace.edit(id, time.now);
+            }
+        });
         self.plan
             .next
             .min(self.plan.periodic)

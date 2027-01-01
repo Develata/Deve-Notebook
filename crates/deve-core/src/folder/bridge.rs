@@ -1,8 +1,8 @@
 //! One caller on the folder thread. The writer never waits for a reply,
 //! and can discard any notification: a scan rediscovers pending work.
 
-use crate::{CommitEvent, Engine, ViewDelta};
-use deve_ledger::store::{CommitInfo, Reader, Result, StoreError};
+use crate::Engine;
+use deve_ledger::store::{CommitInfo, Reader, Result, StoreError, TreeBefore};
 use deve_model::{BranchId, DocId, NodeId, Target};
 use std::collections::BTreeSet;
 use std::sync::{
@@ -39,8 +39,8 @@ pub(crate) struct Notify {
 pub(super) struct Touched {
     pub all: bool,
     pub grants: bool,
-    pub docs: BTreeSet<DocId>,
-    pub tree: BTreeSet<NodeId>,
+    pub docs: Box<[DocId]>,
+    pub tree: Vec<NodeId>,
 }
 
 const CHANNEL: usize = 16;
@@ -77,18 +77,30 @@ impl Engine {
 }
 
 impl Notify {
-    pub(crate) fn send(&self, commit: &CommitInfo, events: &CommitEvent) {
+    /// Stage only the changed IDs. A missing or oversized record on a
+    /// MAIN tree commit requires a scan. An empty record is complete.
+    pub(crate) fn tree_ids(&self, changes: &TreeBefore) -> Option<Vec<NodeId>> {
+        (changes.len() <= IDS && self.overflow.strong_count() != 0)
+            .then(|| changes.keys().copied().collect())
+    }
+
+    pub(crate) fn send(&self, commit: &CommitInfo, reset: bool, changes: Option<Vec<NodeId>>) {
         let Some(overflow) = self.overflow.upgrade() else {
             return;
         };
         if overflow.load(Ordering::Acquire) {
             return;
         }
-        if events.reset {
+        if reset {
             overflow.store(true, Ordering::Release);
             return;
         }
         let mut touched = Touched::default();
+        // One document can account for many admissions. Borrow its ID
+        // directly until we see a second distinct document. Only the
+        // compact, sorted list of IDs outlives this call.
+        let mut one = None;
+        let mut docs = BTreeSet::new();
         let mut tree = false;
         for entry in &commit.admissions {
             if entry.branch != BranchId::MAIN {
@@ -97,28 +109,37 @@ impl Notify {
             match entry.target {
                 Target::Repository => touched.grants = true,
                 Target::Tree => tree = true,
-                Target::Doc(doc) => {
-                    touched.docs.insert(doc);
-                    if touched.docs.len() > IDS {
+                Target::Doc(ref doc) => {
+                    let first = *one.get_or_insert(doc);
+                    if first == doc {
+                        continue;
+                    }
+                    if docs.is_empty() {
+                        docs.insert(first);
+                    }
+                    docs.insert(doc);
+                    if docs.len() > IDS {
                         overflow.store(true, Ordering::Release);
                         return;
                     }
                 }
             }
         }
+        touched.docs = if docs.is_empty() {
+            one.into_iter().copied().collect()
+        } else {
+            docs.into_iter().copied().collect()
+        };
         if tree {
-            let Some(delta) = events.views.iter().find_map(|v| match &v.delta {
-                ViewDelta::Tree(changes) if v.branch == BranchId::MAIN => Some(changes),
-                _ => None,
-            }) else {
+            let Some(ids) = changes else {
                 overflow.store(true, Ordering::Release);
                 return;
             };
-            if touched.docs.len() + delta.len() > IDS {
+            if touched.docs.len() + ids.len() > IDS {
                 overflow.store(true, Ordering::Release);
                 return;
             }
-            touched.tree.extend(delta.iter().map(|c| c.id));
+            touched.tree = ids;
         }
         if (!touched.docs.is_empty() || !touched.tree.is_empty() || touched.grants)
             && self.send.try_send(touched).is_err()
@@ -129,15 +150,19 @@ impl Notify {
 }
 
 impl Connection {
-    pub(super) fn touched(&self) -> Touched {
-        let mut out = Touched::default();
-        for msg in self.notices.try_iter().take(CHANNEL) {
-            out.grants |= msg.grants;
-            out.docs.extend(msg.docs);
-            out.tree.extend(msg.tree);
+    /// Take at most one channel's worth even if new commits keep arriving.
+    /// Each notice owns one commit's IDs. Check overflow last, so a missed
+    /// change always requests a scan here or on the next turn.
+    pub(super) fn drain(&self, mut visit: impl FnMut(Touched)) {
+        for notice in self.notices.try_iter().take(CHANNEL) {
+            visit(notice);
         }
-        out.all = self.overflow.swap(false, Ordering::AcqRel);
-        out
+        if self.overflow.swap(false, Ordering::AcqRel) {
+            visit(Touched {
+                all: true,
+                ..Touched::default()
+            });
+        }
     }
 }
 

@@ -1,7 +1,9 @@
 //! A read at one version: its calls name that version, also after the host has dropped it,
 //! and its pages fit together.
 
-use super::{CallError, Client, Refusal, Version, again, at, is, register, same};
+mod fragments;
+
+use super::{CallError, Client, Refusal, Version, again, at, is, register, same, version_key};
 use deve_model::{
     DocId, Frontier, NodeId,
     wire::{self, At, Call, ErrorCode, ExportPart, Reply, Token, ViewPart},
@@ -172,6 +174,10 @@ struct Listing {
     part: Option<(Option<DocId>, bool)>,
     /// The last node of a tree.
     node: Option<NodeId>,
+    /// Fixed fields and progress for one open history row.
+    fragments: fragments::Fragments,
+    /// Each page names the same set of governance heads.
+    governance: Option<(u32, wire::Digest)>,
     /// The last row, by its op, or the last name of a branch; and whether it goes on.
     row: Option<([u8; 32], bool)>,
     /// The last name that came in one piece.
@@ -218,13 +224,14 @@ impl Listing {
                     }
                 }) && (next.is_some() || self.part.is_some())
             }
-            (_, Reply::HistoryList(page)) => {
-                let mut rows = page.rows.iter();
-                rows.all(|row| self.row(row.op_id.0, row.more))
-            }
+            (_, Reply::HistoryList(page)) => page
+                .rows
+                .iter()
+                .all(|row| self.row(row.op_id.0, row.more) && self.fragments.history(row)),
             (_, Reply::IdentityGrants(page)) => {
-                let mut rows = page.rows.iter();
-                rows.all(|row| self.row(row.op_id.0, row.more))
+                let heads = version_key(&page.governance);
+                *self.governance.get_or_insert(heads) == heads
+                    && page.rows.iter().all(|row| self.row(row.op_id.0, row.more))
             }
             (_, Reply::AnchorList(page)) => {
                 let mut rows = page.anchors.iter();

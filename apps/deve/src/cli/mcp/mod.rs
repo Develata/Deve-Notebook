@@ -1,4 +1,5 @@
 //! One MCP process owns one branch, a temporary cache and at most one bound connection.
+mod lines;
 mod reads;
 mod rpc;
 mod settle;

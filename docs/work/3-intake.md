@@ -144,6 +144,13 @@ The alternatives, to keep the app's text or to ask, bring a paragraph back each 
   - **One count per save** ([D132](3.md#decided)). In point 1 against `N`, add the number of CR and LF characters inserted and deleted in each searched gap. A gap that needs no search adds zero. A search that gives up and replaces a run adds 10,000. Exactly 100,000 passes this check. Above 100,000, stop the entire save with [`TooManyChanges`](#a-text-that-cannot-be-entered). The separate limit on ops still applies.
 - **None of these numbers is in a format.** They are the host's own: the ops are what is stored. So the diff can improve later without a new version of anything.
 - **Its memory.** One entry of 16 bytes for each line. A text with more than 2²⁰ lines is compared by characters only; point 1 holds for it too.
+  Scalar comparison needs one four-byte offset per 32 scalars of a non-ASCII middle,
+  rounding up. Build the needed tables at the first comparison. A distance precheck or
+  an exhausted budget that stops the search before it compares uses neither
+  (`skipped_scalar_search_needs_no_offset_tables`). When both middles have as many
+  scalars as bytes, compare bytes directly, including in the exact break search.
+  The same comparison limit applies. `ascii_matching_counts_the_same_work_as_a_scalar_renaming`
+  compares edits and work at the budget boundary with a multi-byte alphabet.
 
 **Line breaks and bytes (ADR 0022).** There is no normalization in either direction. For an accepted save changing only line breaks, every other character stays. The host inserts and deletes the smallest set of CR and LF characters except where a search exceeds the per-gap limit above. `a\r\nb` to `a\rb` deletes the LF, and the CR keeps its identity. A byte order mark is the character U+FEFF.
 

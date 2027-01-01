@@ -5,7 +5,7 @@ use crate::{
         binding::Bound,
         files::faults::Faults,
         jobs,
-        tests::{admit, fixture},
+        tests::{admit, fixture, notices, single_notice},
     },
     support::{World, actor},
 };
@@ -152,7 +152,7 @@ fn one_intent_keeps_both_heads_of_a_replacement_across_a_restart() {
             .unwrap(),
         Taken::Edited
     ));
-    assert_eq!(conn.touched().docs, [doc(&w)].into());
+    assert_eq!(single_notice(&conn).docs.as_ref(), [doc(&w)]);
     let doc_heads = heads(&e, &w);
     assert_eq!(doc_heads.len(), 2);
     let version = public(&e, &w, active.id);
@@ -186,7 +186,7 @@ fn one_intent_keeps_both_heads_of_a_replacement_across_a_restart() {
         Taken::Recorded
     ));
     assert_eq!(heads(&e, &w), doc_heads);
-    assert!(conn.touched().docs.is_empty());
+    assert!(notices(&conn).is_empty());
     e.store.test_audit_primary().unwrap();
 }
 
@@ -228,7 +228,7 @@ fn a_quiet_short_write_has_one_proposal_on_n_and_no_edit_on_main() {
             draft
         );
         assert_eq!(heads(&e, &w), current);
-        assert!(conn.touched().docs.is_empty());
+        assert!(notices(&conn).is_empty());
         let observed = public(&e, &w, active.id);
         assert_eq!(observed.history.visits.last().unwrap().version.heads, n);
         assert_eq!(observed.observed, row.version.text);

@@ -1,7 +1,7 @@
 //! Current and immutable branch replicas share one byte-budgeted LRU.
 
 use crate::events::{
-    CommitEvent, Interest, Recorded, RecordedDelta, RunEdits, ViewChanges, ViewDelta, tree_changes,
+    Interest, Recorded, RecordedDelta, RunEdits, ViewChanges, ViewDelta, tree_changes,
 };
 use crate::read::{DocumentPage, ReadError, Scope, document_page};
 use crate::rope::Viewer;
@@ -9,7 +9,7 @@ use crate::stream::{Cut, CutView};
 use crate::version::{self, ViewTarget};
 use deve_ledger::store::{
     Allowance, CommitInfo, DeliveryPosition, ReadCut, Reader, Result, Share, StoreError, TextView,
-    TreeView, ViewReplayWork, frontier_heap_bytes,
+    TreeBefore, TreeView, ViewReplayWork, frontier_heap_bytes,
 };
 use deve_model::{BranchId, DocId, Frontier, NodeKind, OpId};
 use std::borrow::Cow;
@@ -20,6 +20,14 @@ use std::sync::Arc;
 type Key = (ViewTarget, BranchId);
 const MAIN_TREE: Key = (ViewTarget::Tree, BranchId::MAIN);
 
+/// What can be published once all recorded steps have succeeded.
+#[derive(Default)]
+pub(crate) struct Update {
+    pub(crate) reset: bool,
+    pub(crate) views: Vec<ViewChanges>,
+    pub(crate) recorded: Vec<Recorded>,
+}
+
 /// The commits of a followed view, with no page of a stream of it in between,
 /// at which its mark ends. Part 9 ran with it. D137 names no value for it.
 const MARK_COMMITS: u16 = 256;
@@ -29,6 +37,16 @@ const MARK_COMMITS: u16 = 256;
 /// after every commit, so at the cap the mark followed longest ago is a closed
 /// stream's or one that waits for credit. Losing a mark costs a replay.
 const MOST_MARKS: usize = 12 * 8;
+
+// A stream usually owns the only copy. A listener gets an independent
+// event, including the scopes that another listener or the cache kept hot.
+fn for_step<T: Default + Clone>(value: &mut T, publish: bool) -> T {
+    if publish {
+        value.clone()
+    } else {
+        std::mem::take(value)
+    }
+}
 
 /// What a followed view is held to.
 struct Mark {
@@ -970,14 +988,19 @@ impl Views {
         })
     }
 
-    /// Applies `commit` to the resident views. Beside the commit's event it
-    /// gives the record of each followed view it updated.
+    /// Apply `commit` to the resident views. Only listeners need a full
+    /// event. A stream gets its recorded step. The caller can stage the
+    /// net MAIN tree IDs here but must publish nothing until all steps succeed.
     pub(crate) fn update(
         &mut self,
         reader: &Reader,
         commit: &CommitInfo,
-    ) -> Result<(CommitEvent, Vec<Recorded>)> {
-        let reset = || (CommitEvent::reset(commit), Vec::new());
+        mut main_tree: impl FnMut(&TreeBefore),
+    ) -> Result<Update> {
+        let reset = || Update {
+            reset: true,
+            ..Update::default()
+        };
         self.tip = commit.position();
         let previous = self.applied;
         self.applied = self.tip;
@@ -990,6 +1013,7 @@ impl Views {
         }
 
         let watched = self.interest.keys();
+        let publish = !watched.is_empty();
         let admitted: BTreeSet<_> = commit
             .admissions
             .iter()
@@ -1084,7 +1108,7 @@ impl Views {
                         }
                         // Each listener gets all touched scopes, even ones
                         // it does not itself keep hot. A stream uses runs.
-                        let edits = sink.finish(view, initial_len, !watched.is_empty())?;
+                        let edits = sink.finish(view, initial_len, publish)?;
                         if live {
                             *viewer = viewer.take().and_then(|v| v.updated(&edits));
                         }
@@ -1099,10 +1123,14 @@ impl Views {
                             self.clear();
                             return Ok(reset());
                         };
-                        let list = reader.at_cut(|cut| tree_changes(&cut, old, view))?;
+                        if key == MAIN_TREE {
+                            main_tree(&old);
+                        }
+                        let mut list = reader
+                            .at_cut(|cut| tree_changes(&cut, old, view, publish || marked))?;
                         if marked {
-                            let list = RecordedDelta::Tree(list.clone());
-                            followed.insert(key, (heads.clone(), list));
+                            let step = RecordedDelta::Tree(for_step(&mut list, publish));
+                            followed.insert(key, (heads.clone(), step));
                         }
                         ViewDelta::Tree(list)
                     }
@@ -1142,37 +1170,45 @@ impl Views {
         let mut recorded = Vec::with_capacity(followed.len());
         let next = self.tip;
         let views = reader.at_cut(|cut| {
-            let keys: BTreeSet<_> = watched.into_iter().chain(deltas.keys().copied()).collect();
-            keys.into_iter()
-                .map(|key @ (target, branch)| {
-                    let (scope, doc) = match target {
-                        ViewTarget::Tree => (Scope::Tree, None),
-                        ViewTarget::Doc(doc) => (Scope::Document(doc), Some(doc)),
-                    };
-                    let version = version::branch_tip(&cut, branch, doc, false)?;
-                    if let Some((heads, delta)) = followed.remove(&key) {
-                        recorded.push(Recorded {
-                            at: previous,
-                            next,
-                            branch,
-                            scope,
-                            version: version.clone(),
-                            heads,
-                            delta,
-                        });
-                    }
-                    Ok(ViewChanges {
+            for key in watched {
+                deltas.entry(key).or_insert_with(|| ViewDelta::empty(key.0));
+            }
+            let mut views = Vec::with_capacity(if publish { deltas.len() } else { 0 });
+            // Every updated or watched scope still checks its version, in
+            // key order, even when neither output needs the answer.
+            for (key @ (target, branch), delta) in deltas {
+                let (scope, doc) = match target {
+                    ViewTarget::Tree => (Scope::Tree, None),
+                    ViewTarget::Doc(doc) => (Scope::Document(doc), Some(doc)),
+                };
+                let mut version = version::branch_tip(&cut, branch, doc, false)?;
+                if let Some((heads, delta)) = followed.remove(&key) {
+                    recorded.push(Recorded {
+                        at: previous,
+                        next,
+                        branch,
+                        scope,
+                        version: for_step(&mut version, publish),
+                        heads,
+                        delta,
+                    });
+                }
+                if publish {
+                    views.push(ViewChanges {
                         branch,
                         scope,
                         version,
-                        delta: deltas
-                            .remove(&key)
-                            .unwrap_or_else(|| ViewDelta::empty(target)),
-                    })
-                })
-                .collect::<Result<Vec<_>>>()
+                        delta,
+                    });
+                }
+            }
+            Ok(views)
         })?;
-        Ok((CommitEvent::from_commit(commit, views), recorded))
+        Ok(Update {
+            reset: false,
+            views,
+            recorded,
+        })
     }
 
     #[cfg(feature = "testkit")]

@@ -86,25 +86,6 @@ pub struct CommitEvent {
     pub views: Vec<ViewChanges>,
 }
 
-impl CommitEvent {
-    pub(crate) fn from_commit(commit: &CommitInfo, views: Vec<ViewChanges>) -> Self {
-        Self {
-            position: commit.position(),
-            // Interest attaches admissions only if the event will be sent.
-            admissions: Vec::new(),
-            reset: false,
-            views,
-        }
-    }
-
-    pub(crate) fn reset(commit: &CommitInfo) -> Self {
-        Self {
-            reset: true,
-            ..Self::from_commit(commit, Vec::new())
-        }
-    }
-}
-
 /// Interest in a branch and scope and the corresponding commit channel.
 /// Dropping it releases the interest. Each message contains the full local
 /// batch so callers can install changes across scopes together.
@@ -166,15 +147,19 @@ impl Interest {
         self.0.iter().map(|listener| listener.key).collect()
     }
 
-    pub(crate) fn publish(&mut self, mut event: CommitEvent, commit: &CommitInfo) {
+    pub(crate) fn publish(&mut self, commit: &CommitInfo, reset: bool, views: Vec<ViewChanges>) {
         if self.0.is_empty() {
             return;
         }
         // The command answer retains its Vec. All listeners share one copy.
         #[cfg(feature = "testkit")]
         crate::HookCounts::record_admission_copy();
-        event.admissions = commit.admissions.clone();
-        let event = Arc::new(event);
+        let event = Arc::new(CommitEvent {
+            position: commit.position(),
+            admissions: commit.admissions.clone(),
+            reset,
+            views,
+        });
         self.0
             .retain(|listener| listener.sender.send(event.clone()).is_ok());
     }
@@ -328,25 +313,29 @@ pub(crate) fn tree_changes(
     cut: &ReadCut<'_>,
     old: TreeBefore,
     new: &TreeView,
+    keep: bool,
 ) -> deve_ledger::store::Result<Vec<TreeChange>> {
     // Preserve the ID order and the creation-header checks, including for
     // removed nodes and for commits with no subscriber.
-    old.into_iter()
-        .map(|(id, before)| {
-            let kind = version::header(cut, OpId(id.0))?.creates.ok_or(
-                deve_ledger::store::StoreError::StoreCorrupt("tree change node kind"),
-            )?;
-            let node = |entry: TreeEntry| Node {
-                id,
-                parent: entry.parent,
-                name: entry.name,
-                kind,
-            };
-            Ok(TreeChange {
-                id,
-                before: before.map(node),
-                after: new.node(id).cloned().map(node),
-            })
-        })
-        .collect()
+    let mut changes = Vec::with_capacity(if keep { old.len() } else { 0 });
+    for (id, before) in old {
+        let kind = version::header(cut, OpId(id.0))?
+            .creates
+            .ok_or(StoreError::StoreCorrupt("tree change node kind"))?;
+        if !keep {
+            continue;
+        }
+        let node = |entry: TreeEntry| Node {
+            id,
+            parent: entry.parent,
+            name: entry.name,
+            kind,
+        };
+        changes.push(TreeChange {
+            id,
+            before: before.map(node),
+            after: new.node(id).cloned().map(node),
+        });
+    }
+    Ok(changes)
 }

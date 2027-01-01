@@ -24,11 +24,29 @@ fn error(id: &Value, code: i32, message: &str) -> io::Result<()> {
     send(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}}))
 }
 
-fn reply(id: &Value, mut result: Value, modern: bool) -> io::Result<()> {
+// Move the two representations into the reply. Interpolating a Value
+// into json! would build another copy of its entire tree.
+fn tool_result(value: Value, failed: bool) -> Value {
+    let mut text = json!({"type":"text"});
+    text["text"] = Value::String(value.to_string());
+    let mut result = json!({});
+    result["structuredContent"] = value;
+    result["content"] = Value::Array(vec![text]);
+    result["isError"] = Value::Bool(failed);
+    result
+}
+
+fn response(id: &Value, mut result: Value, modern: bool) -> Value {
     if modern {
         result["resultType"] = json!("complete");
     }
-    send(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    let mut message = json!({"jsonrpc":"2.0","id":id});
+    message["result"] = result;
+    message
+}
+
+fn reply(id: &Value, result: Value, modern: bool) -> io::Result<()> {
+    send(response(id, result, modern))
 }
 
 #[derive(Deserialize)]
@@ -74,8 +92,7 @@ pub(super) struct Job {
     pending: Arc<Mutex<Pending>>,
     id: Arc<Value>,
     modern: bool,
-    name: String,
-    args: String,
+    tool: Option<tools::Queued>,
     bytes: usize,
 }
 
@@ -100,14 +117,12 @@ impl Job {
                 return Ok(());
             }
         }
-        let result = match tools::parse(&self.name, &self.args) {
+        let result = match self.tool.map(tools::Queued::parse) {
             Some(Ok(tool)) => {
                 let answer = server.call(tool).await;
                 let failed = answer.is_err();
                 let value = answer.unwrap_or_else(|error| error.0);
-                Ok(
-                    json!({"structuredContent":value,"content":[{"type":"text","text":value.to_string()}],"isError":failed}),
-                )
+                Ok(tool_result(value, failed))
             }
             Some(Err(e)) => Err(e.to_string()),
             None => Err("Unknown tool or invalid arguments".to_owned()),
@@ -234,14 +249,13 @@ impl Input {
                 pending.bytes += bytes;
                 let id = Arc::new(id);
                 pending.ids.push(id.clone());
-                let args = params.arguments.map_or("{}", RawValue::get).to_owned();
+                let args = params.arguments.map_or("{}", RawValue::get);
                 self.tx
                     .try_send(Job {
                         pending: self.pending.clone(),
                         id,
                         modern,
-                        name,
-                        args,
+                        tool: tools::Queued::new(&name, args),
                         bytes,
                     })
                     .map_err(|_| io::Error::other("MCP worker stopped"))
@@ -263,6 +277,33 @@ mod tests {
     }
 
     #[test]
+    fn tool_replies_move_the_original_tree_and_include_its_text() {
+        for modern in [false, true] {
+            for failed in [false, true] {
+                let value = json!({"items":[{"name":"甲\r\n\"\\🙂"}],"ok":!failed});
+                let original = value["items"][0]["name"].as_str().unwrap().as_ptr();
+                let text = value.to_string();
+                let message = response(&json!("call"), tool_result(value, failed), modern);
+                let result = &message["result"];
+                assert_eq!(message["id"], "call");
+                assert_eq!(message["jsonrpc"], "2.0");
+                assert_eq!(result["isError"], failed);
+                assert_eq!(
+                    result.get("resultType"),
+                    modern.then(|| json!("complete")).as_ref()
+                );
+                assert_eq!(result["content"], json!([{"type":"text","text":text}]));
+                let tree = &result["structuredContent"];
+                assert_eq!(tree.to_string(), text);
+                assert_eq!(
+                    tree["items"][0]["name"].as_str().unwrap().as_ptr(),
+                    original
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bounded_admission_and_cancellation() {
         let (mut input, mut queue) = channel();
         input.initialized = true;
@@ -280,6 +321,42 @@ mod tests {
         let pending = input.pending.lock().unwrap();
         assert_eq!(pending.ids.len(), 8);
         assert!(pending.ids.iter().all(|i| !Arc::ptr_eq(i, &first.id)));
+    }
+
+    #[test]
+    fn a_queued_change_keeps_the_wire_charge_and_duplicate_fields() {
+        let (mut input, mut queue) = channel();
+        input.initialized = true;
+        let call = br#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"write","arguments":{"version":"heads:", "text":"\u0061", "text":"b"}}}"#;
+        input.accept(call).unwrap();
+        let job = queue.try_recv().unwrap();
+        assert_eq!(job.bytes, call.len());
+        assert_eq!(input.pending.lock().unwrap().bytes, call.len());
+        let expected = serde_json::from_str::<tools::Change>(
+            r#"{"write":{"version":"heads:", "text":"\u0061", "text":"b"}}"#,
+        )
+        .err()
+        .unwrap();
+        let got = job.tool.unwrap().parse().err().unwrap();
+        assert!(got.to_string().contains("duplicate field"));
+        assert_eq!(got.to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn invalid_calls_still_wait_in_the_same_queue() {
+        let (mut input, mut queue) = channel();
+        input.initialized = true;
+        for (id, name, args) in [(1, "unknown", json!({})), (2, "edit", json!([]))] {
+            let line = json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+                "params":{"name":name,"arguments":args}});
+            input.accept(line.to_string().as_bytes()).unwrap();
+        }
+        assert_eq!(input.pending.lock().unwrap().ids.len(), 2);
+        for id in [1, 2] {
+            let job = queue.try_recv().unwrap();
+            assert_eq!(*job.id, id);
+            assert!(job.tool.is_none());
+        }
     }
 
     #[test]

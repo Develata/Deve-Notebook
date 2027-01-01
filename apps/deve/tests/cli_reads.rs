@@ -1305,6 +1305,143 @@ fn instead_of(method: &'static str, lie: impl Fn(&Value) -> Fate + Send + 'stati
     })
 }
 
+fn scripted_host(f: &mut Fixture) -> (Fixture, Arc<Mutex<Option<Lie>>>) {
+    let script: Arc<Mutex<Option<Lie>>> = Arc::default();
+    let source = script.clone();
+    let (front, _) = behind(f, move |text| {
+        let call: Value = serde_json::from_str(text).unwrap();
+        source
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(Fate::Pass, |reply| reply(&call))
+    });
+    (front, script)
+}
+
+/// Replay a real listing with one chosen fragment changed, keyed by the
+/// actual continuation tokens. All other traffic still goes to the host.
+fn replay(method: &'static str, pages: Vec<Value>) -> Lie {
+    instead_of(method, move |call| {
+        let i = match call["params"].get("page") {
+            None => 0,
+            Some(token) => {
+                1 + pages
+                    .iter()
+                    .position(|p| p.get("next") == Some(token))
+                    .unwrap()
+            }
+        };
+        replied(call, &pages[i])
+    })
+}
+
+#[test]
+fn a_grant_listing_keeps_its_governance_heads_across_pages() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, script) = scripted_host(&mut f);
+        let host = f.start_with(|config, _| config.reads.units.grants = 1);
+        let (mut peer, _) = host.client().await;
+        let call: AnyCall = Box::new(|at, page| {
+            Call::IdentityGrants(IdentityGrants {
+                at,
+                page,
+                grantee: None,
+            })
+        });
+        let earlier = raw(&mut peer, &call).await;
+        let grant = grant_op(f.repo, f.key(), 20, [f.genesis()].into());
+        let entry = Call::EntrySubmit(f.entry(20, &signed(&grant)));
+        committed(peer.call(&entry).await.unwrap());
+        let mut pages = raw(&mut peer, &call).await;
+        assert!(pages.len() >= 2);
+        let read = || ask(&front, &["identity", "grants"], &[]);
+
+        // Simulate a new reference to the same heads. The host normally
+        // reuses the old one while the version is resident.
+        let old = &earlier[0]["governance"];
+        assert_ne!(pages[1]["governance"]["fingerprint"], old["fingerprint"]);
+        assert_eq!(pages[1]["governance"]["count"], old["count"]);
+        let reference = &mut pages[1]["governance"]["frontier_ref"];
+        let byte = u8::from(*reference == id([0_u8; 16]));
+        *reference = json!(id([byte; 16]));
+        *script.lock().unwrap() = Some(replay("identity.grants", pages.clone()));
+        assert_eq!(listed(read()), pages);
+
+        // The second page alone is valid, but its governance heads are older.
+        pages[1]["governance"] = old.clone();
+        *script.lock().unwrap() = Some(replay("identity.grants", pages.clone()));
+        let mut json_read = read();
+        json_read.arg("--json");
+        let (exit, out, err) = said(json_read);
+        assert_eq!((exit, err.as_str()), (1, ""), "{out}");
+        let lines = out
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 2, "{out}");
+        assert_eq!(lines[0]["page"], pages[0]);
+        assert_eq!(lines[1]["error"]["code"], "HostIo");
+    });
+}
+
+#[test]
+fn a_continuation_cannot_change_the_author_of_inserted_text() {
+    with_cli(async {
+        let mut f = Fixture::initialized();
+        let (front, script) = scripted_host(&mut f);
+        let host = f.start_with(|config, _| config.reads.units.history = 1);
+        let (mut peer, _) = host.client().await;
+        let made = make(&f, &mut peer, 2, NodeKind::Doc, NodeId::ROOT, "a", &[]).await;
+        let doc = node(made);
+        splice(&f, &mut peer, 3, doc, made, (0, 0), "甲乙").await;
+        let call: AnyCall = Box::new(move |at, page| {
+            Call::HistoryList(HistoryList {
+                branch: BranchId::MAIN,
+                at,
+                doc,
+                filter: None,
+                page,
+            })
+        });
+        let mut pages = raw(&mut peer, &call).await;
+        let last = pages.len() - 1;
+        assert_eq!(
+            pages[last - 1]["rows"][0]["payload"]["insert"]["text"],
+            "甲"
+        );
+        assert_eq!(pages[last]["rows"][0]["payload"]["insert"]["text"], "乙");
+        assert_eq!(pages[last - 1]["rows"][0]["more"], true);
+        let read = || ask(&front, &["history"], &["--id", &id(doc)]);
+        *script.lock().unwrap() = Some(replay("history.list", pages.clone()));
+        let good = done(read());
+        assert!(good.contains("甲乙"), "{good}");
+        assert_eq!(listed(read()), pages);
+
+        let other = id(ActorId([9; 32]));
+        assert_ne!(pages[last]["rows"][0]["author"], other);
+        pages[last]["rows"][0]["author"] = json!(other);
+        *script.lock().unwrap() = Some(replay("history.list", pages.clone()));
+        let (exit, out, err) = said(read());
+        assert_eq!(exit, 1, "{out}");
+        assert!(err.starts_with("deve history: HostIo\n"), "{err}");
+        assert!(out.contains('甲') && !out.contains('乙'), "{out}");
+        let mut json_read = read();
+        json_read.arg("--json");
+        let (exit, out, err) = said(json_read);
+        assert_eq!((exit, err.as_str()), (1, ""), "{out}");
+        let mut lines = out
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        for page in &pages[..last] {
+            assert_eq!(lines.next().unwrap()["page"], *page);
+        }
+        assert_eq!(lines.next().unwrap()["error"]["code"], "HostIo");
+        assert_eq!(lines.next(), None);
+    });
+}
+
 /// A command's words and options, what the host makes up, how many lines of the answer come
 /// before the page that is wrong, the code, and a part of what is said.
 type Wrong<'a> = (&'a [&'a str], &'a [&'a str], Lie, usize, &'a str, &'a str);
@@ -1315,15 +1452,7 @@ type Wrong<'a> = (&'a [&'a str], &'a [&'a str], Lie, usize, &'a str, &'a str);
 fn a_host_that_pages_wrongly_is_not_followed() {
     with_cli(async {
         let mut f = Fixture::initialized();
-        let lie: Arc<Mutex<Option<Lie>>> = Arc::default();
-        let told = lie.clone();
-        let (front, _) = behind(&mut f, move |text| {
-            let call: Value = serde_json::from_str(text).unwrap();
-            match &*told.lock().unwrap() {
-                Some(lie) => lie(&call),
-                None => Fate::Pass,
-            }
-        });
+        let (front, lie) = scripted_host(&mut f);
         let host = f.start_with(|config, _| {
             (config.reads.units.nodes, config.reads.units.aliases) = (1, 1);
         });

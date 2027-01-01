@@ -317,9 +317,14 @@ async fn register(
     }
 }
 
+/// A new reference can still name the same set of heads.
+fn version_key(v: &wire::Version) -> (u32, wire::Digest) {
+    (v.count, v.fingerprint)
+}
+
 /// Whether two answers are of one version.
 fn same(one: &wire::Version, other: &wire::Version) -> bool {
-    (one.count, one.fingerprint) == (other.count, other.fingerprint)
+    version_key(one) == version_key(other)
 }
 
 /// Whether the version is the one with these heads.

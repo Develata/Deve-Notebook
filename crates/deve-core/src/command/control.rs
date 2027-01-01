@@ -251,13 +251,13 @@ impl<'a> Context<'a, '_, '_> {
         };
         let old = warm
             .is_none()
-            .then(|| document::maximal_runs(after.visible_runs()).collect::<Vec<_>>());
+            .then(|| crate::runs::maximal(after.visible_runs()).collect::<Vec<_>>());
         if previewed(self.cut.preview_text(&mut after, preview.id, op)?)?.is_none() {
             return Ok(false);
         }
-        let now = document::maximal_runs(after.visible_runs());
+        let now = crate::runs::maximal(after.visible_runs());
         Ok(match warm {
-            Some(t) => document::maximal_runs(t.visible_runs()).ne(now),
+            Some(t) => crate::runs::maximal(t.visible_runs()).ne(now),
             None => old.expect("cold runs").into_iter().ne(now),
         })
     }
@@ -309,7 +309,7 @@ mod tests {
         let a = OpId::from_u64(1);
         let b = OpId::from_u64(2);
         let visible = |pieces: &[(OpId, u32, u32)]| {
-            document::maximal_runs(pieces.iter().copied()).collect::<Vec<_>>()
+            crate::runs::maximal(pieces.iter().copied()).collect::<Vec<_>>()
         };
         let before = visible(&[(a, 0, 3), (b, 0, 1)]);
         assert_eq!(

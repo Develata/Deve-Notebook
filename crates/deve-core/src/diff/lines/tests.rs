@@ -2,6 +2,99 @@ use super::*;
 use crate::allocations::{snapshot, start_peak};
 
 #[test]
+fn skipped_scalar_search_needs_no_offset_tables() {
+    let n = 131_073;
+    let a = format!("先{}尾", "甲".repeat(n));
+    let mut peaks = [0; 2];
+    for (i, (m, work)) in [
+        (n - DiffLimits::V1.d_max as usize - 1, 0),
+        (n, DiffLimits::V1.w_max),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let b = format!("先{}尾", "乙".repeat(m));
+        let mut budget = Budget {
+            work,
+            ..Budget::default()
+        };
+        let start = start_peak();
+        let hunks = char_hunks(&a, &b, &mut budget, false).unwrap();
+        peaks[i] = snapshot().peak - start;
+        assert_eq!(
+            hunks,
+            [Hunk {
+                pos: 1,
+                del: n as u32,
+                ins: 1..1 + m as u32
+            }]
+        );
+        assert_eq!(
+            (budget.work, budget.fallbacks, budget.spent),
+            (work, 1, i == 1)
+        );
+    }
+    // One offset table alone would use more than 15 KiB in either case.
+    assert!(peaks.iter().all(|&n| n < 1024), "working bytes {peaks:?}");
+}
+
+#[test]
+fn scalar_table_charges_one_offset_per_block() {
+    let s = format!("🦀{}尾", "a".repeat(131_071));
+    let n = BaseText::len(s.as_str());
+    let start = start_peak();
+    let indexed = Middle::new(&s, n);
+    let peak = snapshot().peak - start;
+    let bytes = (n as usize).div_ceil(32) * size_of::<u32>();
+    assert_eq!(peak, bytes);
+    for at in [0, 1, 31, 32, 33, n - 1, n] {
+        let tail: String = s.chars().skip(at as usize).collect();
+        assert_eq!(indexed.at(at), tail);
+    }
+}
+
+#[test]
+fn ascii_matching_counts_the_same_work_as_a_scalar_renaming() {
+    let rename = |s: &str| {
+        s.chars()
+            .map(|c| match c {
+                'a' => '甲',
+                'b' => '乙',
+                'x' => '🙂',
+                _ => unreachable!(),
+            })
+            .collect::<String>()
+    };
+    for n in [0usize, 1, 7, 8, 9, 15, 16, 31, 32, 33, 4097] {
+        let same = "x".repeat(n);
+        let (a, b) = (format!("a{same}b"), format!("b{same}a"));
+        let (l, r) = (rename(&a), rename(&b));
+        for cap in [0, 1, 7, 8, 9, n as u32, u32::MAX] {
+            assert_eq!(
+                ascii_common(&a.as_bytes()[1..], &b.as_bytes()[1..], cap),
+                cap.min(n as u32)
+            );
+        }
+        let compare = |a: &str, b: &str, spare| {
+            let mut budget = Budget {
+                work: DiffLimits::V1.w_max - spare,
+                ..Budget::default()
+            };
+            let hunks = char_hunks(a, b, &mut budget, false).unwrap();
+            (hunks, budget.work, budget.spent, budget.fallbacks)
+        };
+        let cost = compare(&l, &r, DiffLimits::V1.w_max).1;
+        for spare in [0, 1, n as u64, cost - 1, cost, cost + 1] {
+            assert_eq!(
+                compare(&a, &b, spare),
+                compare(&l, &r, spare),
+                "n={n}, spare={spare}"
+            );
+        }
+    }
+}
+
+#[test]
 fn only_older_comparisons_share_the_second_budget() {
     let mut cost = Budget::default();
     lines("Xab", "Yab", &mut cost, false).unwrap();

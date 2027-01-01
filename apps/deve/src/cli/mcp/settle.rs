@@ -14,7 +14,6 @@ struct Request<'a> {
     key: SignerKey,
     intent: IntentId,
     zero: RequestV1<'a>,
-    actual: RequestV1<'a>,
     digest: wire::Digest,
 }
 
@@ -22,6 +21,27 @@ fn first(hash: Sha256, request: &RequestV1<'_>) -> [u8; 16] {
     let mut hash = hash;
     request.emit(|bytes| hash.update(bytes));
     hash.finalize()[..16].try_into().unwrap()
+}
+
+// Reuse the checked command's allocations. Only the intent changes.
+// In particular, a targeted undo keeps the intent of its target.
+fn with_intent(request: RequestV1<'_>, intent: IntentId) -> RequestV1<'_> {
+    let RequestForm::Command(c) = request.form else {
+        unreachable!()
+    };
+    let author = c.author();
+    let mut cmd = c.into_command();
+    match &mut cmd {
+        Command::DocCreate { base, .. }
+        | Command::DirCreate { base, .. }
+        | Command::TreeRename { base, .. }
+        | Command::TreeMove { base, .. }
+        | Command::TreeDelete { base, .. }
+        | Command::DocEdit { base, .. }
+        | Command::UndoIntent { base, .. } => base.intent = intent,
+        _ => unreachable!("not an MCP command"),
+    }
+    RequestV1::command(request.repo, author, cmd).expect("only the intent changed")
 }
 
 impl<'a> Request<'a> {
@@ -35,28 +55,14 @@ impl<'a> Request<'a> {
                 .chain_update(key.0),
             &zero,
         ));
-        let RequestForm::Command(c) = &zero.form else {
-            unreachable!()
-        };
-        let mut cmd = c.command().clone();
-        match &mut cmd {
-            Command::DocCreate { base, .. }
-            | Command::DirCreate { base, .. }
-            | Command::TreeRename { base, .. }
-            | Command::TreeMove { base, .. }
-            | Command::TreeDelete { base, .. }
-            | Command::DocEdit { base, .. }
-            | Command::UndoIntent { base, .. } => base.intent = intent,
-            _ => unreachable!("not an MCP command"),
-        }
-        let actual =
-            RequestV1::command(zero.repo, c.author(), cmd).expect("only the intent changed");
+        // Keep a single command while waiting for status. Its zero-intent
+        // form names every candidate, even after a prior signing refusal.
+        let actual = with_intent(zero, intent);
         let digest = actual.digest();
         Ok(Self {
             key,
             intent,
-            zero,
-            actual,
+            zero: with_intent(actual, IntentId([0; 16])),
             digest,
         })
     }
@@ -70,30 +76,45 @@ impl<'a> Request<'a> {
         )
     }
 
-    async fn send(&self, client: &mut Client, id: RequestId) -> Result<Heard> {
-        let RequestForm::Command(command) = &self.actual.form else {
+    fn call(&self, id: RequestId) -> Call<'a> {
+        let request = with_intent(self.zero.clone(), self.intent);
+        let RequestForm::Command(command) = request.form else {
             unreachable!()
         };
-        // The host checks a recorded request before judging the current
-        // author. A revocation must not hide an earlier commit on replay.
-        let call = Call::Command(wire::CommandCall {
+        Call::Command(wire::CommandCall {
             creating_key: self.key,
             request_id: id,
             digest: self.digest,
-            repo: self.actual.repo,
+            repo: request.repo,
             method_version: 1,
-            command: command.clone(),
-        });
+            command,
+        })
+    }
+
+    async fn send(&self, client: &mut Client, id: RequestId) -> Result<Heard> {
+        // The host checks a recorded request before judging the current
+        // author. A revocation must not hide an earlier commit on replay.
+        let call = self.call(id);
         let response = match client.call(&call).await {
-            Err(Failure::Size) => {
-                let plan = UploadPlan::write(self.key, id, &self.actual)
-                    .ok_or_else(|| Fault::new("RequestTooLarge"))?;
-                client.upload(&plan).await?
-            }
+            Err(Failure::Size) => client.upload(&multipart(call)?).await?,
             result => result?,
         };
         answer(response)
     }
+}
+
+// Reuse exactly what did not fit. Release the call's structured data
+// before waiting for the upload.
+fn multipart(call: Call<'_>) -> Result<UploadPlan> {
+    let Call::Command(c) = call else {
+        unreachable!()
+    };
+    let request = RequestV1 {
+        repo: c.repo,
+        form: RequestForm::Command(c.command),
+    };
+    UploadPlan::write(c.creating_key, c.request_id, &request)
+        .ok_or_else(|| Fault::new("RequestTooLarge"))
 }
 
 fn answer(response: Response<'_>) -> Result<Heard> {
@@ -117,6 +138,31 @@ struct Attempt {
 }
 
 impl Attempt {
+    fn start(request: &Request<'_>, until: Instant) -> Result<Self> {
+        // A synchronous final search or encoding can outlast timeout_at
+        // without yielding. Until the first ID exists, nothing is unsettled.
+        if Instant::now() >= until {
+            return Err(Fault::new("DeadlineExceeded"));
+        }
+        Ok(Self {
+            n: 0,
+            sent: false,
+            committed: false,
+            id: request.id(0),
+        })
+    }
+
+    // Deriving an ID reads the full request. Keep the current candidate
+    // across reconnects and advance only past a prior signing refusal.
+    fn advance_after_refusal(&mut self, request: &Request<'_>) -> bool {
+        if self.sent || self.n == 31 {
+            return false;
+        }
+        self.n += 1;
+        self.id = request.id(self.n);
+        true
+    }
+
     fn unsettled(&self) -> Fault {
         Fault(
             json!({"code":"unsettled","request_id":hex(&self.id),"message":"Repeat the identical call under the same key and author."}),
@@ -154,9 +200,10 @@ impl Attempt {
         until: Instant,
     ) -> Result<Value> {
         let client = server.host.connect(until).await?;
-        for n in self.n..32 {
-            self.n = n;
-            self.id = request.id(n);
+        loop {
+            if Instant::now() >= until {
+                return Err(self.unsettled());
+            }
             let status = Call::RequestStatus(wire::RequestStatus {
                 request_id: self.id,
                 digest: request.digest,
@@ -164,8 +211,10 @@ impl Attempt {
             let status = answer(client.call(&status).await?)?;
             self.committed |= committed(&status);
             let response = match status {
-                Heard::Receipt(r, _) if signing(&r) && !self.sent && n < 31 => continue,
                 Heard::Receipt(r, _) if r.state != ReceiptState::Committed => {
+                    if signing(&r) && self.advance_after_refusal(request) {
+                        continue;
+                    }
                     Heard::Receipt(r, None)
                 }
                 // Status lacks next_base. Replay also a known commit for its full answer.
@@ -196,7 +245,6 @@ impl Attempt {
                 _ => unreachable!("not a wire outcome"),
             };
         }
-        unreachable!("the last candidate never advances")
     }
 }
 
@@ -249,12 +297,7 @@ pub(super) async fn write(
             Err(e) => return Err(e),
         }
     };
-    let mut attempt = Attempt {
-        n: 0,
-        sent: false,
-        committed: false,
-        id: request.id(0),
-    };
+    let mut attempt = Attempt::start(&request, until)?;
     for retry in retries..=3 {
         let recovering = attempt.sent;
         let failure = match timeout_at(until, attempt.run(server, &request, until)).await {
@@ -421,9 +464,9 @@ async fn outcome(
 mod tests {
     use super::*;
     use deve_model::{ActorId, OpId, RepoId, request::CommandBase};
-    #[test]
-    fn frozen_ids_use_the_zero_intent_request() {
-        let zero = RequestV1::command(
+
+    fn zero_intent() -> RequestV1<'static> {
+        RequestV1::command(
             RepoId([1; 32]),
             ActorId([2; 32]),
             Command::TreeDelete {
@@ -435,7 +478,104 @@ mod tests {
                 },
             },
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn a_call_and_its_upload_use_the_same_bytes_and_identity() {
+        use deve_model::request::{EditInput, Splice};
+        use deve_protocol::parts::Identity;
+
+        let key = SignerKey([7; 32]);
+        for undo in [false, true] {
+            let make = |intent| {
+                let base = CommandBase {
+                    branch: BranchId([4; 16]),
+                    base: (1..=65).map(OpId::from_u64).collect(),
+                    intent,
+                };
+                let command = if undo {
+                    Command::UndoIntent {
+                        base,
+                        target_author: ActorId([2; 32]),
+                        target_intent: IntentId([9; 16]),
+                    }
+                } else {
+                    Command::DocEdit {
+                        base,
+                        doc: NodeId([3; 32]),
+                        merge: false,
+                        input: EditInput::Splices(vec![
+                            Splice {
+                                pos: 1,
+                                len: 2,
+                                text: "文\n",
+                            },
+                            Splice {
+                                pos: 5,
+                                len: 1,
+                                text: "e\u{301}",
+                            },
+                        ]),
+                    }
+                };
+                RequestV1::command(RepoId([1; 32]), ActorId([2; 32]), command).unwrap()
+            };
+            let request = Request::new(key, make(IntentId([0; 16]))).unwrap();
+            let expected = make(request.intent);
+            assert_eq!(request.digest, expected.digest());
+            for n in [0, 1, 31] {
+                let id = request.id(n);
+                let call = request.call(id);
+                let Call::Command(c) = &call else {
+                    unreachable!()
+                };
+                assert_eq!(c.repo, expected.repo);
+                assert_eq!(c.creating_key, key);
+                assert_eq!(c.method_version, 1);
+                assert_eq!(c.request_id, id);
+                assert_eq!(c.digest, expected.digest());
+                assert_eq!(RequestForm::Command(c.command.clone()), expected.form);
+                let plan = multipart(call).unwrap();
+                assert_eq!(plan.bytes(), expected.encode());
+                assert_eq!(
+                    plan.identity(),
+                    Identity::Write {
+                        creating_key: key,
+                        request_id: id,
+                        digest: expected.digest(),
+                    }
+                );
+                assert_eq!(request.zero, make(IntentId([0; 16])));
+            }
+        }
+    }
+
+    #[test]
+    fn an_attempt_keeps_its_id_until_a_prior_signing_refusal() {
+        let request = Request::new(SignerKey([6; 32]), zero_intent()).unwrap();
+        let expired = Attempt::start(&request, Instant::now()).err().unwrap();
+        assert_eq!(expired.code(), "DeadlineExceeded");
+        assert!(expired.0.get("request_id").is_none());
+
+        let mut attempt =
+            Attempt::start(&request, Instant::now() + Duration::from_secs(5)).unwrap();
+        for n in 0..32 {
+            assert_eq!(attempt.id, request.id(n));
+            assert_eq!(attempt.unsettled().0["request_id"], hex(&attempt.id));
+            assert_eq!(attempt.advance_after_refusal(&request), n < 31);
+        }
+        assert_eq!(attempt.id, request.id(31));
+
+        let mut sent = Attempt::start(&request, Instant::now() + Duration::from_secs(5)).unwrap();
+        sent.sent = true;
+        assert!(!sent.advance_after_refusal(&request));
+        assert_eq!(sent.id, request.id(0));
+    }
+
+    #[test]
+    fn frozen_ids_use_the_zero_intent_request() {
+        let zero = zero_intent();
         let request = Request::new(SignerKey([6; 32]), zero.clone()).unwrap();
         assert_eq!(hex(&request.intent.0), "9ea1e44509960d68a57c025db4eb1f71");
         for (n, id) in [

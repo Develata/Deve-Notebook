@@ -41,6 +41,15 @@ pub(super) struct Find {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Edit {
+    pub old: String,
+    pub new: String,
+    #[serde(default, deserialize_with = "present")]
+    pub line: Option<usize>,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub(super) enum Change {
     Create {
@@ -59,7 +68,7 @@ pub(super) enum Change {
         path: Option<String>,
         #[serde(default, deserialize_with = "present")]
         id: Option<String>,
-        edits: Vec<writes::Edit>,
+        edits: Vec<Edit>,
     },
     Write {
         version: String,
@@ -115,20 +124,41 @@ pub(super) enum Tool {
     Find(Find),
 }
 
-pub(super) fn parse(name: &str, args: &str) -> Option<serde_json::Result<Tool>> {
-    if !args.starts_with('{') {
-        return None;
-    }
-    Some(match name {
-        "list" => serde_json::from_str(args).map(Tool::List),
-        "read" => serde_json::from_str(args).map(Tool::Read),
-        "find" => serde_json::from_str(args).map(Tool::Find),
-        "edit" | "write" | "create" | "move" | "delete" | "undo" => {
-            // An externally tagged enum rejects unknown and duplicate fields.
-            serde_json::from_str(&format!("{{\"{name}\":{args}}}")).map(Tool::Change)
+/// One copy of the arguments per waiting call. The worker parses it
+/// only after checking cancellation and drops it before calling the host.
+pub(super) enum Queued {
+    Change(String),
+    List(String),
+    Read(String),
+    Find(String),
+}
+
+impl Queued {
+    pub(super) fn new(name: &str, args: &str) -> Option<Self> {
+        if !args.starts_with('{') {
+            return None;
         }
-        _ => return None,
-    })
+        Some(match name {
+            "list" => Self::List(args.to_owned()),
+            "read" => Self::Read(args.to_owned()),
+            "find" => Self::Find(args.to_owned()),
+            "edit" | "write" | "create" | "move" | "delete" | "undo" => {
+                // Preserve the JSON verbatim inside Change's external tag.
+                // In particular, duplicate fields must reach the decoder.
+                Self::Change(["{\"", name, "\":", args, "}"].concat())
+            }
+            _ => return None,
+        })
+    }
+
+    pub(super) fn parse(self) -> serde_json::Result<Tool> {
+        match self {
+            Self::List(raw) => serde_json::from_str(&raw).map(Tool::List),
+            Self::Read(raw) => serde_json::from_str(&raw).map(Tool::Read),
+            Self::Find(raw) => serde_json::from_str(&raw).map(Tool::Find),
+            Self::Change(raw) => serde_json::from_str(&raw).map(Tool::Change),
+        }
+    }
 }
 
 pub(super) fn list() -> Value {
@@ -198,7 +228,7 @@ mod tests {
                 r#"{"path":"/doc","version":"heads:","edits":[{"old":"a","new":"b","line":null}]}"#,
             ),
         ] {
-            assert!(parse(name, args).unwrap().is_err(), "{name}");
+            assert!(Queued::new(name, args).unwrap().parse().is_err(), "{name}");
         }
     }
 }

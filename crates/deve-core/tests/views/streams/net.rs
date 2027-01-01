@@ -296,3 +296,103 @@ fn a_rename_copies_no_unrelated_names_in_an_event_or_stream() {
     }
     assert_eq!(copies, [(0, 0, true); 2]);
 }
+
+#[test]
+fn an_unobserved_resident_document_still_checks_its_version() {
+    let w = World::build();
+    let (_dir, mut e) = engine(u64::MAX);
+    admit_names(&mut e, &w, &["g1", "c0", "m1", "m2", "m3"]);
+    document(&mut e, MAIN, &At::Tip, id(&w, "c0"));
+    assert_eq!(e.test_marks(), 0);
+    let before = e.delivery_position();
+    // The text does not depend on m3. Forming the document version
+    // must still compare the tree head with the new text head.
+    e.test_store().set_shadow_oracle(false);
+    e.test_store()
+        .test_edit_raw_row("reach_L_op", &w.id("m3").0, None)
+        .unwrap();
+    let entered = Rc::new(Cell::new(false));
+    let hit = entered.clone();
+    let result = with_point_observer(
+        move |point, _| {
+            if point == Point::EventsBegin {
+                hit.set(true);
+            }
+        },
+        || {
+            e.deliver_product_slice(
+                &[&frame(w.get("t0"))],
+                DeliverySliceLimits::default(),
+                CLOCK,
+            )
+        },
+    );
+    assert!(entered.get(), "{result:?}");
+    assert!(
+        matches!(result, Err(StoreError::StoreCorrupt("reach_L_op"))),
+        "{result:?}"
+    );
+    assert_eq!(e.delivery_position(), before);
+    assert!(matches!(
+        e.test_reader().initialized(),
+        Err(StoreError::StoreStopped)
+    ));
+}
+
+#[test]
+fn a_rename_only_copies_changed_names_for_consumers_of_the_placements() {
+    use std::alloc::Layout;
+    let w = World::build();
+    let doc = id(&w, "c0");
+    let child = NodeRef::Existing(doc);
+    let first = movement(&w, 1, w.id("c0"), child, "x".repeat(173));
+    let second = movement(&w, 2, first.id, child, "y".repeat(179));
+    let layouts = [173, 179].map(|n| Layout::array::<u8>(n).unwrap());
+    let measure = |listen: bool, mark: bool, folder: bool| {
+        let (_dir, mut e) = engine(u64::MAX);
+        admit_names(&mut e, &w, &["g1", "c0"]);
+        admit(&mut e, &[&first]);
+        let mut client = Client::open(&mut e, MAIN, Scope::Tree);
+        client.tree = snapshot(&e, MAIN);
+        if mark {
+            assert!(client.commit(&mut e, 8, &mut |_| {}).is_none());
+        }
+        // Even a document listener receives changes to the resident
+        // tree. A connected folder needs only the changed IDs.
+        let listener = listen.then(|| e.subscribe(MAIN, Scope::Document(doc)).unwrap());
+        let _folder = folder.then(|| e.connect_folder(|_| false).unwrap());
+        let ((_, copies), _) = allocations::with_layouts(layouts, || event_cost(&mut e, &second));
+        let step = client.commit(&mut e, 8, &mut |_| {}).unwrap();
+        assert_eq!(e.test_recorded_served(), u64::from(mark));
+        assert_eq!(step.tree.len(), 1);
+        assert_eq!(step.tree[0].id, doc);
+        assert_eq!(step.tree[0].before.as_ref().unwrap().name, "x".repeat(173));
+        assert_eq!(step.tree[0].after.as_ref().unwrap().name, "y".repeat(179));
+        if let Some(listener) = listener {
+            let event = listener.try_recv().unwrap();
+            assert_eq!(event.position, client.position);
+            let [tree, text] = &*event.views else {
+                panic!("expected both scopes")
+            };
+            assert_eq!(tree.scope, Scope::Tree);
+            assert_eq!(tree.version, client.version);
+            assert_eq!(tree.delta, ViewDelta::Tree(step.tree.clone()));
+            assert_eq!(text.scope, Scope::Document(doc));
+            assert_eq!(text.delta, ViewDelta::Text(Vec::new()));
+        }
+        client.apply(&step);
+        assert_eq!(client.tree, snapshot(&e, MAIN));
+        client.check_state(&mut e);
+        copies
+    };
+    let counts = [(false, false), (true, false), (false, true), (true, true)]
+        .map(|(listen, mark)| [false, true].map(|folder| measure(listen, mark, folder)));
+    eprintln!("copies by (listener, stream) without and with a folder: {counts:?}");
+    // The log and placement update have a fixed cost. One consumer
+    // needs the new name. Two also need a copy of both placements.
+    let base = counts[0][0];
+    assert_eq!(
+        counts,
+        [[base; 2], [base + 1; 2], [base + 1; 2], [base + 3; 2]]
+    );
+}

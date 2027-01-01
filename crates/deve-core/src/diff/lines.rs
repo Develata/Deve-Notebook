@@ -352,15 +352,14 @@ struct Middle<'a> {
 }
 
 impl<'a> Middle<'a> {
-    fn new(text: &'a str) -> Self {
-        let offsets = if text.is_ascii() {
-            vec![]
-        } else {
-            text.char_indices()
-                .step_by(32)
-                .map(|(i, _)| i as u32)
-                .collect()
-        };
+    fn new(text: &'a str, scalars: u32) -> Self {
+        let mut offsets = Vec::new();
+        // The trimmed lengths are already known. Exactly ASCII has
+        // one byte per scalar. Every partial last block also needs a start.
+        if text.len() != scalars as usize {
+            offsets = Vec::with_capacity((scalars as usize).div_ceil(32));
+            offsets.extend(text.char_indices().step_by(32).map(|(i, _)| i as u32));
+        }
         Self { text, offsets }
     }
 
@@ -377,6 +376,26 @@ impl<'a> Middle<'a> {
         tail.by_ref().take((i % 32) as usize).for_each(drop);
         tail.as_str()
     }
+}
+
+/// One ASCII scalar occupies one byte, including CR and LF. Limit both
+/// slices before comparing words so we never read past the search budget.
+fn ascii_common(a: &[u8], b: &[u8], cap: u32) -> u32 {
+    let n = a.len().min(b.len()).min(cap as usize);
+    let (a, b) = (&a[..n], &b[..n]);
+    let mut count = 0;
+    for (l, r) in a.chunks_exact(8).zip(b.chunks_exact(8)) {
+        if l != r {
+            break;
+        }
+        count += 8;
+    }
+    count += a[count..]
+        .iter()
+        .zip(&b[count..])
+        .take_while(|(l, r)| l == r)
+        .count();
+    count as u32
 }
 
 fn char_hunks(a: &str, b: &str, budget: &mut Budget, exact: bool) -> Result<Vec<Hunk>, Error> {
@@ -404,14 +423,19 @@ fn char_hunks(a: &str, b: &str, budget: &mut Budget, exact: bool) -> Result<Vec<
         return Ok(vec![]);
     }
     if n != 0 && m != 0 {
-        let (a, b) = (Middle::new(a), Middle::new(b));
+        // The distance precheck or the first budget charge can end the
+        // search before a single comparison. Neither needs a scalar index.
+        let indexed = std::cell::LazyCell::new(|| (Middle::new(a, n), Middle::new(b, m)));
+        let ascii = a.len() == n as usize && b.len() == m as usize;
         if let Some(mut edits) = budget.run(n, m, exact, |x, y, cap| {
-            if exact {
-                breaks::common(
-                    &a.text.as_bytes()[x as usize..],
-                    &b.text.as_bytes()[y as usize..],
+            if ascii {
+                ascii_common(
+                    &a.as_bytes()[x as usize..],
+                    &b.as_bytes()[y as usize..],
+                    cap,
                 )
             } else {
+                let (a, b) = &*indexed;
                 a.at(x)
                     .chars()
                     .zip(b.at(y).chars())
