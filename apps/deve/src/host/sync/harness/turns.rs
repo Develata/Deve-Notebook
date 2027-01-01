@@ -545,7 +545,7 @@ fn cancelled_writer_keeps_ticket() {
             .await;
         let (x, _) = a.session(EndPoint::Dialler, 1);
         let (mut y, _) = b.session(EndPoint::Acceptor, 1);
-        let owner = y.follower.clone();
+        let (owner, pool) = (y.follower.clone(), y.pool.clone());
         let pause = pause_at(0);
         y.before_slice = Some(pause.hook);
         let [tx, rx] = Link::pair();
@@ -554,15 +554,16 @@ fn cancelled_writer_keeps_ticket() {
         pause.arrived.await.unwrap();
         second.abort();
         assert!(second.await.unwrap_err().is_cancelled());
-        let held = owner.has_page();
+        let (held, share) = (owner.has_page(), pool.usage().0);
         pause.release.send(()).unwrap();
         b.worker
             .queue
             .visit(&Default::default(), false, |_| Ok(()))
             .await
             .unwrap();
-        assert!(held);
+        assert!(held && share > 0);
         assert!(!owner.has_page());
+        assert_eq!(pool.usage().0, 0);
         let _ = first.await;
         a.close();
         b.close();

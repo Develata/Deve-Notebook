@@ -571,7 +571,14 @@ fn two_cuts_and_reconnect() {
             first.abort();
             assert!(first.await.is_err());
             assert!(second.await.unwrap().is_err());
-            assert_eq!((pool.usage().0, pool.usage().1), (0, 0));
+            // Work that another thread had begun keeps its share until it returns.
+            let back = async {
+                while (pool.usage().0, pool.usage().1) != (0, 0) {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            };
+            let back = tokio::time::timeout(Duration::from_secs(10), back).await;
+            back.expect("the share of a closed session comes back");
             assert!(deve_core::sync::Frozen::capture(&a.reader, &pool).is_err());
         }
         let w = support::World::build();
