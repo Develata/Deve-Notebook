@@ -1,5 +1,5 @@
 # Source of flow-to-verification bindings. See README.md for the schema.
-due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "5-1", "5-2", "5-3", "5-4", "5-5a", "5-5h", "5-5b", "5-5c", "5-6", "5-7", "5-8", "M1", "M2", "M3", "M4", "M5", "M6", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
+due = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5", "P5-6", "P5-7", "P6", "P7", "P8", "MCP", "Completions", "5-1", "5-2", "5-3", "5-4", "5-5a", "5-5h", "5-5b", "5-5c", "5-6", "5-7", "5-8", "M1", "M2", "M3", "M4", "M5", "M6", "6a-render", "6a-editor", "6a-client", "6b-1", "6b-2", "6b-3", "6b-4", "6b-5", "6b-6", "6b-7", "6b-8", "6a-gate"]
 closed = ["W2", "W4", "P4", "P5-1", "P5-4", "P5-5"]
 obligations = [
   { spec = "docs/work/2-p6-wire.md", kind = "headings", prefix = "Method", surface = "ipc" },
@@ -6447,6 +6447,24 @@ covers = ["S2", "--json"]
 state = "required"
 lane = "pr"
 tests = [{ binary = "deve::cli_catalog", test = "cli_json_catalog" }]
+
+[[flows]]
+id = "cli_completions"
+outcome = "In a fresh directory, the CLI prints static completion scripts for this build and Bash can complete commands, aliases and options with no host or store."
+surface = "cli"
+due = "Completions"
+spec = "docs/work/4.md#Completions — Shell scripts"
+quote = "In a fresh directory, the CLI prints static completion scripts for this build and Bash can complete commands, aliases and options with no host or store."
+covers = ["completions"]
+state = "required"
+lane = "pr"
+tests = [
+  { binary = "deve::cli_completions", test = "scripts_need_no_store_and_follow_the_requested_shell" },
+  { binary = "deve::cli_completions", test = "bash_completes_the_current_build_offline" },
+  { binary = "deve::cli_completions", test = "bad_arguments_do_not_emit_a_script" },
+  { binary = "deve::cli_completions", test = "a_closed_pipe_refuses_without_starting_the_host" },
+  { binary = "deve::cli_completions", test = "a_disconnected_stdout_exits_cleanly_for_every_shell" },
+]
 
 [[flows]]
 id = "cli_help_has_no_side_effects"

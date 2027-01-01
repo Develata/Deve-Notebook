@@ -18,6 +18,7 @@ cli_checkout_atomic required
 cli_checkout_data_dir required
 cli_checkout_existing_target required
 cli_checkout_tree required
+cli_completions required
 cli_damaged_store_stays_closed required
 cli_deadline required
 cli_draft_recovery required

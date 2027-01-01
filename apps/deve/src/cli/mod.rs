@@ -100,6 +100,7 @@ pub fn run(mut env: Env) -> u8 {
 fn execute(mut env: Env, invocation: Invocation, began: Instant) -> Outcome {
     let form = (invocation.json, invocation.words, began);
     match invocation.command {
+        Command::Completions(shell, tree) => output::completions(shell, &tree, &mut env.out),
         Command::Mcp(common, name, branch) => {
             let limit = common
                 .deadline
