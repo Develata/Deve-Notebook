@@ -18,16 +18,36 @@ static NSString *current(void) {
     return name;
 }
 
-static void focus(void) {
+// What AppKit and the input sources report follows only while the run loop runs.
+static void turn(void) {
+    [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+}
+
+static pid_t front(void) {
     AXUIElementRef sys = AXUIElementCreateSystemWide();
     CFTypeRef app = NULL;
-    pid_t front = 0;
+    pid_t at = 0;
     if (AXUIElementCopyAttributeValue(sys, kAXFocusedApplicationAttribute, &app) == kAXErrorSuccess) {
-        AXUIElementGetPid((AXUIElementRef)app, &front);
+        AXUIElementGetPid((AXUIElementRef)app, &at);
         CFRelease(app);
     }
     CFRelease(sys);
-    require(front == pid, "target lost focus");
+    return at;
+}
+
+static void focus(void) {
+    pid_t at = front();
+    if (at == pid) return;
+    NSString *name = [NSRunningApplication runningApplicationWithProcessIdentifier:at].localizedName;
+    fprintf(stderr, "in front: %s\n", name ? name.UTF8String : "unknown");
+    require(NO, "target lost focus");
+}
+
+static void typing(const char *why) {
+    NSString *now = current();
+    if ([source isEqual:now]) return;
+    fprintf(stderr, "input source: %s\n", now.UTF8String);
+    require(NO, why);
 }
 
 static void post(CGEventRef ev) {
@@ -45,7 +65,7 @@ static void key(CGKeyCode code, BOOL down, CGEventFlags flags) {
 
 static void tap(CGKeyCode code, CGEventFlags flags) {
     focus();
-    require([source isEqual:current()], "source changed");
+    typing("source changed");
     if (flags & kCGEventFlagMaskCommand) key(kVK_Command, YES, kCGEventFlagMaskCommand);
     if (flags & kCGEventFlagMaskShift) key(kVK_Shift, YES, flags);
     key(code, YES, flags);
@@ -83,7 +103,8 @@ int main(int argc, char **argv) {
                 CGPreflightScreenCaptureAccess(), "check screen and guest permissions");
         require(argc == 2 || argc == 5, "source or source pid case mode required");
         source = [NSString stringWithUTF8String:argv[1]];
-        require([source isEqual:current()], "select the requested input source");
+        for (int n = 0; n < 100 && ![source isEqual:current()]; n++) turn();
+        typing("select the requested input source");
         if (argc == 2) return 0;
         pid = atoi(argv[2]);
         require(pid > 1, "invalid pid");
@@ -91,9 +112,12 @@ int main(int argc, char **argv) {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         require([app.executableURL.lastPathComponent isEqual:@"deve-desktop"], "wrong application");
         require([app activateWithOptions:0], "activation");
-        for (int n = 0; n < 100 && !app.active; n++) usleep(50000);
+        for (int n = 1; n < 200 && !(front() == pid && [source isEqual:current()]); n++) {
+            if (n % 20 == 0) [app activateWithOptions:0];
+            turn();
+        }
         focus();
-        require([source isEqual:current()], "unexpected source after activation");
+        typing("unexpected source after activation");
         if (!strcmp(argv[4],"hand")) return 0;
         if ([name isEqual:@"accent"]) {
             key(kVK_ANSI_E, YES, 0);

@@ -6,7 +6,7 @@ Build from the checkout with `sh scripts/desktop-vm/build.sh`. This compiles the
 tart run --no-clipboard --no-audio deve-probe
 ```
 
-In another Terminal.app window run `python3 -I scripts/desktop-vm/run.py check`. Resolve any missing guest permissions there. Run `python3 -I scripts/desktop-vm/run.py all` and leave the guest alone. Only if posted keys do not reach Pinyin, use `python3 -I scripts/desktop-vm/run.py hand`. Follow each prompt in the guest and acknowledge it in Terminal. For the picker case have the guest Character Viewer ready beforehand.
+In another Terminal.app window run `python3 -I scripts/desktop-vm/run.py check`. Resolve any missing guest permissions there. Run `python3 -I scripts/desktop-vm/run.py all` and leave the guest alone. A case that fails does not stop the others. The last line names those to run again. Only if posted keys do not reach Pinyin, use `python3 -I scripts/desktop-vm/run.py hand`. Follow each prompt in the guest and acknowledge it in Terminal. For the picker case have the guest Character Viewer ready beforehand.
 
 Select ABC in the guest and run `python3 -I scripts/desktop-vm/run.py accent`. Check the screenshot and the actual replacement, since a held key alone proves nothing. Stop with `tart stop deve-probe`. Keep failed receipts too. A run creates an isolated disposable repository, with a fresh root passphrase and a local recovery card that never leaves the clone. Never use the guest account for real notes.
 
