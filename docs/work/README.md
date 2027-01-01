@@ -11,7 +11,7 @@
 | 3 | [Markdown folder](3.md) and [build steps](3-build.md) | [Names](3-names.md), [publication](3-publish.md), [intake](3-intake.md), [host](3-host.md), [rows](3-rows.md) |
 | 4 | [Agents and review](4.md) | [MCP](4-mcp.md), [adoption gate](adoption.md), [rules 2 amendment](adoption-spec.md) and [proposed ADR 0030](../adr/0030-rules-version-2.md). D179 settled the amendment. With its [byte annex](adoption-store.md) it is reviewed. Two repairs of the annex come before the code. |
 | 5 | [Server, sync and deployment](5.md) | [Sync](5-sync.md) and [authority](5-sync-authority.md) signed together (D153) |
-| 5b | [Local deletion draft](5b-cut.md) | [ADR 0028](../adr/0028-deleting-old-history.md). Sync bytes need approval before code (D168). |
+| 5b | [Local deletion draft](5b-cut.md) | [ADR 0028](../adr/0028-deleting-old-history.md). Signed for implementation (D184). The signed text and its code are on `codex/local-deletion`. |
 | 6a | [Shared libraries](6a.md) | [Editor](6a-editor.md), [renderer](6a-render.md), [client](6a-client.md) |
 | 6b | [Desktop shell](6b.md) | [macOS platform](6b-platform.md). The shell spec governs if they differ. |
 
