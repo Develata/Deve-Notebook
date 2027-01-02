@@ -332,24 +332,34 @@ fn pending_row_is_busy() {
     });
 }
 #[test]
-fn snapshot_does_not_queue_a_missing_document() {
+fn a_created_document_opens_once_the_tree_has_it() {
     crate::fixture::window(|s| {
-        let id = [3; 16];
+        let (id, doc) = ([3; 16], Id([70; 32]));
         s.actions.loaded = true;
         s.actions.done.insert(
             id,
             (
-                Id([70; 32]),
+                doc,
                 Cmd::Create {
                     parent: Id::ROOT,
                     kind: NodeKind::Doc,
-                    name: "gone".into(),
+                    name: "new".into(),
                 },
                 Id::ROOT,
             ),
         );
         s.reconcile(true);
         assert!(s.actions.done.is_empty());
+        s.open_created();
+        assert_ne!(s.doc, doc, "a snapshot from before the receipt");
+        s.side.insert(&deve_model::wire::Node {
+            id: doc,
+            parent: Id::ROOT,
+            kind: NodeKind::Doc,
+            name: "new".into(),
+        });
+        s.open_created();
+        assert_eq!(s.doc, doc);
         assert!(s.actions.created.is_empty());
     });
 }

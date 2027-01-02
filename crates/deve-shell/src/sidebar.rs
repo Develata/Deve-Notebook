@@ -216,6 +216,9 @@ impl Sidebar {
         }
         self.first = self.first.filter(|&id| self.depth(id).is_some());
     }
+    pub fn knows(&self, id: Id) -> bool {
+        self.rows.contains_key(&id)
+    }
     pub fn live(&self, id: Id) -> bool {
         self.allows(Id::TRASH, id)
     }

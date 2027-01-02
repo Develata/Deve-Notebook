@@ -488,7 +488,7 @@ impl Shell {
                         kind: NodeKind::Doc,
                         ..
                     }
-                ) && n.is_some_and(|n| n.parent != Id::TRASH)
+                ) && n.is_none_or(|n| n.parent != Id::TRASH)
                 {
                     a.created.push_back((id, *node))
                 }
@@ -509,7 +509,9 @@ impl Shell {
         if self.actions.edit.is_none()
             && self.tabs.available()
             && !self.active.leaving()
-            && let Some((request, id)) = self.actions.created.pop_front()
+            // A snapshot can be older than the receipt. Wait for the document.
+            && let Some(k) = self.actions.created.iter().position(|c| self.side.knows(c.1))
+            && let Some((request, id)) = self.actions.created.remove(k)
             && self.side.live(id)
         {
             if (!self.actions.interacted || self.actions.auto_open == Some(request))

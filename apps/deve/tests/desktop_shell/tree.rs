@@ -281,6 +281,50 @@ fn review_late_create_keeps_target() {
     });
 }
 
+/// The shell takes what it is told about its commands before it takes the tree.
+/// A slow window finds the end of the creation in front of a tree without it.
+#[test]
+fn a_creation_that_ends_before_the_first_tree_is_opened() {
+    use common::relay::{Fate, behind, method};
+    run(async {
+        let mut f = Fixture::initialized();
+        let (front, seen) = behind(&mut f, |s| match method(s).as_str() {
+            "doc.create" => Fate::Hold,
+            _ => Fate::Pass,
+        });
+        let host = f.start();
+        let (mut author, _) = host.client().await;
+        let (doc, _) = make_doc(&f, &mut author, "body").await;
+        let (app, task) = connect_at(&front, f.base.path().join("client"));
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        settled(&mut s, "page.md").await;
+        new(&mut s, true, "once");
+        while !seen.methods().iter().any(|m| m == "doc.create") {
+            s.poll(
+                0,
+                &mut std::task::Context::from_waker(std::task::Waker::noop()),
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        drop(s);
+        task.abort();
+        let _ = task.await;
+        assert_eq!(records(&f), 1);
+
+        let (app, task) = connected(&f);
+        let mut s = Shell::new(app, at(doc), vec![]).unwrap();
+        // Nobody asks this window until its answer, the tree without the document
+        // and the change that brings it have all come.
+        let (app, seer) = connect_at(&f, f.base.path().join("observer"));
+        let mut watch = Shell::new(app, at(doc), vec![]).unwrap();
+        widget(&mut watch, Role::TreeItem, "once").await;
+        close(&mut watch, seer).await;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        active_tab(&mut s, "once").await;
+        close(&mut s, task).await;
+    });
+}
+
 #[test]
 fn offer_preserves_status_and_expires() {
     run(async {
