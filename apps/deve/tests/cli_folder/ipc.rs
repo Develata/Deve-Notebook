@@ -161,9 +161,11 @@ fn a_folder_outlives_its_call_and_connection() {
         let (mut other, _) = host.connected().await;
         let (mut caller, _) = host.connected().await;
         let writer = watch.hold(Point::Status);
+        let queued = watch.count(Point::Queued) + 1;
         other.call("s", &Call::RepoStatus(Empty {})).await;
         watch.until(Point::Status, 1).await;
-        let queued = watch.count(Point::Queued);
+        // The writer can take a job before the other thread has counted it.
+        watch.until(Point::Queued, queued).await;
         caller.call("a", &attach_to(&f)).await;
         watch.until(Point::Queued, queued + 1).await;
         drop((caller, other));

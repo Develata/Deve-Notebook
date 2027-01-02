@@ -1081,10 +1081,12 @@ fn ipc_ack_behind_calls() {
         let release = watch.hold(Point::Answer(0));
         let answered = watch.count(Point::Answer(0));
         let calls = host.limits.calls;
+        let queued = watch.count(Point::Queued) + 1;
         let held = scene.peer.call(&Call::RepoStatus(Empty {}));
         let (status, after) = both(held, async {
             watch.until(Point::Answer(0), answered + 1).await;
-            let queued = watch.count(Point::Queued);
+            // The writer can take a job before the other thread has counted it.
+            watch.until(Point::Queued, queued).await;
             let mut messages: Vec<String> = (0..calls)
                 .map(|i| json_call(&format!("s{i}"), &Call::RepoStatus(Empty {})))
                 .collect();

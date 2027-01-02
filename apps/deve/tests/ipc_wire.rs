@@ -1623,9 +1623,11 @@ async fn overflow() {
     let mut b = Conn::open(&host).await;
     let mut held = Conn::open(&host).await;
     let release = watch.hold(Point::Status);
+    let queued = watch.count(Point::Queued) + 1;
     let asked = held.send(&repo_status()).await;
     watch.until(Point::Status, 1).await;
-    let queued = watch.count(Point::Queued);
+    // The writer can take a job before the other thread has counted it.
+    watch.until(Point::Queued, queued).await;
     let first = a.send(&Call::EntrySubmit(common::host::entry(&f, 7))).await;
     watch.until(Point::Queued, queued + 1).await;
     let second = b.send(&Call::EntrySubmit(common::host::entry(&f, 8))).await;

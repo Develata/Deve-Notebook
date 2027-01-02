@@ -278,9 +278,11 @@ async fn queued(host: &Host<'_>, watch: &Watch, first: &Call<'_>, second: &Call<
     let (mut b, _) = host.connected().await;
     let (mut held, _) = host.connected().await;
     let release = watch.hold(Point::Status);
+    let queued = watch.count(Point::Queued) + 1;
     held.call("x", &Call::RepoStatus(Empty {})).await;
     watch.until(Point::Status, 1).await;
-    let queued = watch.count(Point::Queued);
+    // The writer can take a job before the other thread has counted it.
+    watch.until(Point::Queued, queued).await;
     a.call("a", first).await;
     watch.until(Point::Queued, queued + 1).await;
     b.call("b", second).await;
